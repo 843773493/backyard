@@ -97,11 +97,11 @@ def inherited_source_selection(
             if not included:
                 continue
             if included != frame.item_refs:
-                identities = {(ref.source_identity, ref.source_revision) for ref in included}
+                identities = set(included)
                 version = frame.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
                 blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol)
                 frame = replace(frame, item_refs=included, source_protocol=version, content=render_source_blocks(
-                    tuple(block for block in blocks if (block.source_identity, block.revision) in identities),
+                    tuple(block for ref, block in zip(frame.item_refs, blocks, strict=True) if ref in identities),
                     version=version,
                 ))
             if source_positions is not None:
@@ -179,7 +179,8 @@ def compile_derived_request(
                 version = root.source_protocol or CURRENT_SOURCE_PROTOCOL_VERSION
                 blocks = parse_source_blocks(root.content, expected_version=root.source_protocol)
                 root = replace(root, sources=retained, source_protocol=version, content=render_source_blocks(
-                    tuple(block for block in blocks if (block.source_identity, block.revision) in identities), version=version,
+                    tuple(block for source, block in zip(root.sources, blocks, strict=True)
+                          if (source.source_identity, source.revision) in identities), version=version,
                 ))
         for frame in inherited_frames:
             if frame.role == "system":
@@ -209,8 +210,8 @@ def compile_derived_request(
                 continue
             block = SourceModelBlock(
                 source_identity=source.source_binding.source_ref, name=source.source_kind,
-                source_kind=source.source_kind, operation="activate", revision=source.source_revision,
-                base_revision=None, representation="full", source_tracking_at_seal="untracked",
+                source_kind=source.source_kind, operation="activate",
+                representation="full", source_tracking_at_seal="untracked",
                 root_placement=source.root_placement, body=source.body,
             )
             frames.append(ProviderProfileItemFrame(

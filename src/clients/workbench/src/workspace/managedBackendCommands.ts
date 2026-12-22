@@ -13,10 +13,10 @@ import { createManagementTargetLifecycle } from './managementTarget.js';
 import { workspaceContext } from './workspaceContext.js';
 
 export const managedBackendCommands = {
-  loadWorkspace: { id: 'boxteam.workspace.start', label: 'gateway.workspace.loadAction' },
-  unloadWorkspace: { id: 'boxteam.workspace.stop', label: 'gateway.workspace.unloadAction' },
-  safeRestart: { id: 'boxteam.workspace.safeRestart', label: 'gateway.workspace.safeRestartAction' },
-  forceRestart: { id: 'boxteam.workspace.forceRestart', label: 'gateway.workspace.forceRestartAction' },
+  loadWorkspace: { id: 'backyard.workspace.start', label: 'gateway.workspace.loadAction' },
+  unloadWorkspace: { id: 'backyard.workspace.stop', label: 'gateway.workspace.unloadAction' },
+  safeRestart: { id: 'backyard.workspace.safeRestart', label: 'gateway.workspace.safeRestartAction' },
+  forceRestart: { id: 'backyard.workspace.forceRestart', label: 'gateway.workspace.forceRestartAction' },
 } as const;
 type ManagedBackendAction = keyof typeof managedBackendCommands;
 

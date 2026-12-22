@@ -15,7 +15,7 @@ from typing import TextIO
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import runtime_log_file_identity
+from backyard_plugin_sdk.logging import runtime_log_file_identity
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
@@ -47,18 +47,18 @@ sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 ''', encoding="utf-8")
     environment = {key: value for key, value in os.environ.items()
-        if not key.startswith(("BOXTEAM_", "PYTHON", "UV_", "PIP_"))}
+        if not key.startswith(("BACKYARD_", "PYTHON", "UV_", "PIP_"))}
     environment.update({"PYTHONPATH": str(dependencies), "PYTHONNOUSERSITE": "1",
-        "PYTHONDONTWRITEBYTECODE": "1", "BOXTEAM_RUNTIME_CONTROL_TOKEN": "offline-control",
-        "BOXTEAM_PLUGIN_PORT": str(unused_tcp_port),
-        "BOXTEAM_PLUGIN_INSTANCE": json.dumps({"gateway_id": "offline-gateway", "package_id": "offline.probe",
+        "PYTHONDONTWRITEBYTECODE": "1", "BACKYARD_RUNTIME_CONTROL_TOKEN": "offline-control",
+        "BACKYARD_PLUGIN_PORT": str(unused_tcp_port),
+        "BACKYARD_PLUGIN_INSTANCE": json.dumps({"gateway_id": "offline-gateway", "package_id": "offline.probe",
             "package_version": "1.0.0", "plugin_id": "probe", "instance_scope": "workspace",
             "workspace_id": "offline-workspace", "instance_id": "offline-instance",
             "management_protocol_version": 1, "extension_contract_version": 1, "services": []}),
-        "BOXTEAM_PLUGIN_COMMANDS": json.dumps([{"id": "inspect", "title": "Inspect", "handler": "inspect",
+        "BACKYARD_PLUGIN_COMMANDS": json.dumps([{"id": "inspect", "title": "Inspect", "handler": "inspect",
             "arguments_schema": {"type": "object"}, "result_schema": {"type": "object"}}]),
-        "BOXTEAM_RUNTIME_LOGGING": json.dumps({"revision": "initial", "level": "info", "pretty": False}),
-        "BOXTEAM_RUNTIME_OBSERVATION": json.dumps({"instance_id": "offline-instance", "revision": "initial",
+        "BACKYARD_RUNTIME_LOGGING": json.dumps({"revision": "initial", "level": "info", "pretty": False}),
+        "BACKYARD_RUNTIME_OBSERVATION": json.dumps({"instance_id": "offline-instance", "revision": "initial",
             "telemetry": {"enabled": False}, "statistics": {"enabled": False}})})
     return root, environment, context, unused_tcp_port
 
@@ -66,7 +66,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 def _start(root: Path, env: dict[str, str], script: Path, log: Path) -> tuple[subprocess.Popen, TextIO]:
     output = log.open("w", encoding="utf-8")
     device, inode = runtime_log_file_identity(output.fileno())
-    env = {**env, "BOXTEAM_RUNTIME_LOG_SINK": json.dumps({"path": str(log), "owner_id": "offline-instance",
+    env = {**env, "BACKYARD_RUNTIME_LOG_SINK": json.dumps({"path": str(log), "owner_id": "offline-instance",
         "role": "service-plugin", "source": "offline-test", "device": device, "inode": inode})}
     try:
         process = subprocess.Popen([sys.executable, "-S", str(root / "guard.py"), str(script)],
@@ -171,7 +171,7 @@ async def test_complete_mcp_bridge_uses_bundled_sdk_without_product_imports(offl
     shutil.copyfile(Path.cwd() / "tests/support/mcp/schema_server.py", server)
     definitions, receipts = root / "definitions.json", root / "receipts.jsonl"
     definitions.write_text(json.dumps({"probe": {"type": "object"}}))
-    environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps({"command": sys.executable,
+    environment["BACKYARD_PLUGIN_PARAMETERS"] = json.dumps({"command": sys.executable,
         "args": ["-S", str(root / "guard.py"), str(server), str(definitions), str(receipts)], "cwd": str(root),
         "env": {"PYTHONPATH": environment["PYTHONPATH"], "PYTHONNOUSERSITE": "1"}})
     process, output = _start(root, environment, root / "package/bridge.py", context.artifacts_dir / "mcp-bridge.log")

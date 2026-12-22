@@ -184,7 +184,7 @@ def build_runtime(pending_checkpoint_inspector,
     *,
     session_lifecycle_guard,
 ) -> tuple[WorkspaceRuntimeLifecycleService, JobService]:
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     bus = RecordingJobEventBus()
     execution_queue = EmptyExecutionQueueService()
     jobs = JobService(
@@ -298,7 +298,7 @@ async def test_trace_diagnostics_reject_invalid_events_without_blocking_job_reco
     session_lifecycle_guard,
 ) -> None:
     session_root = session_bundle_factory(
-        tmp_path / ".boxteam" / "sessions", "ses_019b7e56befb747788f3efc9aace9dbc"
+        tmp_path / ".bkyd" / "sessions", "ses_019b7e56befb747788f3efc9aace9dbc"
     )
     trace_file = session_root / "logs/traces/trace.sqlite"
     trace_file.parent.mkdir(parents=True, exist_ok=True)
@@ -322,7 +322,6 @@ async def test_trace_diagnostics_reject_invalid_events_without_blocking_job_reco
         tmp_path=tmp_path, session_lifecycle_guard=session_lifecycle_guard
     )
 
-    runtime._trace_event_store.validate_storage_formats()
     assert await runtime.reconcile_stale_executions() == 0
     with pytest.raises(RuntimeError, match="Trace 事件协议无效"):
         runtime._trace_event_store.read_events("ses_019b7e56befb747788f3efc9aace9dbc")
@@ -336,7 +335,7 @@ async def test_terminal_trace_without_active_queue_admission_does_not_restore_or
     session_lifecycle_guard,
 ) -> None:
     session_id = "ses_019c70f868da751480de63aa344e28c9"
-    session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(tmp_path / ".bkyd" / "sessions", session_id)
     writer = RecordingTurnStatusWriter()
     runtime, jobs = build_runtime(
         pending_checkpoint_inspector=pending_checkpoint_inspector,
@@ -345,7 +344,7 @@ async def test_terminal_trace_without_active_queue_admission_does_not_restore_or
         session_lifecycle_guard=session_lifecycle_guard,
     )
     trace = runtime._trace_event_store
-    thread_id = get_session_path_resolver(tmp_path / ".boxteam" / "sessions").main_thread_id(session_id)
+    thread_id = get_session_path_resolver(tmp_path / ".bkyd" / "sessions").main_thread_id(session_id)
     await trace.append(session_id, JobStartedEvent(
         event_id=create_prefixed_id("evt"), job_id="job-terminal", timestamp=datetime.now(UTC),
         payload=JobStartedPayload(
@@ -402,7 +401,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
     recovery_inspectors, thread_role: str,
 ) -> None:
     session_id = "ses_019c70f868da751480de63aa344e28c9"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     main_thread = get_session_path_resolver(sessions_dir).main_thread_id(session_id)
     thread_id = main_thread if thread_role == "main" else create_prefixed_id("thr")
@@ -453,7 +452,7 @@ async def test_startup_restores_only_the_matching_created_and_started_owner(
 async def test_startup_rejects_duplicate_active_job_owners_before_recovery_side_effects(
     tmp_path: Path, session_bundle_factory, session_lifecycle_guard, recovery_inspectors,
 ) -> None:
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_id = "ses_019c70f868da751480de63aa344e28c9"
     other_session = "ses_019d70f868da751480de63aa344e28c9"
     for owner_session in (session_id, other_session):
@@ -486,7 +485,7 @@ async def test_startup_does_not_read_other_session_trace_bodies(
     tmp_path: Path, session_bundle_factory, session_lifecycle_guard, monkeypatch: pytest.MonkeyPatch,
     recovery_inspectors,
 ) -> None:
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_ids = (
         "ses_019c70f868da751480de63aa344e28c9",
         "ses_019d70f868da751480de63aa344e28c9",

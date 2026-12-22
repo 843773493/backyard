@@ -32,7 +32,7 @@ def reserved_service_ports(
 ) -> Iterator[None]:
     """在 Backend 及其 HTTP 客户端之前保留端口，覆盖 Gateway 启动与重启。"""
     ports = integration_ports_for_file(Path(request.node.path))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
+    monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
     for offset in (0, 20, 40, 42, 43):
         ports.port(offset)
     yield
@@ -69,8 +69,8 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
             owner = registry.json()["data"]["active_workspace"]
             assert owner == {"gateway_id": health.json()["data"]["gateway_id"], "workspace_id": backend.workspace_id}
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
             })
             case.client = client
             session = await create_session(client, "Same Discovery Name🧪")
@@ -257,7 +257,7 @@ async def test_thread_discovery_through_gateway_survives_backend_restart(
             assert continued.json()["data"]["threads"] == second.json()["data"]
             assert continued.headers["X-Request-ID"] == continued.json()["request_id"]
             assert hit["thread_uri"].startswith(
-                f"boxteam://{health.json()['data']['gateway_id']}/"
+                f"backyard://{health.json()['data']['gateway_id']}/"
             )
             third = await search(second.json()["data"]["cursor"])
             assert third.status_code == 200, third.text

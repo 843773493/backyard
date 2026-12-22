@@ -107,7 +107,7 @@ try {
     }));
   });
   page = await context.newPage();
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toHaveAttribute('data-hmr-acceptance', 'version-1', { timeout: 45000 });
   result.initialization = await page.evaluate(async () => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
@@ -122,8 +122,8 @@ try {
     };
     const health = await read('/api/gateway/health'), workspaces = await read('/api/gateway/workspaces');
     const owner = workspaces.data.active_workspace;
-    headers['X-BoxTeam-Target-Gateway-Id'] = owner.gateway_id;
-    headers['X-BoxTeam-Workspace-Id'] = owner.workspace_id;
+    headers['X-Backyard-Target-Gateway-Id'] = owner.gateway_id;
+    headers['X-Backyard-Workspace-Id'] = owner.workspace_id;
     const workspace = await read('/api/v1/workspace');
     if (health.data.gateway_id !== owner.gateway_id || workspace.data.workspace_id !== owner.workspace_id) {
       throw new Error('Vite 初始化的稳定目标不一致');
@@ -131,13 +131,13 @@ try {
     return [health, workspaces, workspace];
   });
   // health 已等待入口与 optimizer 完成；保留唯一真实页面，避免双页同时全量重载。
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.flushViewState'));
-  result.lifecycleCommand = 'boxteam.flushViewState';
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.flushViewState'));
+  result.lifecycleCommand = 'backyard.flushViewState';
   await page.evaluate(() => { void globalThis.workbench.commands.executeCommand('workbench.action.openSettings'); });
   await expect(page.locator('.settings-editor')).toBeVisible({ timeout: 30000 });
   result.settingsModuleUrls = await page.evaluate(() => performance.getEntriesByType('resource')
     .map(entry => new URL(entry.name).pathname).filter(path => path.includes('/shared/core/i18n/index.ts')));
-  expect(result.settingsModuleUrls).toEqual([required('BOXTEAM_HMR_SHARED_I18N_URL')]);
+  expect(result.settingsModuleUrls).toEqual([required('BACKYARD_HMR_SHARED_I18N_URL')]);
   result.settingsIdentity = await page.evaluate(async sourceUrl => {
     const module = await import(sourceUrl);
     return { locale: module.getLocale(), message: module.t('workbench.settings.editorName') };
@@ -150,12 +150,12 @@ try {
     .filter(path => path.startsWith('/out/dev-upstream/') || path.startsWith('/upstream/src/vs/')
       || path.startsWith('/@fs/')))].sort());
   result.phase = 'button-css-update';
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.sessions.createSession'));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.sessions.createSession'));
   const threadPicker = page.locator('.native-thread-picker:visible');
   await expect(threadPicker).toBeEnabled({ timeout: 30000 });
   // CSS 文本依赖可触发整页刷新，先沿原生命周期保存已打开的会话。
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
-  const css = required('BOXTEAM_HMR_BUTTON_CSS');
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
+  const css = required('BACKYARD_HMR_BUTTON_CSS');
   const originalCss = await readFile(css, 'utf8');
   const updatedCss = originalCss + '\n.native-thread-picker.button-with-icon { column-gap: 13px; }\n';
   await expect(threadPicker).toHaveCSS('column-gap', '6px');
@@ -172,10 +172,10 @@ try {
   const sorted = [...samples].sort((left, right) => left - right);
   result.buttonCss.p95Ms = sorted[Math.ceil(sorted.length * 0.95) - 1];
   result.buttonCss.maxMs = sorted.at(-1);
-  await writeFile(required('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
+  await writeFile(required('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
   result.phase = 'source-update';
-  const source = required('BOXTEAM_HMR_SOURCE'), before = await readFile(source, 'utf8');
+  const source = required('BACKYARD_HMR_SOURCE'), before = await readFile(source, 'utf8');
   expect(before.split('data-hmr-acceptance="version-1"')).toHaveLength(2);
   const after = before.replace('data-hmr-acceptance="version-1"', 'data-hmr-acceptance="version-2"');
   result.changes.push({ source, before: createHash('sha256').update(before).digest('hex'),
@@ -191,7 +191,7 @@ try {
   expect(scriptPaths.filter(path => path === '/src/bootstrap.ts')).toHaveLength(1);
   result.phase = 'shared-source-update';
   // 公共 HTTP 模块会同时使 split bundle 的反向依赖与应用入口失效，必须共享新的模块 URL。
-  const sharedSource = required('BOXTEAM_HMR_SHARED_SOURCE');
+  const sharedSource = required('BACKYARD_HMR_SHARED_SOURCE');
   const sharedBefore = await readFile(sharedSource, 'utf8');
   const sharedAfter = sharedBefore + '\n// HMR 验收：共享依赖变更后业务贡献仍只注册一次。\n';
   const previousReloads = result.websocket.filter(event => event.type === 'full-reload').length;
@@ -219,7 +219,7 @@ try {
   const readyWorkspace = page.getByTestId(`workspace-node-${workspaceKey}`)
     .and(page.locator('.ready[aria-current="location"]'));
   await expect(readyWorkspace).toBeVisible({ timeout: 30000 });
-  const previewUri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/files/root/development-locale.md`;
+  const previewUri = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/files/root/development-locale.md`;
   await page.evaluate(uri => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', uri), previewUri);
   const candidate = quick.locator(`[data-quick-input-id="link:${previewUri}"]`);
   await expect(candidate).toBeVisible({ timeout: 30000 });
@@ -236,7 +236,7 @@ try {
   await expect(quick).toBeVisible();
   const originalPlaceholder = await quick.locator('input').first().getAttribute('placeholder');
   await page.keyboard.press('Escape');
-  const translations = required('BOXTEAM_HMR_TRANSLATIONS');
+  const translations = required('BACKYARD_HMR_TRANSLATIONS');
   const translationBefore = await readFile(translations, 'utf8');
   const messages = JSON.parse(translationBefore);
   const updatedPlaceholder = '选择显示语言 · 开发更新验收';
@@ -307,6 +307,6 @@ try {
   result.requestMetrics ??= summarizeRequests();
   try { await run.close(); }
   catch (cleanupError) { failure = failure ? new AggregateError([failure, cleanupError], 'HMR 验证及清理均失败') : cleanupError; }
-  await writeFile(required('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
+  await writeFile(required('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
 }
 if (failure) throw failure;

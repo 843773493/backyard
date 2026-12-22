@@ -182,7 +182,7 @@ async def test_failed_terminal_start_reaps_supervisor_without_starting_shell(
                     "owner_revision": 1,
                     "title": "failed start",
                     "cwd": str(Path(workspace_root).resolve()),
-                    "command": f"boxteam-missing-shell-{create_uuid_hex()}",
+                    "command": f"backyard-missing-shell-{create_uuid_hex()}",
                     "args": [],
                 },
             )
@@ -679,7 +679,7 @@ async def test_shutdown_persist_failure_allows_explicit_retry(
         plugin_id="terminal", backend_port=backend_port, workspace_root=workspace_root, artifacts_dir=terminal_run_context.artifacts_dir,
         prepared_package_root=prepared_developer_tools_package,
     )
-    state_file = Path(workspace_root) / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = Path(workspace_root) / ".bkyd/terminal-manager/terminals.sqlite"
     with sqlite3.connect(state_file) as connection:
         connection.execute("CREATE TRIGGER fail_shutdown BEFORE UPDATE ON terminal_state BEGIN SELECT RAISE(ABORT, 'shutdown-save-failure'); END")
     try:

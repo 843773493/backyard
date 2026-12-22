@@ -120,26 +120,23 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         if (!workspaceIdForRequest) {
           throw new Error(t('navigation.sessions.renameRouteMissing'));
         }
-        const breadcrumb = await getSessionCatalogBreadcrumb(
-          apiPort,
-          workspaceRequestTarget(workspaceIdForRequest),
-          sessionId,
-        );
-        const node = breadcrumb.items.find((item) => item.node_id === sessionId);
-        if (!node || node.kind !== "session" || node.session_id !== sessionId) {
-          throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+        const target = workspaceRequestTarget(workspaceIdForRequest);
+        let baseRevision = sessionCatalogOutboxRuntime?.confirmedRevision?.(target);
+        if (baseRevision == null || expectedRevision === undefined) {
+          const breadcrumb = await getSessionCatalogBreadcrumb(apiPort, target, sessionId);
+          const node = breadcrumb.items.find(item => item.node_id === sessionId && item.kind === 'session' && item.session_id === sessionId);
+          if (!node) throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
+          baseRevision = breadcrumb.catalog_revision;
+          expectedRevision ??= node.node_revision;
         }
-        await commitCatalogMutation(
+        const { operationId } = await commitCatalogMutation(
           workspaceIdForRequest,
-          { kind: "rename_node", targetNodeId: node.node_id, name: normalizedTitle },
-          breadcrumb.catalog_revision,
-          expectedRevision ?? node.node_revision,
+          { kind: "rename_node", targetNodeId: sessionId, name: normalizedTitle },
+          baseRevision,
+          expectedRevision,
         );
-        const updatedSession = await apiGetSession(
-          apiPort,
-          sessionId,
-          workspaceIdForRequest,
-        );
+        const updatedSession = sessionCatalogOutboxRuntime?.confirmedNodeUpdate?.(target, operationId)?.node.session
+          ?? await apiGetSession(apiPort, sessionId, workspaceIdForRequest);
         const ownerKey = stateWorkspaceKey(workspaceIdForRequest);
         setState((prev) => {
           const next = replaceSessionMetadata(
@@ -182,6 +179,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
       commitCatalogMutation,
       currentSession,
       currentSessionGatewayWorkspaceId,
+      sessionCatalogOutboxRuntime,
       setState,
       stateWorkspaceKey,
       workspaceRequestTarget,
@@ -209,7 +207,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         if (!node || node.kind !== "session" || node.session_id !== sessionId) {
           throw new Error(t('navigation.catalog.sessionNodeNotFound', sessionId));
         }
-        await commitCatalogMutation(
+        const { operationId } = await commitCatalogMutation(
           workspaceId,
           {
             kind: "move_node",
@@ -219,7 +217,8 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
           breadcrumb.catalog_revision,
           node.node_revision,
         );
-        const updatedSession = await apiGetSession(apiPort, sessionId, workspaceId);
+        const updatedSession = sessionCatalogOutboxRuntime?.confirmedNodeUpdate?.(workspaceRequestTarget(workspaceId), operationId)?.node.session
+          ?? await apiGetSession(apiPort, sessionId, workspaceId);
         setState((prev) => {
           const next = replaceSessionMetadata(prev, updatedSession, stateWorkspaceKey(workspaceId));
           next.status = parentSessionId
@@ -233,7 +232,7 @@ export function useSessionCatalogActions(context: SessionLifecycleContext) {
         throw error;
       }
     },
-    [apiPort, commitCatalogMutation, setState, stateWorkspaceKey, workspaceRequestTarget],
+    [apiPort, commitCatalogMutation, sessionCatalogOutboxRuntime, setState, stateWorkspaceKey, workspaceRequestTarget],
   );
 
   const deleteSession = useCallback(

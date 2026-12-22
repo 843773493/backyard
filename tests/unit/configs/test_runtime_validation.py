@@ -28,12 +28,12 @@ def workspace_schema() -> dict[str, object]:
 
 
 @pytest.fixture
-def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object]) -> ConfigGraph:
+def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object], profile: ConfigProfile) -> ConfigGraph:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     config_root = tmp_path / "home/config"
-    install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
-    entry = workspace / ".boxteam/workspace.jsonc"
+    install_user_configuration(config_root=config_root, profile=profile, workspace_root=workspace)
+    entry = workspace / ".bkyd/workspace.jsonc"
     aliases = {
         "builtin:workspace": Path.cwd() / "configs/workspace_inline.jsonc",
         "user:workspace": config_root / "workspace.jsonc",
@@ -51,15 +51,51 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object]) -> Conf
     )
 
 
-def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes(workspace_graph: ConfigGraph) -> None:
+@pytest.mark.parametrize("profile", ["default", "development"])
+def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes(workspace_graph: ConfigGraph, profile: ConfigProfile) -> None:
     scope = workspace_graph.resolve_scope()
     assert len(scope.chain) == 4
     assert scope.settings["model_options"]["api_mode"]["streaming"] is True
-    for provider_id, provider in scope.settings["workspace"]["llm"]["providers"].items():
+    log_limits = scope.settings["workspace"]["logging"]["llm_requests"]["retention"]
+    if profile == "development":
+        assert log_limits == {"max_records": 128, "max_bytes": 64 * 1024**2}
+    else:
+        assert log_limits == {"max_records": 1, "max_bytes": 1024**2}
+    providers = scope.settings["workspace"]["llm"]["providers"]
+    if profile == "default":
+        assert providers == {}
+        assert scope.settings["workspace"]["llm"]["model_plans"] == {}
+        return
+    for provider_id, provider in providers.items():
         workspace_graph.resolve_provider(provider_id)
         for model_id in provider["models"]:
             options = workspace_graph.resolve_model(provider_id, model_id).settings
             assert options["model_options"]["api_mode"]["streaming"] is True
+    assert "newapi_deepseek" not in providers
+    assert {provider_id: provider["name"] for provider_id, provider in providers.items()} == {
+        "primary": "OpenCode Zen",
+        "backup_1": "Kilo Gateway",
+        "backup_2": "OpenRouter",
+        "backup_3": "New API",
+        "backup_4": "Codex（ChatGPT 登录）",
+        "DeepSeek-V4.1-Flash": "DeepSeek（内网）",
+    }
+    new_api = providers["backup_3"]
+    assert {model_id: node["model"] for model_id, node in new_api["models"].items()} == {
+        "default": "gpt-6-luna",
+        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash-1017",
+    }
+    luna = workspace_graph.resolve_model("backup_3", "default").settings["model_options"]
+    deepseek = workspace_graph.resolve_model("backup_3", "deepseek-v4.1-flash-1017").settings["model_options"]
+    assert luna["endpoint"] == deepseek["endpoint"]
+    assert luna["api_mode"]["protocol"] == "responses"
+    assert luna["api_key"] == "${CCTQ_API_KEY}"
+    assert luna["request_options"]["parameters"]["reasoning"]["effort"] == "max"
+    assert deepseek["api_mode"]["protocol"] == "chat_completions"
+    assert deepseek["api_key"] == "${HYF_NEW_API_KEY}"
+    assert deepseek["request_options"]["parameters"] == {"reasoning_effort": "xhigh"}
+    fallbacks = scope.settings["workspace"]["llm"]["model_plans"]["default"]["fallbacks"]
+    assert {"provider_id": "backup_3", "model_id": "deepseek-v4.1-flash-1017"} in fallbacks
     assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
 
 
@@ -74,9 +110,12 @@ def test_installed_builtin_agents_share_defaults_and_enforce_role_tools(
     service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc", workspace_root=workspace)
     service.validate_workspace_config()
 
-    assert {agent_id: agent["model_plan_id"] for agent_id, agent in service.list_agents().items()} == dict.fromkeys(
-        ("default", "coder", "reviewer", "researcher"), "default",
-    )
+    agents = service.list_agents()
+    assert set(agents) == {"default", "coder", "reviewer", "researcher", "memory"}
+    assert {agent.get("model_plan_id") for agent in agents.values()} == {"default" if profile == "development" else None}
+    if profile == "default":
+        with pytest.raises(ValueError, match="尚未配置默认模型方案"):
+            service.resolve_agent_model_plan_id(None)
     assert service.get_default_agent_id() == "default"
     assert service.development_test_tools_enabled() == (profile == "development")
     assert {"start_debugging", "connections.manage", "send_channel_message", "create_skill"} <= service.resolve_agent_tool_policy("default").enabled_names
@@ -199,8 +238,8 @@ def test_validation_rejects_without_echoing_input_or_schema(
     elif case == "schema":
         schema["type"] = native
     else:
-        schema["x-boxteam-config-domain"] = "gateway"
-        schema["x-boxteam-policy-manifest"] = [native]
+        schema["x-backyard-config-domain"] = "gateway"
+        schema["x-backyard-policy-manifest"] = [native]
     schema_path = tmp_path / "schema.jsonc"
     schema_bytes = json.dumps(schema).encode()
     schema_path.write_bytes(schema_bytes)

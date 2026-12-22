@@ -18,12 +18,14 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/s
 import { IEditorResolverService, RegisteredEditorPriority } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
 import { ThreadOutlineCreator } from '../search/threadOutline.js';
 import { addDisposableListener, getActiveDocument, getWindows, onDidRegisterWindow, type IRegisteredCodeWindow } from '../../upstream/src/vs/base/browser/dom.js';
+import { IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { EditorsOrder, GroupModelChangeKind } from '../../upstream/src/vs/workbench/common/editor.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
 import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { threadAttention } from './threadAttention.js';
+import { observeReplyNotifications } from '../notifications/replyNotifications.js';
 import './threadCacheActions.js';
 
 Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).registerEditorPane(
@@ -38,7 +40,7 @@ class ThreadEditorContribution extends Disposable {
     this._register(resolver.registerEditor('*', {
       id: ThreadInput.ID, label: 'Thread', priority: RegisteredEditorPriority.exclusive,
     }, {
-      canSupportResource: resource => resource.scheme === 'boxteam-thread',
+      canSupportResource: resource => resource.scheme === 'backyard-thread',
     }, {
       createEditorInput: input => {
         const editor = ThreadInput.fromResource(input.resource, input.label, input.options?.viewState);
@@ -47,14 +49,16 @@ class ThreadEditorContribution extends Disposable {
     }));
   }
 }
-registerWorkbenchContribution2('boxteam.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
-registerWorkbenchContribution2('boxteam.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
 
 /** 编辑器切走时 Pane 会卸载，打开的 Tab 继续复用原正文观察；分屏不增加观察。 */
 class ThreadAttentionContribution extends Disposable {
-  constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService) {
+  constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
+    @IConfigurationService configuration: IConfigurationService) {
     super();
-    const observations = new Map<string, { route: string; stop: () => void }>();
+    const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
+    this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName()));
     const sync = () => {
       const ready = new Set(workspaceContext.getSnapshot().workspaces
         .filter(workspace => workspace.status === 'ready').map(gatewayWorkspaceKey));
@@ -67,7 +71,10 @@ class ThreadAttentionContribution extends Disposable {
       }
       for (const [key, observation] of observations) {
         const editor = open.get(key);
-        if (editor && workspaceRequestKey(editor.owner) === observation.route) continue;
+        if (editor && workspaceRequestKey(editor.owner) === observation.route) {
+          observation.editor = editor;
+          continue;
+        }
         observation.stop();
         observations.delete(key);
         if (!editor) threadAttention.acknowledge(key);
@@ -80,8 +87,11 @@ class ThreadAttentionContribution extends Disposable {
           return document.visibilityState === 'visible' && document.hasFocus()
             && active instanceof ThreadInput && active.resource.toString() === key;
         }, message => log.warn('[Thread 正文提醒]', key, message));
-        observations.set(key, { route: workspaceRequestKey(editor.owner), stop });
+        observations.set(key, { editor, route: workspaceRequestKey(editor.owner), stop });
       }
+      threadAttention.setCatalogTargets([...open.values()].filter(editor =>
+        editor.owner.gatewayConnectionId || ready.has(gatewayWorkspaceKey(editor.owner))).map(editor => editor.owner),
+      (route, error) => log.warn('[Thread 目录状态]', route, error));
     };
     this._register(toDisposable(workspaceContext.subscribe(sync)));
     this._register(ThreadInput.onDidChangeRoute(sync));
@@ -91,6 +101,7 @@ class ThreadAttentionContribution extends Disposable {
     }));
     this._register(toDisposable(() => {
       for (const [key, { stop }] of observations) { stop(); threadAttention.acknowledge(key); }
+      threadAttention.setCatalogTargets([], () => {});
     }));
     const listen = ({ window, disposables }: IRegisteredCodeWindow) => {
       disposables.add(this._register(addDisposableListener(window.document, 'click', event => threadAttention.acknowledgeTab(event), true)));
@@ -101,11 +112,11 @@ class ThreadAttentionContribution extends Disposable {
     sync();
   }
 }
-registerWorkbenchContribution2('boxteam.threadAttention', ThreadAttentionContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.threadAttention', ThreadAttentionContribution, WorkbenchPhase.BlockRestore);
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.thread.switch', f1: true,
+    super({ id: 'backyard.thread.switch', f1: true,
       title: { value: t('thread.host.selectThread'), original: 'Switch thread in this session' },
       precondition: ContextKeyExpr.equals('activeEditor', ThreadInput.ID),
     });
@@ -119,13 +130,13 @@ registerAction2(class extends Action2 {
 registerAction2(class extends Action2 {
   constructor() {
     super({
-      id: 'boxteam.thread.find', f1: true,
+      id: 'backyard.thread.find', f1: true,
       title: { value: t('thread.find.title'), original: actionTitles['thread.find.title'] },
       precondition: ContextKeyExpr.equals('activeEditor', ThreadPane.ID),
       keybinding: {
         primary: KeyMod.CtrlCmd | KeyCode.KeyF,
         weight: KeybindingWeight.WorkbenchContrib,
-        when: ContextKeyExpr.and(ContextKeyExpr.has('boxteamThreadFocus'),
+        when: ContextKeyExpr.and(ContextKeyExpr.has('backyardThreadFocus'),
           EditorContextKeys.focus.toNegated(), ContextKeyExpr.not('terminalFocus')),
       },
     });

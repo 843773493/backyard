@@ -1,13 +1,13 @@
 import { nowIso } from "./processes/terminalPtyLifecycle.js";
 import { resolveShell, resolveTerminalCwd, shellArgs } from "./processes/terminalEnvironment.js";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { rm } from "node:fs/promises";
 import { validateWorkspaceId, verifyWorkspaceIdentity } from "./workspaceIdentity.js";
-import { processExists, readProcessStat } from "@boxteam/plugin-sdk/process-lifecycle";
-import { openRealtimeObservation } from "@boxteam/plugin-sdk/realtime";
+import { processExists, readProcessStat } from "@backyard/plugin-sdk/process-lifecycle";
+import { openRealtimeObservation } from "@backyard/plugin-sdk/realtime";
 import {
   TerminalSession,
   validateTerminalRecord,
@@ -114,7 +114,7 @@ export class TerminalManager {
   }
 
   async restoreRecord(record) {
-    // TODO：0.1.1+boxteam.0.0.50 支持退出后移除。旧正常退出回调在确认 Worker 退出后
+    // TODO：0.1.1+backyard.0.0.50 支持退出后移除。旧正常退出回调在确认 Worker 退出后
     // 误写回关闭阶段的待核实状态；失败回调会改写 release_reason。这里只收敛已确认退出，
     // 额外核对原 PID 已消失，不向任何旧 PID 发送停止信号。
     if (process.platform === "win32"

@@ -167,7 +167,7 @@ class DerivedExecutionOwnerMixin:
             detail_kind="derived_input", retention_class="request_replay", visibility="internal",
             detail=frozen.to_dict(), required=True, sensitive=True, checkpoint_ns=checkpoint_ns,
         )
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             # 同键并发只发布一个赢家；其它请求不发布临时正文或补造另一份计划。
             existing = connection.execute(
@@ -181,29 +181,22 @@ class DerivedExecutionOwnerMixin:
                     (frozen.source_assembly_id,),
                 ).fetchone() is None:
                     raise ValueError("derived-source-unavailable: 冻结派生输入的请求已退役")
-                published = self._detail_store.publish(prepared)
-                try:
-                    self._storage.assemblies._register_context_plan_detail(
-                        connection, prepared.record, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
-                    )
-                    ref = prepared.record.detail_ref
+                self._storage.assemblies._register_context_plan_detail(
+                    connection, prepared, session_id=session_id, thread_id=thread_id, checkpoint_ns=checkpoint_ns,
+                )
+                ref = prepared.record.detail_ref
+                connection.execute(
+                    "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
+                    "VALUES (?,'derived_input',?,?,?,'active',?)",
+                    (retention_id, detail_ref_key(ref), source_view_id, session_id, utc_now_text()),
+                )
+                if frozen.summary_result_ref is not None:
                     connection.execute(
                         "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
-                        "VALUES (?,'derived_input',?,?,?,'active',?)",
-                        (retention_id, detail_ref_key(ref), source_view_id, session_id, utc_now_text()),
+                        "VALUES (?,'derived_summary',?,?,?,'active',?)",
+                        (f"{retention_id}:summary", detail_ref_key(frozen.summary_result_ref), source_view_id, session_id, utc_now_text()),
                     )
-                    if frozen.summary_result_ref is not None:
-                        connection.execute(
-                            "INSERT INTO retention_refs(retention_id,reference_kind,reference_id,target_view_id,owner_session_id,status,created_at) "
-                            "VALUES (?,'derived_summary',?,?,?,'active',?)",
-                            (f"{retention_id}:summary", detail_ref_key(frozen.summary_result_ref), source_view_id, session_id, utc_now_text()),
-                        )
-                    self._storage.storage._commit_connection(connection)
-                except BaseException:
-                    if connection.in_transaction:
-                        connection.rollback()
-                        self._detail_store.discard_published(published)
-                    raise
+                self._storage.storage._commit_connection(connection)
         stored = self.read_derived_input(session_id, thread_id, ref, checkpoint_ns=checkpoint_ns)
         if (stored.task_id, stored.submission_hash) != (task_id, submission_hash):
             raise ValueError("derived-input-conflict: 幂等身份已绑定不同显式输入")
@@ -227,14 +220,14 @@ class DerivedExecutionOwnerMixin:
 
     def release_derived_input(self, session_id: str, thread_id: str, *, plan_id: str, checkpoint_ns: str = "") -> None:
         """终态解除来源 view 占用；不可变输入引用仍服务原任务查询和对账。"""
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("UPDATE retention_refs SET status='released' WHERE retention_id IN (?,?) AND reference_kind IN ('derived_input','derived_summary')",
                                (f"derived-input:{plan_id}", f"derived-input:{plan_id}:summary"))
             self._storage.storage._commit_connection(connection)
 
     def discard_derived_input(self, session_id: str, thread_id: str, *, plan_id: str, checkpoint_ns: str = "") -> None:
         """尚未登记任务时撤销临时引用，详情沿原 GC 回收，同键可重新准入。"""
-        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with self._storage.storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("DELETE FROM retention_refs WHERE retention_id IN (?,?) AND reference_kind IN ('derived_input','derived_summary')",
                                (f"derived-input:{plan_id}", f"derived-input:{plan_id}:summary"))
             self._storage.storage._commit_connection(connection)

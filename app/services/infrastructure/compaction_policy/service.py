@@ -238,7 +238,7 @@ class CompactionPolicyOwner:
             "outputs": [value.model_dump(mode="json") for value in outputs],
         }
         snapshot_id = stable_digest(
-            "boxteam.compaction.resolved-policy.v1",
+            "backyard.compaction.resolved-policy.v1",
             identity,
         )
         return ResolvedPolicySnapshot(

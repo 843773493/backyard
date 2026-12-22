@@ -29,7 +29,7 @@ function withoutFinalExtension(filePath) {
 }
 
 function runDirectoryName() {
-  const runIdentity = process.env.BOXTEAM_TEST_RUN_ID ||
+  const runIdentity = process.env.BACKYARD_TEST_RUN_ID ||
     process.env.PYTEST_XDIST_TESTRUNUID || PROCESS_RUN_ID;
   const workerId = process.env.PYTEST_XDIST_WORKER;
   const scopedIdentity = workerId ? `${runIdentity}-${workerId}` : runIdentity;
@@ -77,7 +77,7 @@ export class TestRunContext {
     );
     this.runRoot = path.join(this.outputRoot, "runs", runDirectoryName());
     this.performanceDir = path.join(this.outputRoot, "artifacts",
-      (process.env.BOXTEAM_TEST_RUN_STARTED_AT ?? PROCESS_STARTED_AT).slice(0, 10).replaceAll("-", "/"),
+      (process.env.BACKYARD_TEST_RUN_STARTED_AT ?? PROCESS_STARTED_AT).slice(0, 10).replaceAll("-", "/"),
       path.basename(this.runRoot), ...(pytestNodeDirectoryName() ? [pytestNodeDirectoryName()] : []));
     this.workspaceRoot = path.join(this.outputRoot, "workspace");
     const pytestNodeDirectory = pytestNodeDirectoryName();
@@ -86,7 +86,7 @@ export class TestRunContext {
       : path.join(this.runRoot, "artifacts");
     this.runtimeDir = path.join(this.outputRoot, "runtime", path.basename(this.runRoot),
       ...(pytestNodeDirectory ? [pytestNodeDirectory] : []));
-    this.boxteamHome = path.join(this.outputRoot, "boxteam-home");
+    this.backyardHome = path.join(this.outputRoot, "backyard-home");
   }
 
   static fromTestFile(testFile, projectRoot = process.cwd()) {
@@ -98,7 +98,7 @@ export class TestRunContext {
       mkdir(this.workspaceRoot, { recursive: true }),
       mkdir(this.artifactsDir, { recursive: true }),
       mkdir(this.runtimeDir, { recursive: true }),
-      mkdir(this.boxteamHome, { recursive: true }),
+      mkdir(this.backyardHome, { recursive: true }),
     ]);
     return this;
   }

@@ -7,7 +7,7 @@ from collections.abc import Callable
 
 import pytest
 import pytest_asyncio
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner

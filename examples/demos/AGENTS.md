@@ -21,7 +21,7 @@ examples/demos/
 # 不可修改内容
 
 - 不要把 demo 作为主应用唯一真实来源
-- 不要在 demo 中写入 `.boxteam/` 之外的工作区数据
+- 不要在 demo 中写入 `.bkyd/` 之外的工作区数据
 
 # 规范
 

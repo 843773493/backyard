@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from watchfiles import Change
 
 from app.core.failures import failure_detail
@@ -223,7 +223,7 @@ class WorkspaceFileWatchService:
                                     key[0], subscribers, ready,
                                     change_filter=change_filter,
                                 ),
-                                name=f"boxteam-file-watch:{key[0]}",
+                                name=f"backyard-file-watch:{key[0]}",
                             )
                             watcher = _SharedWatcher(task=task, subscribers=subscribers, ready=ready)
                             self._watchers[key] = watcher

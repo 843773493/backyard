@@ -1,26 +1,24 @@
 import ListFeedback from '../../feedback/ListFeedback.js';
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { ActionButton } from '../../feedback/ActionButton.js';
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import { ChatItemMenuContext, useChatItemMenu, type ChatItemMenuAction } from "../../chat/itemContextMenu";
 import { useWarmConfirm } from "../../shell/WarmConfirmProvider";
 import { errorMessage } from "../../../utils/errorMessage";
-import { formatDateTime } from "../../../utils/format";
+import TeamMembershipHistory from "./TeamMembershipHistory";
+import DiagnosticDetails from "../../feedback/DiagnosticDetails";
 import WorkspaceFileReferenceLink from "../../chat/WorkspaceFileReferenceLink";
 import TooltipButton from "../../overlays/TooltipButton";
 import { SearchDropdownField } from "../../overlays/SearchDropdownField.js";
-import type { useSessionTeams } from "../../../hooks/session/useSessionTeams";
-import { changeTeamMembership, cancelTeamTask, createSessionTeam, listTeamMembershipChanges } from "../../../api/session/teams";
-import type { TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/boxteam/workspace/v2/public";
-
-type MembershipChanges = Awaited<ReturnType<typeof listTeamMembershipChanges>>;
-type LoadMembershipChanges = (teamId: string, signal: AbortSignal) => Promise<MembershipChanges>;
+import type { SessionDirectorySnapshot } from "../../../hooks/session/useSessionDirectory";
+import { changeTeamMembership, cancelTeamTask, createSessionTeam } from "../../../api/session/teams";
+import type { SessionTeamDirectoryDTO, TeamBoardSummaryDTO, TeamThreadDTO, TeamTaskSummaryDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 
 type OpenThread = (threadId: string, title: string, turnId?: string) => void;
 
-export default function SessionTeamPanel({ workspaceId, sessionId, data, error, loading, refresh, teamId, onSelect, onOpenThread }: ReturnType<typeof useSessionTeams> & {
+export default function SessionTeamPanel({ workspaceId, sessionId, data, error, loading, refresh, teamId, onSelect, onOpenThread }: SessionDirectorySnapshot<SessionTeamDirectoryDTO> & {
   workspaceId: string;
   sessionId: string;
   teamId?: string;
@@ -98,8 +96,6 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
   const [leaving, setLeaving] = useState<string>();
   const [error, setError] = useState("");
   const panel = useRef<HTMLElement>(null);
-  const load = useCallback((id: string, signal: AbortSignal) =>
-    listTeamMembershipChanges(0, workspaceId, sessionId, id, signal), [workspaceId, sessionId]);
   const titles = new Map(threads.map(thread => [thread.thread_id, thread.title]));
   titles.set(team.coordinator_thread_id, t("child.main"));
   const label = (id: string) => titles.get(id) || team.members.find(member => member.thread_id === id)?.role || t("teams.formerMember");
@@ -112,13 +108,8 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
     finally { setLeaving(undefined); }
   }
   return <article ref={panel} data-team-id={teamId} data-team-version={team.version}>
-    {showHistory && <section className="team-history">
-      <header><strong>{t("teams.membershipHistory")}</strong>
-        <TooltipButton type="button" className="resource-icon-button" aria-label={t("teams.closeHistory")}
-          tooltip={t("teams.closeHistory")} onClick={onCloseHistory}><span className="codicon codicon-close" aria-hidden="true" /></TooltipButton>
-      </header>
-      <TeamMembershipEvents teamId={teamId} version={team.version} threads={threads} load={load} />
-    </section>}
+    {showHistory && <TeamMembershipHistory workspaceId={workspaceId} sessionId={sessionId} teamId={teamId}
+      version={team.version} threads={threads} onClose={onCloseHistory} />}
     <header><strong>{t("teams.members")}</strong><small>{formatNumber(team.members.length)}</small>
       {error && <PanelFeedback message={error} />}
       <TeamMemberPicker threads={available} onAdd={id => change(id, "join")} />
@@ -153,6 +144,17 @@ function TeamBoard({ team, threads, available, workspaceId, onOpenThread, showHi
     {team.tasks.map(task => <TeamTaskRow key={task.task_id} task={task} assignee={label(task.assignee_thread_id)}
       onOpenThread={onOpenThread} onCancel={() => cancelTeamTask(0, workspaceId, sessionId, teamId, task.task_id, task.execution_id ?? null)} />)}
   </article>;
+}
+
+function phaseLabel(phase: string) {
+  switch (phase) {
+    case "development": return t("teams.phase.development");
+    case "review": return t("teams.phase.review");
+    case "test": return t("teams.phase.test");
+    case "fix": return t("teams.phase.fix");
+    case "other": return t("teams.phase.other");
+    default: return phase;
+  }
 }
 
 function TeamTaskRow({ task, assignee, onOpenThread, onCancel }: {
@@ -202,11 +204,11 @@ function TeamTaskRow({ task, assignee, onOpenThread, onCancel }: {
           }}><span className="codicon codicon-ellipsis" aria-hidden="true" /></TooltipButton>}
       </summary>
       <div className="team-detail">
-        <div>{t("teams.execution", assignee, task.phase, formatNumber(task.cycle))}</div>
+        <div>{t("teams.execution", assignee, phaseLabel(task.phase), formatNumber(task.cycle))}</div>
         {state && t(taskExecutionLabels[state]) !== status && <small>{t(taskExecutionLabels[state])}</small>}
         {task.plan_reference && <div><WorkspaceFileReferenceLink target={`./${task.plan_reference}`} exact>{task.plan_reference}</WorkspaceFileReferenceLink></div>}
         {task.summary && <p>{task.summary}</p>}
-        {task.error && <div className="failure-summary" role="alert">{failureSummary(task.error)}</div>}
+        {task.error && <DiagnosticDetails summary={failureSummary(task.error)} label={t("navigation.diagnostic.details")} text={task.error} />}
       </div>
     </details>
   </>;
@@ -255,29 +257,3 @@ function TeamMemberPicker({ threads, onAdd }: {
 const taskExecutionLabels: Record<string, "teams.queued" | "child.status.running" | "teams.paused" | "teams.executionFinished"> = {
   queued: "teams.queued", running: "child.status.running", paused: "teams.paused", finished: "teams.executionFinished",
 };
-
-function TeamMembershipEvents({ teamId, version, threads, load }: {
-  teamId: string; version: number; threads: TeamThreadDTO[]; load: LoadMembershipChanges;
-}) {
-  const [result, setResult] = useState<MembershipChanges | string | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(teamId, controller.signal).then(changes => {
-      if (!controller.signal.aborted) setResult(changes);
-    }, (error: unknown) => {
-      if (!controller.signal.aborted) setResult(errorMessage(error));
-    });
-    return () => controller.abort();
-  }, [teamId, version, load]);
-  if (result === null) return <div role="status">{t("teams.loadingMembershipHistory")}</div>;
-  if (typeof result === "string") return <div className="bt-error-notice" role="alert">{t("teams.historyFailed", result)}</div>;
-  if (result.length === 0) return <div>{t("teams.emptyMembershipHistory")}</div>;
-  const titles = new Map(threads.map(thread => [thread.thread_id, thread.title]));
-  return (
-    <ul>
-      {result.map(({ id, threadId, joined, at }) => (
-        <li key={id}>{t(joined ? "teams.memberJoined" : "teams.memberLeft", titles.get(threadId) || t("teams.formerMember"))} · <time dateTime={at}>{formatDateTime(at)}</time></li>
-      ))}
-    </ul>
-  );
-}

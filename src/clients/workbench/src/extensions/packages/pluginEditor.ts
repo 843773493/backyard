@@ -27,7 +27,7 @@ import { ActionBar } from '../../../upstream/src/vs/base/browser/ui/actionbar/ac
 import { Action } from '../../../upstream/src/vs/base/common/actions.js';
 import { Button } from '../../../upstream/src/vs/base/browser/ui/button/button.js';
 import { defaultButtonStyles } from '../../../upstream/src/vs/platform/theme/browser/defaultStyles.js';
-import type { PluginInventoryResultDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { IConfigurationService } from '../../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
@@ -44,14 +44,14 @@ import './plugins.css';
 
 /** 这是原编辑器身份，只保存固定范围；切换侧栏目标不会重绑已打开的详情。 */
 export class PluginEditorInput extends EditorInput {
-  static readonly ID = 'boxteam.editor.servicePlugin';
+  static readonly ID = 'backyard.editor.servicePlugin';
   readonly resource: URI;
   constructor(readonly target: PluginTarget, readonly workspace: GatewayWorkspaceRequestTarget | undefined,
     readonly scope: Scope, readonly packageId: string, readonly version: string, readonly pluginId: string, readonly name: string) {
     super();
     this.target = { ...target };
     this.workspace = workspace ? { ...workspace, gateway_connection_id: target.gateway_connection_id } : undefined;
-    this.resource = URI.from({ scheme: 'boxteam-plugin-editor', path: '/' + encodeURIComponent(JSON.stringify([
+    this.resource = URI.from({ scheme: 'backyard-plugin-editor', path: '/' + encodeURIComponent(JSON.stringify([
       target.gateway_id, workspace?.workspace_id, scope, packageId, version, pluginId,
     ])) });
   }
@@ -75,7 +75,7 @@ interface PluginEditorViewState {
 }
 
 class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState> {
-  static readonly ID = 'boxteam.editor.servicePluginPane';
+  static readonly ID = 'backyard.editor.servicePluginPane';
   private container!: HTMLElement;
   private readonly presentation = this._register(new DisposableStore());
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService,
@@ -193,7 +193,7 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         const logId = state.slot(input.packageId, input.pluginId)?.log_id;
         if (!logId) return;
         logButton.enabled = false;
-        void this.commands.executeCommand('boxteam.output.openLog', { ...state.target, log_id: logId })
+        void this.commands.executeCommand('backyard.output.openLog', { ...state.target, log_id: logId })
           .catch(error => { if (!state.lifecycle.signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
           .finally(() => { if (!state.lifecycle.signal.aborted) logButton.enabled = true; });
       }));
@@ -236,10 +236,10 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         technicalIdentity.textContent = `${input.target.gateway_id} · ${input.workspace?.workspace_id ?? input.scope}${status?.instance ? t('plugins.instanceSuffix', status.instance.instance_id) : ''}`;
         const fullStatus = input.scope === 'defaults'
           ? t('plugins.defaultRuntimeValue', binding?.enabled ? t('plugins.enabledOnCreate') : binding ? t('plugins.disabledOnCreate') : t('plugins.notInDefaults'), binding ? ` @${binding.package_version}` : '')
-          : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime))}`;
+          : `${t('plugins.configurationPrefix', state.configurationLabel(input.packageId, input.pluginId))}${state.actualLabel(status, Boolean(plugin.runtime || plugin.workspace_host_contract_version))}`;
         versions.title = themeIds ? state.summary(input.packageId, input.pluginId, false, themeIds) : failureSummary(fullStatus);
         versions.textContent = !themeIds && binding && binding.package_version !== input.version
-          ? t('plugins.otherVersion', pluginDisplayVersion(binding.package_version)) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime), themeIds);
+          ? t('plugins.otherVersion', pluginDisplayVersion(binding.package_version)) : state.summary(input.packageId, input.pluginId, Boolean(plugin.runtime || plugin.workspace_host_contract_version), themeIds);
         failure.hidden = !(status?.error || state.error);
         failure.textContent = status?.error || state.error ? errorSummary(status?.error ?? state.error) : '';
         failureDetail.hidden = failure.hidden;
@@ -249,13 +249,14 @@ class PluginEditorPane extends AbstractEditorWithViewState<PluginEditorViewState
         handoff.textContent = input.workspace ? failureSummary(t('plugins.workspaceHandoff', input.workspace.workspace_id,
           handoffState ? pluginStateLabel(handoffState.state) : t('plugins.notReceived'), handoffState?.error ? ` · ${handoffState.error}` : '')) : '';
         const bundled = state.inventory?.packages.find(item => item.bundled_state === 'current' && item.manifest?.package_id === input.packageId)?.manifest;
-        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, bundled?.version, status?.revision, status?.error,
+        const key = JSON.stringify([state.themes(input.packageId, input.pluginId).map(({ theme }) => theme.id), binding?.enabled, binding?.package_version, binding?.pinned, state.pendingToggle(input.packageId, input.pluginId), bundled?.version, status?.revision, status?.state, status?.workspace_attempt_id, status?.workspace_config_revision, status?.error,
           state.error === undefined ? undefined : errorMessage(state.error)]);
         if (key !== actionKey) {
           actionKey = key; actions.clear(); actionLifetime.clear();
           const items = pluginActions(state, manifest, plugin, this.quickInput, this.notifications, this.commands);
           items.forEach(item => actionLifetime.add(item));
-          const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle');
+          const primary = items.filter(item => item.id === 'plugin.theme.select' || item.id === 'plugin.toggle'
+            || item.id === 'plugin.recover');
           for (const [index, item] of primary.entries()) {
             item.class = index === 0 ? 'extension-action label prominent' : 'extension-action label';
             actions.push(item, { icon: true, label: true });

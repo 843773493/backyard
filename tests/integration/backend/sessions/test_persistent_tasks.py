@@ -48,7 +48,7 @@ ROOT = "/api/v1/persistent-tasks"
 
 
 def _release_match(case: ModelReplayCase, barrier_id: str) -> None:
-    control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+    control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": barrier_id,
     })
 
@@ -433,7 +433,7 @@ async def test_busy_task_queues_without_fake_user_turn_and_cancels_unstarted_wor
     configuration = _configuration(target, "context_and_run")
     configuration["context"]["mode"] = context_mode
     task = await _create(case, configuration)
-    assert task["configuration"]["action"]["target_uri"].startswith(f"boxteam://{case.gateway_id}/")
+    assert task["configuration"]["action"]["target_uri"].startswith(f"backyard://{case.gateway_id}/")
     first_call, = await case.plan(session_id, [{"content": "用户工作完成。"}])
     case.control.arm(first_call, "model.response_ready")
     case.control.arm_match("task-accepted", "task.action.accepted_before_record", {"task_id": task["task_id"]})
@@ -517,7 +517,7 @@ async def test_management_revision_suppresses_unaccepted_action(source_case: Run
 
 
 def _sql(workspace: Path, session_id: str, thread_id: str, statement: str) -> list[tuple]:
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     database = resolver.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         return connection.execute(statement).fetchall()
@@ -783,7 +783,7 @@ async def test_deleted_session_leaves_no_goal_recovery_progress(
         await asyncio.wait_for(entered.wait(), 1)
         assert runtime.recovering(goal.goal_id)
         # ASGI 装具显式给出受信 Gateway 的 actor；此处不验证 Gateway 鉴权。
-        case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:test-user"
+        case.client.headers["X-Backyard-Navigation-Actor"] = "user:test-user"
         receipt = await submit_navigation_operation(case.client, "delete_session", target_node_id=session_id,
                                                     wait_for_settlement=True)
         assert receipt["state"] == "committed" and receipt["settlement"] == "settled", receipt
@@ -1237,7 +1237,7 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
     async def bind_navigation_actor(request: Request) -> None:
         # 仅导航模拟代理身份。模型回放继续使用装具的独立后端来源。
         if request.url.path.startswith("/api/v1/session-catalog/operations"):
-            request.headers.update({"X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Navigation-Actor": "user:archive-test"})
+            request.headers.update({"X-Backyard-Gateway-Id": gateway_id, "X-Backyard-Navigation-Actor": "user:archive-test"})
 
     case.client.event_hooks["request"].append(bind_navigation_actor)
 
@@ -1294,7 +1294,7 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
         assert steer.status_code == 409 and steer.json()["detail"]["code"] == "archive_in_progress", steer.text
         address = {"gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id, "thread_id": thread_id}
         remote = await case.client.post(f"{root}/inter-agent-messages", headers={
-            "X-BoxTeam-Gateway-Id": gateway_id, "X-BoxTeam-Communication-Origin": gateway_id,
+            "X-Backyard-Gateway-Id": gateway_id, "X-Backyard-Communication-Origin": gateway_id,
         }, json={"communication_id": f"comm_{uuid4().hex}", "source": address, "target": address,
                  "payload": {"content": "延迟到达的通信"}, "request_id": "req_archive_communication"})
         assert remote.status_code == 409 and remote.json()["detail"]["code"] == "archive_in_progress", remote.text

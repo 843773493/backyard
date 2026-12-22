@@ -16,7 +16,7 @@ const desktopQuitFailures = new Map([
   ['save-failed', { code: 22, message: '关闭前保存工作台状态失败' }],
 ]);
 
-class DesktopQuitError extends Error {
+export class DesktopQuitError extends Error {
   /** @param {number} exitCode @param {string} message */
   constructor(exitCode, message) {
     super(message);
@@ -27,12 +27,12 @@ class DesktopQuitError extends Error {
 /** @param {string} id */
 function desktopQuitChannel(id) {
   // 事务 ID 由受保护的安装目录提供；管道只回传关闭结果，不接受退出指令。
-  return `\\\\.\\pipe\\BoxTeam-desktop-quit-${id}`;
+  return `\\\\.\\pipe\\Backyard-desktop-quit-${id}`;
 }
 
-/** @param {string} root @param {string} boxteamHome */
-export function previewWindowsStartupUpgrade(root, boxteamHome) {
-  const incoming = path.join(root, '.boxteam-incoming', 'runtime');
+/** @param {string} root @param {string} backyardHome @param {string} [candidate] */
+export function previewWindowsStartupUpgrade(root, backyardHome, candidate = path.join(root, '.backyard-incoming')) {
+  const incoming = path.join(candidate, 'runtime');
   /** @param {...string} parts */
   const stagedOrRetained = (...parts) => {
     const staged = path.join(incoming, ...parts);
@@ -45,8 +45,8 @@ export function previewWindowsStartupUpgrade(root, boxteamHome) {
       'import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()',
       'migrate', '--preview', '--project-root', application, application,
       stagedOrRetained('python', 'Lib', 'site-packages')],
-    { cwd: application, env: { ...process.env, BOXTEAM_HOME: boxteamHome,
-      BOXTEAM_RUNTIME_MANIFEST: stagedOrRetained('runtime-manifest.json') }, encoding: 'utf8',
+    { cwd: application, env: { ...process.env, BACKYARD_HOME: backyardHome,
+      BACKYARD_RUNTIME_MANIFEST: stagedOrRetained('runtime-manifest.json') }, encoding: 'utf8',
       windowsHide: true, timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
   const report = JSON.parse(preview);
   if (report.read_only !== true || typeof report.upgrade_required !== 'boolean') {
@@ -65,19 +65,19 @@ export async function reportWindowsDesktopQuit(transaction, status) {
   await closed;
 }
 
-/** @param {string} root @param {string} boxteamHome */
-async function closeInstalledDesktop(root, boxteamHome) {
+/** @param {string} root @param {string} backyardHome @param {string} [updateId] */
+export async function closeInstalledDesktop(root, backyardHome, updateId) {
   const windowsRoot = process.env.SystemRoot;
   if (!windowsRoot) throw new Error('无法确定 Windows 系统目录');
   const systemDirectory = path.join(windowsRoot, 'System32');
-  const updateRoot = path.join(root, '.boxteam-updates');
+  const updateRoot = path.join(root, '.backyard-updates');
   await mkdir(updateRoot, { recursive: true });
   if ((await lstat(updateRoot)).isSymbolicLink() ||
-      await realpath(updateRoot) !== path.join(await realpath(root), '.boxteam-updates')) {
+      await realpath(updateRoot) !== path.join(await realpath(root), '.backyard-updates')) {
     throw new Error('安装事务目录不能重定向');
   }
   const active = path.join(updateRoot, 'active.json');
-  const id = randomUUID();
+  const id = updateId ?? randomUUID();
   const channel = desktopQuitChannel(id);
   const wait = new AbortController();
   const sockets = new Set();
@@ -106,16 +106,16 @@ async function closeInstalledDesktop(root, boxteamHome) {
   try {
     // TODO: 已验收升级基线均有退出回执后，去掉无回执的诊断分支。0.0.60 及以前
     // 不发送回执，但仍通过同一个事务授权关闭，并以原进程句柄退出为成功条件。
-    await writeFile(active, JSON.stringify({ id, boxteamHome, desktopQuitReceipt: true }), { flag: 'wx' });
+    if (!updateId) await writeFile(active, JSON.stringify({ id, backyardHome, desktopQuitReceipt: true }), { flag: 'wx' });
     try {
       // NSIS 的工作目录包含原生 System.dll，不能交给 Add-Type 解析 .NET 引用。
       await promisify(execFile)(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-NonInteractive', '-Command', String.raw`
         $ErrorActionPreference = 'Stop'
         [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-        $desktop = $env:BOXTEAM_INSTALL_DESKTOP
+        $desktop = $env:BACKYARD_INSTALL_DESKTOP
         $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-        $running = @(Get-Process -Name boxteam -ErrorAction SilentlyContinue | Where-Object {
+        $running = @(Get-Process -Name backyard -ErrorAction SilentlyContinue | Where-Object {
           $_.SessionId -eq $session -and $_.Path -ieq $desktop
         })
         if (!$running) { return }
@@ -129,7 +129,7 @@ async function closeInstalledDesktop(root, boxteamHome) {
         using System.Security.Principal;
         using Microsoft.Win32.SafeHandles;
 
-        public static class BoxTeamDesktopToken {
+        public static class BackyardDesktopToken {
           public sealed class Owner {
             public SecurityIdentifier User;
             public bool Elevated;
@@ -171,43 +171,43 @@ async function closeInstalledDesktop(root, boxteamHome) {
           }
         }
 '@
-        $owners = @($running | ForEach-Object { [BoxTeamDesktopToken]::GetOwner($_.Handle) } | Where-Object { $_ })
-        if (!$owners) { throw '无法确定正在运行的 BoxTeam 桌面用户。' }
+        $owners = @($running | ForEach-Object { [BackyardDesktopToken]::GetOwner($_.Handle) } | Where-Object { $_ })
+        if (!$owners) { throw '无法确定正在运行的 Backyard 桌面用户。' }
         # 提权进程创建的默认管道拒绝普通桌面写入；只向已识别的桌面用户授予连接权限。
-        [BoxTeamDesktopToken]::AllowReceipts($env:BOXTEAM_INSTALL_QUIT_PIPE, $owners)
+        [BackyardDesktopToken]::AllowReceipts($env:BACKYARD_INSTALL_QUIT_PIPE, $owners)
         $user = [Security.Principal.WindowsIdentity]::GetCurrent().User
-        $quit = "--update-quit=$env:BOXTEAM_INSTALL_QUIT"
+        $quit = "--update-quit=$env:BACKYARD_INSTALL_QUIT"
         if ($owners | Where-Object { $_.Elevated -and $_.User.Equals($user) } | Select-Object -First 1) {
           # Windows 会阻止普通 Explorer 向提权实例发送 Electron 的单实例通知。
           # 已提权且同属当前用户时，用同等级令牌启动仅发送退出请求的次实例。
           Start-Process -FilePath $desktop -ArgumentList '--installed-tray', $quit
         } else {
           # 普通桌面和使用另一账户提权的安装继续使用交互用户的 Shell。
-          & $env:BOXTEAM_INSTALL_LAUNCHER --installer-launch $desktop "--installed-tray $quit"
+          & $env:BACKYARD_INSTALL_LAUNCHER --installer-launch $desktop "--installed-tray $quit"
           if ($LASTEXITCODE -ne 0) { throw '无法通过交互桌面发送退出请求。' }
         }
         $deadline = [Diagnostics.Stopwatch]::StartNew()
         foreach ($process in $running) {
           if (!$process.WaitForExit([Math]::Max(0, 45000 - [int]$deadline.ElapsedMilliseconds))) {
-            throw "BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=$($process.Id)"
+            throw "BACKYARD_DESKTOP_EXIT_TIMEOUT pid=$($process.Id)"
           }
         }
       `], { cwd: systemDirectory, windowsHide: true, timeout: 60_000, signal: wait.signal,
-        env: { ...process.env, BOXTEAM_NO_PAUSE: '1',
-        BOXTEAM_INSTALL_LAUNCHER: path.join(root, 'BoxTeam.exe'),
-        BOXTEAM_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'boxteam.exe'), BOXTEAM_INSTALL_QUIT: id,
-        BOXTEAM_INSTALL_QUIT_PIPE: channel,
+        env: { ...process.env, BACKYARD_NO_PAUSE: '1',
+        BACKYARD_INSTALL_LAUNCHER: path.join(root, 'Backyard.exe'),
+        BACKYARD_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'backyard.exe'), BACKYARD_INSTALL_QUIT: id,
+        BACKYARD_INSTALL_QUIT_PIPE: channel,
       } }).catch(error => {
         if (wait.signal.aborted) throw wait.signal.reason;
         const detail = error.stderr?.trim();
-        const timedOut = detail?.match(/BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=(\d+)/);
+        const timedOut = detail?.match(/BACKYARD_DESKTOP_EXIT_TIMEOUT pid=(\d+)/);
         if (timedOut) throw new DesktopQuitError(accepted ? 23 : 24, `桌面进程 ${timedOut[1]} 未退出：${accepted
           ? '桌面已确认接收请求，但尚未关闭。'
           : '未收到桌面确认。请从托盘退出后重试。'}`);
-        throw new Error(detail || (error.killed ? '等待 BoxTeam 桌面退出超时。' : `无法执行桌面退出请求（${error.code}）。`));
+        throw new Error(detail || (error.killed ? '等待 Backyard 桌面退出超时。' : `无法执行桌面退出请求（${error.code}）。`));
       });
     } finally {
-      await unlink(active);
+      if (!updateId) await unlink(active);
     }
   } finally {
     for (const socket of sockets) socket.destroy();
@@ -218,16 +218,16 @@ async function closeInstalledDesktop(root, boxteamHome) {
 /** @typedef {{
  * readLauncherLock(home: string): {value: {manifest_path: string; pid: number; token: string}} | null;
  * processIsAlive(pid: number): boolean;
- * stopLauncher(options: {boxteamHome: string; expectedToken: string; allowForce: boolean; requireIdle?: boolean}): Promise<{status: string}>;
+ * stopLauncher(options: {backyardHome: string; expectedToken: string; allowForce: boolean; requireIdle?: boolean}): Promise<{status: string}>;
  * }} InstalledLauncherOwner */
 
 /**
  * 实例身份和停止沿用 Launcher owner。
- * @param {{ installationRoot: string; environment?: NodeJS.ProcessEnv; boxteamHome?: string; requireIdle?: boolean;
+ * @param {{ installationRoot: string; environment?: NodeJS.ProcessEnv; backyardHome?: string; requireIdle?: boolean;
  *   loadOwner?: (root: string) => Promise<InstalledLauncherOwner> }} options
  */
 export async function stopInstalledWindowsLauncher({ installationRoot, environment = process.env,
-  boxteamHome = path.resolve(environment.BOXTEAM_HOME?.trim() || path.join(homedir(), '.boxteams')),
+  backyardHome = path.resolve(environment.BACKYARD_HOME?.trim() || path.join(homedir(), '.backyard')),
   requireIdle = false,
   loadOwner = async root => ({
     ...await import(pathToFileURL(path.join(root, 'launcher/src/instance-lock.mjs')).href),
@@ -236,13 +236,13 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
 }) {
   const root = path.resolve(installationRoot);
   for (const entry of ['runtime', 'launcher']) {
-    const relative = path.relative(path.join(root, entry), boxteamHome);
+    const relative = path.relative(path.join(root, entry), backyardHome);
     if (relative === '' || (!relative.startsWith('..' + path.sep) && relative !== '..' && !path.isAbsolute(relative))) {
-      throw new Error(`BOXTEAM_HOME 位于待替换程序目录内，停止安装以保留用户数据：${boxteamHome}`);
+      throw new Error(`BACKYARD_HOME 位于待替换程序目录内，停止安装以保留用户数据：${backyardHome}`);
     }
   }
   const owner = await loadOwner(root);
-  const lock = owner.readLauncherLock(boxteamHome);
+  const lock = owner.readLauncherLock(backyardHome);
   if (lock === null) return true;
   const manifest = path.join(root, 'runtime/runtime-manifest.json');
   if (path.relative(manifest, path.resolve(lock.value.manifest_path)) !== '') {
@@ -252,7 +252,7 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
     return true;
   }
   await access(manifest);
-  const outcome = await owner.stopLauncher({ boxteamHome, expectedToken: lock.value.token, allowForce: false,
+  const outcome = await owner.stopLauncher({ backyardHome, expectedToken: lock.value.token, allowForce: false,
     ...(requireIdle && { requireIdle }) });
   return outcome.status !== 'blocked';
 }
@@ -266,18 +266,18 @@ if (!process.versions.electron && process.argv[1] && path.basename(process.argv[
     throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> --close-desktop | (--preview-upgrade|--stop|--stop-when-idle) <安装日志>');
   }
   // 默认 Home 跟随实际用户目录。Windows 的目录短名或联接不能成为另一个 Electron 实例身份。
-  const boxteamHome = path.resolve(process.env.BOXTEAM_HOME?.trim() || path.join(await realpath(homedir()), '.boxteams'));
+  const backyardHome = path.resolve(process.env.BACKYARD_HOME?.trim() || path.join(await realpath(homedir()), '.backyard'));
   if (mode === '--close-desktop') {
-    await closeInstalledDesktop(path.resolve(installationRoot), boxteamHome).catch(error => {
+    await closeInstalledDesktop(path.resolve(installationRoot), backyardHome).catch(error => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
     });
   } else {
     try {
       if (mode === '--preview-upgrade') {
-        previewWindowsStartupUpgrade(path.resolve(installationRoot), boxteamHome);
+        previewWindowsStartupUpgrade(path.resolve(installationRoot), backyardHome);
       } else {
-        const stopped = await stopInstalledWindowsLauncher({ installationRoot, boxteamHome, requireIdle: mode === '--stop-when-idle' });
+        const stopped = await stopInstalledWindowsLauncher({ installationRoot, backyardHome, requireIdle: mode === '--stop-when-idle' });
         if (!stopped) process.exitCode = 25;
       }
     } catch (error) {

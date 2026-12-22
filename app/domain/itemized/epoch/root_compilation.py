@@ -311,7 +311,7 @@ def compile_root_item(
             source_identity=candidate.source_identity, name=candidate.name,
             source_kind=candidate.source_kind,
             operation="activate" if state.epoch.reason == EpochReason.INITIAL else "restore",
-            revision=candidate.revision, base_revision=None, representation="full",
+            representation="full",
             source_tracking_at_seal=candidate.source_tracking_at_seal,
             root_placement=candidate.root_placement, body=candidate.content,
         ) for candidate in eligible)),

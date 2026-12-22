@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "boxteam-gateway-channels",
+      "name": "backyard-gateway-channels",
       "dependencies": {
         "@larksuiteoapi/node-sdk": "1.77.0",
         "@tencent-connect/qqbot-connector": "1.2.0",

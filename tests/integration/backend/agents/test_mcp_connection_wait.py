@@ -114,7 +114,7 @@ async def test_authorization_continues_without_new_user_turn(
         session = await create_session(client, "持久授权等待")
         main_thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
         thread = await idle_child(client, replay, session, main_thread) if child else main_thread
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         inherited = {}
         inherited_turns = 0
         if child:
@@ -164,7 +164,7 @@ async def test_authorization_continues_without_new_user_turn(
                 async with asyncio.timeout(45):
                     while not (replay.artifacts / f"{call_ids[-1]}.json").exists():
                         await asyncio.sleep(0.05)
-                resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+                resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
                 with closing(sqlite3.connect(resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite")) as database:
                     follow_up = database.execute(
                         "SELECT e.job_id FROM executions e JOIN turn_acceptances a ON a.turn_id=e.turn_id "
@@ -177,11 +177,11 @@ async def test_authorization_continues_without_new_user_turn(
             replacement = await asyncio.to_thread(
                 start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
                 log_name="mcp-wait-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
-                boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+                backyard_home=case.context.backyard_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
                 refresh_user_configuration=False,
                 startup_mount=wait_mount, env_overrides={
                     **replay.environment,
-                    "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/"),
+                    "BACKYARD_GATEWAY_URL": str(client.base_url).rstrip("/"),
                 },
             )
             backends.append(replacement)
@@ -279,9 +279,9 @@ async def test_current_agent_reads_original_thread_mailbox_after_backend_restart
         backends.append(await asyncio.to_thread(
             start_backend_process, workspace_root=str(case.mount.workspace_root), port=backend.port,
             log_name="mcp-mailbox-agent-changed", asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+            backyard_home=case.context.backyard_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
             refresh_user_configuration=False, startup_mount=wait_mount,
-            env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/")},
+            env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": str(client.base_url).rstrip("/")},
         ))
 
         for label, thread, expected in (("main", main, set()), ("child", child, {"original-clock", task})):
@@ -337,7 +337,7 @@ async def test_cancelling_one_thread_wait_preserves_other_waiter_and_shared_conn
         async with asyncio.timeout(45):
             while not (replay.artifacts / f"{calls[-1]}.json").exists():
                 await asyncio.sleep(0.05)
-        resolver = get_session_path_resolver(case.mount.workspace_root / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.mount.workspace_root / ".bkyd/sessions")
         follow_up = None
         for selected_session, selected_thread, expected_count in [(cancelled_session, cancelled_thread, 1), (session, thread, 2)]:
             with closing(sqlite3.connect(resolver.resolve_thread_node(selected_session, selected_thread) / "rollout/index.sqlite")) as database:

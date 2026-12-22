@@ -13,7 +13,7 @@ from app.core.env import get_project_root
 from app.core.failures import failure_detail
 from app.core.logging_layout import get_runtime_log_root
 from app.core.path_utils import (
-    get_boxteam_home,
+    get_backyard_home,
     get_gateway_root,
     resolve_default_workspace_root,
 )
@@ -47,35 +47,35 @@ logger = logging.getLogger(__name__)
 
 
 def _default_backend_debug_port() -> int | None:
-    raw_value = os.environ.get("BOXTEAM_DEFAULT_BACKEND_DEBUG_PORT")
+    raw_value = os.environ.get("BACKYARD_DEFAULT_BACKEND_DEBUG_PORT")
     if raw_value is None or raw_value.strip() == "":
         return None
     value = int(raw_value)
     if value < 1 or value > 65535:
         raise ValueError(
-            f"BOXTEAM_DEFAULT_BACKEND_DEBUG_PORT 必须是 1-65535: {raw_value}"
+            f"BACKYARD_DEFAULT_BACKEND_DEBUG_PORT 必须是 1-65535: {raw_value}"
         )
     return value
 
 
 def _default_backend_port() -> int | None:
-    raw_value = os.environ.get("BOXTEAM_DEFAULT_BACKEND_PORT")
+    raw_value = os.environ.get("BACKYARD_DEFAULT_BACKEND_PORT")
     if raw_value is None or raw_value.strip() == "":
         return None
     value = int(raw_value)
     if value < 1 or value > 65535:
-        raise ValueError(f"BOXTEAM_DEFAULT_BACKEND_PORT 必须是 1-65535: {raw_value}")
+        raise ValueError(f"BACKYARD_DEFAULT_BACKEND_PORT 必须是 1-65535: {raw_value}")
     return value
 
 
 def _external_default_backend_url() -> str | None:
-    configured_url = os.environ.get("BOXTEAM_DEFAULT_BACKEND_URL")
+    configured_url = os.environ.get("BACKYARD_DEFAULT_BACKEND_URL")
     if configured_url is None or configured_url.strip() == "":
         return None
     normalized_url = configured_url.strip().rstrip("/")
     if not normalized_url.startswith(("http://", "https://")):
         raise ValueError(
-            "BOXTEAM_DEFAULT_BACKEND_URL 必须是 http:// 或 https:// 地址: "
+            "BACKYARD_DEFAULT_BACKEND_URL 必须是 http:// 或 https:// 地址: "
             f"{configured_url}"
         )
     return normalized_url
@@ -268,7 +268,7 @@ async def create_registry(
 async def _register_initial_workspace(
     registry: GatewayWorkspaceRegistry, gateway_config: GatewayConfig,
 ) -> WorkspaceTarget:
-    root = resolve_default_workspace_root(get_boxteam_home())
+    root = resolve_default_workspace_root(get_backyard_home())
     workspace_id = await asyncio.to_thread(
         registry.resolve_local_workspace_identity, get_project_root(), root, create_directory=True,
     )
@@ -283,7 +283,7 @@ async def _register_initial_workspace(
     )) if external_url is None else None
     return registry.upsert(WorkspaceTarget(
         gateway_id=registry.gateway_id, workspace_id=workspace_id,
-        name=os.environ.get("BOXTEAM_DEFAULT_WORKSPACE_NAME") or "home",
+        name=os.environ.get("BACKYARD_DEFAULT_WORKSPACE_NAME") or "home",
         root_path=str(root), backend_url=external_url or "", connection_kind="local",
         owner="system", managed=external_url is None, removable=external_url is None,
         system_default=True, desired_running=external_url is None,

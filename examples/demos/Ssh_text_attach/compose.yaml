@@ -16,7 +16,7 @@ services:
     command: ["node", "scripts/roles-up.mjs", "--profile", "container"]
     volumes:
       - .:/workspace/demo
-      - ssh-text-attach-container-boxteam:/workspace/demo/.boxteam
+      - ssh-text-attach-container-backyard:/workspace/demo/.bkyd
     environment:
       SSH_TEXT_DOCKER_PROFILE: container
     ports:
@@ -27,4 +27,4 @@ services:
       - "7911"
 
 volumes:
-  ssh-text-attach-container-boxteam:
+  ssh-text-attach-container-backyard:

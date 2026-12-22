@@ -108,7 +108,7 @@ def _authenticate(
     websocket: WebSocket,
     credential_store: FederationCredentialStore,
 ) -> FederationCredential:
-    token = websocket.headers.get("x-boxteam-federation-token")
+    token = websocket.headers.get("x-backyard-federation-token")
     if token is None or not token.strip():
         raise FederationError(
             FEDERATION_MISSING_CREDENTIAL, "channel 握手缺少联邦凭据"

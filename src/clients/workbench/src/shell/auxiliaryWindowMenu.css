@@ -1,18 +1,18 @@
-.monaco-workbench .action-label.boxteam-auxiliary-window-trigger {
+.monaco-workbench .action-label.backyard-auxiliary-window-trigger {
   display: inline-flex;
   align-items: center;
   gap: 2px;
 }
-.monaco-workbench .action-label.boxteam-auxiliary-window-trigger::after {
+.monaco-workbench .action-label.backyard-auxiliary-window-trigger::after {
   content: var(--vscode-icon-chevron-down-content);
   font-family: var(--vscode-icon-chevron-down-font-family);
   font-size: 10px;
 }
-.boxteam-auxiliary-window-menu .action-menu-item .action-label {
+.backyard-auxiliary-window-menu .action-menu-item .action-label {
   max-inline-size: min(290px, 54vw);
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.boxteam-auxiliary-window-name-hover .hover-contents {
+.backyard-auxiliary-window-name-hover .hover-contents {
   overflow-wrap: anywhere;
 }

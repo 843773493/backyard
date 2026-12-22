@@ -15,7 +15,7 @@ import { createDeferredResult, flushReactEffects } from "../../tests/fixtures/se
 import SessionResourceExplorer from "./SessionResourceExplorer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../../state/session/sessionScope";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
+import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
 
 const WORKSPACE_ID = "00000000-0000-0000-0000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_ID });
@@ -146,9 +146,9 @@ test("树选择与已读取会话独立，后端迟到更新不抢回高亮", as
   } finally { act(() => tree.unmount()); }
 });
 
-test("叶子会话保留缩进，名称和查看按钮都能打开会话", async () => {
+test("叶子会话显示单气泡，名称和查看按钮都能打开会话", async () => {
   const session = { session_id: "ses_threads", workspace_id: WORKSPACE_ID, thread_id: "thr_main", title: "独立会话",
-    resource_identity: "session:ses_threads", uri: "boxteam://gateway-test/workspace/test/resources/session/ses_threads",
+    resource_identity: "session:ses_threads", uri: "backyard://gateway-test/workspace/test/resources/session/ses_threads",
     scope: "workspace", parent_session_id: null,
     created_at: "2026-11-17T00:00:00Z", updated_at: "2026-11-17T00:00:00Z" };
   let catalogReads = 0;
@@ -173,7 +173,7 @@ test("叶子会话保留缩进，名称和查看按钮都能打开会话", async
     const label = row.findByProps({ "aria-label": session.title });
     const view = row.findByProps({ "aria-label": `查看会话 ${session.title}` });
     expect(label.props['aria-expanded']).toBeUndefined();
-    expect(label.findByProps({ className: "session-resource-node-icon" }).children).toEqual([]);
+    expect(label.findByProps({ className: "codicon codicon-comment" })).toBeDefined();
     expect(row.parent?.props.role).toBe("treeitem");
     expect(row.parent?.props['aria-expanded']).toBeUndefined();
     expect(label.parent).toBe(row);
@@ -191,7 +191,7 @@ function actionErrorText(tree: ReactTestRenderer): string {
   return tree.root.findAllByProps({ className: "navigation-problems" })[0]?.findByType("button").props["aria-label"] ?? "";
 }
 
-test("旧目录镜像保留可用节点，只有读取真的失败才显示错误卡", async () => {
+test("旧目录镜像保留可用节点，读取失败时仅显示行内诊断与重试", async () => {
   const node = { node_id: "folder_cached", folder_id: "folder_cached", kind: "folder", name: "离线目录", has_children: false, node_revision: 1 };
   let state: "stale" | "failed" | "fresh" = "stale";
   const tree = await renderWithBranchItem([], () => undefined, {
@@ -207,8 +207,8 @@ test("旧目录镜像保留可用节点，只有读取真的失败才显示错�
     },
   });
   const row = tree.root.findByProps({ "data-testid": `workspace-node-${WORKSPACE_KEY}` });
-  const freshness = () => row.findAllByType("button").find(button => button.props["aria-label"] === "重新加载目录");
-  const errors = () => tree.root.findAllByType("li").filter(li => li.props.role === "alert");
+  const freshness = () => row.findAllByType("button").find(button => button.props.className?.includes("session-resource-freshness"));
+  const errors = () => tree.root.findAllByProps({ className: "session-resource-issue" });
   try {
     expect(freshness()?.props["aria-description"]).toBe("会话列表可能不是最新。");
     expect(errors()).toHaveLength(0);
@@ -220,7 +220,7 @@ test("旧目录镜像保留可用节点，只有读取真的失败才显示错�
     expect(errors()).toHaveLength(1);
 
     state = "fresh";
-    const retry = errors()[0].findAllByType("button").find(button => button.props.children === "重新加载目录");
+    const retry = errors()[0].findAllByType("button").find(button => button.props["aria-label"] === "重新加载会话列表");
     await act(async () => { await retry!.props.onClick(); await flushReactEffects(); });
     expect(errors()).toHaveLength(0);
     expect(freshness()).toBeUndefined();
@@ -247,7 +247,7 @@ describe("会话目录节点右键菜单的契约破坏", () => {
 
     expect(actionErrorText(tree)).toContain("失败");
     act(() => tree.root.findByProps({ className: "navigation-problems" }).findByType("button").props.onClick());
-    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看日志"))!.props.onClick());
+    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看诊断详情"))!.props.onClick());
     expect(diagnostics[0]).toContain("folder_id");
     act(() => tree.unmount());
   });
@@ -269,7 +269,7 @@ describe("会话目录节点右键菜单的契约破坏", () => {
 
     expect(actionErrorText(tree)).toContain("失败");
     act(() => tree.root.findByProps({ className: "navigation-problems" }).findByType("button").props.onClick());
-    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看日志"))!.props.onClick());
+    act(() => tree.root.findAllByType("button").find(button => button.children.includes("查看诊断详情"))!.props.onClick());
     expect(diagnostics[0]).toContain("会话 ID");
     act(() => tree.unmount());
   });
@@ -322,7 +322,7 @@ test("真实搜索流按完整 owner 隔离同 UUID 会话的运行、未读与�
       output.close();
       await flushReactEffects();
     });
-    const rows = tree.root.findAllByProps({ className: "session-resource-search-result" });
+    const rows = tree.root.findAll(node => node.type === "button" && node.props.className === "session-resource-search-result");
     expect(searchCalls).toBe(1);
     expect(rows.map(row => row.findByType("strong").props.children)).toEqual(["结果 0", "结果 1"]);
     expect(rows[0].findAllByProps({ "aria-label": "会话正在运行" })).toHaveLength(1);

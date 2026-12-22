@@ -81,7 +81,7 @@ class CommunicationNode:
 
     @property
     def gateway_root(self) -> Path:
-        home = self.gateway_home or self.workspace.parent / "boxteam-home"
+        home = self.gateway_home or self.workspace.parent / "backyard-home"
         return home / "state/gateway"
 
     def channels(self) -> list[tuple[str, str]]:
@@ -93,7 +93,7 @@ class CommunicationNode:
         response = await self.client.get("/api/v1/session-catalog/export")
         assert response.status_code == 200, response.text
         assert any(item["node_id"] == session_id for item in response.json()["data"]["items"])
-        return get_session_path_resolver(self.workspace / ".boxteam/sessions").resolve_session_node(session_id)
+        return get_session_path_resolver(self.workspace / ".bkyd/sessions").resolve_session_node(session_id)
 
 
 def _close_ssh(owner: ManagedProcess) -> None:
@@ -108,6 +108,7 @@ async def open_communication_triad(
     *,
     browser_plugin_nodes: tuple[str, ...] = (),
     prepared_developer_tools_package: Path | None = None,
+    install_workspace_bundled: Callable[[Path], None] | None = None,
     shared_session_ids: tuple[str, ...] = (),
     ports: TestFilePorts | None = None,
     node_port_offsets: tuple[int, int, int] = (0, 20, 40),
@@ -129,9 +130,9 @@ async def open_communication_triad(
     ssh_root = context.artifacts_dir / "c3-ssh"
     ssh_root.mkdir(parents=True, exist_ok=True)
     private_key = ssh_root / "private_key"
-    shutil.copyfile(root / "asset/gateway_ssh/boxteam_gateway_e2e_ed25519", private_key)
+    shutil.copyfile(root / "asset/gateway_ssh/backyard_gateway_e2e_ed25519", private_key)
     private_key.chmod(0o600)
-    public_key = (root / "asset/gateway_ssh/boxteam_gateway_e2e_ed25519.pub").read_text()
+    public_key = (root / "asset/gateway_ssh/backyard_gateway_e2e_ed25519.pub").read_text()
     (ssh_root / "authorized_keys").write_text(public_key)
     known_hosts = ssh_root / "known_hosts"
     known_hosts.write_text(f"[127.0.0.1]:{ports.port(60)} " + " ".join(public_key.split()[:2]) + "\n")
@@ -180,7 +181,7 @@ async def open_communication_triad(
         backends = {}
         backend_starters = {}
         nodes = {}
-        gateway_homes = {name: (gateway_runtime_root or context.workspace_root) / name / "boxteam-home" for name, _ in layout}
+        gateway_homes = {name: (gateway_runtime_root or context.workspace_root) / name / "backyard-home" for name, _ in layout}
 
         for name, offset in backend_layout:
             node_context = replace(context, workspace_root=context.workspace_root / name / "workspace")
@@ -188,19 +189,22 @@ async def open_communication_triad(
             # 模板身份不能被三个独立工作区共享；由 Gateway 启动时创建各自 UUID。
             workspace_identity_path(workspace).unlink()
             for session_id in shared_session_ids:
-                seed_catalog_session_bundle(workspace / ".boxteam/sessions", session_id,
+                seed_catalog_session_bundle(workspace / ".bkyd/sessions", session_id,
                     title="显式歧义测试资源")
-            reset_gateway_persistent_state(workspace_root=workspace, boxteam_home=gateway_homes[name])
+            reset_gateway_persistent_state(workspace_root=workspace, backyard_home=gateway_homes[name])
             workspaces[name], backend_ports[name] = workspace, ports.port(offset)
         if same_backend_routes:
             workspaces["b"], backend_ports["b"] = workspaces["a"], backend_ports["a"]
-            reset_gateway_persistent_state(workspace_root=workspaces["b"], boxteam_home=gateway_homes["b"])
+            reset_gateway_persistent_state(workspace_root=workspaces["b"], backyard_home=gateway_homes["b"])
+        if install_workspace_bundled is not None:
+            for home in gateway_homes.values():
+                await asyncio.to_thread(install_workspace_bundled, home)
 
         async def start_backend_node(name: str, offset: int) -> None:
             workspace = workspaces[name]
             backend_port = backend_ports[name]
             gateway_url = f"http://127.0.0.1:{ports.port(offset + 1)}"
-            environment = (backend_environment or {}) | {"BOXTEAM_GATEWAY_URL": gateway_url}
+            environment = (backend_environment or {}) | {"BACKYARD_GATEWAY_URL": gateway_url}
 
             def start_owned_backend() -> BackendProcess:
                 try:
@@ -209,7 +213,7 @@ async def open_communication_triad(
                         log_name="c3-backend", env_overrides=environment,
                         asgi_app=backend_asgi_app,
                         refresh_user_configuration=False,
-                        boxteam_home=gateway_homes[name],
+                        backyard_home=gateway_homes[name],
                         artifacts_dir=context.artifacts_dir / ("backend-" + name),
                     )
                 except BaseException as startup_error:
@@ -252,8 +256,8 @@ async def open_communication_triad(
                 start_gateway_process, workspace_root=workspace, port=ports.port(offset + 1),
                 default_backend_url=f"http://127.0.0.1:{backend_ports[name]}",
                 ssh_tunnel_port_range=(tunnels[name][0], tunnels[name][-1]) if name in entry_nodes else None,
-                extra_env=(gateway_environment or {}) | {"BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(known_hosts)},
-                boxteam_home=gateway_homes[name],
+                extra_env=(gateway_environment or {}) | {"BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(known_hosts)},
+                backyard_home=gateway_homes[name],
                 artifacts_dir=context.artifacts_dir / ("gateway-" + name),
                 asgi_app=(gateway_asgi_apps or {}).get(name, "app.gateway.main:app"),
             )

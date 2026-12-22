@@ -7,11 +7,11 @@ from app.protocol.gateway_http import GATEWAY_ID_HEADER, NAVIGATION_ACTOR_HEADER
 
 # 未绑定身份的执行作用域保留 None，由需要该身份的消费方明确拒绝。
 _CURRENT_GATEWAY_ID: ContextVar[str | None] = ContextVar(
-    "boxteam_current_gateway_id",
+    "backyard_current_gateway_id",
     default=None,
 )
 _CURRENT_NAVIGATION_ACTOR: ContextVar[str | None] = ContextVar(
-    "boxteam_current_navigation_actor",
+    "backyard_current_navigation_actor",
     default=None,
 )
 

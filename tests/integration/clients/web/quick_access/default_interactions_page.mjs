@@ -4,9 +4,9 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshotPath = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshotPath = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
 if (!base || !resultPath || !screenshotPath) throw new Error('Quick Access 交互页缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_quick_access_interactions.py');
 const result = { classification: 'Integration', phase: 'initialization', pageErrors: [], consoleErrors: [], boundary: '正式静态 Workbench、真实 Gateway/Workspace/Chromium；不替换 Quick Input 或 Provider' };
@@ -36,7 +36,7 @@ try {
   await page.goto(base, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 60_000 });
   const active = (await api('/api/gateway/workspaces')).data.active_workspace;
-  const headers = { 'X-BoxTeam-Workspace-Id': active.workspace_id, 'X-BoxTeam-Target-Gateway-Id': active.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': active.workspace_id, 'X-Backyard-Target-Gateway-Id': active.gateway_id };
   const workspace = await api('/api/v1/workspace', { headers });
   const roots = await api('/api/v1/workspace/files/roots', { headers });
   expect(workspace.data.workspace_id).toBe(active.workspace_id);
@@ -52,7 +52,7 @@ try {
     expect(commands).not.toContain(id);
   }
   await command('workbench.action.openWalkthrough');
-  await expect(page.locator('.boxteam-welcome h1')).toHaveText('BoxTeam');
+  await expect(page.locator('.backyard-welcome h1')).toHaveText('Backyard');
   const software = JSON.parse(await readFile('package.json', 'utf8'));
   const feedback = page.evaluate(async () => {
     const open = window.open;
@@ -78,7 +78,7 @@ try {
   expect(feedbackBody).toContain(`Version: ${software.version}\n`);
   expect(feedbackBody).toContain(`Commit: ${product.commit}\n`);
   const root = roots.data.workspace_uri;
-  const uri = name => `boxteam-file://${active.gateway_id}/${active.workspace_id}/${encodeURIComponent(root)}/${name}`;
+  const uri = name => `backyard-file://${active.gateway_id}/${active.workspace_id}/${encodeURIComponent(root)}/${name}`;
   await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: 'interaction-session-alpha' }) });
   await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: 'interaction-session-beta' }) });
   await command('_workbench.open', uri('qa-interaction-origin.txt'), [undefined, { pinned: true }]);
@@ -94,7 +94,7 @@ try {
   await expect(input).not.toHaveAttribute('placeholder', '');
   await expect(input).toHaveAttribute('aria-controls');
   await expect(quick.getByRole('listbox')).toBeVisible();
-  const fileRows = quick.locator('[data-quick-input-id^="boxteam-file:"]');
+  const fileRows = quick.locator('[data-quick-input-id^="backyard-file:"]');
   const rowIsFocused = row => row.evaluate(element => element.closest('[role="option"]')?.classList.contains('focused') ?? false);
   const activeOption = () => input.evaluate(element => {
     const active = document.getElementById(element.getAttribute('aria-activedescendant') ?? '');

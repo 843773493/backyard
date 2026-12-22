@@ -29,7 +29,7 @@ const WORKSPACE_UUID = "00000000-0000-4000-8000-000000000001";
 const WORKSPACE_KEY = gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: WORKSPACE_UUID });
 
 const originalFetch = globalThis.fetch;
-const DIRECTORY_URI = "boxteam://gateway/gateway_00000000000070008000000000000001/resources/files/00000000000070008000000000000001";
+const DIRECTORY_URI = "backyard://gateway/gateway_00000000000070008000000000000001/resources/files/00000000000070008000000000000001";
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -62,8 +62,8 @@ describe("Gateway 管理目标传输合同", () => {
     const { url, init } = requests[0];
     expect(url.pathname).toBe("/api/gateway/management/gateways");
     expect(url.search).toBe("");
-    expect(new Headers(init?.headers).has("X-BoxTeam-Target-Gateway-Id")).toBe(false);
-    expect(new Headers(init?.headers).has("X-BoxTeam-Workspace-Id")).toBe(false);
+    expect(new Headers(init?.headers).has("X-Backyard-Target-Gateway-Id")).toBe(false);
+    expect(new Headers(init?.headers).has("X-Backyard-Workspace-Id")).toBe(false);
     expect(init?.signal).toBeInstanceOf(AbortSignal);
     expect(init?.signal?.aborted).toBe(false);
     controller.abort();
@@ -88,8 +88,8 @@ describe("Gateway 管理目标传输合同", () => {
       ...(target.workspace_id ? { workspace_id: target.workspace_id } : {}),
       ...(target.gateway_connection_id ? { gateway_connection_id: target.gateway_connection_id } : {}) });
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(target.gateway_id);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(target.workspace_id ?? null);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(target.gateway_id);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(target.workspace_id ?? null);
   });
 
   test("诊断失败保留原状态与 request_id，不重试或返回空结果", async () => {
@@ -188,7 +188,7 @@ describe("手动创建会话连接", () => {
         requests.push({
           url,
           body: JSON.parse(String(init?.body)) as Record<string, unknown>,
-          workspaceId: new Headers(init?.headers).get("X-BoxTeam-Workspace-Id"),
+          workspaceId: new Headers(init?.headers).get("X-Backyard-Workspace-Id"),
         });
         return url.includes("/api/v1/resources/terminals")
           ? Response.json({ data: { resource_id: "term_manual" }, request_id: "req_manual_terminal" })

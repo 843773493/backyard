@@ -212,7 +212,7 @@ def test_internal_validation_remains_a_server_failure(
     assert response.status_code == 500, response.text
     reason = RUN_PHASE_REASON
     if error_type is PydanticSerializationError:
-        uri_reason = "URI 不得包含反斜杠" if "\\" in native else "URI 只接受 boxteam:// scheme"
+        uri_reason = "URI 不得包含反斜杠" if "\\" in native else "URI 只接受 backyard:// scheme"
         reason = (
             "Error serializing to JSON: PydanticSerializationError: Error calling "
             f"function `_require_thread_uri`: ResourceUriGrammarError: {uri_reason}"

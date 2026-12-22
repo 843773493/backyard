@@ -5,7 +5,7 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { searchReceipt } from '../../../support/workbench/search-observation.mjs';
 import { scrollQuickInput } from '../../../support/workbench/quick-input.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
 if (!base || !output) throw new Error('首次文件快速访问验收缺少 Gateway 或产物路径');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_quick_access_file_branch.py');
 const result = { classification: 'E2E', phase: 'initialize', pageErrors: [], apiReceipts: [], roots: [], searches: [],
@@ -23,7 +23,7 @@ try {
     const path = new URL(request.url()).pathname;
     if (path !== '/api/v1/workspace/files/roots' && path !== '/api/gateway/search') return;
     const observed = { path, startedAt: Date.now(), phase: result.phase, state: 'pending',
-      owner: { gateway_id: request.headers()['x-boxteam-target-gateway-id'], workspace_id: request.headers()['x-boxteam-workspace-id'] },
+      owner: { gateway_id: request.headers()['x-backyard-target-gateway-id'], workspace_id: request.headers()['x-backyard-workspace-id'] },
       body: request.method() === 'POST' ? request.postDataJSON() : undefined };
     requests.set(request, observed);
     (path.endsWith('/roots') ? result.roots : result.searches).push(observed);
@@ -51,7 +51,7 @@ try {
       const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
       const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
         headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+          'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
         } : {}) }, body: data === undefined ? undefined : JSON.stringify(data) });
       const body = await response.json(), header = response.headers.get('X-Request-ID');
       if (!response.ok || !body.request_id || body.request_id !== header) throw new Error(JSON.stringify({ path, status: response.status, body }));

@@ -8,7 +8,7 @@ const required = name => {
   if (!value) throw new Error(`Composer资源动作缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_composer_resource_actions.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], executions: [], reads: [], addresses: [], receipts: [],
   boundary: '真实Gateway、双工作区、正式Workbench与原Composer/IndexedDB；产品入口创建Session，未预写草稿、历史或替换响应；model_stream仅用于后端启动' };
@@ -27,7 +27,7 @@ try {
     if (request.method() === 'GET' && /\/workspace\/files\/(raw|content)$/.test(path)) result.reads.push({ phase: result.phase, path, url: request.url() });
     if (request.method() === 'POST' && path === '/api/v1/resources/navigation') result.reads.push({ phase: result.phase, path, body: request.postDataJSON() });
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = async (path, init = {}) => {
     const response = await page.evaluate(async ({ path, init }) => {
@@ -40,13 +40,13 @@ try {
     result.receipts.push(response.receipt);
     return response.data;
   };
-  const headers = target => ({ 'X-BoxTeam-Target-Gateway-Id': target.gateway_id, 'X-BoxTeam-Workspace-Id': target.workspace_id });
+  const headers = target => ({ 'X-Backyard-Target-Gateway-Id': target.gateway_id, 'X-Backyard-Workspace-Id': target.workspace_id });
   const health = await api('/api/gateway/health'), listing = await api('/api/gateway/workspaces');
   const receiverOwner = listing.active_workspace;
   expect(receiverOwner.gateway_id).toBe(health.gateway_id);
   expect((await api('/api/v1/workspace', { headers: headers(receiverOwner) })).workspace_id).toBe(receiverOwner.workspace_id);
   const registered = await api('/api/gateway/managed-workspaces', { method: 'POST', body: JSON.stringify({
-    root_path: required('BOXTEAM_COMPOSER_OTHER_WORKSPACE'), name: 'Composer source B',
+    root_path: required('BACKYARD_COMPOSER_OTHER_WORKSPACE'), name: 'Composer source B',
   }) });
   const sourceOwner = registered.items.find(item => item.name === 'Composer source B');
   expect(sourceOwner).toBeTruthy();
@@ -80,10 +80,44 @@ try {
     void pending.catch(() => {});
     return pending;
   };
-  const threadUri = session => `boxteam://${receiverOwner.gateway_id}/workspace/${receiverOwner.workspace_id}/resources/session/${session.session_id}/threads/${session.threadId}`;
-  const composer = index => page.locator(`section.boxteam-thread[data-session-id="${sessions[index].session_id}"][data-thread-id="${sessions[index].threadId}"]`).locator('textarea[data-testid="composer-input"]').filter({ visible: true });
+  const threadUri = session => `backyard://${receiverOwner.gateway_id}/workspace/${receiverOwner.workspace_id}/resources/session/${session.session_id}/threads/${session.threadId}`;
+  const composer = index => page.locator(`section.backyard-thread[data-session-id="${sessions[index].session_id}"][data-thread-id="${sessions[index].threadId}"]`).locator('textarea[data-testid="composer-input"]').filter({ visible: true });
   await command('_workbench.open', threadUri(sessions[0]));
   await expect(composer(0)).toBeEnabled({ timeout: 30_000 });
+  phase('composer-text-menu');
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  const input = composer(0);
+  const menu = page.locator('.context-view .monaco-menu').filter({ visible: true });
+  const menuItem = label => menu.locator('.action-item')
+    .filter({ has: page.locator('.action-label').filter({ hasText: label }) }).getByRole('menuitem');
+  const chooseTextAction = async label => {
+    // Workbench 会延迟启用菜单的 mouseup，避免打开菜单的那次鼠标操作误选。
+    await menuItem(label).click({ delay: 120 });
+    await expect(menu).not.toBeVisible();
+  };
+  const showTextMenu = async () => {
+    await input.click({ button: 'right', position: { x: 22, y: 15 } });
+    await expect(menu.getByRole('menuitem')).toHaveCount(5);
+  };
+  await input.fill('甲菜单乙');
+  await input.evaluate(element => element.setSelectionRange(1, 3));
+  await showTextMenu();
+  const modifier = process.platform === 'darwin' ? '⌘' : 'Ctrl+';
+  await expect(menu.locator('.keybinding:visible')).toHaveText(['X', 'C', 'V', 'A'].map(key => modifier + key));
+  await chooseTextAction(/^(复制|Copy)$/);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('菜单');
+  await showTextMenu();
+  await chooseTextAction(/^(剪切|Cut)$/);
+  await expect(input).toHaveValue('甲乙');
+  await input.press('Shift+F10');
+  await expect(menu.getByRole('menuitem')).toHaveCount(5);
+  await chooseTextAction(/^(粘贴|Paste)$/);
+  await expect(input).toHaveValue('甲菜单乙');
+  await input.press('ControlOrMeta+z');
+  await expect(input).toHaveValue('甲乙');
+  await showTextMenu();
+  await chooseTextAction(/^(选择全部|全选|Select All)$/);
+  expect(await input.evaluate(element => [element.selectionStart, element.selectionEnd])).toEqual([0, 2]);
   await composer(0).fill('A1 原草稿');
   await command('workbench.action.splitEditorRight');
   await command('_workbench.open', threadUri(sessions[1]));
@@ -104,7 +138,7 @@ try {
     return rows.map(text => unopenedChoices.find(choice => text.includes(choice.name)));
   };
   phase('cancel-reference');
-  let pending = command('boxteam.resource.attachToChat');
+  let pending = command('backyard.resource.attachToChat');
   await expect(quick).toContainText('选择接收草稿的 Thread');
   await expect(quick.getByRole('option')).toHaveCount(2);
   await page.keyboard.press('Escape');
@@ -115,7 +149,7 @@ try {
   result.cancelUnchanged = true;
 
   phase('attach-reference');
-  pending = command('boxteam.resource.attachToChat');
+  pending = command('backyard.resource.attachToChat');
   await expect(quick).toContainText('选择接收草稿的 Thread');
   await quick.getByRole('option').filter({ hasText: sessions[0].threadId }).click();
   await pending;
@@ -145,7 +179,7 @@ try {
   result.sourcePickerCancelUnchanged = true;
 
   phase('attach-unopened-source');
-  pending = command('boxteam.resource.attachToChat');
+  pending = command('backyard.resource.attachToChat');
   await expect(quick).toBeVisible();
   await quick.locator('input').fill('thread-source-only');
   await quick.locator('.monaco-list-row').filter({ hasText: 'thread-source-only.txt' }).getByRole('checkbox').check();
@@ -175,7 +209,7 @@ try {
   };
   await page.route('**/api/gateway/resource-addresses/parse', rejectSecond);
   try {
-    pending = command('boxteam.resource.attachToChat').then(() => ({}), error => ({ failure: String(error) }));
+    pending = command('backyard.resource.attachToChat').then(() => ({}), error => ({ failure: String(error) }));
     await expect(quick).toBeVisible();
     await checkUnopenedSources();
     await quick.locator('input').press('Enter');
@@ -202,7 +236,7 @@ try {
   };
   await page.route('**/api/gateway/resource-addresses/parse', delaySecond);
   try {
-    pending = command('boxteam.resource.attachToChat');
+    pending = command('backyard.resource.attachToChat');
     await expect(quick).toBeVisible();
     selectedChoices = await checkUnopenedSources();
     await quick.locator('input').press('Enter');
@@ -242,7 +276,7 @@ try {
   };
   phase('cancel-source-scope');
   await command('workbench.action.focusFirstEditorGroup');
-  pending = command('boxteam.resource.selectSourcesForChat');
+  pending = command('backyard.resource.selectSourcesForChat');
   await expect(quick).toContainText('选择快速访问搜索范围');
   await page.keyboard.press('Escape');
   await pending;
@@ -252,7 +286,7 @@ try {
   result.sourceScopeCancelUnchanged = true;
 
   phase('cancel-source-resources');
-  pending = command('boxteam.resource.selectSourcesForChat');
+  pending = command('backyard.resource.selectSourcesForChat');
   await chooseSourceWorkspace();
   await selectSourceReferences();
   await page.keyboard.press('Escape');
@@ -264,7 +298,7 @@ try {
   result.sourceResourceCancelUnchanged = true;
 
   phase('source-resource-back');
-  pending = command('boxteam.resource.selectSourcesForChat');
+  pending = command('backyard.resource.selectSourcesForChat');
   await chooseSourceWorkspace();
   await selectSourceReferences();
   const sourceBack = quick.locator('.quick-input-left-action-bar .action-label.codicon-quick-input-back');
@@ -290,7 +324,7 @@ try {
   };
   await page.route('**/api/gateway/resource-addresses/parse', holdSources);
   try {
-    pending = command('boxteam.resource.selectSourcesForChat');
+    pending = command('backyard.resource.selectSourcesForChat');
     await chooseSourceWorkspace();
     await selectSourceReferences();
     await quick.locator('input').press('Enter');
@@ -317,7 +351,7 @@ try {
   phase('originating-thread-keeps-recipient');
   await command('workbench.action.focusFirstEditorGroup');
   const internalSource = await page.evaluate(({ owner, root }) => globalThis.workbench.URI.from({
-    scheme: 'boxteam-file', authority: owner.gateway_id,
+    scheme: 'backyard-file', authority: owner.gateway_id,
     path: `/${owner.workspace_id}/${encodeURIComponent(root)}/selection.txt`,
   }).toString(), { owner: sourceOwner, root: roots.workspace_uri });
   let releaseResponse, held = false;
@@ -331,7 +365,7 @@ try {
   };
   await page.route('**/api/gateway/resource-addresses/parse', delay);
   try {
-    pending = page.evaluate(uri => globalThis.workbench.commands.executeCommand('boxteam.resource.attachToChat', globalThis.workbench.URI.parse(uri)), internalSource);
+    pending = page.evaluate(uri => globalThis.workbench.commands.executeCommand('backyard.resource.attachToChat', globalThis.workbench.URI.parse(uri)), internalSource);
     await expect.poll(() => held).toBe(true);
     await command('workbench.action.focusSecondEditorGroup');
     await expect(quick).not.toBeVisible();
@@ -350,7 +384,7 @@ try {
   phase('paste-selection');
   await text.getByRole('textbox').focus();
   await page.keyboard.press('ControlOrMeta+A');
-  pending = command('boxteam.resource.pasteSelectionToChat');
+  pending = command('backyard.resource.pasteSelectionToChat');
   await expect(quick).toContainText('选择接收草稿的 Thread');
   await quick.getByRole('option').filter({ hasText: sessions[1].threadId }).click();
   await pending;
@@ -375,7 +409,7 @@ try {
   phase('complete');
 } catch (error) {
   failure = error; result.failure = String(error);
-  if (page) await page.screenshot({ path: required('BOXTEAM_BROWSER_SCREENSHOT_PATH'), fullPage: true }).catch(cause => { result.screenshotFailure = String(cause); });
+  if (page) await page.screenshot({ path: required('BACKYARD_BROWSER_SCREENSHOT_PATH'), fullPage: true }).catch(cause => { result.screenshotFailure = String(cause); });
 } finally {
   try { await run.close(); } catch (error) { failure ??= error; result.cleanupFailure = String(error); }
   await writeFile(output, JSON.stringify(result, null, 2));

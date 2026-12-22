@@ -1,5 +1,5 @@
-from boxteam.gateway.v2 import public_pb2 as gateway_pb2
-from boxteam.workspace.v2 import (
+from backyard.gateway.v2 import public_pb2 as gateway_pb2
+from backyard.workspace.v2 import (
     job_pb2,
     public_pb2,
 )
@@ -42,7 +42,7 @@ def test_resource_navigation_wire_keeps_bounded_request_and_lightweight_nodes() 
         "search_mode": 13, "file_glob": 14, "max_snippet_bytes": 15, "search_options": 16,
     }
     request = public_pb2.ResourceNavigationRequest(
-        uri="boxteam://workspace/ws-1/resources/files/root", operation="search",
+        uri="backyard://workspace/ws-1/resources/files/root", operation="search",
         query="中文 文档", search_mode="fuzzy", limit=7, max_bytes=1024,
         cursor="opaque-cursor", timeout_ms=1500, scan_limit=200, max_response_bytes=8192,
     )
@@ -137,7 +137,7 @@ def test_communication_wire_uses_one_destination_for_existing_resource_and_fork_
 
     value.resource_target.gateway_id = "gateway-resource"
     value.resource_target.resource_identity = "resource"
-    value.resource_target.uri = "boxteam://resources/resource"
+    value.resource_target.uri = "backyard://resources/resource"
     value.resource_target.scope = "workspace"
     assert value.WhichOneof("destination") == "resource_target"
     assert not value.HasField("target")
@@ -145,11 +145,11 @@ def test_communication_wire_uses_one_destination_for_existing_resource_and_fork_
     assert decoded_resource.WhichOneof("destination") == "resource_target"
     assert decoded_resource.resource_target.gateway_id == "gateway-resource"
     assert decoded_resource.resource_target.resource_identity == "resource"
-    assert decoded_resource.resource_target.uri == "boxteam://resources/resource"
+    assert decoded_resource.resource_target.uri == "backyard://resources/resource"
     assert decoded_resource.resource_target.scope == "workspace"
 
     value.fork_target.gateway_id = "gateway-fork"
-    value.fork_target.uri = "boxteam://forks/fork_123/source"
+    value.fork_target.uri = "backyard://forks/fork_123/source"
     value.fork_target.fork_role = "source"
     assert value.WhichOneof("destination") == "fork_target"
     assert not value.HasField("target")
@@ -157,13 +157,13 @@ def test_communication_wire_uses_one_destination_for_existing_resource_and_fork_
     decoded = public_pb2.CommunicationGatewayRequest.FromString(value.SerializeToString())
     assert decoded.WhichOneof("destination") == "fork_target"
     assert decoded.fork_target.gateway_id == "gateway-fork"
-    assert decoded.fork_target.uri == "boxteam://forks/fork_123/source"
+    assert decoded.fork_target.uri == "backyard://forks/fork_123/source"
     assert decoded.fork_target.fork_role == "source"
     assert not decoded.HasField("target")
     assert not decoded.HasField("resource_target")
 
     value.navigation_target.gateway_id = "gateway-navigation"
-    value.navigation_target.uri = "boxteam://workspace/ws-1/resources/files/root"
+    value.navigation_target.uri = "backyard://workspace/ws-1/resources/files/root"
     navigation = public_pb2.CommunicationGatewayRequest.FromString(value.SerializeToString())
     assert navigation.WhichOneof("destination") == "navigation_target"
     assert not navigation.HasField("fork_target")
@@ -189,7 +189,7 @@ def test_gateway_v2_keeps_uuid_scoped_by_complete_owner() -> None:
         ) for index, owner in enumerate(owners)],
     )
     decoded = type(value).FromString(value.SerializeToString())
-    assert decoded.DESCRIPTOR.file.package == "boxteam.gateway.v2"
+    assert decoded.DESCRIPTOR.file.package == "backyard.gateway.v2"
     assert [item.workspace_id for item in decoded.items] == [workspace_id, workspace_id]
     assert [item.gateway_id for item in decoded.items] == ["gateway-a", "gateway-b"]
     assert decoded.active_workspace == owners[1]
@@ -270,9 +270,9 @@ def test_gateway_complete_backend_group_request_and_results_preserve_wire_contra
 
 def test_text_mutation_wire_binds_one_command_and_preserves_unknown_observations():
     request = public_pb2.TextMutationRequest(timeout_ms=2700, max_response_bytes=65536)
-    request.create.target = "boxteam://workspace/ws/resources/files/root/new.txt"
+    request.create.target = "backyard://workspace/ws/resources/files/root/new.txt"
     request.create.content = "你好\r\n"
-    request.edit.target = "boxteam://workspace/ws/resources/files/root/existing.txt"
+    request.edit.target = "backyard://workspace/ws/resources/files/root/existing.txt"
     request.edit.old_string = "old"
     request.edit.new_string = "new"
     decoded = public_pb2.TextMutationRequest.FromString(request.SerializeToString())

@@ -1,7 +1,6 @@
 """从已派发请求索引读取内部提示标记；不读取提示正文或 assembly 快照。"""
 
 import sqlite3
-
 from time import thread_time
 from typing import Literal, NamedTuple
 
@@ -105,6 +104,7 @@ def freeze_context_notice_projection(
 
 
 # 相邻派发而非任意曾经用过的版本，保留 A→B→A 的最后一次变化。
+# Fork 只对本地已导入前驱的具名来源忽略引用归属变化，正文和版本仍须相同。
 _FREEZE_NOTICES = """
     WITH current_call AS MATERIALIZED (
         SELECT call.assembly_id, call.thread_id, owner.turn_id,
@@ -133,16 +133,18 @@ _FREEZE_NOTICES = """
           )
     ), page_contributions AS MATERIALIZED (
         SELECT assembly.assembly_id,uses.contribution_ordinal,description.contribution_id,
-               description.contribution_kind,description.binding_manifest_json
+               description.contribution_kind,
+               json_extract(description.binding_manifest_json,'$.source_binding.source_ref') AS bound_source_id
         FROM (SELECT assembly_id FROM current_call
               UNION SELECT previous_assembly_id FROM current_call WHERE previous_assembly_id IS NOT NULL) chosen
         CROSS JOIN context_assemblies assembly USING(assembly_id)
         CROSS JOIN context_assembly_contribution_uses uses USING(seal_sequence)
         JOIN context_assembly_contribution_descriptions description USING(description_id)
     ), candidates AS MATERIALIZED (
-        SELECT selected.*, call.previous_assembly_id, source.contribution_ordinal,
-               COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.source_ref'),
-                        source.contribution_id) AS source_id
+        SELECT selected.*, call.previous_assembly_id, call.thread_id AS current_thread_id,
+               source.contribution_ordinal,
+               source.bound_source_id,
+               COALESCE(source.bound_source_id,source.contribution_id) AS source_id
         FROM current_call call CROSS JOIN context_assembly_selections selected USING(assembly_id)
         LEFT JOIN item_catalog item ON selected.ref_type='canonical_item' AND item.item_id=selected.ref_id
         LEFT JOIN page_contributions source
@@ -152,7 +154,7 @@ _FREEZE_NOTICES = """
                 item.semantic_kind='runtime_notice' OR (item.semantic_kind='task_input'
                   AND item.turn_id=call.turn_id AND item.turn_scope='turn_root' AND call.first_in_turn)))
                OR (selected.ref_type='request_only'
-                   AND source.contribution_kind IN ('prompt','notice','overlay_base','overlay_delta')))
+                   AND source.contribution_kind IN ('prompt','notice','csm_protocol_update','overlay_base','overlay_delta')))
     ), changes AS (
         SELECT candidate.plan_ordinal,candidate.contribution_ordinal FROM candidates candidate
         WHERE (candidate.ref_type='canonical_item' OR NOT EXISTS (
@@ -162,14 +164,21 @@ _FREEZE_NOTICES = """
         ))
         AND NOT EXISTS (
             SELECT 1 FROM context_assembly_selections prior
+            JOIN context_assemblies predecessor ON predecessor.assembly_id=prior.assembly_id
             LEFT JOIN page_contributions source
               ON source.assembly_id=prior.assembly_id AND source.contribution_id=prior.contribution_id
             WHERE prior.assembly_id=candidate.previous_assembly_id AND prior.included=1
-              AND prior.ref_type=candidate.ref_type AND prior.ref_thread_id=candidate.ref_thread_id
+              AND prior.ref_type=candidate.ref_type
+              AND (prior.ref_thread_id=candidate.ref_thread_id OR (
+                   candidate.ref_type='request_only' AND candidate.bound_source_id IS NOT NULL
+                   AND source.bound_source_id=candidate.bound_source_id
+                   AND candidate.ref_thread_id=candidate.current_thread_id
+                   AND prior.ref_thread_id=predecessor.thread_id AND EXISTS (
+                       SELECT 1 FROM history_namespace_bindings frozen
+                       WHERE frozen.session_id=predecessor.session_id AND frozen.thread_id=predecessor.thread_id)))
               AND (candidate.ref_type='canonical_item' AND prior.ref_id=candidate.ref_id
                    OR candidate.ref_type='request_only' AND prior.base_delta_role=candidate.base_delta_role
-                     AND COALESCE(json_extract(source.binding_manifest_json,'$.source_binding.source_ref'),
-                                  source.contribution_id)=candidate.source_id
+                     AND COALESCE(source.bound_source_id,source.contribution_id)=candidate.source_id
                      AND NOT EXISTS (
                        SELECT 1 FROM context_assembly_selections later
                        JOIN page_contributions next_source
@@ -177,8 +186,7 @@ _FREEZE_NOTICES = """
                        WHERE later.assembly_id=prior.assembly_id AND later.included=1
                          AND later.ref_type='request_only' AND later.base_delta_role=prior.base_delta_role
                          AND later.plan_ordinal>prior.plan_ordinal
-                         AND COALESCE(json_extract(next_source.binding_manifest_json,'$.source_binding.source_ref'),
-                                      next_source.contribution_id)=candidate.source_id))
+                         AND COALESCE(next_source.bound_source_id,next_source.contribution_id)=candidate.source_id))
               AND prior.source_revision IS candidate.source_revision
               AND prior.content_hash IS candidate.content_hash
           )
@@ -324,7 +332,7 @@ def _notice_query(call_candidates: str, *, frozen: bool) -> str:
                                source.contribution_id) END AS source_id,
             CASE WHEN selected.ref_type='canonical_item'
                  THEN COALESCE(json_extract(item.projection_manifest_json,
-                   '$.extensions."boxteam.checkpoint.annotations".value.structured_prompt_kind'),
+                   '$.extensions."backyard.checkpoint.annotations".value.structured_prompt_kind'),
                    CASE WHEN item.semantic_kind='task_input' THEN 'task_input' ELSE 'runtime_notice' END)
                  ELSE source.source_kind END AS kind
         FROM page_calls call CROSS JOIN json_each(call.context_notice_projection, '$[2]') mark

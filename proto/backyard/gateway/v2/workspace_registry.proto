@@ -1,0 +1,30 @@
+syntax = "proto3";
+
+package backyard.gateway.v2;
+
+import "backyard/gateway/v2/public.proto";
+
+enum WorkspaceStatus {
+  WORKSPACE_STATUS_UNSPECIFIED = 0;
+  WORKSPACE_STATUS_READY = 1;
+  WORKSPACE_STATUS_OFFLINE = 2;
+}
+
+message WorkspaceSummary {
+  reserved 3;
+  reserved "root_path";
+  string workspace_id = 1;
+  string name = 2;
+  string backend_url = 4;
+  WorkspaceStatus status = 5;
+  bool active = 6;
+  string connection_kind = 7;
+  string gateway_id = 8;
+}
+
+message WorkspaceRegistry {
+  reserved 1;
+  reserved "active_workspace_id";
+  repeated WorkspaceSummary items = 2;
+  GatewaySearchWorkspaceOwnerDTO active_workspace = 3;
+}

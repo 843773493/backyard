@@ -109,7 +109,7 @@ def projection_saver(
     projection_workspace_root: Path,
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> Iterator[tuple[RolloutCheckpointSaver, str, Path]]:
-    sessions_root = projection_workspace_root / ".boxteam/sessions"
+    sessions_root = projection_workspace_root / ".bkyd/sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions_root, session_id)
     with RolloutCheckpointSaver(

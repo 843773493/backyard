@@ -103,8 +103,8 @@ async def test_public_fork_native_failure_preserves_live_resource_facts(
     monkeypatch.setattr(owner_module, "observe_phase", arm)
     async with main.lifespan(main.app) as _main_lifespan_state, httpx.AsyncClient(
         transport=httpx.ASGITransport(app=main.app), base_url="http://workspace",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": source.workspace_id,
-                 "X-BoxTeam-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84",
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": source.workspace_id,
+                 "X-Backyard-Gateway-Id": "gateway_6c8b2f9317a5a2c6c4569958b1e23d84",
                  "X-Request-ID": "fork-live-diagnostics"},
     ) as client:
         await _main_lifespan_state["after_http_startup"]()

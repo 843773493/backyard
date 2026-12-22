@@ -41,7 +41,7 @@ def terminal_service(integration_backend_port: int, integration_service_ports: T
         preload = Path.cwd() / "tests/support/terminal_runtime/terminal_exit_diagnostics.mjs"
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-            env.setenv("BOXTEAM_TEST_TERMINAL_EXIT_CONTROL", str(control))
+            env.setenv("BACKYARD_TEST_TERMINAL_EXIT_CONTROL", str(control))
             port = integration_service_ports.port(63)
             backend = start_developer_tools_plugin(plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
         tracked: list[psutil.Process] = []
@@ -89,7 +89,7 @@ async def test_native_process_failure_keeps_unknown_identity_and_management_retr
         for key in ("os_pid", "pty_worker_pid", "process_group_id", "process_session_id", "process_start_time", "transport_owner_revision", "created_at"):
             assert current[key] == original[key]
         assert all(process.is_running() and process.status() != psutil.STATUS_ZOMBIE for process in observed_processes)
-        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+        state_file = root / ".bkyd/terminal-manager/terminals.sqlite"
         persisted = read_terminal_state(state_file)["terminals"][0]
         assert all(current[key] == value for key, value in persisted.items() if key != "buffer_dimensions")
         attempts = [json.loads(line)["chunk"] for line in (control / "attempts.jsonl").read_text().splitlines()]

@@ -40,7 +40,7 @@ def runtime_context(request: pytest.FixtureRequest) -> tuple[MessageStreamStore,
     if workspace_root.exists():
         shutil.rmtree(workspace_root)
     resource_state_path = context.runtime_root_for_node(request.node.nodeid) / "resources.sqlite"
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     # canonical session_id 必须是 UUIDv4 位 profile（第 13 位为 4、第 17 位属 8/9/a/b）

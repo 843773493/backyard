@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_context import ForkTargetAgentUnavailableError
@@ -63,6 +63,7 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.thread_creation import settle_thread_creations
+from app.core.thread_residency_contracts import ThreadResidencySnapshot
 from app.core.workspace_identity import validate_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.session_catalog import (
@@ -72,6 +73,7 @@ from app.schemas.internal_v2.common import CursorPage
 from app.schemas.internal_v2.session import (
     ArchiveOperationDTO,
     ChildThreadListDTO,
+    ChildThreadRuntimeDTO,
     ChildThreadSummaryDTO,
     SessionControlResultDTO,
     SessionCreatedDTO,
@@ -134,6 +136,9 @@ class SessionService:
         self._creation_operations = KeyLockPool()
         self._change_listeners: list[Callable[[str, str], None]] = []
 
+    def latest_session_archive_sequence(self, session_id: str) -> int:
+        return self._path_resolver.catalog_store.latest_session_archive_sequence(session_id)
+
     @property
     def path_resolver(self) -> SessionCatalogPathResolver:
         return self._path_resolver
@@ -142,8 +147,9 @@ class SessionService:
     def workspace_id(self) -> str:
         return self._workspace_id
 
-    def register_change_listener(self, listener: Callable[[str, str], None]) -> None:
+    def register_change_listener(self, listener: Callable[[str, str], None]) -> Callable[[], None]:
         self._change_listeners.append(listener)
+        return lambda: self._change_listeners.remove(listener)
 
     def bind_job_service(self, job_service: JobServiceProtocol) -> None:
         self._job_service = job_service
@@ -459,6 +465,14 @@ class SessionService:
             return node
 
         return self.project_catalog_session(await run_sync_shielded(read))
+
+    async def activity_session_summary(self, session_id: str) -> SessionDTO | None:
+        """活动只更新现有目录镜像，读取原 catalog 摘要，不打开历史或 manifest。"""
+        try:
+            node = await run_sync_shielded(self._path_resolver.require_active_session, session_id)
+        except (NotFoundError, SessionDeletionPendingError):
+            return None
+        return self.project_catalog_session(node)
 
     def project_catalog_session(
         self,
@@ -785,34 +799,60 @@ class SessionService:
             limit=limit,
         )
 
-    async def session_control_changes(self, session_id: str):
-        # 所有写入者共用原控制库的提交边界；不因窗口增加启动扫描任务。
+    async def session_control_changes(self, session_id: str, *, directory: str):
         path = self._path_resolver.resolve_session_node(session_id) / "session-control.sqlite"
-        async for _ in SessionControlStore.changes(path):
+        async for _ in SessionControlStore.changes(path, topic=directory):
             yield None
 
-    async def list_child_threads(self, session_id: str, *, report_thread_id: str | None = None) -> ChildThreadListDTO:
-        """列出 owner Session 的 durable child thread（8.5-B 权威投影）。
+    async def list_child_threads(
+        self, session_id: str, *, report_thread_id: str | None = None,
+        read_execution_states: Callable[
+            [str, Mapping[str, str | None]], tuple[dict[str, datetime], dict[str, tuple[str, str | None]]],
+        ],
+        read_residency: Callable[[str, str], ThreadResidencySnapshot],
+    ) -> ChildThreadListDTO:
+        """同一次 Session 读准入内完成目录、执行和报告投影。"""
+        async with self.session_read_admission(session_id):
+            await self.get(session_id)
+            result = await run_sync_shielded(
+                self._read_child_thread_directory, session_id, report_thread_id, read_execution_states,
+            )
+            for item in result.items:
+                snapshot = read_residency(session_id, item.thread_id)
+                item.runtime = ChildThreadRuntimeDTO(
+                    residency=snapshot.residency, cold_eligible=snapshot.cold_eligible,
+                    execution_state=snapshot.execution_state, last_activity_at=snapshot.last_activity_at,
+                    idle_deadline=snapshot.idle_deadline,
+                    blockers=[{"kind": blocker.kind, "reason": blocker.reason} for blocker in snapshot.blockers],
+                )
+            return result
 
-        数据来自 owner ``session-control.sqlite```：thread_catalog 的
-        child row 是唯一可见性提交点，创建记录提供委派关系，
-        initial execution intent 提供 admission 状态。
-        调用方持有 session_read_admission，覆盖控制库读取及后续运行态投影；
-        本方法不再取得第二次准入，避免持 Session guard 时反向等待 topology。
-        旧 delegated child Session 链路已下线，不再读 manifest。
-        """
-        await self.get(session_id)
-        return await run_sync_shielded(self._list_child_threads, session_id, report_thread_id)
+    def _read_child_thread_directory(
+        self, session_id: str, report_thread_id: str | None,
+        read_execution_states: Callable[
+            [str, Mapping[str, str | None]], tuple[dict[str, datetime], dict[str, tuple[str, str | None]]],
+        ],
+    ) -> ChildThreadListDTO:
+        with self._path_resolver.thread_resolution_scope():
+            result = self._list_child_threads(session_id, report_thread_id)
+            if not result.items:
+                return result
+            task_times, reports = read_execution_states(session_id, {
+                item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
+                for item in result.items
+            })
+        for item in result.items:
+            if item.report_execution_id is not None and item.admission_state == "bound":
+                item.report_status, item.report_turn_id = reports[item.thread_id]
+                if item.report_status in {"completed", "completed_empty"}:
+                    item.status = "completed"
+                elif item.report_status in {"failed", "cancelled", "interrupted", "execution_lost"}:
+                    item.status = "failed"
+        result.items.sort(key=lambda item: (task_times.get(item.thread_id, item.created_at), item.thread_id), reverse=True)
+        return result
 
     def _list_child_threads(self, session_id: str, report_thread_id: str | None = None) -> ChildThreadListDTO:
-        control_database = (
-            self._path_resolver.resolve_session_node(session_id)
-            / "session-control.sqlite"
-        )
-        if not control_database.is_file():
-            # 无控制库 = 该 Session 尚无 child thread（不建库、零副作用）。
-            return ChildThreadListDTO(parent_session_id=session_id, items=[], total=0)
-        with closing(SessionControlStore(control_database)) as control, control.read_transaction():
+        with self._path_resolver.control_access.open(session_id, read_only=True) as control, control.read_transaction():
             whole_list = report_thread_id is None
             threads = control.list_child_thread_rows(include_archived=not whole_list, thread_id=report_thread_id)
             archive_operations = {
@@ -851,7 +891,6 @@ class SessionService:
                     archive_operation=archive_operations.get(thread.thread_id),
                 )
             )
-        items.sort(key=lambda item: (item.created_at, item.thread_id), reverse=True)
         return ChildThreadListDTO(
             parent_session_id=session_id,
             items=items,
@@ -968,11 +1007,13 @@ class SessionService:
         record: SessionCreationRecord,
         *,
         fork_completion: ForkCompletionProof,
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
     ) -> SessionDTO:
         result = await self._creation_service.publish_prepared(
             record,
             fork_completion=fork_completion,
+            before_catalog_publish=before_catalog_publish,
             on_published=on_published,
         )
         session = await self.get(result.session_id)
@@ -983,8 +1024,10 @@ class SessionService:
         self,
         record: SessionCreationRecord,
         reason: str,
+        *,
+        before_discard: Callable[[], Awaitable[None]] | None = None,
     ) -> SessionCreationRecord:
-        return await self._creation_service.abort_prepared(record, reason)
+        return await self._creation_service.abort_prepared(record, reason, before_discard=before_discard)
 
     async def resume_prepared_context_creation(self, record: SessionCreationRecord) -> SessionCreationRecord:
         """用原 journal envelope 重入唯一 creation owner，不重新选择模型或读取当前配置。"""
@@ -1009,9 +1052,12 @@ class SessionService:
 
     async def publish_workspace_copy_session(
         self, record: SessionCreationRecord, *, verify: Callable[[Path], None],
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]],
         on_published: Callable[[SessionCreationRecord], Awaitable[None]],
     ) -> None:
-        result = await self._creation_service.publish_prepared(record, verify_workspace_copy=verify, on_published=on_published)
+        result = await self._creation_service.publish_prepared(
+            record, verify_workspace_copy=verify, before_catalog_publish=before_catalog_publish, on_published=on_published,
+        )
         self._notify_changed("create", result.session_id)
 
     def list_preparing_creation_records(

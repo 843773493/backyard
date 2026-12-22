@@ -46,7 +46,7 @@ def offline_owner_record(
     # 本组只测离线记录准入和字节保全，不充当真实外部进程停止验收。
     kind = cast(ResourceKind, request.param)
     root = backup_case.workspace
-    identity = json.loads((root / ".boxteam/workspace-identity.json").read_bytes())["workspace_id"]
+    identity = json.loads((root / ".bkyd/workspace-identity.json").read_bytes())["workspace_id"]
     store = ResourceRecordStore(workspace_root=root, workspace_id=identity, kind=kind)
     stamp = datetime.now(UTC).isoformat()
     record = OwnedResourceRecord(
@@ -66,8 +66,8 @@ def test_schema3_migration_rejects_original_workspace_with_unsupported_history(l
     workspace, receipt = legacy_schema3_inputs("queued")
     index = workspace / receipt["index"]
     paths = (
-        workspace / ".boxteam/navigation/session-catalog.sqlite",
-        workspace / ".boxteam/attachments/catalog.sqlite",
+        workspace / ".bkyd/navigation/session-catalog.sqlite",
+        workspace / ".bkyd/attachments/catalog.sqlite",
         workspace / receipt["original"],
         index,
         index.with_name("rollout.jsonl"),
@@ -84,7 +84,7 @@ def test_schema3_migration_rejects_original_workspace_with_unsupported_history(l
 
 async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_input(backup_case: BackupCase) -> None:
     case = backup_case
-    ledger_path = case.workspace / ".boxteam/resources.sqlite"
+    ledger_path = case.workspace / ".bkyd/resources.sqlite"
     ledger = ExternalResourceLeaseLedger(state_path=ledger_path)
     ledger.register_external(resource_id="stopped-terminal", kind="terminal", lifetime_scope="workspace")
     lease = ledger.acquire_operation(resource_id="stopped-terminal", holder_id="turn", operation_id="operation")
@@ -100,7 +100,7 @@ async def test_prepare_and_verify_via_cli_preserve_product_history_and_pending_i
     verified = cli("verify", "--backup", str(case.output))
     assert verified.returncode == 0, verified.stderr
     assert json.loads(verified.stdout) == response
-    root = case.workspace / ".boxteam"
+    root = case.workspace / ".bkyd"
     restored_index = case.output / "data" / case.index_path.relative_to(root)
     with closing(sqlite3.connect(restored_index.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
         assert tuple(connection.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence")) == case.canonical_items
@@ -132,7 +132,7 @@ async def test_live_wal_is_included_by_sqlite_backup_api(backup_case: BackupCase
         assert case.index_path.with_name("index.sqlite-wal").stat().st_size > 0
         result = backup.prepare_backup(case.workspace, case.output)
         assert result["state"] == "prepared"
-        snapshot = case.output / "data" / case.index_path.relative_to(case.workspace / ".boxteam")
+        snapshot = case.output / "data" / case.index_path.relative_to(case.workspace / ".bkyd")
         with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as connection:
             assert connection.execute("SELECT value FROM backup_wal_probe").fetchone() == ("committed in WAL",)
 
@@ -143,7 +143,7 @@ async def test_live_wal_is_included_by_sqlite_backup_api(backup_case: BackupCase
 ])
 async def test_invalid_input_is_rejected_before_any_backup_is_published(backup_case: BackupCase, corruption: str) -> None:
     case = backup_case
-    database = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    database = case.workspace / ".bkyd/attachments/catalog.sqlite"
     if corruption == "original":
         case.original.write_bytes(b"damaged source")
     else:
@@ -190,7 +190,7 @@ async def test_unsettled_execution_is_rejected(backup_case: BackupCase, phase: s
 @pytest.mark.parametrize("state", ["active", "reconcile_required", "unexpected"])
 async def test_unknown_external_operation_is_not_treated_as_stopped(backup_case: BackupCase, state: str) -> None:
     case = backup_case
-    ledger = case.workspace / ".boxteam/resources.json"
+    ledger = case.workspace / ".bkyd/resources.json"
     ledger.write_text(json.dumps({"records": [], "leases": [{"status": state}]}))
     with pytest.raises(RuntimeError, match="未核实的外部资源"):
         backup.prepare_backup(case.workspace, case.output)
@@ -199,7 +199,7 @@ async def test_unknown_external_operation_is_not_treated_as_stopped(backup_case:
 
 async def test_released_external_lease_requires_its_resource_record(backup_case: BackupCase) -> None:
     case = backup_case
-    (case.workspace / ".boxteam/resources.json").write_text(json.dumps({
+    (case.workspace / ".bkyd/resources.json").write_text(json.dumps({
         "records": [], "leases": [{"status": "released", "resource_id": "missing-resource"}],
     }))
     with pytest.raises(RuntimeError, match="缺少资源记录"):
@@ -212,11 +212,11 @@ async def test_owner_creation_before_ledger_registration_blocks_offline_backup(
     legacy_case_factory, kind: str,
 ) -> None:
     case = await legacy_case_factory(kind)
-    source = case.workspace / f".boxteam/{kind}-resources.json"
+    source = case.workspace / f".bkyd/{kind}-resources.json"
     original = source.read_bytes()
     (record,) = json.loads(original)["records"]
     assert record["status"] == "creating" and record["reconciliation_status"] == "reconcile_required"
-    ledger = case.workspace / ".boxteam/resources.sqlite"
+    ledger = case.workspace / ".bkyd/resources.sqlite"
     if ledger.exists():
         assert record["resource_id"] not in {row["resource_id"] for row in read_lease_snapshot(ledger)["records"]}
     with pytest.raises(RuntimeError, match="外部资源 owner 尚未收敛"):
@@ -324,7 +324,7 @@ async def test_verify_rejects_changed_backup(backup_case: BackupCase, damage: st
     case = backup_case
     backup.prepare_backup(case.workspace, case.output)
     if damage == "file":
-        path = case.output / "data" / case.original.relative_to(case.workspace / ".boxteam")
+        path = case.output / "data" / case.original.relative_to(case.workspace / ".bkyd")
         path.write_bytes(b"changed backup")
     elif damage == "manifest":
         path = case.output / "manifest.json"

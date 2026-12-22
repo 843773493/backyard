@@ -76,7 +76,7 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
     let contents = `import { ServicePluginPackagesView } from ${JSON.stringify(join(root, 'src/extensions/packages/servicePluginManagement.js'))};\n` + source;
     contents = replaceMembers(path, contents, 'ExtensionsViewletViewsContribution', new Map([['registerViews', `
   private registerViews(): void {
-    const viewDescriptors: IViewDescriptor[] = [{ id: 'boxteam.views.extensionPackages', name: localize2('workbench.plugins.servicePluginPackages', "Plugin Packages"),
+    const viewDescriptors: IViewDescriptor[] = [{ id: 'backyard.views.extensionPackages', name: localize2('workbench.plugins.servicePluginPackages', "Plugin Packages"),
       ctorDescriptor: new SyncDescriptor(ServicePluginPackagesView), order: 1 }];
     Registry.as<IViewsRegistry>(Extensions.ViewsRegistry).registerViews(viewDescriptors, this.container);
   }`], ['constructor', `
@@ -138,11 +138,11 @@ export function transformExtensionManagement(root, path, source, replaceOnce) {
           this.searchHasTextContextKey.set(!!value.trim());
           this.extensionsSearchValueContextKey.set(value);
         });
-        (this.getView('boxteam.views.extensionPackages') as ServicePluginPackagesView | undefined)?.search(value);
+        (this.getView('backyard.views.extensionPackages') as ServicePluginPackagesView | undefined)?.search(value);
         void this.showExtensionsViews(this.panes).catch(error => this.onError(error));
       }`],
       ['refresh', `\n  async refresh(): Promise<void> {
-        await (this.getView('boxteam.views.extensionPackages') as ServicePluginPackagesView | undefined)?.refresh();
+        await (this.getView('backyard.views.extensionPackages') as ServicePluginPackagesView | undefined)?.refresh();
         await this.showExtensionsViews(this.panes);
       }`],
       ['onDidAddViewDescriptors', `\n  protected override onDidAddViewDescriptors(added: IAddedViewDescriptorRef[]): ViewPane[] {
@@ -363,7 +363,7 @@ registerAction2(class extends Action2 {
 });
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.plugins.installPackage', title: localize2('workbench.plugins.installPluginPackage', 'Install Plugin Package'), f1: true }); }
+  constructor() { super({ id: 'backyard.plugins.installPackage', title: localize2('workbench.plugins.installPluginPackage', 'Install Plugin Package'), f1: true }); }
   async run(accessor: ServicesAccessor, target?: PluginTarget): Promise<void> {
     const viewsService = accessor.get(IViewsService);
     const container = viewsService.getActiveViewPaneContainerWithId(VIEWLET_ID) as IExtensionsViewPaneContainer | undefined;
@@ -383,7 +383,7 @@ registerAction2(class extends Action2 {
 `;
   return pruneUnusedImportsAndConstants(path,
     `import { installServicePluginPackage } from ${JSON.stringify(join(root, 'src/extensions/packages/pluginInstallation.js'))};\n`
-      + `import type { PluginTarget } from ${JSON.stringify(join(root, '../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js'))};\n` + contents);
+      + `import type { PluginTarget } from ${JSON.stringify(join(root, '../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js'))};\n` + contents);
 }
 
 function transformNotebookLegacyConsumers(root, path, source, replaceOnce) {

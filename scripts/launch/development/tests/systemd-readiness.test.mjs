@@ -21,12 +21,12 @@ const artifactsRunRoot = path.join(fixtureRoot, "artifacts", runId);
 async function withGatewayFixture(scenario, handler, exercise) {
   const workspace = path.join(workspaceRunRoot, scenario);
   const artifacts = path.join(artifactsRunRoot, scenario);
-  const boxteamHome = path.join(workspace, "boxteam-home");
+  const backyardHome = path.join(workspace, "backyard-home");
   mkdirSync(workspaceRunRoot, { recursive: true });
   mkdirSync(artifactsRunRoot, { recursive: true });
   mkdirSync(workspace);
   mkdirSync(artifacts);
-  mkdirSync(path.join(boxteamHome, "state"), { recursive: true });
+  mkdirSync(path.join(backyardHome, "state"), { recursive: true });
 
   const raw = {
     scenario,
@@ -96,9 +96,9 @@ async function withGatewayFixture(scenario, handler, exercise) {
     const unit = buildTransientDevelopmentUnit({
       cwd: projectRoot,
       environment: {
-        BOXTEAM_HOME: boxteamHome,
-        BOXTEAM_DEV_PORT_OFFSET: String(portOffset),
-        BOXTEAM_DEV_LOCAL_ONLY: "1",
+        BACKYARD_HOME: backyardHome,
+        BACKYARD_DEV_PORT_OFFSET: String(portOffset),
+        BACKYARD_DEV_LOCAL_ONLY: "1",
       },
     });
     writeFileSync(unit.readyFile, JSON.stringify({ pid: 4141 }), { flag: "wx" });

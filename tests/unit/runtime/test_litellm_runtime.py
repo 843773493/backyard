@@ -323,7 +323,7 @@ def test_failed_cache_publication_keeps_previous_bytes_and_removes_temporary(
 
 @pytest.fixture
 def metadata_owners(sdk: ModuleType, monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(litellm_runtime, "_runtime", None)
     monkeypatch.setattr(litellm_runtime, "_owner_runtimes", {})
     monkeypatch.setattr(litellm_runtime, "_retired_runtimes", {})

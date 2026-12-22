@@ -57,7 +57,7 @@ async def background_case(
     session_bundle_factory,
 ):
     workspace_root = tmp_path / "workspace"
-    sessions = workspace_root / ".boxteam" / "sessions"
+    sessions = workspace_root / ".bkyd" / "sessions"
     session_id = "ses_019c3df7f8527d568e834acf3c0f6612"
     session_bundle_factory(sessions, session_id)
     thread_id = get_session_path_resolver(sessions).main_thread_id(session_id)

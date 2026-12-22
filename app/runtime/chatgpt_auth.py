@@ -7,6 +7,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -19,7 +20,7 @@ from app.core.filesystem import (
     open_private_file,
     restrict_private_path_access,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.runtime.network_proxy import ProxyRoutes
 
 CHATGPT_TOKEN_DIR_ENV = "CHATGPT_TOKEN_DIR"
@@ -41,31 +42,46 @@ def is_chatgpt_oauth_provider(provider: Mapping[str, object]) -> bool:
     )
 
 
-def _codex_auth_file() -> Path:
-    codex_home = os.environ.get("CODEX_HOME", "").strip()
-    return (Path(codex_home or "~/.codex").expanduser() / "auth.json").resolve()
+@dataclass(frozen=True, slots=True)
+class ChatGPTAuthFiles:
+    source: Path
+    installed: Path
+    explicit: bool = False
 
 
-def _chatgpt_auth_directory() -> Path:
-    configured_token_directory = os.environ.get(CHATGPT_TOKEN_DIR_ENV)
-    if configured_token_directory:
-        return Path(configured_token_directory).expanduser().resolve()
-    return get_boxteam_home() / "auth" / "chatgpt"
+def resolve_chatgpt_auth_files(provider: Mapping[str, object]) -> ChatGPTAuthFiles:
+    """冻结一次选中的来源和对应凭据副本，不写文件或变更进程环境。"""
+    auth = provider.get("auth")
+    if isinstance(auth, Mapping) and "codex_home" in auth:
+        configured = auth["codex_home"]
+        if not isinstance(configured, str) or "\0" in configured:
+            raise mark_public_failure(ValueError("auth.codex_home 必须是本机绝对路径或 ~/ 路径"))
+        directory = Path(configured)
+        if directory.parts[:1] == ("~",) and configured != "~":
+            directory = directory.expanduser()
+        if not directory.is_absolute():
+            raise mark_public_failure(ValueError("auth.codex_home 必须是本机绝对路径或 ~/ 路径"))
+        source = (directory / "auth.json").resolve()
+        # 同一规范来源共用一份轮换凭据，不同来源各自保存。
+        source_key = sha256(os.fsencode(os.path.normcase(str(source)))).hexdigest()
+        installed = get_backyard_home() / "auth" / "chatgpt" / "codex" / source_key / "auth.json"
+        return ChatGPTAuthFiles(source, installed, explicit=True)
+
+    source = (Path(os.environ.get("CODEX_HOME", "").strip() or "~/.codex").expanduser() / "auth.json").resolve()
+    configured_token_dir = os.environ.get(CHATGPT_TOKEN_DIR_ENV)
+    token_dir = Path(configured_token_dir).expanduser() if configured_token_dir else get_backyard_home() / "auth" / "chatgpt"
+    filename = os.environ.get(CHATGPT_AUTH_FILE_ENV, DEFAULT_CHATGPT_AUTH_FILE)
+    return ChatGPTAuthFiles(source, (token_dir / filename).expanduser().resolve())
 
 
-def configure_litellm_chatgpt_auth_directory() -> Path:
-    """配置凭据目录，并在首次使用时从 Codex 原生凭据迁移。"""
-    token_directory = _chatgpt_auth_directory()
-    if not os.environ.get(CHATGPT_TOKEN_DIR_ENV):
-        os.environ[CHATGPT_TOKEN_DIR_ENV] = str(token_directory)
-    auth_file = _resolve_litellm_auth_file(token_directory)
-    if auth_file.is_file():
-        return token_directory
-
-    codex_auth_file = _codex_auth_file()
-    if codex_auth_file.is_file():
-        _publish_auth_record(auth_file, _build_litellm_auth_record(codex_auth_file), replace_existing=False)
-    return token_directory
+def _install_chatgpt_auth(files: ChatGPTAuthFiles) -> bool:
+    """调用方持认证锁，已存在的副本优先于导入。"""
+    if files.installed.is_file():
+        return True
+    if not files.source.is_file():
+        return False
+    _publish_auth_record(files.installed, _build_litellm_auth_record(files.source), replace_existing=False)
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,72 +94,75 @@ class ChatGPTCredential:
 class ChatGPTAccountBinding:
     """供模型封存、冷却和发送共用的账号绑定，只保留非秘密身份。"""
 
-    directory: Path
+    files: ChatGPTAuthFiles
     account_id: str
 
     def read_for_send(self, *, routes: ProxyRoutes) -> ChatGPTCredential:
-        credential = prepare_chatgpt_oauth(self.directory, routes=routes)
+        credential = prepare_chatgpt_oauth(self.files, routes=routes)
         if credential.account_id != self.account_id:
             raise mark_public_failure(RuntimeError("ChatGPT OAuth 账号已切换，本次已封存的模型请求未发送"))
         return credential
 
 
-def bind_chatgpt_account(*, routes: ProxyRoutes) -> ChatGPTAccountBinding:
-    directory = configure_litellm_chatgpt_auth_directory()
-    account_id = prepare_chatgpt_oauth(directory, routes=routes).account_id
+def bind_chatgpt_account(files: ChatGPTAuthFiles, *, routes: ProxyRoutes) -> ChatGPTAccountBinding:
+    account_id = prepare_chatgpt_oauth(files, routes=routes).account_id
     if account_id is None:
         raise mark_public_failure(RuntimeError("ChatGPT OAuth 凭据缺少可确认的账号身份"))
-    return ChatGPTAccountBinding(directory, account_id)
+    return ChatGPTAccountBinding(files, account_id)
 
 
-def ensure_chatgpt_oauth_ready(token_directory: Path) -> str | None:
+def ensure_chatgpt_oauth_ready(files: ChatGPTAuthFiles) -> str | None:
     """本地预检可采用有效 Codex 凭据，网络刷新和登录留给各自入口。"""
-    return _ready_chatgpt_credential(token_directory, routes=None).account_id
+    return prepare_chatgpt_oauth(files, routes=None).account_id
 
 
-def read_ready_chatgpt_account() -> str | None:
+def read_ready_chatgpt_account(files: ChatGPTAuthFiles) -> str | None:
     """只读已安装且尚未过期的认证记录，供队首判定冷却。"""
-    auth_file = _resolve_litellm_auth_file(_chatgpt_auth_directory())
-    if not auth_file.is_file():
+    if not files.installed.is_file():
         return None
-    auth_data = _read_auth_record(auth_file)
+    auth_data = _read_auth_record(files.installed)
     return None if _expires_soon(auth_data) else _account_id(auth_data)
 
 
-def installed_chatgpt_account() -> str | None:
+def installed_chatgpt_account(files: ChatGPTAuthFiles) -> str | None:
     """Thread 运行代只按账号变化失效，令牌续期由发送入口处理。"""
-    auth_file = _resolve_litellm_auth_file(configure_litellm_chatgpt_auth_directory())
-    return _account_id(_read_auth_record(auth_file)) if auth_file.is_file() else None
+    if not files.installed.is_file():
+        with _auth_refresh_lock:
+            if not _install_chatgpt_auth(files):
+                return None
+    return _account_id(_read_auth_record(files.installed))
 
 
-def prepare_chatgpt_oauth(token_directory: Path, *, routes: ProxyRoutes) -> ChatGPTCredential:
-    """正式调用沿认证 Provider 的路由刷新凭据，绝不触发设备登录。"""
+def prepare_chatgpt_oauth(files: ChatGPTAuthFiles, *, routes: ProxyRoutes | None) -> ChatGPTCredential:
+    """正式调用沿 Provider 路由刷新，纯本地预检只使用文件凭据。"""
     # 同一凭据文件中的 refresh token 会轮换；先重读再刷新，避免并发消费旧 token。
     with _auth_refresh_lock:
-        return _ready_chatgpt_credential(token_directory, routes=routes)
+        return _ready_chatgpt_credential(files, routes=routes)
 
 
-def _ready_chatgpt_credential(token_directory: Path, *, routes: ProxyRoutes | None) -> ChatGPTCredential:
-    auth_file = _resolve_litellm_auth_file(token_directory)
-    if not auth_file.is_file():
-        raise RuntimeError(
-            "ChatGPT OAuth 凭据不存在。请先执行 codex login，再重试请求。"
+def _ready_chatgpt_credential(files: ChatGPTAuthFiles, *, routes: ProxyRoutes | None) -> ChatGPTCredential:
+    if not _install_chatgpt_auth(files):
+        message = (
+            "auth.codex_home 指定的 Codex OAuth 凭据不存在。请在该 Codex Home 完成 codex login。"
+            if files.explicit
+            else "ChatGPT OAuth 凭据不存在。请先执行 codex login，再重试请求。"
         )
+        raise mark_public_failure(RuntimeError(message))
 
-    auth_data = _read_auth_record(auth_file)
+    auth_data = _read_auth_record(files.installed)
     if _expires_soon(auth_data):
-        codex_auth_file = _codex_auth_file()
-        source_record = _build_litellm_auth_record(codex_auth_file) if codex_auth_file.is_file() else None
+        source_record = _build_litellm_auth_record(files.source) if files.source.is_file() else None
         if source_record is not None and not _expires_soon(source_record):
             auth_data = source_record
         elif routes is not None and isinstance(auth_data.get("refresh_token"), str) and auth_data["refresh_token"]:
             auth_data = _refresh_chatgpt_tokens(auth_data, routes=routes)
         else:
-            raise RuntimeError(
-                "ChatGPT OAuth 凭据已过期，且未找到有效的 Codex 凭据。"
-                "请先执行 codex login，再重试请求。"
+            login = (
+                "请在 auth.codex_home 指定的 Codex Home 执行 codex login。"
+                if files.explicit else "请先执行 codex login，再重试请求。"
             )
-        _publish_auth_record(auth_file, auth_data, replace_existing=True)
+            raise mark_public_failure(RuntimeError("ChatGPT OAuth 凭据已过期，且未找到有效的 Codex 凭据。" + login))
+        _publish_auth_record(files.installed, auth_data, replace_existing=True)
     return ChatGPTCredential(access_token=auth_data["access_token"], account_id=_account_id(auth_data))
 
 
@@ -252,14 +271,6 @@ def ensure_litellm_chatgpt_model_capabilities(model: str) -> bool:
         }
     )
     return True
-
-
-def _resolve_litellm_auth_file(token_directory: Path) -> Path:
-    configured_auth_filename = os.environ.get(
-        CHATGPT_AUTH_FILE_ENV,
-        DEFAULT_CHATGPT_AUTH_FILE,
-    )
-    return (token_directory / configured_auth_filename).expanduser().resolve()
 
 
 @contextmanager

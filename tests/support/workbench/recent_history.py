@@ -33,10 +33,10 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_HISTORY_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_HISTORY_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 @pytest.fixture
@@ -82,7 +82,7 @@ def recent_history_case(
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True,
     ) for name in ("history-B", "history-C")]
     for target in workspaces:
-        install_test_workspace_config(workspace_root=target, config_path=workspace / ".boxteam/workspace.jsonc",
+        install_test_workspace_config(workspace_root=target, config_path=workspace / ".bkyd/workspace.jsonc",
                                       schema_path=context.project_root / "configs/workspace_schema.jsonc")
     return RecentHistoryCase(context, str(client.base_url).rstrip("/"), workspace, *workspaces, provider)
 
@@ -136,8 +136,8 @@ async def cache_cleanup_case(
     targets = await metadata_data(client, "/api/gateway/workspaces")
     owner = targets["active_workspace"]
     assert owner["gateway_id"] == health["gateway_id"]
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                           "X-BoxTeam-Workspace-Id": owner["workspace_id"]})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                           "X-Backyard-Workspace-Id": owner["workspace_id"]})
     roots = await metadata_data(client, "/api/v1/workspace/files/roots")
     recovery_file = browser_backend[1] / "cache-protected.txt"
     recovery_file.write_text("原始磁盘正文\n", encoding="utf-8")

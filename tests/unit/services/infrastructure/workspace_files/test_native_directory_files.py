@@ -52,7 +52,7 @@ GATEWAY_ID = "gateway_01900000000070008000000000000001"
 
 @pytest.fixture
 def native_reply(monkeypatch):
-    uri = f"boxteam://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
+    uri = f"backyard://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
     reply = SimpleNamespace(uri=uri, content=b"", header="req-native-protocol", requests=[])
 
     def respond(request):
@@ -88,7 +88,7 @@ def test_native_reply_preserves_envelope_owner_and_absolute_root_checks(native_r
     elif invalid == "owner":
         payload["data"]["uri"] = reply.uri.replace("files/019", "files/018") + "/child"
     elif operation == "bind":
-        payload["data"]["uri"] = "boxteam://workspace/workspace/resources/files/root"
+        payload["data"]["uri"] = "backyard://workspace/workspace/resources/files/root"
     else:
         payload["data"]["native_root"] = "relative/private-native-root"
     reply.content = json.dumps(payload).encode()
@@ -239,7 +239,7 @@ def test_native_client_rejects_nonlocal_url_before_credentials_or_transport(url,
         if operation == "bind":
             client.bind(Path("/private/native-root"))
         else:
-            client.resolve(parse_resource_uri(f"boxteam://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"))
+            client.resolve(parse_resource_uri(f"backyard://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"))
     token.assert_not_called()
     transport.assert_not_called()
 
@@ -247,7 +247,7 @@ def test_native_client_rejects_nonlocal_url_before_credentials_or_transport(url,
 @pytest.mark.parametrize("url", ["http://127.0.0.1:45123", "http://localhost:45123", "https://[::1]:45123"])
 def test_native_client_rechecks_reloaded_gateway_before_sending(url, monkeypatch):
     requests = []
-    uri = f"boxteam://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
+    uri = f"backyard://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
     def respond(request):
         requests.append(request)
         return httpx.Response(200, headers={"X-Request-ID": "req_native_local"},
@@ -462,10 +462,10 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         assert (case.external / "文件 %.txt").read_text(encoding="utf-8") == "edited"
         assert saved.json()["data"]["path"] == file_uri
         assert str(case.external) not in json.dumps(listing, ensure_ascii=False)
-        resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
         resolver.initialize()
         session_id = "ses_01900000000070008000000000000002"
-        seed_catalog_session_bundle(case.workspace / ".boxteam/sessions", session_id, title="目录重开")
+        seed_catalog_session_bundle(case.workspace / ".bkyd/sessions", session_id, title="目录重开")
         shortcut_store = FileTreeShortcutStore(workspace_root=case.workspace, path_resolver=resolver,
                                            file_paths=case.service.file_paths)
         shortcut = await asyncio.to_thread(shortcut_store.add_session_shortcut, session_id,
@@ -497,7 +497,7 @@ async def test_native_directory_http_edit_shortcut_and_operation_restart(native_
         reopened = await client.get("/api/v1/workspace/files/content", params={"path": shortcut_store.read_session_shortcuts(session_id).session_shortcuts[0].path + "/created.txt"})
         assert reopened.status_code == 200, reopened.text
         assert case.service.file_operations.status([operation_id], actor="local").operations[0] == receipt
-        assert not (case.external / ".boxteam").exists()
+        assert not (case.external / ".bkyd").exists()
         with case.state.connection() as connection:
             roots = connection.execute("SELECT gateway_id,directory_id,native_root FROM native_directory_roots").fetchall()
             assert [(row[0], row[2]) for row in roots] == [(GATEWAY_ID, str(case.external))]
@@ -575,7 +575,7 @@ async def test_native_directory_public_navigation_reuses_bound_file_paths(native
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
     uri = (await case.service.file_references([str(case.external)])).uris[0]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test",
-                                headers={"X-BoxTeam-Gateway-Id": GATEWAY_ID}) as client:
+                                headers={"X-Backyard-Gateway-Id": GATEWAY_ID}) as client:
         response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "list"})
         assert response.status_code == 200, response.text
         listed = response.json()["data"]
@@ -586,12 +586,12 @@ async def test_native_directory_public_navigation_reuses_bound_file_paths(native
         assert response.json()["data"]["content"] == "external"
         assert str(case.external) not in response.text
     assert case.registry.targets() == registered
-    assert not (case.external / ".boxteam").exists()
+    assert not (case.external / ".bkyd").exists()
 
 
 async def test_dot_directory_uses_same_http_file_operations_and_pagination(native_case):
     case = native_case
-    note = case.workspace / ".boxteam/navigation/note.txt"
+    note = case.workspace / ".bkyd/navigation/note.txt"
     note.write_text("original", encoding="utf-8")
     alias = case.workspace / "navigation-alias"
     alias.symlink_to(note.parent, target_is_directory=True)
@@ -601,9 +601,9 @@ async def test_dot_directory_uses_same_http_file_operations_and_pagination(nativ
     workspace_uri = case.service.file_paths.workspace_uri
     native_uri = await asyncio.to_thread(case.service.file_paths.bindings.bind, case.workspace)
     targets = [
-        ".boxteam/navigation/note.txt", str(note),
-        file_uri_child(workspace_uri, ".boxteam", "navigation", note.name),
-        file_uri_child(native_uri, ".boxteam", "navigation", note.name),
+        ".bkyd/navigation/note.txt", str(note),
+        file_uri_child(workspace_uri, ".bkyd", "navigation", note.name),
+        file_uri_child(native_uri, ".bkyd", "navigation", note.name),
         "navigation-alias/note.txt",
     ]
     app = FastAPI()
@@ -620,15 +620,15 @@ async def test_dot_directory_uses_same_http_file_operations_and_pagination(nativ
                 assert (response.json()["data"]["content"] if suffix == "content" else response.text) == "original"
             referenced = await client.post(f"{prefix}/references", json={"paths": [target]})
             assert referenced.status_code == 200, referenced.text
-        for target in (".boxteam/navigation/outbound.txt",
-                       file_uri_child(native_uri, ".boxteam", "navigation", "outbound.txt")):
+        for target in (".bkyd/navigation/outbound.txt",
+                       file_uri_child(native_uri, ".bkyd", "navigation", "outbound.txt")):
             response = await client.get(f"{prefix}/content", params={"path": target})
             assert response.status_code == 403, response.text
             assert "other root" not in response.text
         workspace_listing = (await client.get(prefix)).json()["data"]
-        assert {item["name"] for item in workspace_listing["items"]} >= {".boxteam", "navigation-alias"}
+        assert {item["name"] for item in workspace_listing["items"]} >= {".bkyd", "navigation-alias"}
 
-        directory = ".boxteam/navigation"
+        directory = ".bkyd/navigation"
         response = await client.get(prefix, params={"path": directory, "limit": 1})
         assert response.status_code == 200, response.text
         data = response.json()["data"]
@@ -653,15 +653,15 @@ async def test_dot_directory_uses_same_http_file_operations_and_pagination(nativ
 async def test_dot_directory_copy_and_download(native_case):
     case = native_case
     source = case.external / "nested-project"
-    (source / ".boxteam").mkdir(parents=True)
-    (source / ".boxteam/note.txt").write_text("source", encoding="utf-8")
+    (source / ".bkyd").mkdir(parents=True)
+    (source / ".bkyd/note.txt").write_text("source", encoding="utf-8")
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_api.router, prefix="/api/v1")
     app.dependency_overrides[get_workspace_service] = lambda: case.service
     app.dependency_overrides[verify_local_token] = lambda: "authenticated"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://backend.test",
-                                 headers={"X-BoxTeam-Navigation-Actor": "local", "X-BoxTeam-Gateway-Id": GATEWAY_ID}) as client:
+                                 headers={"X-Backyard-Navigation-Actor": "local", "X-Backyard-Gateway-Id": GATEWAY_ID}) as client:
         prefix = "/api/v1/workspace/files"
 
         response = await client.get(prefix)
@@ -691,8 +691,8 @@ async def test_dot_directory_copy_and_download(native_case):
         download = await client.get(f"{prefix}/download", params={"path": "nested-project"})
         assert download.status_code == 200, download.text
         with zipfile.ZipFile(BytesIO(download.content)) as archive:
-            assert archive.read("nested-project/.boxteam/note.txt") == b"source"
-    assert (case.workspace / "nested-project/.boxteam/note.txt").read_text() == "source"
+            assert archive.read("nested-project/.bkyd/note.txt") == b"source"
+    assert (case.workspace / "nested-project/.bkyd/note.txt").read_text() == "source"
 
 
 async def test_accepted_copy_rejects_source_replaced_by_symlink(native_case, monkeypatch):

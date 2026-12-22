@@ -52,7 +52,7 @@ const skillEvents: TraceEvent[] = [
   }, "tool_glob"),
   event(5, "tool_call_end", {
     tool_name: "glob",
-    result: "['.boxteam/AGENTS.md', '.boxteam/skills/test-tool-2/AGENTS.md', '/AGENTS.md']",
+    result: "['.bkyd/AGENTS.md', '.bkyd/skills/test-tool-2/AGENTS.md', '/AGENTS.md']",
   }, "tool_glob"),
   event(6, "text_start", { kind: "reasoning" }, "reasoning_2"),
   event(7, "text_delta", {
@@ -62,7 +62,7 @@ const skillEvents: TraceEvent[] = [
   event(8, "text_end", { kind: "reasoning", text: "我已经找到 skill 目录，接着读取具体说明。" }, "reasoning_2"),
   event(9, "tool_call_start", {
     tool_name: "read_file",
-    args: { file_path: ".boxteam/skills/not-active/SKILL.md" },
+    args: { file_path: ".bkyd/skills/not-active/SKILL.md" },
   }, "tool_read_agents"),
   event(10, "tool_call_end", {
     tool_name: "read_file",

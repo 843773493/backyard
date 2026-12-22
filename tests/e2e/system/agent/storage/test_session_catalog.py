@@ -13,8 +13,8 @@ from tests.support.session_navigation.http_operations import submit_navigation_o
 def navigation_headers(client: httpx.AsyncClient) -> None:
     client.headers.update(
         {
-            "X-BoxTeam-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef",
-            "X-BoxTeam-Navigation-Actor": "guest",
+            "X-Backyard-Gateway-Id": "gateway_0123456789abcdef0123456789abcdef",
+            "X-Backyard-Navigation-Actor": "guest",
         }
     )
 
@@ -89,7 +89,7 @@ async def test_catalog_node_move_supports_session_and_folder_children(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
 ) -> None:
-    sessions_root = Path(e2e_workspace_root_path) / ".boxteam/sessions"
+    sessions_root = Path(e2e_workspace_root_path) / ".bkyd/sessions"
     resolver = get_session_path_resolver(sessions_root)
     parent_id = await _create_session(client, "拖放父会话")
     child_id = await _create_session(client, "拖放子会话")
@@ -133,7 +133,7 @@ async def test_catalog_node_move_supports_session_and_folder_children(
     assert folder.kind == "folder"
     assert folder.storage_relative_locator is None and folder.main_thread_id is None
     assert not list(sessions_root.rglob(folder_id))
-    assert not list(sessions_root.rglob(".boxteam-folder.json"))
+    assert not list(sessions_root.rglob(".backyard-folder.json"))
 
 
 @pytest.mark.asyncio
@@ -141,7 +141,7 @@ async def test_session_catalog_uses_authoritative_index_for_crud_and_validation(
     client: httpx.AsyncClient,
     e2e_workspace_root_path: str,
 ) -> None:
-    sessions_root = Path(e2e_workspace_root_path) / ".boxteam/sessions"
+    sessions_root = Path(e2e_workspace_root_path) / ".bkyd/sessions"
     resolver = get_session_path_resolver(sessions_root)
     session_ids = [
         await _create_session(client, title)
@@ -188,7 +188,7 @@ async def test_session_catalog_uses_authoritative_index_for_crud_and_validation(
         assert folder.kind == "folder"
         assert folder.storage_relative_locator is None and folder.main_thread_id is None
         assert not list(sessions_root.rglob(folder_id))
-    assert not list(sessions_root.rglob(".boxteam-folder.json"))
+    assert not list(sessions_root.rglob(".backyard-folder.json"))
 
     nodes = await _catalog_nodes(client)
     root_ids = {
@@ -272,7 +272,7 @@ async def test_session_folder_rejects_cycle_without_moving_physical_nodes(
     assert "循环" in str(receipt["error_detail"])
     assert await _catalog_nodes(client) == before
     resolver = get_session_path_resolver(
-        Path(e2e_workspace_root_path) / ".boxteam/sessions"
+        Path(e2e_workspace_root_path) / ".bkyd/sessions"
     )
     for folder_id in (parent_id, child_id):
         folder = resolver.catalog_store.get_node(folder_id)
@@ -285,7 +285,7 @@ async def test_session_folder_recursive_delete_removes_complete_session_bundles(
     e2e_workspace_root_path: str,
 ) -> None:
     resolver = get_session_path_resolver(
-        Path(e2e_workspace_root_path) / ".boxteam/sessions"
+        Path(e2e_workspace_root_path) / ".bkyd/sessions"
     )
     parent_id = await _create_folder(client, "递归删除年月日")
     child_id = await _create_folder(client, "时分秒", parent_id)

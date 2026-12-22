@@ -16,9 +16,9 @@ test.each([true, false])('默认值操作保留原目标及完整 Agent 回执�
     { agent_id: 'reviewer', name: 'Reviewer', default_model_plan_id: 'backup', tools: [], capabilities: [], workspace_default: false }];
   installSessionApiFetchMock(({ path, method, init }) => {
     const headers = new Headers(init?.headers);
-    expect(headers.get('X-BoxTeam-Target-Gateway-Id')).toBe(target.gateway_id);
-    expect(headers.get('X-BoxTeam-Workspace-Id')).toBe(target.workspace_id);
-    expect(headers.get('X-BoxTeam-Gateway-Connection-Id')).toBe(explicitRoute ? target.gateway_connection_id : null);
+    expect(headers.get('X-Backyard-Target-Gateway-Id')).toBe(target.gateway_id);
+    expect(headers.get('X-Backyard-Workspace-Id')).toBe(target.workspace_id);
+    expect(headers.get('X-Backyard-Gateway-Connection-Id')).toBe(explicitRoute ? target.gateway_connection_id : null);
     calls.push({ path, method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     return Response.json({ code: 0, message: 'ok', request_id: 'defaults-request', data: agents });
   });

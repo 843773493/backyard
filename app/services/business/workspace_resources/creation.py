@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.workspace_resources import (
     ResourceRequestError,

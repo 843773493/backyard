@@ -614,7 +614,7 @@ async def test_finalize_reuses_original_checkpoint_and_usage(
         }
         items = cold.read_canonical_items(session_id, thread_id)
         assert len([item for item in items if item.wire_role == "assistant"]) == 2
-        assert sum("token_usage" in item.extensions.get("boxteam.checkpoint.annotations", {}).get("value", {})
+        assert sum("token_usage" in item.extensions.get("backyard.checkpoint.annotations", {}).get("value", {})
                    for item in items) == 1
 
 
@@ -738,7 +738,7 @@ async def test_final_before_persist_convergence_replays_without_typed_provenance
         assert final_item.projection_identity.content_part_refs == ()
         assert final_item.source_manifest.source_revision == "context-final-provenance"
         assert final_item.extensions["example.provider_fact"] == extension
-        assert final_item.extensions["boxteam.checkpoint.annotations"]["value"][
+        assert final_item.extensions["backyard.checkpoint.annotations"]["value"][
             "token_usage"
         ]["total_tokens"] == 18
         assert [relation.to_dict() for relation in final_item.provenance_relations] == [

@@ -22,15 +22,15 @@ def test_relative_catalog_root_reuses_owner_and_releases_only_that_root(
     workspace_id = load_or_create_workspace_id(workspace)
     other_workspace_id = load_or_create_workspace_id(other_workspace)
     monkeypatch.chdir(tmp_path)
-    relative_root = Path("workspace/.boxteam/sessions")
-    absolute_root = workspace / ".boxteam" / "sessions"
+    relative_root = Path("workspace/.bkyd/sessions")
+    absolute_root = workspace / ".bkyd" / "sessions"
 
     with fixture_catalog_scope() as owner:
         components = owner.get_catalog_components(relative_root, workspace_id)
         assert owner.get_catalog_components(absolute_root, workspace_id) is components
         connection = components.resolver.catalog_store.connection
         other = owner.get_catalog_components(
-            other_workspace / ".boxteam" / "sessions", other_workspace_id,
+            other_workspace / ".bkyd" / "sessions", other_workspace_id,
         )
         other_connection = other.resolver.catalog_store.connection
 

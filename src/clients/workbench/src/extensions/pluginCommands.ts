@@ -9,7 +9,7 @@ import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/e
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { onGatewayTokenInvalidated, DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
-import type { PluginContributionTarget } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.js';
+import type { PluginContributionTarget } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/plugin_commands.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { captureSearchOwner, pluginCommandRoute } from '../search/target.js';
@@ -179,4 +179,4 @@ export class PluginCommands extends Disposable {
       .finally(() => { clearTimeout(timer); this.calls.delete(abort); });
   }
 }
-registerWorkbenchContribution2('boxteam.pluginCommands', PluginCommands, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.pluginCommands', PluginCommands, WorkbenchPhase.AfterRestored);

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from boxteam_plugin_sdk.failures import PUBLIC_ERROR_BYTES
+from backyard_plugin_sdk.failures import PUBLIC_ERROR_BYTES
 from jsonschema import ValidationError as JsonSchemaError
 
 from app.services.infrastructure.config.source_document import (
@@ -70,7 +70,7 @@ def test_replace_only_exact_member_preserves_other_server_and_secret_tokens() ->
     public = redact_source_text(result)
     synthetic = set_source_value(public, ("mcp", "servers", "target"), expected)
     restored_candidate = restore_source_text(public, synthetic)
-    assert '${TARGET_KEY}' in restored_candidate and 'boxteam-redacted:/mcp/servers/other/headers/X-Secret' in restored_candidate
+    assert '${TARGET_KEY}' in restored_candidate and 'backyard-redacted:/mcp/servers/other/headers/X-Secret' in restored_candidate
     assert restore_source_text(restored_candidate, original) == result
     with pytest.raises(ValueError, match="地址已改变"):
         restore_source_text(public.replace('https://mcp.example/target', 'https://mcp.example/other'), synthetic)
@@ -136,7 +136,7 @@ def test_header_reference_stays_public_beside_literal_secret(preparsed: bool) ->
     original = '// 保留\n' + json.dumps({"settings": {"workspace": {"mcp": {"servers": {"secure": {
         "headers": {"Authorization": reference, "X-Plain": "private-header"},
     }}}}}}) + '\n'
-    expected = original.replace('"private-header"', '"boxteam-redacted:/settings/workspace/mcp/servers/secure/headers/X-Plain"')
+    expected = original.replace('"private-header"', '"backyard-redacted:/settings/workspace/mcp/servers/secure/headers/X-Plain"')
     assert redact_source_text(original, payload=parse_source_text(original) if preparsed else None) == expected
 
 

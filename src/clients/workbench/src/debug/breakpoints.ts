@@ -8,7 +8,7 @@ import { validateNodeDebugConfigurationDTO } from '../../../../shared/sseRuntime
 import { defineRealtimeEvent, RealtimeProtocolError } from '../../../../shared/realtime.js';
 import { consumeRealtimeSubscription } from '../../../web/src/api/stream/realtime.js';
 import { workspaceHeader } from '../../../web/src/api/http.js';
-import type { NodeDebugConfigurationDTO, NodeDebugBreakpointPatchRequest, NodeDebugUpdateBreakpointParams, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { NodeDebugConfigurationDTO, NodeDebugBreakpointPatchRequest, NodeDebugUpdateBreakpointParams, WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { URI } from '../../upstream/src/vs/base/common/uri.js';
 import type { ITextModel } from '../../upstream/src/vs/editor/common/model.js';
 import type { IBreakpoint, IBreakpointData, IBreakpointUpdateData, IDebugService } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
@@ -78,7 +78,7 @@ export function scopedBreakpointSessionData(owner: DebugSelection, configuration
 }
 
 export function captureBreakpointDraft(uri?: URI): (() => boolean) | undefined {
-  if (uri?.scheme !== 'boxteam-file') return;
+  if (uri?.scheme !== 'backyard-file') return;
   const selection = selected, snapshot = selection?.snapshot;
   // 打开条件／日志断点编辑器时固定目标。未保存的草稿不能随配置选择漂移。
   return () => !!snapshot && selected === selection && selection?.connected === true && selection.snapshot === snapshot;
@@ -96,7 +96,7 @@ function publish(selection: SelectedConfiguration, value: NodeDebugConfiguration
   selection.snapshot = value;
   selectionChanged.fire();
   const model = selection.debug.getModel() as DebugModel;
-  model.removeBreakpoints(model.getBreakpoints().filter(point => point.originalUri.scheme === 'boxteam-file'));
+  model.removeBreakpoints(model.getBreakpoints().filter(point => point.originalUri.scheme === 'backyard-file'));
   if (!value) return;
   const prefix = breakpointProjectionPrefix(value);
   for (const point of value.breakpoints) {
@@ -163,7 +163,7 @@ export async function selectBreakpointConfiguration(
   return selected === selection && selection.snapshot !== undefined;
 }
 
-export function allowsBoxteamBreakpoint(model: ITextModel): boolean {
+export function allowsBackyardBreakpoint(model: ITextModel): boolean {
   const state = selected;
   if (!state?.connected || !state.snapshot || !state.root || !/\.(c|m)?js$/i.test(model.uri.path)) return false;
   const source = workspaceFileSource(model.uri);
@@ -221,7 +221,7 @@ function hitCondition(input: string | undefined): number | undefined {
   return Number(input);
 }
 
-export async function toggleBoxteamBreakpointLines(model: ITextModel, lines: readonly number[]): Promise<void> {
+export async function toggleBackyardBreakpointLines(model: ITextModel, lines: readonly number[]): Promise<void> {
   const state = checkedSelection(model.uri), source = workspaceFileSource(model.uri);
   const points = state.debug.getModel().getBreakpoints({ uri: model.uri });
   const remove = points.filter(point => lines.includes(point.lineNumber)).map(point => storedBreakpointId(state, point.getId()));
@@ -231,7 +231,7 @@ export async function toggleBoxteamBreakpointLines(model: ITextModel, lines: rea
   await patch(state, { add, remove }, add.length ? fileDigest(model) : undefined);
 }
 
-export async function addBoxteamBreakpoints(uri: URI, model: ITextModel | null, points: IBreakpointData[]): Promise<IBreakpoint[]> {
+export async function addBackyardBreakpoints(uri: URI, model: ITextModel | null, points: IBreakpointData[]): Promise<IBreakpoint[]> {
   const state = checkedSelection(uri), source = workspaceFileSource(uri);
   if (points.some(point => point.triggeredBy || point.mode)) throw new Error(t('workbench.debug.breakpointModeUnsupported'));
   const value = await patch(state, { add: points.map(point => ({
@@ -243,7 +243,7 @@ export async function addBoxteamBreakpoints(uri: URI, model: ITextModel | null, 
     points.some(point => point.lineNumber === item.lineNumber && (point.column ?? 1) === (item.column ?? 1)));
 }
 
-export async function updateBoxteamBreakpoints(uri: URI, model: ITextModel | null, updates: Map<string, IBreakpointUpdateData>): Promise<void> {
+export async function updateBackyardBreakpoints(uri: URI, model: ITextModel | null, updates: Map<string, IBreakpointUpdateData>): Promise<void> {
   // 编辑器调整装饰位置不是用户提交断点；显式编辑单独走此入口。
   const state = checkedSelection(uri);
   const points = state.snapshot?.breakpoints ?? [];
@@ -258,13 +258,13 @@ export async function updateBoxteamBreakpoints(uri: URI, model: ITextModel | nul
   }) }, fileDigest(model));
 }
 
-export async function removeBoxteamBreakpoints(points: readonly IBreakpoint[]): Promise<void> {
+export async function removeBackyardBreakpoints(points: readonly IBreakpoint[]): Promise<void> {
   if (!points.length) return;
   const state = checkedSelection(points[0].originalUri);
   await patch(state, { remove: points.map(point => storedBreakpointId(state, point.getId())) });
 }
 
-export async function toggleBoxteamBreakpoints(points: readonly IBreakpoint[], enabled: boolean): Promise<void> {
+export async function toggleBackyardBreakpoints(points: readonly IBreakpoint[], enabled: boolean): Promise<void> {
   if (!points.length) return;
   const state = checkedSelection(points[0].originalUri);
   await patch(state, { update: points.map(point => ({ breakpoint_id: storedBreakpointId(state, point.getId()), enabled })) });

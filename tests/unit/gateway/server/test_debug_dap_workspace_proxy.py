@@ -59,7 +59,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
 
         def target_request_headers(self, resolved, *, gateway_connection_id=None):
             assert resolved is target and gateway_connection_id == connection_id
-            return {"X-Local-Token": "backend-local-token", "X-BoxTeam-Workspace-Id": WORKSPACE_ID}
+            return {"X-Local-Token": "backend-local-token", "X-Backyard-Workspace-Id": WORKSPACE_ID}
 
         def release_route_reference(self, route, *, streaming):
             assert route is lease
@@ -142,8 +142,8 @@ def test_debug_dap_route_uses_exact_workspace_backend_and_strips_browser_token(
     }
     headers = {key.lower(): value for key, value in options["additional_headers"].items()}
     assert headers["x-local-token"] == "backend-local-token"
-    assert headers["x-boxteam-workspace-id"] == WORKSPACE_ID
-    assert headers["x-boxteam-gateway-id"] == GATEWAY_ID
+    assert headers["x-backyard-workspace-id"] == WORKSPACE_ID
+    assert headers["x-backyard-gateway-id"] == GATEWAY_ID
     assert not any(key.startswith("sec-websocket-") for key in headers)
     assert "browser-local-token" not in str(headers)
     assert released == [((GATEWAY_ID, WORKSPACE_ID), True)]
@@ -169,7 +169,7 @@ def test_debug_dap_browser_query_selects_the_remote_route(dap_workspace_proxy) -
     path = _dap_path() + "&gateway_connection_id=" + SECOND_ROUTE
     with TestClient(app) as client:
         with pytest.raises(WebSocketDenialResponse) as denied, client.websocket_connect(
-            path, headers={"X-BoxTeam-Gateway-Connection-Id": "rgw_different"},
+            path, headers={"X-Backyard-Gateway-Connection-Id": "rgw_different"},
         ):
             pass
         assert denied.value.status_code == 409

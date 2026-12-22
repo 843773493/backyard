@@ -10,10 +10,10 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const owner = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_OWNER"));
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const owner = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_OWNER"));
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_gateway_auth_resource_recovery.py");
 const pageErrors = [];
 const resourceResponses = [];
@@ -48,7 +48,7 @@ async function verifyNavigationDiagnostic(thread) {
     await page.locator('.pane-header').filter({ has: page.locator('h3.title').filter({ hasText: /^会话$/ }) }).click({ button: 'right' });
     await page.getByRole('menuitem', { name: '刷新资源树', exact: true }).click();
     await page.locator(".navigation-problems .panel-feedback-toggle").click();
-    await page.locator(".panel-feedback-details").getByRole("button", { name: "查看日志", exact: true }).click();
+    await page.locator(".panel-feedback-details").getByRole("button", { name: "查看诊断详情", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "无法加载工作区列表", exact: true }).filter({ has: page.locator("pre") });
     await expect(dialog).toBeVisible();
     await expect(dialog.locator("pre")).toContainText(detail);
@@ -84,7 +84,7 @@ async function panelLayout(body, panelSelector) {
   await expect(body.locator(panelSelector)).toBeVisible();
   return body.evaluate((element, panelSelector) => {
     const panel = element.querySelector(panelSelector);
-    const auxiliary = element.closest(".auxiliary-panel");
+    const auxiliary = element.closest(".thread-resource-panel");
     const resources = element.closest(".native-thread-resources");
     if (!panel || !auxiliary || !resources) throw new Error("窄屏布局缺少真实资源容器");
     const bodyRect = element.getBoundingClientRect();
@@ -134,7 +134,7 @@ try {
   const sessionButton = page.locator(`button[data-session-id="${owner.sessionId}"]`);
   await expect(sessionButton).toBeVisible({ timeout: 30_000 });
   await sessionButton.dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread).toBeVisible();
   await expect(thread).not.toContainText(/前端初始化失败|user_session_required/);
   result.bootstrapWithoutCookie = (await context.cookies()).length > 0;
@@ -156,10 +156,10 @@ try {
   await resources.evaluate(element => { element.style.flex = "0 0 236px"; });
   await expect.poll(() => resources.evaluate(element => Math.round(element.getBoundingClientRect().width))).toBe(236);
   result.resourcePanelVisible = await resources.isVisible();
-  result.resourcePanelLayout = await panelLayout(resources.locator(".auxiliary-resources-body"), ".resource-panel");
+  result.resourcePanelLayout = await panelLayout(resources.locator(".thread-resource-runtime-body"), ".resource-panel");
   result.resourcePanelFillsBody = fillsBody(result.resourcePanelLayout);
   await resources.getByRole("tab", { name: "调试", exact: true }).click();
-  result.debugPanelLayout = await panelLayout(resources.locator(".auxiliary-debug-body"), ".debug-panel");
+  result.debugPanelLayout = await panelLayout(resources.locator(".thread-resource-debug-body"), ".debug-panel");
   result.debugPanelFillsBody = fillsBody(result.debugPanelLayout);
   const beforeHidden = resourceResponses.length;
   // 跨越原有 5 秒周期，隐藏的资源页不得继续轮询。

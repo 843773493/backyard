@@ -19,7 +19,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
     SourceDeltaMixin,
-    _revision,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.lifecycle import (
     SourceLifecycleMixin,
@@ -173,5 +172,4 @@ __all__ = [
     "SkillLoadMode",
     "SkillLoadReceipt",
     "SkillLoadStatus",
-    "_revision",
 ]

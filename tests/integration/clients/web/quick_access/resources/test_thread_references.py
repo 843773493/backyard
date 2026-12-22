@@ -14,7 +14,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -38,7 +38,7 @@ def thread_reference_web_assets(resource_web_assets: Path) -> Path:
 
 
 def _interaction(workspace: Path) -> dict[str, object]:
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     primary = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = primary["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
@@ -61,7 +61,7 @@ def _interaction(workspace: Path) -> dict[str, object]:
 def _restart_backend_with_runtime_control(
     target: HistoryTarget, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
     target.restart()
 
 
@@ -69,7 +69,7 @@ async def _configure_gateway_url(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str, gateway_url: str,
 ) -> None:
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     loaded = await client.get(source_path, headers=headers)
     loaded.raise_for_status()
     document = loaded.json()["data"]
@@ -108,7 +108,7 @@ async def test_thread_main_child_reference_copy_and_composer_file_picker(
     (workspace / "thread-reference-source.txt").write_text("未打开的文件正文不能读取", encoding="utf-8")
     interaction = _interaction(workspace)
     seed_developer_tools_package(
-        prepared_developer_tools_package, workspace.parent / "boxteam-home",
+        prepared_developer_tools_package, workspace.parent / "backyard-home",
     )
     result_path = context.artifacts_dir / "thread-references-browser.json"
     screenshot_path = context.artifacts_dir / "thread-references-failure.png"
@@ -144,11 +144,11 @@ async def test_thread_main_child_reference_copy_and_composer_file_picker(
                 supervised_command,
                 cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
-                     "BOXTEAM_SOURCE_WEB_ASSETS": str(web_workbench_assets),
-                     "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
-                     "BOXTEAM_THREAD_REFERENCE_INTERACTIONS": json.dumps([interaction], ensure_ascii=False),
+                     "BACKYARD_SOURCE_WEB_ASSETS": str(web_workbench_assets),
+                     "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                     "BACKYARD_THREAD_REFERENCE_INTERACTIONS": json.dumps([interaction], ensure_ascii=False),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True,
                 text=True,

@@ -18,16 +18,16 @@ from uuid import uuid4
 
 import httpx
 import psutil
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandRegistration,
     PluginCommandRegistrationsDTO,
     PluginRuntimeIdentity,
     PluginServiceDescriptor,
     PluginShutdownDTO,
 )
-from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.observation import RuntimeObservationStatus
+from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.observation import RuntimeObservationStatus
 from jsonschema import Draft202012Validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
@@ -76,7 +76,14 @@ from configs.plugin_parameters import (
     PluginParameters,
     plugin_parameters,
 )
-from configs.plugin_versions import follows_bundled, resolve_plugin_version
+from configs.plugin_versions import (
+    follows_bundled,
+    is_workspace_host_plugin,
+    require_workspace_host_selection,
+    resolve_plugin_version,
+    with_workspace_bundled_defaults,
+    workspace_host_binding,
+)
 
 logger = logging.getLogger(__name__)
 Slot = tuple[str, str, str | None]
@@ -121,7 +128,15 @@ def gateway_plugin_bindings(payload: dict[str, object], *, section: str = "runti
     runtime = plugins.get(section, {})
     if not isinstance(runtime, dict):
         raise TypeError(f"plugins.{section} 必须是对象")
-    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in runtime.get("entries", [])]
+    entries = runtime.get("entries", [])
+    if section == "workspace_defaults":
+        entries = with_workspace_bundled_defaults(entries)
+    for entry in entries:
+        if workspace_host_binding(entry):
+            if section != "workspace_defaults":
+                raise ValueError("团队插件只能绑定到 Workspace")
+            require_workspace_host_selection(entry)
+    bindings = [PluginBinding.model_validate(resolve_plugin_version(entry)) for entry in entries]
     keys = [(binding.package_id, binding.plugin_id) for binding in bindings]
     if len(keys) != len(set(keys)) or any(binding.workspace_id is not None for binding in bindings):
         raise ValueError("Gateway 插件绑定必须唯一且不能包含 workspace_id")
@@ -139,7 +154,7 @@ def freeze_workspace_plugin_defaults(
     bindings = workspace_default_bindings(payload)
     if not bindings:
         return None
-    entries = payload["plugins"]["workspace_defaults"]["entries"]
+    entries = with_workspace_bundled_defaults(payload["plugins"]["workspace_defaults"]["entries"])
     return WorkspacePluginCreation(intent_id=intent_id, revision=revision, bindings=bindings,
         follow_bundled=[f"{entry['package_id']}/{entry['plugin_id']}" for entry in entries
                         if follows_bundled(entry)])
@@ -369,6 +384,8 @@ class GatewayPluginRuntime:
                           delivered: PluginParameters | None = None) -> None:
         for binding in bindings:
             declaration = self.declaration(binding)
+            if declaration.workspace_host_contract_version is not None:
+                raise ValueError("进程内团队绑定由原 Workspace 配置 owner 校验")
             previous = self.slots.get(self.key(binding))
             # 关闭旧绑定仍可脱困；新绑定或切版必须在保存前核实制品兼容。
             if declaration.runtime is not None and (binding.enabled or previous is None
@@ -498,6 +515,8 @@ class GatewayPluginRuntime:
     async def apply_binding(self, binding: PluginBinding, *, revision: str, restart: bool = False,
                             parameters: dict[str, JsonValue],
                             delivered_parameters: dict[str, JsonValue] | None = None) -> dict[str, object]:
+        if is_workspace_host_plugin(binding.package_id, binding.plugin_id):
+            raise ValueError("随应用发行的进程内插件由 Workspace 生命周期应用")
         key = self.key(binding)
         async with self._locks.setdefault(key, asyncio.Lock()):
             previous = self.slots.get(key)
@@ -672,28 +691,28 @@ class GatewayPluginRuntime:
         slot.state, slot.base_url, slot.token = "starting", f"http://127.0.0.1:{port}", token
         self._publish()
         environment = _local_child_environment()
-        environment["BOXTEAM_PROJECT_ROOT"] = str(get_project_root())
+        environment["BACKYARD_PROJECT_ROOT"] = str(get_project_root())
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
-        environment["BOXTEAM_RUNTIME_CONTROL_TOKEN"] = token
-        environment["BOXTEAM_PLUGIN_PORT"] = str(port)
+        environment["BACKYARD_RUNTIME_CONTROL_TOKEN"] = token
+        environment["BACKYARD_PLUGIN_PORT"] = str(port)
         if slot.binding.workspace_id is not None:
             environment["WORKSPACE_ROOT"] = str(self.workspace_root(slot.binding.workspace_id))
-            environment["BOXTEAM_WORKSPACE_ID"] = slot.binding.workspace_id
-        environment["BOXTEAM_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
+            environment["BACKYARD_WORKSPACE_ID"] = slot.binding.workspace_id
+        environment["BACKYARD_PLUGIN_INSTANCE"] = PluginRuntimeIdentity.model_validate({
             **slot.binding.model_dump(exclude={"enabled", "pinned"}), "gateway_id": self.gateway_id,
             "instance_scope": slot.declaration.instance_scope,
             "instance_id": instance_id, "management_protocol_version": 1, "extension_contract_version": 1,
             "services": [service.model_dump() for service in slot.declaration.contributes.services]}).model_dump_json()
         # v1 保留既有必需字段；SDK 只提取执行描述，展示与权限仍由宿主负责。
-        environment["BOXTEAM_PLUGIN_COMMANDS"] = json.dumps([
+        environment["BACKYARD_PLUGIN_COMMANDS"] = json.dumps([
             command.model_dump(mode="json") for command in slot.declaration.contributes.commands
         ])
-        environment["BOXTEAM_PLUGIN_CHANNELS"] = json.dumps([
+        environment["BACKYARD_PLUGIN_CHANNELS"] = json.dumps([
             channel.model_dump(mode="json") for channel in slot.declaration.contributes.channels
         ], ensure_ascii=False)
-        environment["BOXTEAM_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
-        environment["BOXTEAM_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
-        environment["BOXTEAM_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
+        environment["BACKYARD_PLUGIN_PARAMETERS"] = json.dumps(parameters, ensure_ascii=False)
+        environment["BACKYARD_RUNTIME_LOGGING"] = json.dumps(self.settings()["logging"])
+        environment["BACKYARD_RUNTIME_OBSERVATION"] = json.dumps({"instance_id": instance_id,
             **cast(dict[str, object], self.settings()["observation"])})
         root = self.packages.package_root(slot.binding.package_id, slot.binding.package_version)
         python_executable = resolve_python_executable()
@@ -715,9 +734,9 @@ class GatewayPluginRuntime:
                 )
             environment["PYTHONNOUSERSITE"] = "1"
         else:
-            node_executable = os.environ.get("BOXTEAM_NODE_BIN")
+            node_executable = os.environ.get("BACKYARD_NODE_BIN")
             if not node_executable or not Path(node_executable).is_absolute():
-                raise ValueError("Node 插件需要已配置的绝对 BOXTEAM_NODE_BIN，不临时发现或下载")
+                raise ValueError("Node 插件需要已配置的绝对 BACKYARD_NODE_BIN，不临时发现或下载")
             executable = node_executable or ""
             environment.pop("NODE_PATH", None)
         log_file = self.logs.open("service-plugin", instance_id)
@@ -727,7 +746,7 @@ class GatewayPluginRuntime:
             script_path = Path(native_process_path(script_path))
         process = _spawn_logged_process([executable, str(script_path), *entrypoint[1:]],
             log_file=log_file, cwd=working_directory, env=environment, detached=True)
-        del environment["BOXTEAM_PLUGIN_PARAMETERS"]
+        del environment["BACKYARD_PLUGIN_PARAMETERS"]
         slot.process = ManagedProcess(process, log_file)
         slot.process_version = slot.binding.package_version
         deadline = time.monotonic() + 10
@@ -987,6 +1006,24 @@ class GatewayPluginRuntime:
     def service_endpoint(self, binding: PluginBinding, *, service_id: str, instance_id: str | None,
                          websocket: bool = False) -> PluginServiceEndpoint:
         return self._service_endpoint(self._ready_slot(binding, instance_id), service_id, websocket=websocket)
+
+    async def wait_for_service_endpoint(self, binding: PluginBinding, *, service_id: str) -> PluginServiceEndpoint:
+        """观察者等原生命周期发布端点，不启动实例或改投其它版本。"""
+        key = self.key(binding)
+        seen = False
+        while True:
+            changed = self.changed
+            slot = self.slots.get(key)
+            if slot is None:
+                if seen:
+                    raise LookupError("插件绑定已移除")
+            else:
+                seen = True
+                if (not slot.binding.same_execution(binding)
+                        or slot.state not in {"starting", "stopping", "stopped"}
+                        or slot.declaration is not None and slot.declaration.runtime is None):
+                    return self.service_endpoint(binding, service_id=service_id, instance_id=None)
+            await changed.wait()
 
     def observation_endpoint(
         self, key: Slot, *, service_id: str, observation_id: str,

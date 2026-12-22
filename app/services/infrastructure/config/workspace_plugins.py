@@ -5,12 +5,41 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from app.core.workspace_identity import read_workspace_id
+from app.core.path_utils import get_backyard_home
+from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from app.schemas.gateway.service_plugin import PluginBinding
-from configs.plugin_versions import resolve_plugin_version
+from configs.plugin_versions import (
+    bundled_team_default,
+    is_workspace_host_plugin,
+    project_plugin_versions,
+    require_workspace_host_selection,
+    resolve_plugin_version,
+    with_workspace_bundled_defaults,
+    workspace_host_binding,
+)
+from configs.runtime import require_no_legacy_workspace_team
+
+
+def workspace_host_binding_for(bindings: Sequence[PluginBinding]) -> PluginBinding | None:
+    return next((binding for binding in bindings
+                 if is_workspace_host_plugin(binding.package_id, binding.plugin_id)), None)
+
+
+def gateway_workspace_bindings(bindings: Sequence[PluginBinding]) -> list[PluginBinding]:
+    return [binding for binding in bindings
+            if not is_workspace_host_plugin(binding.package_id, binding.plugin_id)]
+
+
+def verified_workspace_plugin_entrypoint(binding: PluginBinding) -> Path:
+    from app.gateway.plugins.packages import PluginPackageStore
+
+    return PluginPackageStore(get_backyard_home() / "plugins/packages").workspace_entrypoint(
+        binding.package_id, binding.package_version, binding.plugin_id,
+    )
 
 
 def workspace_plugin_entries(config: Mapping[str, object]) -> Sequence[object]:
+    require_no_legacy_workspace_team(config)
     plugins = config.get("plugins", {})
     if not isinstance(plugins, Mapping):
         raise TypeError("plugins 必须是对象")
@@ -24,12 +53,25 @@ def workspace_plugin_entries(config: Mapping[str, object]) -> Sequence[object]:
     return entries
 
 
+def project_workspace_plugin_versions(config: dict[str, object]) -> dict[str, object]:
+    plugins = config.get("plugins", {})
+    assert isinstance(plugins, Mapping)
+    runtime = plugins.get("runtime", {})
+    assert isinstance(runtime, Mapping)
+    entries = with_workspace_bundled_defaults(workspace_plugin_entries(config))
+    return project_plugin_versions({
+        **config, "plugins": {**plugins, "runtime": {**runtime, "entries": list(entries)}},
+    }, "runtime")
+
+
 def workspace_plugin_bindings(
     config: Mapping[str, object], *, workspace_id: str | None,
 ) -> list[PluginBinding]:
     entries = workspace_plugin_entries(config)
     if entries and not workspace_id:
         raise ValueError("配置 Workspace 插件绑定时必须有真实 workspace_id")
+    if workspace_id is not None:
+        entries = with_workspace_bundled_defaults(entries)
 
     bindings: list[PluginBinding] = []
     seen: set[tuple[str, str]] = set()
@@ -38,6 +80,8 @@ def workspace_plugin_bindings(
             raise TypeError("Workspace 插件绑定条目必须是对象")
         if "workspace_id" in entry:
             raise ValueError("Workspace 插件绑定不得自行填写 workspace_id")
+        if workspace_host_binding(entry):
+            require_workspace_host_selection(entry)
         binding = PluginBinding.model_validate({**resolve_plugin_version(entry), "workspace_id": workspace_id})
         key = (binding.package_id, binding.plugin_id)
         if key in seen:
@@ -53,7 +97,9 @@ def workspace_plugin_bindings_for_root(
     entries = workspace_plugin_entries(config)
     workspace_id = (
         read_workspace_id(workspace_root)
-        if entries and workspace_root is not None
+        if workspace_root is not None and (
+            entries or bundled_team_default() is not None and workspace_identity_path(workspace_root).is_file()
+        )
         else None
     )
     return workspace_plugin_bindings(config, workspace_id=workspace_id)

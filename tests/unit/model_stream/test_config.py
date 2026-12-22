@@ -87,7 +87,7 @@ def test_invalid_environment_config_fails_with_schema_context(tmp_path: Path) ->
 
     with pytest.raises(ModelStreamConfigError, match="scenario_id"):
         load_model_stream_config_from_environment(
-            environment={"BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(path)},
+            environment={"BACKYARD_TEST_MODEL_STREAM_CONFIG": str(path)},
             project_root=Path.cwd(),
         )
 
@@ -97,7 +97,7 @@ def test_missing_environment_config_path_fails_explicitly(tmp_path: Path) -> Non
 
     with pytest.raises(FileNotFoundError, match="配置文件不存在") as raised:
         load_model_stream_config_from_environment(
-            environment={"BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(missing_path)},
+            environment={"BACKYARD_TEST_MODEL_STREAM_CONFIG": str(missing_path)},
             project_root=Path.cwd(),
         )
     assert str(missing_path) not in str(raised.value)

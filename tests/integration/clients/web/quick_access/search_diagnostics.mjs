@@ -5,7 +5,7 @@ import { consumeSseResponse, decodeJsonSseData, defineSseEvent } from '../../../
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
 if (!baseUrl || !output) throw new Error('搜索诊断缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_search_diagnostics.py');
 const result = { phase: 'initialize', pageErrors: [], initialization: [], searches: [], gatewayFailures: {},
@@ -37,7 +37,7 @@ try {
   const active = (await api('/api/gateway/workspaces')).data.active_workspace;
   const owner = { gateway_id: active.gateway_id, workspace_id: active.workspace_id };
   const roots = await api('/api/v1/workspace/files/roots', { headers: {
-    'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id,
+    'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id,
   } });
   const emptyDirectory = `${roots.data.workspace_uri}/empty-search-directory`;
   const federatedSearch = async (requestId, contractVersion, query, matchMode, isRegex) => {

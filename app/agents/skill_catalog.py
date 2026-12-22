@@ -9,7 +9,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, cast
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.agents_md_publication import (
     publish_agents_md_chain,
@@ -164,7 +164,7 @@ def build_workspace_skill_catalog(
         agents_md_file_uris = register_workspace_agents_md_file(file_registry, workspace_id=workspace_id)
         publish_agents_md_chain(registry=registry, file_registry=file_registry, file_uris=agents_md_file_uris)
     roots: dict[str, tuple[Path, str | None, tuple[str, ...] | None]] = {
-        "workspace": (resolved_workspace_root / ".boxteam" / "skills", workspace_id, None),
+        "workspace": (resolved_workspace_root / ".bkyd" / "skills", workspace_id, None),
         "workspace-codex": (resolved_workspace_root / CODEX_WORKSPACE_SKILL_ROOT, workspace_id, None),
     }
     if bundled_skill_groups:
@@ -422,5 +422,5 @@ def start_workspace_skill_catalog_publication(
         raise
     # 先订阅再读取内存 accepted 快照，补齐 worker 编译到首次 capture 之间的窗口。
     publish_current()
-    task = asyncio.create_task(consume(), name=f"boxteam-skill-catalog:{lifetime_scope.name}")
+    task = asyncio.create_task(consume(), name=f"backyard-skill-catalog:{lifetime_scope.name}")
     task.add_done_callback(report_failure)

@@ -10,7 +10,7 @@ import type { IResourceEditorInput, ITextEditorOptions } from '../../upstream/sr
 import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IEditorGroupsService } from '../../upstream/src/vs/workbench/services/editor/common/editorGroupsService.js';
 import { IEditorResolverService } from '../../upstream/src/vs/workbench/services/editor/common/editorResolverService.js';
-import type { GatewayResourceAddressDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { GatewayResourceAddressDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { gateway, type ThreadOwner } from '../workspace/agentApi.js';
 import { inspectItem } from '../sessions/itemActions.js';
 import { ThreadInput, threadOpenOptions } from '../sessions/threadInput.js';
@@ -24,8 +24,8 @@ import type { ThreadEditorOptions } from '../sessions/threadPane.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
 export interface ResourceOpenOptions extends OpenOptions {
-  boxteamResourceOwner?: WorkspaceRouteOwner;
-  boxteamResourceLabel?: string;
+  backyardResourceOwner?: WorkspaceRouteOwner;
+  backyardResourceLabel?: string;
   editorOptions?: ThreadEditorOptions & ITextEditorOptions;
 }
 
@@ -45,12 +45,12 @@ export class ResourceOpener extends Disposable implements IOpener {
 
   async open(resource: URI | string, options: ResourceOpenOptions = {}): Promise<boolean> {
     const uri = typeof resource === 'string' ? resource : resource.toString();
-    if (!/^boxteam:/i.test(uri)) return false;
+    if (!/^backyard:/i.test(uri)) return false;
     const groupId = options.editorOptions?.sourceGroup ?? this.groups.activeGroup.id;
     const openToSide = options.openToSide;
     const editorOptions = { ...options.editorOptions, sourceGroup: groupId };
-    const label = options.boxteamResourceLabel;
-    const resourceOwner = options.boxteamResourceOwner && { ...options.boxteamResourceOwner };
+    const label = options.backyardResourceLabel;
+    const resourceOwner = options.backyardResourceOwner && { ...options.backyardResourceOwner };
     const gatewayId = workspaceContext.getSnapshot().gatewayId;
     if (!gatewayId) throw new Error(t('quickAccess.resource.gatewayIdentityMissing'));
     // inline 配置本身不含业务目标；在异步解析前捕获发起者，不从 URI 文件名猜配置域。
@@ -123,7 +123,7 @@ export class ResourceOpener extends Disposable implements IOpener {
       owner.gatewayConnectionId = matchingSource ? sourceOwner?.gatewayConnectionId : undefined;
       let input: ThreadOwner | IResourceEditorInput;
       if (address.session_id || address.file_root_uri) {
-        const trace = editorOptions?.boxteamTrace?.reference, requestLog = editorOptions?.boxteamRequestLog?.reference;
+        const trace = editorOptions?.backyardTrace?.reference, requestLog = editorOptions?.backyardRequestLog?.reference;
         if (trace && (trace.session_id !== address.session_id || address.thread_id && trace.thread_id !== address.thread_id)
           || requestLog && requestLog.session_id !== address.session_id) {
           throw new Error(t('quickAccess.resource.logLocationMismatch'));
@@ -148,7 +148,7 @@ export class ResourceOpener extends Disposable implements IOpener {
         const result = await inspectItem(input, { item_id: address.item_id, operation: 'location' });
         assertAccess();
         if (!result.location) throw new Error(t('quickAccess.resource.itemLocationMissing'));
-        Object.assign(editorOptions, { boxteamMessage: result.location });
+        Object.assign(editorOptions, { backyardMessage: result.location });
       }
       if (!('threadId' in input)) {
         input = await workspaceFileEditorInput({ ...input, options: editorOptions }, this.resolver);
@@ -163,4 +163,4 @@ export class ResourceOpener extends Disposable implements IOpener {
   }
 }
 
-registerWorkbenchContribution2('boxteam.resourceOpener', ResourceOpener, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.resourceOpener', ResourceOpener, WorkbenchPhase.BlockRestore);

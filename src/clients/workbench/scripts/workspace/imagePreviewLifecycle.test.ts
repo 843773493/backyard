@@ -86,7 +86,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function flush() { for (let index = 0; index < 12; index++) await Promise.resolve(); }
-function fixture(scheme = 'boxteam-file') {
+function fixture(scheme = 'backyard-file') {
   const head = spyOn(metadata, 'read');
   cleanup.push(() => head.mockRestore());
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Image');

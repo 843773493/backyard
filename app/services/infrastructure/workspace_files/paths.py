@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Protocol, TypeVar
 
 import httpx
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from pydantic import ValidationError
 
 from app.core import resource_uri
@@ -221,7 +221,7 @@ class WorkspaceFilePaths:
 
     def resolve(self, value: str, *, scope: str = "workspace", allow_empty: bool = True,
                 reject_symlink: bool = False, allow_external: bool = True, for_write: bool = False,
-                materialize: bool = True) -> tuple[Path, str]:
+                materialize: bool = True, external_directory_anchor: bool = False) -> tuple[Path, str]:
         if is_resource_uri_input(value):
             parsed = parse_resource_uri(value, local_gateway_id=get_current_gateway_id())
             if parsed.kind == "attachments":
@@ -256,18 +256,29 @@ class WorkspaceFilePaths:
                 target = Path(self.workspace.anchor)
             else:
                 target = resolve_native_file_path(self.workspace, value, allow_absolute_outside=allow_external and self.allow_external)
-            return target, self.reference(target)
+            return target, self.reference(target, external_directory_anchor=external_directory_anchor)
 
-    def reference(self, target: Path, *, root_uri: str | None = None) -> str:
+    def reference(self, target: Path, *, root_uri: str | None = None, external_directory_anchor: bool = False) -> str:
         if root_uri is not None and parse_resource_uri(root_uri).kind == "attachments":
             self.require_access(target, root_uri=root_uri)
             root, _ = self.resolve(root_uri)
             return resource_uri.file_uri_child(root_uri, *target.relative_to(root).parts)
         if target.is_relative_to(self.workspace):
             return resource_uri.file_uri_child(self.workspace_uri, *target.relative_to(self.workspace).parts)
-        root = target if native_io_path(target).is_dir() else target.parent
+        if native_io_path(target).is_dir():
+            root = Path(target.anchor) if external_directory_anchor else target
+        else:
+            root = target.parent
         uri = self._bindings().bind(root)
-        return uri if root == target else resource_uri.file_uri_child(uri, target.name)
+        return resource_uri.file_uri_child(uri, *target.relative_to(root).parts)
 
     def native(self, uri: str, *, for_write: bool = False, materialize: bool = True) -> Path:
         return self.resolve(uri, for_write=for_write, materialize=materialize)[0]
+
+    def file_tree_reference(self, reference: str) -> tuple[str, str | None]:
+        """为文件树返回规范地址和工作区之外的实际根标签。"""
+        parsed = parse_resource_uri(reference)
+        if parsed.scope == "workspace" and parsed.kind == "files":
+            return self.canonical_uri(parsed, self.workspace), None
+        root, _ = self.resolve(resource_uri.file_uri_root(reference))
+        return self.canonical_uri(parsed, root), root.name or root.anchor

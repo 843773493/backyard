@@ -45,20 +45,20 @@ def logging_case(
     runtime = context.runtime_root_for_node(request.node.nodeid)
     artifacts = context.artifacts_dir / request.node.name
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     seed_developer_tools_package(prepared_developer_tools_package, home)
     workspace = Path(integration_workspace_root_path)
     port = integration_ports_for_file(Path(request.node.path)).port(0)
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     workspace_settings = config["settings"]["workspace"]
     provider = workspace_settings["llm"]["providers"]["primary"]
     provider["models"]["default"]["model"] = "e2e-stub-model"
     config["profiles"]["provider.primary"]["settings"]["model_options"]["api_key"] = ""
-    workspace_settings["llm"]["model_plans"]["default"] = {"primary": {"provider_id": "primary", "model_id": "default"}, "fallbacks": []}
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = f"http://127.0.0.1:{port}"
     workspace_settings.setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [
-        {"package_id": "boxteam.developer-tools", "package_version": prepared_developer_tools_package.name, "plugin_id": plugin_id, "enabled": True}
+        {"package_id": "backyard.developer-tools", "package_version": prepared_developer_tools_package.name, "plugin_id": plugin_id, "enabled": True}
         for plugin_id in ("terminal", "browser")
     ]
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -67,11 +67,11 @@ def logging_case(
     ) as replay:
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=port,
-            boxteam_home=home, artifacts_dir=artifacts,
+            backyard_home=home, artifacts_dir=artifacts,
             asgi_app="tests.integration.gateway.runtime_logging_app:app",
             extra_env={**replay.environment,
-                       "BOXTEAM_LOGGING_TEST_FAILURE": getattr(request, "param", "none"),
-                       "BOXTEAM_LOGGING_TEST_AUDIT": str(artifacts / "control-http.jsonl")},
+                       "BACKYARD_LOGGING_TEST_FAILURE": getattr(request, "param", "none"),
+                       "BACKYARD_LOGGING_TEST_AUDIT": str(artifacts / "control-http.jsonl")},
         )
         try:
             with httpx.Client(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
@@ -220,7 +220,7 @@ def test_warning_keeps_real_terminal_tool_bytes_and_workspace_records(logging_ca
     result = json.loads(tool_message["content"])
     assert result["output"].encode("utf-8") == expected.encode("utf-8")
     assert result["exit_code"] == 7 and result["status"] == "error"
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
     records = [json.loads(line) for line in (thread_node / "rollout/rollout.jsonl").read_text(encoding="utf-8").splitlines()]

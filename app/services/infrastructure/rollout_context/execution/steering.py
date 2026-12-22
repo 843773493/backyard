@@ -37,10 +37,15 @@ _STEER_RECEIPT_SELECT = (
 
 
 def _has_queued_user_input(connection: sqlite3.Connection, checkpoint_ns: str) -> bool:
+    version = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()[0]
+    # v82 开始支持把后台结果放入 Composer 队列；此前每个 Composer 项都是用户输入。
+    composer_input = "q.composer_operation_id IS NOT NULL"
+    if version >= 82:
+        composer_input += " AND q.result_batch IS NULL"
     return connection.execute(
         "SELECT 1 FROM execution_queue q LEFT JOIN executions e ON e.execution_id=q.execution_id "
         "WHERE q.checkpoint_ns=? AND q.phase='queued' AND q.priority=0 "
-        "AND ((q.composer_operation_id IS NOT NULL AND q.result_batch IS NULL) OR "
+        f"AND (({composer_input}) OR "
         "(e.accepted_ingress_id IS NOT NULL AND e.resumed_from_execution_id IS NULL)) LIMIT 1",
         (checkpoint_ns,),
     ).fetchone() is not None
@@ -69,7 +74,7 @@ class RolloutExecutionSteeringMixin:
     def execution_steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
         """完整 pending 引用和水位来自同一事务；导入历史不属于当前控制面。"""
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 revision = connection.execute(
                     "SELECT revision FROM execution_queue_revision WHERE singleton_id=1",
                 ).fetchone()[0]
@@ -101,14 +106,14 @@ class RolloutExecutionSteeringMixin:
                         *, checkpoint_ns: str = "") -> ExecutionSteerReceipt | None:
         """只读原操作，不借查询恢复或应用输入。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, checkpoint_ns) as connection:
+            with self._storage.read_connection(session_id, thread_id, checkpoint_ns, stable_metadata=True) as connection:
                 return self._steer_receipt(connection, session_id, thread_id, operation_id, checkpoint_ns)
         except RolloutNotMaterializedError:
             return None
 
     def pending_execution_steers(self, session_id: str, thread_id: str,
                                  execution_id: str) -> tuple[ExecutionSteerReceipt, ...]:
-        with self._storage.read_connection(session_id, thread_id) as connection:
+        with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
             return tuple(ExecutionSteerReceipt(*row) for row in connection.execute(
                 _STEER_RECEIPT_SELECT + "AND s.execution_id=? AND s.status='pending' ORDER BY s.accepted_commit_id",
                 ("", session_id, thread_id, execution_id),

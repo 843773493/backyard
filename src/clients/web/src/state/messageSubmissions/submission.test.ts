@@ -6,9 +6,14 @@ import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
 import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
 import { installWindowWithTimers, restoreGlobalDescriptor } from "../../tests/testGlobals";
 import { openBrowserViewDatabase, readBrowserView, updateBrowserView } from "../browserViewStore";
-import { readComposerDraft, writeComposerDraft } from "../composerDrafts/storage";
+import { attachmentsFromMessage, composerAttachmentInput } from "../composerDrafts/attachments";
+import { readComposerDraft, readComposerInputs, updateComposerDraft, updateComposerInputs } from "../composerDrafts/storage";
 import { freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission,
   releaseMessageSubmission, resubmitRejectedMessage, type MessageSubmissionOwner } from "./storage";
+
+async function writeComposerDraft(key: string | null, content: string): Promise<void> {
+  await updateComposerDraft(key, draft => ({ ...draft, revision: crypto.randomUUID(), content }));
+}
 
 const workspaceKey = gatewayWorkspaceKey({ gatewayId: "gateway-submission", workspaceId: "00000000-0000-4000-8000-000000000077" });
 const PORT = 48677;
@@ -66,8 +71,8 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
       }
       if (suffix === "complete") return response({ state: "committed" });
       expect(method).toBe("GET");
-      return response({ result: { file_id: `boxteam://attachments/${file.path}`,
-        directory_uri: `boxteam://attachments/${file.path}/`, name: file.path } });
+      return response({ result: { file_id: `backyard://attachments/${file.path}`,
+        directory_uri: `backyard://attachments/${file.path}/`, name: file.path } });
     }
     expect(method).toBe("POST");
     sent = JSON.parse(String(init?.body)) as MessageRunRequest;
@@ -83,7 +88,7 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
   expect(sent?.message.content).toBe("输入A");
   expect(sent?.message.attachments?.map(attachment => attachment.name)).toEqual(["a.txt", "b.txt"]);
   expect(sent?.run.queue_dispatch_policy).toBe("after_execution_interrupt");
-  expect(await readComposerDraft(draftKey)).toBe("");
+  expect((await readComposerDraft(draftKey)).content).toBe("");
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
 
@@ -113,6 +118,60 @@ test("响应丢失按原身份查询并交接，不产生第二个POST", async (
   expect(accepted).toEqual(receipt(record.request.operation_id));
   expect(methods).toEqual(["POST", "GET"]);
   expect(await loadMessageSubmissions(owner)).toEqual([]);
+});
+
+test("重新打开时原提交确认接纳，按前端身份更新列表且保留新草稿", async () => {
+  const scope = `composer-list-${owner.threadId}`;
+  const request = input();
+  await writeComposerDraft(scope, request.message.content);
+  const draft = await readComposerDraft(scope);
+  await updateComposerInputs(scope, () => [{
+    id: "front-A", operationId: request.operation_id, state: "editing", content: draft.content,
+    draftRevision: draft.revision, attachments: [], skills: [],
+  }]);
+  await freezeMessageSubmission(owner, request, scope);
+  expect((await readComposerInputs(scope)).entries[0]?.state).toBe("submitting");
+  await writeComposerDraft(scope, "新写的默认草稿");
+  installSessionApiFetchMock(({ method, path }) => {
+    expect(method).toBe("GET");
+    expect(path.endsWith(request.operation_id)).toBe(true);
+    return response({ session_id: owner.sessionId, thread_id: owner.threadId, operation_id: request.operation_id,
+      status: "accepted", accepted: receipt(request.operation_id) });
+  });
+  await reconcileMessageSubmissions(PORT, owner);
+  expect(await loadMessageSubmissions(owner)).toEqual([]);
+  expect((await readComposerInputs(scope)).entries).toMatchObject([
+    { id: "front-A", operationId: request.operation_id, state: "queued", messageId: "msg_canonical" },
+  ]);
+  expect((await readComposerDraft(scope)).content).toBe("新写的默认草稿");
+});
+
+test("重发历史 H 只提交留在 H 的附件，已取回的 A、B 和默认草稿 D 仍可继续编辑", async () => {
+  const scope = `composer-list-${owner.threadId}`;
+  const attachment = { file_id: "backyard://attachments/history/image.png", directory_uri: "backyard://attachments/history/",
+    name: "image.png", content_type: "image/png" };
+  const attachments = attachmentsFromMessage([attachment]);
+  const operationId = `op_${crypto.randomUUID()}`;
+  await writeComposerDraft(scope, "正在写的 D");
+  await updateComposerInputs(scope, () => [
+    { id: "front-A", state: "editing", content: "A", attachments: [], skills: [] },
+    { id: "front-B", state: "editing", content: "B", attachments: [], skills: [] },
+    { id: "front-H", state: "editing", content: "H", attachments, skills: [], operationId },
+  ]);
+  installSessionApiFetchMock(({ method, init }) => {
+    expect(method).toBe("POST");
+    const sent = JSON.parse(String(init?.body)) as MessageRunRequest;
+    expect(sent.operation_id).toBe(operationId);
+    expect(sent.message).toMatchObject({ content: "H", attachments: [attachment] });
+    expect(sent.message.attachments).toHaveLength(1);
+    return response(receipt(operationId));
+  });
+  await sendUserMessage(PORT, owner.sessionId, "H", "default", attachments.map(composerAttachmentInput),
+    workspaceKey, "after_execution", owner.threadId, operationId, undefined, [], undefined, scope);
+  expect((await readComposerDraft(scope)).content).toBe("正在写的 D");
+  expect((await readComposerInputs(scope)).entries.map(entry => [entry.id, entry.state])).toEqual([
+    ["front-A", "editing"], ["front-B", "editing"], ["front-H", "queued"],
+  ]);
 });
 
 test("撤销观察后迟到的接收响应不释放尚未交接的输入", async () => {
@@ -165,10 +224,12 @@ test("拒绝状态保存失败仍保留唯一冻结输入，不向Composer报告
 test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不影响B及共享引用", async () => {
   const request = input();
   request.message.skill_selection = { skill_refs: ["skill-entry:workspace:review"] };
-  const record = await freezeMessageSubmission(owner, request);
-  const shared = await freezeMessageSubmission(owner, { ...request, operation_id: `op_${crypto.randomUUID()}` });
   const draftKey = `submission-draft-${owner.threadId}`;
   await writeComposerDraft(draftKey, "草稿B");
+  await updateComposerInputs(draftKey, () => [{ id: "front-A", state: "editing", content: request.message.content,
+    operationId: request.operation_id, attachments: [], skills: [{ id: "skill-entry:workspace:review", name: "Review" }] }]);
+  const record = await freezeMessageSubmission(owner, request, draftKey);
+  const shared = await freezeMessageSubmission(owner, { ...request, operation_id: `op_${crypto.randomUUID()}` });
   let requests = 0;
   installSessionApiFetchMock(({ method }) => {
     requests += 1;
@@ -188,12 +249,16 @@ test("拒绝输入不在重启时发送；明确重提原子交接，丢弃不�
   expect(next.request.message.skill_selection).toEqual(request.message.skill_selection);
   expect("run" in next.request && next.request.run).toEqual(request.run);
   expect((await loadMessageSubmissions(owner)).map(item => item.request.operation_id)).toEqual([next.request.operation_id, shared.request.operation_id]);
+  expect((await readComposerInputs(draftKey)).entries).toMatchObject([{ id: "front-A", state: "submitting",
+    content: "明确编辑后的A", operationId: next.request.operation_id,
+    attachments: [{ file_id: "inline-a" }, { file_id: "inline-b" }],
+    skills: [{ id: "skill-entry:workspace:review", name: "Review" }] }]);
   await releaseMessageSubmission(next);
   expect((await loadMessageSubmissions(owner))[0]!.request.message.attachments).toEqual(shared.request.message.attachments);
   const omitted = await resubmitRejectedMessage((await loadMessageSubmissions(owner))[0]!, "不带失效技能重新发送", true);
   expect(omitted.request.message.skill_selection).toBeUndefined();
   expect(omitted.request.message.attachments).toEqual(shared.request.message.attachments);
-  expect(await readComposerDraft(draftKey)).toBe("草稿B");
+  expect((await readComposerDraft(draftKey)).content).toBe("草稿B");
 });
 
 test("原生文件输入只上传一次，结果未知后重试使用冻结引用", async () => {
@@ -212,8 +277,8 @@ test("原生文件输入只上传一次，结果未知后重试使用冻结引�
       return response({ state: "committed" });
     }
     if (path === `${transferRoot}/${transferId}`) {
-      return response({ result: { file_id: "boxteam://attachments/native/a.txt",
-        directory_uri: "boxteam://attachments/native/", name: "a.txt" } });
+      return response({ result: { file_id: "backyard://attachments/native/a.txt",
+        directory_uri: "backyard://attachments/native/", name: "a.txt" } });
     }
     if (method === "POST") {
       posts += 1; bodies.push(JSON.parse(String(init?.body)) as MessageRunRequest);
@@ -224,8 +289,8 @@ test("原生文件输入只上传一次，结果未知后重试使用冻结引�
   await expect(sendUserMessage(PORT, owner.sessionId, "输入", "default", [{ file_id: "/target/native/a.txt" }],
     workspaceKey, "after_execution", owner.threadId, operationId)).rejects.toBeInstanceOf(MessageSubmissionUnknownError);
   const record = (await loadMessageSubmissions(owner))[0]!;
-  expect(record.request.message.attachments![0]).toEqual({ file_id: "boxteam://attachments/native/a.txt",
-    directory_uri: "boxteam://attachments/native/", name: "a.txt" });
+  expect(record.request.message.attachments![0]).toEqual({ file_id: "backyard://attachments/native/a.txt",
+    directory_uri: "backyard://attachments/native/", name: "a.txt" });
   await submitFrozenMessage(PORT, record);
   expect(transfers).toBe(1); expect(posts).toBe(2); expect(bodies[1]).toEqual(bodies[0]);
 });

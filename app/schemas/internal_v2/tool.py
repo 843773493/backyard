@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 from pydantic import BaseModel, Field, field_validator
 
 

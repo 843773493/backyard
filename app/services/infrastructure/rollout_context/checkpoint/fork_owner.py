@@ -154,6 +154,13 @@ class CheckpointForkOwner:
         # 相等只核对已授权的持久决定；首次 local 决定必须先经实际 owner nonce 握手。
         return source_domain, target_domain, local
 
+    @staticmethod
+    def writes_local_prefix_directly(creation: SessionCreationRecord | None) -> bool:
+        if creation is None or creation.purpose != "context_fork" or creation.request_intent_json is None:
+            return False
+        intent = json.loads(creation.request_intent_json)
+        return intent["capture_decision"]["capture_owner"] == "local" and intent["request"]["mode"] != "full_rollout_copy"
+
     def require_target_capture(
         self, expected: ForkSourceCaptureRecord, *, creation: SessionCreationRecord | ThreadCreationRecord | None = None,
     ) -> ForkSourceCaptureRecord:
@@ -536,8 +543,10 @@ class CheckpointForkOwner:
                     fork_id=capture.fork_id, materialization_id=capture.materialization_id,
                     journal_state="committed", source_snapshot_sha256=capture.snapshot_sha256,
                 )
-            root = capture_directory(self._storage.storage.sessions_dir, capture)
-            if root.exists() or root.is_symlink():
+            storage = self._storage.storage
+            root = capture_directory(storage.sessions_dir, capture)
+            direct = self.writes_local_prefix_directly(creation_record)
+            if not direct and (root.exists() or root.is_symlink()):
                 source_snapshot, marker_hash = await run_sync_shielded(
                     read_captured_snapshot, self._storage.storage.sessions_dir, capture,
                 )
@@ -558,7 +567,8 @@ class CheckpointForkOwner:
                         "gateway_id": get_current_gateway_id(), "same_storage_owner": True,
                         "source_gateway_id": creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),
                     })
-                    root.mkdir(parents=True, exist_ok=False, mode=0o700)
+                    if not direct:
+                        root.mkdir(parents=True, exist_ok=False, mode=0o700)
                     source_snapshot, marker_hash = await self.source._capture_fork_source_snapshot(
                         source_session_id=source_session_id, source_owner=source_owner, mode=mode,
                         checkpoint_ns=checkpoint_ns, snapshot_root=root, capture_record=capture,
@@ -566,6 +576,9 @@ class CheckpointForkOwner:
                         allow_tool_item_fork=(creation_record is not None and creation_record.purpose == "context_fork"
                                               or thread_creation_record is not None and thread_creation_record.purpose == "fork"),
                         source_gateway_id=creation_intent["source_gateway_id"] if creation_intent is not None else get_current_gateway_id(),
+                        direct_target_root=storage.root(
+                            target_session_id, checkpoint_ns, thread_id=target_owner.thread_id,
+                        ).parent if direct else None,
                     )
             if source_external and source_snapshot.attachments:
                 if self.source.attachment_store is None:
@@ -636,11 +649,12 @@ class CheckpointForkOwner:
                 target_thread_id=target_owner.thread_id,
                 checkpoint_ns=checkpoint_ns,
             )
-            finalize_target_snapshot_publication(
-                self._storage.storage, target_session_id=target_session_id,
-                target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns,
-                materialization_id=materialization_id,
-            )
+            if capture_record.marker_sha256 is not None:
+                finalize_target_snapshot_publication(
+                    self._storage.storage, target_session_id=target_session_id,
+                    target_thread_id=target_owner.thread_id, checkpoint_ns=checkpoint_ns,
+                    materialization_id=materialization_id,
+                )
 
         # 取消后也须等此次 journal 提交与暂存清理结束，才能交还创建准入。
         await run_sync_shielded(complete_target)
@@ -934,6 +948,10 @@ class CheckpointForkOwner:
 
         await run_sync_shielded(confirm)
 
+    async def register_materialized_history(self, session_id: str, thread_id: str) -> None:
+        """持目标 Session 发布锁，先登记已验证的物化历史，再发布目录。"""
+        await run_sync_shielded(self._storage.storage.register_history_prune, session_id, thread_id)
+
     async def finalize_published_fork(self, record: SessionCreationRecord) -> None:
         capture = self._storage.forks._catalog_store().get_fork_source_capture(creation_key=record.session_creation_idempotency_key)
         if capture is not None and self.source.attachment_store is not None:
@@ -956,3 +974,4 @@ class CheckpointForkOwner:
         await run_sync_shielded(remove_captured_snapshot, self._storage.storage.sessions_dir, capture)
         if self.source.attachment_store is not None:
             await self.source.attachment_store.process_pending_directories()
+        await self.recovery.release_prepared_fork_retentions(record)

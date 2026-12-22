@@ -29,7 +29,7 @@ export class ReactSurface {
     const document = container.ownerDocument;
     this.host = document.createElement('div');
     this.overlay = document.createElement('div');
-    this.host.className = 'boxteam-react-surface';
+    this.host.className = 'backyard-react-surface';
     this.host.style.cssText = 'display:block;position:relative;min-width:0;height:100%';
     // 上游工作台根节点会取消 wheel 默认行为；React 产品区域使用浏览器原生滚动。
     this.host.addEventListener('wheel', event => event.stopPropagation(), { passive: true });

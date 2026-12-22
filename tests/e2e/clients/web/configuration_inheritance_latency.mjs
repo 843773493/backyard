@@ -6,8 +6,8 @@ import { expect } from 'playwright/test';
 import { Perf } from '../../../harness/js/performance.mjs';
 import { observePage } from '../../../harness/js/browser-performance.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_CONFIG_LATENCY_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_CONFIG_LATENCY_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须显式指定性能产物目录');
 const cleanup = [];
 const perf = new Perf({ projectRoot: process.cwd(), performanceDir: artifacts, runRoot: artifacts,
@@ -54,7 +54,7 @@ try {
     const receipt = await page.evaluate(async ({ url, token, owner }) => {
       const started = performance.now(), wallStartedMs = Date.now();
       const response = await fetch(url, { cache: 'no-store', headers: { 'X-Local-Token': token,
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
       const text = await response.text(), body = JSON.parse(text);
       if (!response.ok || !body.request_id || body.request_id !== response.headers.get('x-request-id')) {
         throw new Error(JSON.stringify({ url, status: response.status, body }));
@@ -74,7 +74,7 @@ try {
   const roots = (await api('/api/v1/workspace/files/roots')).data;
   // 五个普通文件和原生Settings组成六个真实编辑器，全部保留至采样结束。
   for (let index = 0; index < 5; index++) {
-    const uri = await page.evaluate(({ owner, root, index }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
+    const uri = await page.evaluate(({ owner, root, index }) => globalThis.workbench.URI.from({ scheme: 'backyard-file',
       authority: owner.gatewayId, path: `/${owner.workspaceId}/${encodeURIComponent(root)}/latency-editor-${index}.txt` }).toString(),
     { owner: fixture, root: roots.workspace_uri, index });
     await command('_workbench.open', uri, [undefined, { pinned: true }]);
@@ -88,7 +88,7 @@ try {
   for (const value of Object.values(configured)) assert.equal(Object.keys(value.models).length, 10);
   result.owner = { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId, activeRevision: source.active_revision };
   firstSettingsStarted = performance.now();
-  if (!fixture.httpOnly) await command('boxteam.settings.modelsProviders', location, fixture.providers[0], fixture.models[0]);
+  if (!fixture.httpOnly) await command('backyard.settings.modelsProviders', location, fixture.providers[0], fixture.models[0]);
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   if (!fixture.httpOnly) {
     await expect(form.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', fixture.providers[0]);
@@ -122,7 +122,7 @@ try {
     for (let iteration = 0; iteration < (fixture.firstSettingsOnly ? 1 : 20); iteration++) {
       const provider = fixture.providers[iteration], model = fixture.models[iteration % 10];
       const started = fixture.firstSettingsOnly ? firstSettingsStarted : performance.now();
-      if (!fixture.firstSettingsOnly) await command('boxteam.settings.modelsProviders', location, provider, model);
+      if (!fixture.firstSettingsOnly) await command('backyard.settings.modelsProviders', location, provider, model);
       const article = form.locator(`article[data-definition-id="${provider}"]`), detail = article.locator(`[data-model-id="${model}"]`);
       await expect(detail).toBeVisible();
       await expect(detail.getByRole('textbox', { name: '模型名称', exact: true })).toBeEditable();

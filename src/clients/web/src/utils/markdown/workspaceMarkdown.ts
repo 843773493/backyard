@@ -19,7 +19,7 @@ export function resolveWorkspaceMarkdownTarget(
   if (trimmed.startsWith("#")) {
     return { kind: "anchor", href: trimmed };
   }
-  if (trimmed.startsWith("boxteam://")) {
+  if (trimmed.startsWith("backyard://")) {
     const index = trimmed.indexOf("#");
     return { kind: "workspace", path: index < 0 ? trimmed : trimmed.slice(0, index), fragment: index < 0 ? "" : trimmed.slice(index) };
   }

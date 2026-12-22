@@ -1,7 +1,7 @@
 """工具发现的真实 MCP 发布目录、结果存储和调用上下文装配。"""
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.tools import StructuredTool
 
 from app.agents.policy.tool_capability import ToolPolicyResolver
@@ -76,7 +76,7 @@ async def catalog_runtime(catalog_workspace, extension_catalog_policy_resolver, 
             policies_for = configured_policies
         skill_sources = (SkillToolSource(
             name="CI Guide", source_id="workspace-skills:v1", entry_identity="workspace-skill:ci-guide:v1",
-            display_uri="boxteam://workspace/test/resources/skills/CI%20Guide/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/CI%20Guide/SKILL.md",
         ),) if getattr(request, "param", None) == "with-skill-association" else ()
         publisher = McpCatalogResourcePublisher(
             registry=registry, custom_tools=custom, policy_resolver=policies_for,

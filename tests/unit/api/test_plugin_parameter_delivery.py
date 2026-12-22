@@ -8,7 +8,7 @@ from threading import RLock
 from types import SimpleNamespace
 
 import pytest
-from boxteam_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.http import verify_local_control_request
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import JsonValue
@@ -64,7 +64,7 @@ def delivery_api(
         workspace_root=workspace_root,
         workspace_id=workspace_id,
     )
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", "runtime-control-token")
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", "runtime-control-token")
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
     application.exception_handler(HTTPException)(workspace_http_exception_handler)
@@ -73,8 +73,8 @@ def delivery_api(
     application.dependency_overrides[verify_local_control_request] = lambda: None
     with TestClient(application, raise_server_exceptions=False, headers={
         "X-Request-ID": REQUEST_ID,
-        "X-BoxTeam-Gateway-Id": GATEWAY_ID,
-        "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Backyard-Gateway-Id": GATEWAY_ID,
+        "X-Backyard-Workspace-Id": workspace_id,
         "X-Local-Token": "runtime-control-token",
     }) as client:
         try:

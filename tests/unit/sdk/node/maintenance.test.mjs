@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { startMaintenance } from "@boxteam/plugin-sdk/maintenance";
+import { startMaintenance } from "@backyard/plugin-sdk/maintenance";
 
 const flush = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 

@@ -15,7 +15,7 @@ from pathlib import Path
 import commentjson
 import psutil
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -42,8 +42,8 @@ ENTRY = '''
 import os, asyncio, json
 from fastapi import FastAPI
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='command-ui-proof')
 async def execute(arguments, context):
     await context.progress(1, 2, '真实插件进度')
@@ -54,7 +54,7 @@ async def execute(arguments, context):
 async def shutdown(): server.should_exit = True
 app = FastAPI()
 app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
 
@@ -71,14 +71,14 @@ def plugin_commands_port(request: pytest.FixtureRequest) -> Iterator[int]:
 
 def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plugin_commands_port: int) -> None:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "自有命令 Workbench 验收需要 Chromium"
     workspace = prepare_test_workspace(workspace_root=context.workspace_root,
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", template_items=())
     install_test_workspace_config(workspace_root=workspace, config_path=context.project_root / "configs/tests/workspace/default.jsonc",
         schema_path=context.project_root / "configs/workspace_schema.jsonc")
-    configuration = workspace / ".boxteam/workspace.jsonc"
+    configuration = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(configuration.read_text())
     clear_test_provider_api_keys(config)
     base_url = f"http://127.0.0.1:{plugin_commands_port}"
@@ -116,17 +116,17 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
             archive.writestr("entry.py", ENTRY.replace("VERSION", version))
         packages[version] = str(archive_path.resolve())
     (workspace / "command-ui.txt").write_text("命令菜单验收\n", encoding="utf-8")
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     gateway_configuration = prepare_test_home(gateway_home)
     gateway_config = commentjson.loads(gateway_configuration.read_text(encoding="utf-8"))
     # 启动时打开现有 Trace 日志，与之后的插件绑定结算分开。
     gateway_config["settings"]["gateway"]["logging"] = {"runtime": {"level": "debug", "pretty": True}}
     gateway_configuration.write_text(json.dumps(gateway_config), encoding="utf-8")
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=plugin_commands_port,
-        boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets),
+        backyard_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets),
                    "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-                   "BOXTEAM_DEFAULT_BACKEND_PORT": str(integration_ports_for_file(Path(request.node.path)).port(10))})
+                   "BACKYARD_DEFAULT_BACKEND_PORT": str(integration_ports_for_file(Path(request.node.path)).port(10))})
     try:
         # 冷启动有独立边界。Workbench 操作与暖读从真实工作区就绪后开始量测。
         wait_for_http_ok(f"{base_url}/api/v1/health", gateway.process, headers=LOCAL_TOKEN_HEADERS)
@@ -138,7 +138,7 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = subprocess.run(command_line, cwd=context.project_root, timeout=165, check=False, capture_output=True,
                 env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_COMMAND_UI_INPUT": json.dumps({"baseUrl": base_url,
+                    "BACKYARD_COMMAND_UI_INPUT": json.dumps({"baseUrl": base_url,
                         "artifacts": str(context.artifacts_dir), "packagePaths": packages, "output": str(output.resolve()),
                         "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                                      "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"})})
@@ -187,6 +187,6 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
         assert receipt["userOverrideTookPrecedence"]
         assert receipt["uninstalledVersions"] == ["1.0.0", "2.0.0"]
         assert all(not psutil.pid_exists(pid) for pid in receipt["exitedPids"])
-        assert not (context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/proof.command-ui").exists()
+        assert not (context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/proof.command-ui").exists()
     finally:
         close_gateway_process(gateway)

@@ -1,11 +1,11 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
-import type { ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { GatewayConfigSourceDocumentDTO, GatewayConfigSourceEditRequest, GatewayConfigSourcePreflightDTO, GatewayConfigSourcesDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { ConfigSourceDocumentDTO, ConfigSourceEditRequest } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { GatewayRequestTarget, GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { getConfigSourceDocument, inspectSourcePlanModels, watchConfigChanges, listConfigSources, preflightConfigSource, prepareConfigDefinitionCopy, saveConfigSource } from '../../../../web/src/api/configSources.js';
 import { watchPluginConfigurationSchemas } from '../../../../web/src/api/pluginConfigurationSchemas.js';
 import { gateway } from '../../workspace/agentApi.js';
-import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { SettingsScope } from '../categories.js';
 
 export type SourceDocument = GatewayConfigSourceDocumentDTO | ConfigSourceDocumentDTO;
@@ -16,7 +16,7 @@ export type SourceBaseline = Pick<SourceIntent, 'base_file_digest' | 'base_layer
 export function settingsSourceScope(target: Pick<GatewayRequestTarget, 'workspace_id'>, source: { layer: string; uri?: string | null }): SettingsScope {
   if (!target.workspace_id) return 'gateway';
   return source.layer === 'workspace' || source.layer === 'runtime_override'
-    || source.layer === 'source' && source.uri?.startsWith('boxteam://workspace/') ? 'workspace' : 'backend';
+    || source.layer === 'source' && source.uri?.startsWith('backyard://workspace/') ? 'workspace' : 'backend';
 }
 
 /** 业务投影保持平铺；原文档路径由明确的 Gateway／Workspace 目标决定。 */
@@ -48,7 +48,7 @@ export class ConfigurationSourceOwner {
     return '/api/gateway/config/sources' + (sourceKey === undefined ? '' : '/' + encodeURIComponent(sourceKey)) + operation + (query.size ? '?' + query : '');
   }
   private request<T>(path: string, options: RequestInit = {}): Promise<T> {
-    return gateway.request<T>(path, { ...options, cache: 'no-store', headers: { 'X-BoxTeam-Target-Gateway-Id': this.target.gateway_id } });
+    return gateway.request<T>(path, { ...options, cache: 'no-store', headers: { 'X-Backyard-Target-Gateway-Id': this.target.gateway_id } });
   }
   list(signal?: AbortSignal) {
     return this.target.workspace_id ? listConfigSources(0, this.workspace, signal)

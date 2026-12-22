@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   configureRuntimeLogging, createRuntimeLogger, loadRuntimeLogContract,
   applyRuntimeLogging, runtimeLoggingState,
-} from "@boxteam/plugin-sdk/logging";
+} from "@backyard/plugin-sdk/logging";
 
 const contract = loadRuntimeLogContract();
 afterEach(() => configureRuntimeLogging({}, contract));

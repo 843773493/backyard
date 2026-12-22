@@ -251,7 +251,7 @@ def test_workspace_resolver_never_escapes_on_host_absolute_path(
         resolver.workspace_relative_path(str(host_path))
 
 
-@pytest.mark.parametrize("raw_path", ["boxteam-session://current/attachments/att_owned", "boxteam-session://current/attachments/../secret"])
+@pytest.mark.parametrize("raw_path", ["backyard-session://current/attachments/att_owned", "backyard-session://current/attachments/../secret"])
 def test_ordinary_workspace_resolver_rejects_old_artifact_scheme(tmp_path: Path, raw_path: str, path_factory) -> None:
     with pytest.raises(ValueError):
         path_factory(tmp_path).workspace_relative_path(raw_path)
@@ -260,7 +260,7 @@ def test_ordinary_workspace_resolver_rejects_old_artifact_scheme(tmp_path: Path,
 def test_three_inputs_share_workspace_target_without_identity_writes(tmp_path: Path, path_factory) -> None:
     workspace_id = "019d1b4a-1111-7000-8000-000000000001"
     bind_workspace_id(tmp_path, workspace_id)
-    identity = tmp_path / ".boxteam/workspace-identity.json"
+    identity = tmp_path / ".bkyd/workspace-identity.json"
     before = identity.stat()
     resolver = path_factory(tmp_path)
     relative = "目录/文件 %.txt"
@@ -272,18 +272,18 @@ def test_three_inputs_share_workspace_target_without_identity_writes(tmp_path: P
 def test_explicit_file_owner_does_not_read_or_create_identity(tmp_path: Path, path_factory) -> None:
     uri = resource_display_uri(scope="workspace", scope_id="019d1b4a-1111-7000-8000-000000000001", kind="files", tail_segments=("root", "file.txt"))
     assert path_factory(tmp_path).workspace_relative_path(uri) == "file.txt"
-    assert not (tmp_path / ".boxteam").exists()
+    assert not (tmp_path / ".bkyd").exists()
 
 
 @pytest.mark.parametrize("value", [
-    "Boxteam://workspace/target/resources/files/root/file.txt",
+    "Backyard://workspace/target/resources/files/root/file.txt",
     "file://target/file.txt",
-    "boxteam://workspace/target/resources/skills/example/SKILL.md",
+    "backyard://workspace/target/resources/skills/example/SKILL.md",
 ])
 def test_unsupported_uri_never_becomes_native_filename(tmp_path: Path, value: str, path_factory) -> None:
     with pytest.raises(ValueError):
         path_factory(tmp_path).workspace_relative_path(value)
-    assert not (tmp_path / ".boxteam").exists()
+    assert not (tmp_path / ".bkyd").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="非 Windows 目标的明确拒绝")

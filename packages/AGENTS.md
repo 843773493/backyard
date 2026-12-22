@@ -1,6 +1,6 @@
 # 目录用途
 
-`packages/` 存放可独立构建、测试或发布的 BoxTeam JavaScript 包。
+`packages/` 存放可独立构建、测试或发布的 Backyard JavaScript 包。
 
 # 可修改内容
 

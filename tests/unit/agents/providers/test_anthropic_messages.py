@@ -5,7 +5,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import HumanMessage
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.runtime.provider_model import build_model_from_provider
 
 
@@ -41,7 +41,7 @@ def test_anthropic_messages_mode_uses_litellm_chat_model(
 ) -> None:
     model = build_model_from_provider(anthropic_provider, {})
 
-    assert isinstance(model, BoxteamLiteLLMChatModel)
+    assert isinstance(model, BackyardLiteLLMChatModel)
     assert model.custom_llm_provider == "anthropic"
     assert model.api_base == "https://example.com/anthropic"
     assert model.thinking_blocks_replay is True
@@ -93,14 +93,14 @@ async def test_anthropic_messages_stream_passes_native_body_to_transport(
                 raise StopAsyncIteration from error
 
     async def fake_acompletion_with_retry(
-        _self: BoxteamLiteLLMChatModel,
+        _self: BackyardLiteLLMChatModel,
         **kwargs: Any,
     ) -> RawStream:
         captured.update(kwargs)
         return RawStream()
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )

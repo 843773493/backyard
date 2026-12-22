@@ -1,20 +1,34 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 if (process.isMainFrame) {
-  contextBridge.exposeInMainWorld('boxteamWindowControls', {
-    /** @param {string} active @param {string} inactive */
-    setSymbolColors(active, inactive) {
-      ipcRenderer.send('boxteam:window-control-colors', active, inactive);
+  if (process.platform === 'win32') {
+    contextBridge.exposeInMainWorld('backyardWindowControls', {
+      /** @param {string} active @param {string} inactive */
+      setSymbolColors(active, inactive) {
+        ipcRenderer.send('backyard:window-control-colors', active, inactive);
+      },
+    });
+  }
+  contextBridge.exposeInMainWorld('backyardThreadAttention', {
+    /** @param {number} count @param {string} description */
+    setUnreadSessions(count, description) {
+      ipcRenderer.send('backyard:unread-session-badge', count, description);
     },
+    ...(process.argv.includes('--backyard-unread-notifications') ? {
+      /** @param {string} title @param {string} body @param {boolean} sound */
+      notifyUnreadSession(title, body, sound) {
+        ipcRenderer.send('backyard:unread-session-notification', title, body, sound);
+      },
+    } : {}),
   });
-  if (process.argv.includes('--boxteam-managed-updates')) {
-    const channel = 'boxteam:installed-update';
-    const stateChannel = 'boxteam:installed-update-state';
-    contextBridge.exposeInMainWorld('boxteamInstalledUpdates', {
+  if (process.argv.includes('--backyard-managed-updates')) {
+    const channel = 'backyard:installed-update';
+    const stateChannel = 'backyard:installed-update-state';
+    contextBridge.exposeInMainWorld('backyardInstalledUpdates', {
       state: () => ipcRenderer.invoke(channel, 'state'),
       check: () => ipcRenderer.invoke(channel, 'check'),
       download: () => ipcRenderer.invoke(channel, 'download'),
-      install: () => ipcRenderer.invoke(channel, 'install'),
+      restart: () => ipcRenderer.invoke(channel, 'restart'),
       cancel: () => ipcRenderer.invoke(channel, 'cancel'),
       source: () => ipcRenderer.invoke(channel, 'source'),
       /** @param {string | null} value */

@@ -7,7 +7,7 @@ import threading
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.testclient import TestClient
 
@@ -33,8 +33,8 @@ def realtime_client(monkeypatch):
     app.state.realtime_cleanup = (cleanup_started, cleanup_release)
 
     @app.get('/api/v1/session-catalog/events/stream')
-    async def events(request: Request, after: int = 0, x_boxteam_workspace_id: str | None = Header(default=None)):
-        calls.append((after, x_boxteam_workspace_id, request.state.request_id))
+    async def events(request: Request, after: int = 0, x_backyard_workspace_id: str | None = Header(default=None)):
+        calls.append((after, x_backyard_workspace_id, request.state.request_id))
         if after == 410:
             raise HTTPException(410, detail={"code": "cursor_gone"})
         if after == 413:
@@ -99,7 +99,7 @@ def authenticate(client):
 def subscribe(socket, identity, after=0, workspace='one'):
     socket.send_json({"type": "subscribe", "subscription_id": identity,
                       "path": f'/api/v1/session-catalog/events/stream?after={after}',
-                      "headers": {"X-BoxTeam-Workspace-ID": workspace}})
+                      "headers": {"X-Backyard-Workspace-ID": workspace}})
 
 
 def test_multiple_workspaces_and_cancel_keep_other_subscription(realtime_client):

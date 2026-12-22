@@ -175,7 +175,7 @@
 
 ### Requirement: 会话产物引用必须迁入统一寻址并保留原 owner
 
-附件 MUST 使用唯一寻址 owner 登记的 workspace attachments 目录及文件 child 引用，按 `managed-attachment-directories` 保留每次独立上传的目录身份、精确关联和 30 天回收；旧 Session 附件 URI只用于迁入后的精确历史解析，不生成新引用。目录可通过同一文件 owner 导航，原件与预览只读，派生区复用现有授权文件写入；附件 URI 的能力 MUST 限于所属附件根，不扩展至其它资源；普通文件入口不按目录名限制访问。工具输出仍使用 Session 单文件引用，保留原 result ID、精确访问授权及生命周期，不开放产物目录遍历或通用修改。生成、读取、工具结果、Provider 输入及 Web/历史投影 MUST 使用同一规范 URI；`boxteam-session://` scheme 和旧解析分支迁齐调用方后物理下线，不保留别名、旧 blob writer 或双读。未授权与不存在遵守各原 owner 的披露合同。
+附件 MUST 使用唯一寻址 owner 登记的 workspace attachments 目录及文件 child 引用，按 `managed-attachment-directories` 保留每次独立上传的目录身份、精确关联和 30 天回收；旧 Session 附件 URI只用于迁入后的精确历史解析，不生成新引用。目录可通过同一文件 owner 导航，原件与预览只读，派生区复用现有授权文件写入；附件 URI 的能力 MUST 限于所属附件根，不扩展至其它资源；普通文件入口不按目录名限制访问。工具输出仍使用 Session 单文件引用，保留原 result ID、精确访问授权及生命周期，不开放产物目录遍历或通用修改。生成、读取、工具结果、Provider 输入及 Web/历史投影 MUST 使用同一规范 URI；`backyard-session://` scheme 和旧解析分支迁齐调用方后物理下线，不保留别名、旧 blob writer 或双读。未授权与不存在遵守各原 owner 的披露合同。
 
 统一 URI 的读取分派 MUST 将附件交原附件 owner 取得内容，保留既有 `original`/`thumbnail` 变体参数；变体不成为 URI query、fragment 或另一套文件身份。Web 附件内容接口仍消费同一 owner，既有 `read_file` 对受支持媒体返回原有媒体 block，并经现有 `project_tool_message_content` 和目标 Provider 能力处理。通用文本读取仅消费文本能力，不能替代二进制原件或将其以替换字符返回；不新增 `attachment.xxx` 工具、通用二进制写入平台或私有目录读取旁路。
 
@@ -196,7 +196,7 @@
 
 #### Scenario: 旧 scheme 被拒绝
 
-- **WHEN** 入口收到 boxteam-session scheme 或猜测会话私有目录
+- **WHEN** 入口收到 backyard-session scheme 或猜测会话私有目录
 - **THEN** 明确拒绝，不走旧 parser，不扫描旧开发数据或生成兼容地址
 
 ### Requirement: Webview 资源缓存沿原版加载与隔离规则
@@ -326,6 +326,18 @@ include／exclude SHALL 按选定根内相对路径使用原 glob 合同，exclu
 #### Scenario: 描述目录不读取正文
 - **WHEN** 工作台在打开文本前 stat 真实目录根或非文本文件
 - **THEN** 描述返回真实类型及文件系统观察值，不调用文本读取；不存在的目录明确失败，内容模型的写入基线不受 stat 影响
+
+#### Scenario: 从会话正文打开文件或目录
+- **WHEN** 用户单击正文中可识别的文件或目录路径
+- **THEN** Thread 按目标文件 owner 回执打开右侧的「文件」。可预览文件保留引用的行号，目录在对应根下展开祖先并定位、展开目标。目录不走正文读取，外部卷根仅作为本次会话文件树的临时浏览根。用户仍可从菜单在原生编辑器打开文件，显式二进制链接沿原下载入口处理
+
+#### Scenario: 同一正文引用执行文件动作
+- **WHEN** 用户右击会话正文中的路径或本地图片
+- **THEN** 菜单消费文件 owner 返回的规范 URI、文件或目录类型和可用能力；解析目录只检查元数据，文件类型最多读取有界前缀，不返回正文或构建预览版本。预览、定位、下载和复制指向同一个已解析目标，目录可定位，非根目录可下载 ZIP，文本可预览及进入原生编辑器，存在行号时可复制带行号的资源链接。工作区内文件可复制相对工作区根的路径，系统定位通过目标主机的原文件入口执行。正文渲染和悬停不发起文件解析
+
+#### Scenario: 会话正文标题和网页链接
+- **WHEN** 用户单击 Markdown 标题锚点，或从 HTTP(S) 链接菜单选择在工作台浏览器中打开
+- **THEN** 标题只在当前消息内定位，必要时展开该条正文，不修改工作台的页面 URL。网页继续由用户显式打开，工作台浏览器使用当前 Thread 所属目标的 Browser owner 和生命周期
 
 #### Scenario: 已登记 route 改变后保存
 - **WHEN** 同一稳定 Gateway／工作区的 route 改变，或编辑器 stat 后后台文件正文改变

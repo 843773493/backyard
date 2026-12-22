@@ -36,7 +36,7 @@ test("原始消息内容为空时仍区分于找不到消息", () => {
 test("Skill 汇总只消费成功加载回执，不从普通读取或调用参数推断", () => {
   const summary = buildAgentStateSummary([
     { role: "assistant", tool_calls: [{ name: "skill_load", args: { name: "only-requested" } },
-      { name: "read_file", args: { path: ".boxteam/skills/fake/SKILL.md" } }] },
+      { name: "read_file", args: { path: ".bkyd/skills/fake/SKILL.md" } }] },
     { role: "tool", name: "read_file", content: "---\nname: fake\nallowed-tools: fake_tool\n---" },
     { role: "tool", name: "skill_load", content: JSON.stringify({ name: "actual", mode: "tracked",
       status: "rebound", append_status: "appended", queued: true, error: null }) },

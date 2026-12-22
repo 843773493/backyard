@@ -124,7 +124,7 @@ def build_runtime_reminder_decision(
         # 以 identity/content 冲突显式拒绝，而不是悄悄追加第二条提醒。
         item_id=f"item-{source_id}",
         execution_id=execution_id,
-        extensions={"boxteam.checkpoint.annotations": {
+        extensions={"backyard.checkpoint.annotations": {
             "extension_version": "1", "protection": "public",
             "value": dict(prepared.metadata),
         }},

@@ -47,14 +47,18 @@ class ThreadNoticeStore:
 
     def snapshot(self, session_id: str, thread_id: str, notice_ids: Sequence[str]) -> ThreadNoticeState:
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
-                return self._snapshot(connection, session_id, thread_id, notice_ids)
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+                version = self._storage._deferred_rollout_version(connection)
+                if version not in {40, 41}:
+                    return self._snapshot(connection, session_id, thread_id, notice_ids)
         except RolloutNotMaterializedError:
-            return ThreadNoticeState(session_id=session_id, thread_id=thread_id, revision=0, acknowledged_ids=[], covered_ids=list(dict.fromkeys(notice_ids)))
+            pass
+        # v42 才引入确认表，未建库和更早的支持版本都没有已确认提示。
+        return ThreadNoticeState(session_id=session_id, thread_id=thread_id, revision=0, acknowledged_ids=[], covered_ids=list(dict.fromkeys(notice_ids)))
 
     def failed_executions(self, session_id: str, thread_id: str, ids: set[str]) -> set[str]:
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 failed = set()
                 for notice_id in ids:
                     execution_id = notice_id.removeprefix("execution:")

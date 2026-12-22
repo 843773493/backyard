@@ -6,8 +6,8 @@ import { testControl } from '../../../../support/e2e_control/browser_client.mjs'
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 import { verifyEditorNavigation, verifyViewNavigation } from './editor_navigation.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
 if (!base || !output || !screenshot) throw new Error('只读模型验收缺少隔离目标或产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_change_documents.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], consoleErrors: [], reads: [], sources: [], addresses: [], mcpReads: [], changeLists: [], executions: [],
@@ -27,14 +27,14 @@ try {
     if (path.startsWith('/api/gateway/resource-addresses/')) result.addresses.push({ phase: result.phase, path, body: request.postDataJSON() });
     if (path.endsWith('/messages') && request.method() === 'POST') result.executions.push({ phase: result.phase, path });
     if (path.endsWith('/git/status')) result.changeLists.push({ phase: result.phase, path,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (path === '/api/v1/mcp/servers') result.mcpReads.push({ path,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (path.endsWith('/git/comparison')) result.reads.push({ phase: result.phase, path,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     if (path === '/api/v1/resources/navigation' && request.postDataJSON()?.operation === 'read') {
       result.sources.push({ phase: result.phase, body: request.postDataJSON(),
-        gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+        gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     }
   });
   await page.goto(base, { waitUntil: 'domcontentloaded' });
@@ -42,7 +42,7 @@ try {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
       } : {}) }, body: data === undefined ? undefined : JSON.stringify(data) });
     const payload = await response.json();
     if (!response.ok || payload.code !== 0 || payload.request_id !== response.headers.get('X-Request-ID')) {
@@ -64,7 +64,7 @@ try {
   const owner = { ...workspaceOwner,
     sessionId: session.session_id, threadId: main.thread_id, title: session.title };
   result.owner = owner;
-  const interactions = JSON.parse(process.env.BOXTEAM_CHANGE_INTERACTIONS);
+  const interactions = JSON.parse(process.env.BACKYARD_CHANGE_INTERACTIONS);
   for (let index = 0; index < 2; index++) {
     result.phase = 'execute-' + index;
     await testControl({ action: 'plan_model', session_id: owner.sessionId, thread_id: owner.threadId, interactions: interactions.splice(0, 2) });
@@ -82,14 +82,14 @@ try {
     repository_id: gitStatus.repository_id, action: 'stage', repository_paths: [filePath],
   }, owner);
   expect(staged.outcome).toBe('succeeded');
-  const fileUri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${filePath}`;
+  const fileUri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/${filePath}`;
   await page.reload({ waitUntil: 'domcontentloaded' });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
   const workspaceKey = JSON.stringify([owner.gatewayId, owner.workspaceId]);
   await page.getByTestId(`catalog-node-${workspaceKey}-${owner.sessionId}`).locator(`button[data-session-id="${owner.sessionId}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread).toBeVisible();
   const quick = page.locator('.quick-input-widget');
   result.phase = 'browse-current-changes';
@@ -132,7 +132,7 @@ try {
   await expect(composer).toBeEnabled();
   await editor(1).last().getByRole('textbox').focus();
   await page.keyboard.press('ControlOrMeta+A');
-  const paste = command('boxteam.resource.pasteSelectionToChat').then(() => null, error => error);
+  const paste = command('backyard.resource.pasteSelectionToChat').then(() => null, error => error);
   await expect(quick).toContainText('选择接收草稿的 Thread');
   await quick.getByRole('option').filter({ hasText: owner.threadId }).click();
   expect(await paste).toBeNull();
@@ -154,7 +154,7 @@ try {
   const text = () => editor(1);
   result.phase = 'readonly-source';
   await command('workbench.action.focusSecondEditorGroup');
-  const source = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`;
+  const source = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`;
   await command('workbench.action.quickOpen', source);
   await page.locator('.quick-input-widget').getByText('打开链接', { exact: true }).click();
   await expect(text()).toHaveCount(1);
@@ -209,7 +209,7 @@ try {
                 for (const editor of value.editors) {
                   if (editor.id !== 'workbench.editors.resourceEditorInput') continue;
                   const stored = JSON.parse(editor.value);
-                  if (stored.resource?.scheme !== 'boxteam-source') continue;
+                  if (stored.resource?.scheme !== 'backyard-source') continue;
                   const replacement = mode === 'unknown-version' ? JSON.stringify({ ...stored, version: 42 }) : '{"version":1,';
                   changed.push({ original: editor.value, replacement }); editor.value = replacement;
                 }

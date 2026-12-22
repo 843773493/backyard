@@ -148,7 +148,7 @@ function ActivityItem({ item, load, onForkItem, parent }: {
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div {...nodeAttributes(key, itemPresentationNode(item, "header"))} data-transcript-pending={preview ? loading ? "loading" : "true" : undefined}>
-      {error ? <div role="alert" className="chat-inline-error bt-error-notice">{failureSummary(error)}</div> : item.redacted ? <span>{t("chat.thinking.redacted")}</span>
+      {error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : item.redacted ? <span>{t("chat.thinking.redacted")}</span>
         : loading ? <span role="status">{t("chat.activity.loading")}</span>
           : <MarkdownContent value={item.text} responseSources={JSON.stringify(item.responseSources)} />}
     </div> : null}
@@ -327,7 +327,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   return <>
     {loadDetails && binding && process.kind !== "stream" && (outline?.beforeCursor || settled && truncated && !outline)
       ? <button type="button" disabled={loading} aria-busy={loading} onClick={() => void fetchOutline(outline?.beforeCursor)}>{t("chat.process.loadEarlier")}</button> : null}
-    {error ? <div role="alert" className="chat-inline-error bt-error-notice">{failureSummary(error)}</div> : null}
+    {error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : null}
     {hasContents || status || duration || usage || sourceLabel ? <section ref={focus.root} data-status-kind={status?.kind} data-item-count={itemCount} data-duration-ms={stats?.duration_ms ?? undefined} className={`chat-thinking chat-turn-activity ${open ? "is-open" : "is-complete"}`}>
       <div className="chat-process-header">
         {showFailure ? <TooltipButton type="button" className="chat-process-notice-link"

@@ -24,8 +24,8 @@ from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import ModelCallExecution
 from app.agents.model_call_graph import create_model_call_agent
 from app.agents.policy import ToolPolicyResolver
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import (
@@ -198,7 +198,7 @@ def inspection_resource_registry() -> ResourceRegistry:
     """检查面通过真实 Registry→coordinator→Saver 冻结，包含nullable URI资源。"""
     registry = ResourceRegistry()
     for resource_id, kind, uri in (
-        ("skill:inspection", "skills", "boxteam://workspace/test/resources/skills/inspection/SKILL.md"),
+        ("skill:inspection", "skills", "backyard://workspace/test/resources/skills/inspection/SKILL.md"),
         ("catalog:inspection", "mcp_tool_catalog", None),
     ):
         registry.publish(ResourceSnapshot(
@@ -222,7 +222,7 @@ def native_dispatch_workspace(integration_workspace_root_path) -> Path:
 
 @pytest.fixture
 def dispatch_saver(native_dispatch_workspace, session_bundle_factory, request):
-    sessions = native_dispatch_workspace / ".boxteam/sessions"
+    sessions = native_dispatch_workspace / ".bkyd/sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     with RolloutCheckpointSaver(sessions) as saver:
@@ -383,21 +383,29 @@ def native_http_server(
             elif self.path == "/v1/responses":
                 frames = responses_reply_frames(
                     ordinal, call_tool=(state.call_tool or state.output_tool_name is not None or state.responses_failure == "partial_tool") and ordinal == 1,
-                    text=state.response_text, tool_name=state.output_tool_name or "inspect_file",
+                    text=state.response_text, tool_name=state.output_tool_name or (
+                        "read_file" if state.responses_failure == "partial_tool" else "inspect_file"
+                    ),
                     reasoning_item=state.reasoning_item if ordinal == 1 else None,
                 )
                 protocol = "openai_responses_sse"
-                if state.responses_failure in {"stream", "partial_tool", "partial_text", "silent_text"}:
+                if state.responses_failure == "partial_tool":
+                    # 模拟代理占位和真正无效的完成参数，保留真实 Responses 事件形状。
+                    added, delta, done = frames[1:4]
+                    assert added.event == "response.output_item.added"
+                    assert delta.event == "response.function_call_arguments.delta"
+                    assert done.event == "response.function_call_arguments.done"
+                    assert isinstance(added.payload, dict) and isinstance(added.payload["item"], dict)
+                    assert isinstance(delta.payload, dict) and isinstance(delta.payload["delta"], str)
+                    assert isinstance(done.payload, dict)
+                    partial = delta.payload["delta"][:-1]
+                    frames = (frames[0], replace(added, payload={
+                        **added.payload, "item": {**added.payload["item"], "arguments": "{}"},
+                    }), replace(delta, payload={**delta.payload, "delta": partial}),
+                        replace(done, payload={**done.payload, "arguments": partial}))
+                elif state.responses_failure in {"stream", "partial_text", "silent_text"}:
                     prefix = frames[:1]
-                    if state.responses_failure == "partial_tool":
-                        # 参数已发出但尚未 done 时失败，不能在备用请求中偷放未闭合调用。
-                        delta = frames[2]
-                        assert delta.event == "response.function_call_arguments.delta"
-                        assert isinstance(delta.payload, dict) and isinstance(delta.payload["delta"], str)
-                        prefix = (*frames[:2], replace(delta, payload={
-                            **delta.payload, "delta": delta.payload["delta"][:-1],
-                        }))
-                    elif state.responses_failure in {"partial_text", "silent_text"}:
+                    if state.responses_failure in {"partial_text", "silent_text"}:
                         delta = next(i for i, frame in enumerate(frames) if frame.event == "response.output_text.delta")
                         prefix = frames[:delta + 1]
                     frames = prefix if state.responses_failure == "silent_text" else (*prefix, data_frame({
@@ -460,8 +468,8 @@ async def invoke_provider_dispatch(
 ) -> dict[str, object]:
     """父进程和重启子进程调用同一真实 LangChain/Provider 入口。"""
     model_type = {
-        "responses": BoxteamOpenAIResponsesModel,
-        "chat_completions": BoxteamLiteLLMChatModel,
+        "responses": BackyardOpenAIResponsesModel,
+        "chat_completions": BackyardLiteLLMChatModel,
     }[target_format]
     model = model_type(
         model="openai/gpt-4.1",
@@ -493,7 +501,7 @@ async def invoke_provider_dispatch(
     )
     producer = RegisteredToolSetProducer(
         agent_id="native-http-test",
-        selection_reader=ToolSelectionStore(boxteam_root=saver._storage.storage.sessions_dir.parent),
+        selection_reader=ToolSelectionStore(backyard_root=saver._storage.storage.sessions_dir.parent),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}),
         tools=(), metadata={},
     )

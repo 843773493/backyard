@@ -4,6 +4,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 
+from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.resource_activation import (
     ResourceActivationSnapshotRef,
@@ -21,6 +22,21 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
 
 ReadActivationPayload = Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object]
 _ABSENT_SOURCE = ("", sha256_jcs({"content": ""}))
+
+
+def sealed_resource_source_ids(snapshot: ContextAssemblySnapshot, kinds: frozenset[str]) -> frozenset[str]:
+    """用封存的来源引用识别仍有效的资源，历史中的撤回前正文继续保留。"""
+    ids = {source.source_binding.source_ref for source in snapshot.contributions
+           if source.source_kind in kinds and source.source_binding is not None}
+    seal = snapshot.seal_binding
+    if not ids or seal is None:
+        return frozenset()
+    revisions = {source.source_identity: source.revision for source in seal.root.sources
+                 if source.source_identity in ids} if seal.root is not None else {}
+    revisions.update((ref.source_identity, ref.source_revision) for frame in seal.prefix.state.frames
+                     for ref in frame.item_refs if ref.source_identity in ids)
+    return frozenset(source for source, revision in revisions.items()
+                     if source is not None and revision not in {None, _ABSENT_SOURCE[1]})
 
 
 @dataclass(frozen=True, slots=True)

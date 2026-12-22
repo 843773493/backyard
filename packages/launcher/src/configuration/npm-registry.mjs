@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import { productEdition } from "./product-edition.mjs";
 import { promisify } from "node:util";
 import { x as extractTar } from "tar";
 import { compareReleaseVersions, readComponentManifest, readSignedObject } from "./component-manifest.mjs";
@@ -53,30 +54,31 @@ export function npmRegistry({ node, directory, environment }) {
 
   return {
     async candidate(release, current) {
-      const version = await npm(["view", "boxteam@latest", "version", "--prefer-online"]);
-      if (typeof version !== "string") throw new Error("npm registry 未返回唯一正式版本");
+      const edition = productEdition(release.edition);
+      const version = await npm(["view", `${edition.npmPackage}@latest`, "version", "--prefer-online"]);
+      if (typeof version !== "string") throw new Error(`npm registry 未返回唯一版本：${edition.npmPackage}`);
       const order = compareReleaseVersions(version, current.version);
       if (order === 0) return null;
       if (order < 0) throw new Error(`npm latest ${version} 早于已启用版本 ${current.version}`);
       const target = path.join(directory, "release");
-      await unpack(npmRuntimePackage(release.target), version, [descriptorFile, npmSignedManifest, npmSignedChannel], target);
+      await unpack(npmRuntimePackage(release.target, edition.id), version, [descriptorFile, npmSignedManifest, npmSignedChannel], target);
       const candidate = JSON.parse(await readFile(path.join(target, descriptorFile), "utf8"));
-      if (candidate.target !== release.target || candidate.version !== version ||
+      if (candidate.target !== release.target || candidate.version !== version || productEdition(candidate.edition) !== edition ||
           candidate.channel !== release.channel || candidate.public_key !== release.public_key ||
           typeof candidate.manifest_sha256 !== "string") {
         throw new Error("npm 平台包与当前平台、签名渠道或公钥不一致");
       }
       const bytes = await readFile(path.join(target, npmSignedManifest));
       const { document } = readSignedObject(bytes, release.public_key, candidate.manifest_sha256);
-      readComponentManifest(document, release.target, version);
+      readComponentManifest(document, release.target, version, edition.id);
       return {
         release: { ...candidate, directory: target },
         indexBytes: await readFile(path.join(target, npmSignedChannel)),
       };
     },
-    async component(target, component) {
+    async component(target, component, edition) {
       const archives = [];
-      for (const { name, version } of npmComponentPackages(target, component)) {
+      for (const { name, version } of npmComponentPackages(target, component, edition)) {
         const destination = path.join(directory, name.split("/")[1]);
         await unpack(name, version, [npmComponentArchive], destination);
         archives.push(path.join(destination, npmComponentArchive));

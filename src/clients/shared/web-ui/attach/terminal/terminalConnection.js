@@ -1,4 +1,4 @@
-import { encodeTerminalClientMessage } from "@boxteam/plugin-sdk/terminal-protocol";
+import { encodeTerminalClientMessage } from "@backyard/plugin-sdk/terminal-protocol";
 
 /** 只管理终端字节连接；资源归属、授权取得和页面展示由调用方持有。 */
 export class TerminalConnection {

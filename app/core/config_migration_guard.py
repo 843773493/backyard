@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+ROLLOUT_V84_MIGRATION_JOURNAL = ".rollout-storage-v84-migration.json"
+
 
 def config_migration_marker(path: Path) -> Path:
     return path.with_name(f".{path.name}.runtime-logging-migration.json")
@@ -44,6 +46,8 @@ def require_settled_migration_journal(journal_path: Path) -> None:
                 ".session-request-budget-index-migration.json": " --request-budget-index",
                 ".session-replay-header-index-migration.json": " --replay-header-index",
                 ".session-turnless-execution-index-migration.json": " --turnless-execution-index",
+                ".rollout-storage-migration.json": " --rollout-storage",
+                ROLLOUT_V84_MIGRATION_JOURNAL: " --rollout-storage",
             }.get(journal_path.name, "")
             raise RuntimeError(
                 "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "
@@ -53,6 +57,6 @@ def require_settled_migration_journal(journal_path: Path) -> None:
         action = journal.get("action", "migrate-runtime-config")
         raise RuntimeError(
             "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "
-            f"uv run python -m configs.boxteam {action} 继续，"
+            f"uv run python -m configs.backyard {action} 继续，"
             "或加 --restore 恢复原件。"
         )

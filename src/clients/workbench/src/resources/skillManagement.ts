@@ -5,7 +5,7 @@ import { INotificationService } from '../../upstream/src/vs/platform/notificatio
 import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/common/quickInput.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
-import type { SkillSourcesRefreshDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/skill_sources.js';
+import type { SkillSourcesRefreshDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/skill_sources.js';
 import { gatewayWorkspaceKey, gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget, type WorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
 import { openConfigurationSourceCommand } from '../settings/sources/commands.js';
@@ -85,10 +85,10 @@ async function chooseWorkspaceOwner(quick: IQuickInputService, lifecycle: Return
 }
 
 const actions: SkillAction[] = [
-  { id: 'boxteam.skills.openGatewaySources', titleKey: 'workbench.skills.openGatewaySources', run: openSources(false) },
-  { id: 'boxteam.skills.openWorkspaceSources', titleKey: 'workbench.skills.openWorkspaceSources', run: openSources(true) },
+  { id: 'backyard.skills.openGatewaySources', titleKey: 'workbench.skills.openGatewaySources', run: openSources(false) },
+  { id: 'backyard.skills.openWorkspaceSources', titleKey: 'workbench.skills.openWorkspaceSources', run: openSources(true) },
   {
-    id: 'boxteam.skills.refreshGatewaySources', titleKey: 'workbench.skills.refreshGatewaySources',
+    id: 'backyard.skills.refreshGatewaySources', titleKey: 'workbench.skills.refreshGatewaySources',
     async run(accessor) {
       const notifications = accessor.get(INotificationService);
       await workspaceContext.ensureReady();
@@ -105,7 +105,7 @@ const actions: SkillAction[] = [
     },
   },
   {
-    id: 'boxteam.skills.refreshWorkspaceSources', titleKey: 'workbench.skills.refreshWorkspaceSources',
+    id: 'backyard.skills.refreshWorkspaceSources', titleKey: 'workbench.skills.refreshWorkspaceSources',
     async run(accessor) {
       const quick = accessor.get(IQuickInputService);
       const notifications = accessor.get(INotificationService);

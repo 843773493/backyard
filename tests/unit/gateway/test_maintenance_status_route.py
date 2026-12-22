@@ -49,7 +49,7 @@ async def test_status_preserves_unit_owner_and_reports_source_failures(monkeypat
     monkeypatch.setattr("app.gateway.routes.maintenance.get_gateway_local_token", lambda: "test-token")
 
     def backend(request: httpx.Request) -> httpx.Response:
-        identity = request.headers["X-BoxTeam-Workspace-Id"]
+        identity = request.headers["X-Backyard-Workspace-Id"]
         request_id = request.headers["X-Request-ID"]
         assert request.url.path == "/api/internal/update-status"
         assert request.headers["X-Local-Token"] == "test-token"

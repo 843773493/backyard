@@ -12,6 +12,7 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
     DeltaHistoryReader,
 )
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
+    collect_unreferenced_checkpoint_state_values,
     read_state_value,
 )
 
@@ -51,10 +52,7 @@ def collect_unreferenced_content(connection: sqlite3.Connection) -> dict[str, in
         ).fetchall()
         require_member_block_hash(block, digest, rows)
     # 到此所有保留根均已通过核验；以下删除由原事务一起提交或回滚。
-    states = connection.execute(
-        "DELETE FROM checkpoint_state_values WHERE value_id NOT IN "
-        "(SELECT value_id FROM checkpoint_channels WHERE value_id IS NOT NULL)",
-    ).rowcount
+    states = collect_unreferenced_checkpoint_state_values(connection)
     collect_unreferenced_assembly_descriptions(connection)
     members = connection.execute(
         "DELETE FROM context_membership_items WHERE block_id NOT IN (SELECT block_id FROM context_view_blocks)",

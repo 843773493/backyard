@@ -9,7 +9,7 @@ import {
   type ChannelRegistrationReceiptDTO,
   type ChannelAccountMutationRequest,
   type ChannelBindingMutationRequest,
-} from '../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+} from '../../types/protocol_generated/backyard/gateway/v2/channels.js';
 import type { APIResponse } from '../../types/backend.js';
 
 const base = '/api/gateway/channels';

@@ -86,7 +86,7 @@ def real_generator_case(
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
     )
     bundle = seed_catalog_session_bundle(
-        workspace / ".boxteam" / "sessions", generator.SESSION_ID
+        workspace / ".bkyd" / "sessions", generator.SESSION_ID
     )
     http_state, endpoint = native_http_server
     models = [
@@ -146,7 +146,7 @@ def test_provider_stub_generator_writes_real_canonical_owner_and_admissions(
     manifest = json.loads((bundle.directory / "session.json").read_text(encoding="utf-8"))
     assert manifest["workspace_id"] == bundle.node.workspace_id
     assert set(manifest) == {"session_id", "workspace_id", "created_at"}
-    resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd" / "sessions")
     assert resolver.thread_selection(bundle.session_id, bundle.main_thread_id).model_plan_id == "default"
     rollout = resolver.resolve_thread_node(bundle.session_id, bundle.main_thread_id) / "rollout"
     assert rollout.is_dir()

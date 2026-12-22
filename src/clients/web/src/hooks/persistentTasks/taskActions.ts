@@ -43,7 +43,7 @@ export function requestTaskMutation(port: number, target: GatewayWorkspaceReques
   return api.controlPersistentTask(port, target, task, action, signal);
 }
 
-/** 原 act 的唯一操作结算：完整回执先发布，成功或失败均向原 owner 回读，不自动重试写入。 */
+/** 完整回执直接结算；缺少回执或失败时向原 owner 回读。 */
 export async function settleTaskOperation(port: number, target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
   operation: () => Promise<api.PersistentTaskDTO | null>, onReceipt: (task: api.PersistentTaskDTO) => void,
   sessionId?: string) {
@@ -51,7 +51,10 @@ export async function settleTaskOperation(port: number, target: GatewayWorkspace
   try {
     const task = await operation();
     if (!signal.aborted) {
-      if (task) onReceipt(task);
+      if (task) {
+        onReceipt(task);
+        return { succeeded: true, error, snapshot };
+      }
       succeeded = true;
     }
   } catch (cause) { error = errorMessage(cause); }

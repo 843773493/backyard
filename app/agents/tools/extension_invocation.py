@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, ExitStack
 from typing import Any
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from jsonschema import ValidationError as JsonSchemaValidationError
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import BaseTool, ToolException
@@ -17,7 +17,10 @@ from app.agents.model_tool_schema import (
     export_model_tool_json_schema,
     validate_model_tool_arguments,
 )
-from app.agents.tool_identity import EXTENSION_TOOL_INVOKER_NAME
+from app.agents.tool_identity import (
+    EXTENSION_TOOL_INVOKER_NAME,
+    WORKSPACE_TOOL_REGISTRATION_METADATA,
+)
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.failures import failure_detail
 from app.schemas.internal_v2.mcp import McpInvocationReceipt
@@ -121,6 +124,7 @@ def create_extension_catalog_resolver_from_tools(
                 target_id=tool_item.name, origin="mcp" if server_id else "custom",
                 server_id=server_id, input_schema=export_model_tool_json_schema(tool_item),
                 connection_ref=metadata.get("mcp_connection_ref") if server_id else None,
+                workspace_registration=metadata.get(WORKSPACE_TOOL_REGISTRATION_METADATA),
             )
         )
     binding = build_extension_catalog_binding(
@@ -167,6 +171,10 @@ def _assert_sealed_target_matches_registration(
     if sealed_target.connection_ref != (metadata or {}).get("mcp_connection_ref"):
         raise ExtensionTargetResolutionError(
             f"sealed target 与可执行注册连接身份不一致: tool_name={sealed_target.target_id!r}"
+        )
+    if sealed_target.workspace_registration != (metadata or {}).get(WORKSPACE_TOOL_REGISTRATION_METADATA):
+        raise ExtensionTargetResolutionError(
+            f"sealed target 与 Workspace 当前工具注册代次不一致: tool_name={sealed_target.target_id!r}"
         )
 
 
@@ -252,7 +260,7 @@ def create_extension_tool_invoker_tool(
                 # 权限撤销在执行点拒绝，并按 envelope 合同返回真实 paired result。
                 raise ToolException(f"扩展工具 {resolved_tool_name!r} 已被策略禁用")
 
-            from boxteam_plugin_sdk.tool_ui import ToolUi
+            from backyard_plugin_sdk.tool_ui import ToolUi
 
             from app.core.model_delta_context import get_current_model_delta_sink
             sink = get_current_model_delta_sink()

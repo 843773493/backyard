@@ -2488,7 +2488,7 @@ def test_owner_binding_update_scalar_and_append(tmp_path: Path) -> None:
             append_attachment_ref={"attachment_id": "att-1", "revision": 2},
             append_resource_ref={
                 "resource_id": "res-1",
-                "display_uri": "boxteam://workspace/ws-1/resources/skills/notes/SKILL.md",
+                "display_uri": "backyard://workspace/ws-1/resources/skills/notes/SKILL.md",
                 "revision": 5,
             },
         )
@@ -2529,7 +2529,7 @@ def test_owner_binding_negative_contract(tmp_path: Path) -> None:
         store.ensure_thread_owner_binding(thread_id=thread_id)
         with pytest.raises(ValueError, match="绝对路径形态"):
             store.update_thread_owner_binding(
-                thread_id, resource_activation_snapshot_ref="/workspace/.boxteam/x"
+                thread_id, resource_activation_snapshot_ref="/workspace/.bkyd/x"
             )
         with pytest.raises(ValueError, match="相对路径片段"):
             store.update_thread_owner_binding(

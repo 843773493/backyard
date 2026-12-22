@@ -39,7 +39,7 @@ def isolated_uuid7_workspace(request: pytest.FixtureRequest) -> Path:
     if workspace_root.exists():
         shutil.rmtree(workspace_root)
     workspace_root.mkdir(parents=True)
-    (workspace_root / ".boxteam").mkdir()
+    (workspace_root / ".bkyd").mkdir()
     return workspace_root
 
 
@@ -230,15 +230,15 @@ int clock_gettime(clockid_t clock_id, struct timespec *value) {
     after_midnight_ms = session_moment_ms + 2
     rollback_ms = session_moment_ms - 3_600_000
     environment = os.environ.copy()
-    environment["BOXTEAM_U07_CLOCK_SHIM"] = str(library_path)
-    environment["BOXTEAM_U07_WORKSPACE"] = str(isolated_uuid7_workspace)
+    environment["BACKYARD_U07_CLOCK_SHIM"] = str(library_path)
+    environment["BACKYARD_U07_WORKSPACE"] = str(isolated_uuid7_workspace)
     previous_preload = environment.get("LD_PRELOAD")
     environment["LD_PRELOAD"] = os.pathsep.join(
         value for value in (str(library_path), previous_preload) if value
     )
-    environment["BOXTEAM_U07_SESSION_MS"] = str(session_moment_ms)
-    environment["BOXTEAM_U07_AFTER_MIDNIGHT_MS"] = str(after_midnight_ms)
-    environment["BOXTEAM_U07_ROLLBACK_MS"] = str(rollback_ms)
+    environment["BACKYARD_U07_SESSION_MS"] = str(session_moment_ms)
+    environment["BACKYARD_U07_AFTER_MIDNIGHT_MS"] = str(after_midnight_ms)
+    environment["BACKYARD_U07_ROLLBACK_MS"] = str(rollback_ms)
     driver = r"""
 import asyncio
 import ctypes
@@ -256,16 +256,16 @@ from tests.support.graph_binding import (
     TEST_THREAD_GRAPH_BINDING_JSON,
 )
 
-clock_shim = ctypes.CDLL(os.environ["BOXTEAM_U07_CLOCK_SHIM"])
+clock_shim = ctypes.CDLL(os.environ["BACKYARD_U07_CLOCK_SHIM"])
 set_realtime_ms = clock_shim.u07_set_realtime_ms
 set_realtime_ms.argtypes = [ctypes.c_int64]
 set_realtime_ms.restype = None
 
-workspace = Path(os.environ["BOXTEAM_U07_WORKSPACE"])
-boxteam_root = workspace / ".boxteam"
-sessions_root = boxteam_root / "sessions"
+workspace = Path(os.environ["BACKYARD_U07_WORKSPACE"])
+backyard_root = workspace / ".bkyd"
+sessions_root = backyard_root / "sessions"
 store = SessionCatalogStore(
-    boxteam_root / "navigation" / "u07-session-catalog.sqlite",
+    backyard_root / "navigation" / "u07-session-catalog.sqlite",
     sessions_root,
 )
 service = SessionCreationService(
@@ -346,13 +346,13 @@ def session_data(record):
 
 try:
     async def run_creation_flow():
-        set_realtime_ms(int(os.environ["BOXTEAM_U07_SESSION_MS"]))
+        set_realtime_ms(int(os.environ["BACKYARD_U07_SESSION_MS"]))
         before_midnight = await create_session("u07-before-midnight")
-        set_realtime_ms(int(os.environ["BOXTEAM_U07_AFTER_MIDNIGHT_MS"]))
+        set_realtime_ms(int(os.environ["BACKYARD_U07_AFTER_MIDNIGHT_MS"]))
         child_after_midnight = create_child(
             before_midnight, "u07-child-after-midnight"
         )
-        set_realtime_ms(int(os.environ["BOXTEAM_U07_ROLLBACK_MS"]))
+        set_realtime_ms(int(os.environ["BACKYARD_U07_ROLLBACK_MS"]))
         after_rollback = await create_session("u07-after-rollback")
         child_after_rollback = create_child(
             after_rollback, "u07-child-after-rollback"
@@ -428,7 +428,7 @@ finally:
         assert identifier.to_epoch_ms(main_created_at) == session_ms
         assert session_directory == (
             isolated_uuid7_workspace
-            / ".boxteam"
+            / ".bkyd"
             / "sessions"
             / session["locator"][len("sessions/") :]
         )
@@ -454,13 +454,13 @@ finally:
 def test_seed_catalog_session_rejects_created_at_millisecond_mismatch_before_writes(
     isolated_uuid7_workspace: Path,
 ) -> None:
-    boxteam_root = isolated_uuid7_workspace / ".boxteam"
-    sessions_root = boxteam_root / "sessions"
-    navigation_database = boxteam_root / "navigation" / "session-catalog.sqlite"
+    backyard_root = isolated_uuid7_workspace / ".bkyd"
+    sessions_root = backyard_root / "sessions"
+    navigation_database = backyard_root / "navigation" / "session-catalog.sqlite"
     assert not navigation_database.exists()
     files_before = {
-        path.relative_to(boxteam_root): path.read_bytes()
-        for path in boxteam_root.rglob("*")
+        path.relative_to(backyard_root): path.read_bytes()
+        for path in backyard_root.rglob("*")
         if path.is_file()
     }
     # 同一 UTC 日期内只偏移一毫秒，日期校验不能冒充毫秒校验。
@@ -481,7 +481,7 @@ def test_seed_catalog_session_rejects_created_at_millisecond_mismatch_before_wri
     assert not sessions_root.exists()
     assert not navigation_database.exists()
     assert {
-        path.relative_to(boxteam_root): path.read_bytes()
-        for path in boxteam_root.rglob("*")
+        path.relative_to(backyard_root): path.read_bytes()
+        for path in backyard_root.rglob("*")
         if path.is_file()
     } == files_before

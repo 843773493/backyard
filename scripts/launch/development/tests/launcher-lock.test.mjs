@@ -21,7 +21,7 @@ const functions = ["launcherLockPid", "assertNoExistingLauncher"].map((name) => 
 
 function createAssertion(kill) {
   return vm.runInNewContext(`${functions}\nassertNoExistingLauncher()`, {
-    boxteamHome: home,
+    backyardHome: home,
     path,
     existsSync: (file) => file === path.join(home, "state", "launcher.lock"),
     readFileSync,

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   PluginRuntimeIdentity as GeneratedPluginRuntimeIdentity,
   PluginServiceDescriptor,
-} from "./generated-json/boxteam/gateway/v2/service_plugin.js";
+} from "./generated-json/backyard/gateway/v2/service_plugin.js";
 import type { PluginCommandHandlers } from "./commands.js";
 import type { PluginChannelHandlers } from "./channels.js";
 export type PluginServiceDeclaration = PluginServiceDescriptor;
@@ -24,7 +24,7 @@ export interface PluginRuntimeManagement {
   handleRequest(request: IncomingMessage, response: ServerResponse, pathname: string): Promise<boolean>;
 }
 import { fromJson, toJson } from "@bufbuild/protobuf";
-import { PluginRuntimeIdentitySchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+import { PluginRuntimeIdentitySchema } from "./generated/backyard/gateway/v2/service_plugin_pb.js";
 import {
   handleRuntimeLoggingRequest,
   verifyLocalRuntimeControlRequest,
@@ -44,10 +44,10 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
   try {
     value = JSON.parse(raw);
   } catch (cause) {
-    throw new TypeError("BOXTEAM_PLUGIN_INSTANCE 必须是合法 JSON", { cause });
+    throw new TypeError("BACKYARD_PLUGIN_INSTANCE 必须是合法 JSON", { cause });
   }
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "必须是对象");
+    invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "必须是对象");
   }
   let identity;
   try {
@@ -55,23 +55,23 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
       fromJson(PluginRuntimeIdentitySchema, value, { ignoreUnknownFields: true }),
       { useProtoFieldName: true }) as unknown as GeneratedPluginRuntimeIdentity;
   } catch (cause) {
-    throw new TypeError("BOXTEAM_PLUGIN_INSTANCE 不符合生成的插件管理合同", { cause });
+    throw new TypeError("BACKYARD_PLUGIN_INSTANCE 不符合生成的插件管理合同", { cause });
   }
-  if (!Array.isArray(value.services)) invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "services 必须是数组");
+  if (!Array.isArray(value.services)) invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "services 必须是数组");
   for (const field of ["gateway_id", "package_id", "plugin_id", "package_version", "instance_id"] as const) {
     if (typeof identity[field] !== "string" || !identity[field].trim()) {
-      invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", `${field} 必须是非空字符串`);
+      invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", `${field} 必须是非空字符串`);
     }
   }
   if (identity.workspace_id !== undefined && (typeof identity.workspace_id !== "string" || !identity.workspace_id.trim())) {
-    invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "workspace_id 必须是非空字符串或省略");
+    invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "workspace_id 必须是非空字符串或省略");
   }
   if (!(identity.instance_scope === "gateway" || identity.instance_scope === "workspace")
       || ((identity.instance_scope === "workspace") !== (identity.workspace_id !== undefined))) {
-    invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "instance_scope 与 workspace_id 不匹配");
+    invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "instance_scope 与 workspace_id 不匹配");
   }
   if (identity.management_protocol_version !== 1 || identity.extension_contract_version !== 1) {
-    invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "管理或扩展合同版本不受支持");
+    invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "管理或扩展合同版本不受支持");
   }
   const services = identity.services ?? [];
   const ids = new Set<string>();
@@ -82,11 +82,11 @@ function parseInstanceIdentity(raw: string): PluginRuntimeIdentity {
   for (const service of services) {
     if (typeof service.service_id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(service.service_id)
         || ids.has(service.service_id)) {
-      invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "运行服务标识无效或重复");
+      invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "运行服务标识无效或重复");
     }
     ids.add(service.service_id);
     if (!protocols[service.service_type]?.includes(service.protocol)) {
-      invalidEnvironment("BOXTEAM_PLUGIN_INSTANCE", "服务协议与 service_type 不匹配");
+      invalidEnvironment("BACKYARD_PLUGIN_INSTANCE", "服务协议与 service_type 不匹配");
     }
   }
   return Object.freeze({
@@ -103,17 +103,17 @@ function readRequiredEnvironment(name: string): string {
 }
 
 function readPluginRuntimeEnvironment(): PluginRuntimeEnvironment {
-  const portText = readRequiredEnvironment("BOXTEAM_PLUGIN_PORT");
-  if (!/^[0-9]+$/.test(portText)) invalidEnvironment("BOXTEAM_PLUGIN_PORT", "必须是 1–65535 的端口");
+  const portText = readRequiredEnvironment("BACKYARD_PLUGIN_PORT");
+  if (!/^[0-9]+$/.test(portText)) invalidEnvironment("BACKYARD_PLUGIN_PORT", "必须是 1–65535 的端口");
   const port = Number(portText);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
-    invalidEnvironment("BOXTEAM_PLUGIN_PORT", "必须是 1–65535 的端口");
+    invalidEnvironment("BACKYARD_PLUGIN_PORT", "必须是 1–65535 的端口");
   }
   return Object.freeze({
     port,
-    token: readRequiredEnvironment("BOXTEAM_RUNTIME_CONTROL_TOKEN"),
-    identity: parseInstanceIdentity(readRequiredEnvironment("BOXTEAM_PLUGIN_INSTANCE")),
-    parameters: JSON.parse(process.env.BOXTEAM_PLUGIN_PARAMETERS ?? "{}"),
+    token: readRequiredEnvironment("BACKYARD_RUNTIME_CONTROL_TOKEN"),
+    identity: parseInstanceIdentity(readRequiredEnvironment("BACKYARD_PLUGIN_INSTANCE")),
+    parameters: JSON.parse(process.env.BACKYARD_PLUGIN_PARAMETERS ?? "{}"),
   });
 }
 
@@ -144,14 +144,14 @@ export function createPluginRuntimeManagement(options: {
   }
   if (typeof options.shutdown !== "function") throw new TypeError("插件必须提供原服务关闭函数");
   if (!environment.parameters || typeof environment.parameters !== "object" || Array.isArray(environment.parameters)) {
-    invalidEnvironment("BOXTEAM_PLUGIN_PARAMETERS", "必须是 JSON 对象");
+    invalidEnvironment("BACKYARD_PLUGIN_PARAMETERS", "必须是 JSON 对象");
   }
   const commands = createPluginCommands(environment.identity, options.commands, environment.parameters);
   const channels = createPluginChannels(
     environment.identity, options.channels, environment.parameters, options.logger,
   );
   const observation = createRuntimeObservation(environment.identity.instance_id, options.service,
-    JSON.parse(readRequiredEnvironment("BOXTEAM_RUNTIME_OBSERVATION")));
+    JSON.parse(readRequiredEnvironment("BACKYARD_RUNTIME_OBSERVATION")));
 
   return Object.freeze({
     ...environment,

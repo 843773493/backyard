@@ -11,8 +11,8 @@ import {
   fetchComponent, fetchReleaseDocument, readReleaseResponse, sha256File, verifyComponentArchive,
 } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { assertReleaseSource } from "./source-policy.mjs";
+import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
-const installerName = version => `boxteam-desktop-windows-x64-${version}-setup.exe`;
 const versionPath = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const immutableObject = /^(?:components\/[a-f\d]{64}\.tar\.gz|executors\/[a-f\d]{64}\.exe|manifests\/windows-x64\/[\d.]+\/[a-f\d]{64}\.json)$/;
 
@@ -53,6 +53,8 @@ export async function serveUpdateMirror({
   root, publicKey, host, port, channel = "stable", localRelease, upstream = componentOrigin(DEFAULT_COMPONENT_ORIGIN),
 }) {
   const target = "windows-x64";
+  const edition = productEdition(channel === "insiders" ? channel : "stable");
+  const installerName = version => desktopInstallerFilename(version, edition);
   const windows = componentChannelObject(target, channel);
   const readIndex = (bytes, accepted, now) => readComponentChannel(bytes, { target, publicKey, channel, accepted, now });
   const readDocument = (base, object) => localRelease
@@ -75,6 +77,33 @@ export async function serveUpdateMirror({
   }
   let current = version && await readSnapshot(version);
 
+  async function serveLocalNpm(request, object) {
+    const filename = /^npm\/tarballs\/(backyard-[a-z\d.-]+\.tgz)$/.exec(object)?.[1];
+    if (filename) {
+      const file = Bun.file(path.join(localRelease, "npm/linux-x64", filename));
+      if (await file.exists()) return new Response(request.method === "HEAD" ? null : file, { headers: {
+        "Content-Length": String(file.size), "Content-Type": "application/octet-stream",
+        "Cache-Control": "public, max-age=31536000, immutable",
+      } });
+      return new Response(null, { status: 404 });
+    }
+    let name;
+    try { name = decodeURIComponent(object.slice("npm/".length)); }
+    catch { return new Response(null, { status: 400 }); }
+    const metadata = Bun.file(path.join(localRelease, "npm", `${current.win.version}.json`));
+    if (await metadata.exists()) {
+      const records = await metadata.json();
+      if (Object.hasOwn(records, name)) {
+        const { dist, ...pkg } = records[name];
+        const tarball = new URL(`/npm/tarballs/${dist.file}`, request.url).href;
+        return Response.json({ name, "dist-tags": { latest: pkg.version },
+          versions: { [pkg.version]: { ...pkg, dist: { tarball, integrity: dist.integrity } } },
+        }, { headers: { "Cache-Control": "no-cache" } });
+      }
+    }
+    return Response.json({ error: "包不在当前 Insiders 镜像中" }, { status: 404 });
+  }
+
   async function sync() {
     const winBytes = await readDocument(upstream, windows);
     const win = readIndex(winBytes, current?.win);
@@ -89,7 +118,7 @@ export async function serveUpdateMirror({
     const directory = path.join(snapshots, win.version);
     const bytes = await readDocument(base, win.manifest);
     const { document } = readSignedObject(bytes, publicKey, win.manifest_sha256);
-    const manifest = readComponentManifest(document, win.target, win.version);
+    const manifest = readComponentManifest(document, win.target, win.version, edition.id);
     if (!manifest.executor) throw new Error("Windows 镜像清单缺少更新执行器");
     for (const component of [...manifest.components, manifest.executor]) {
       const file = path.join(root, component.archive);
@@ -139,6 +168,7 @@ export async function serveUpdateMirror({
     if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
     const object = new URL(request.url).pathname.slice(1);
     if (!current) return new Response("尚未镜像任何发行版本", { status: 503 });
+    if (localRelease && channel === "insiders" && object.startsWith("npm/")) return serveLocalNpm(request, object);
     let file, filename;
     if (object === windows) file = path.join(current.directory, object);
     else if (immutableObject.test(object)) file = path.join(root, object);
@@ -177,13 +207,16 @@ export async function serveUpdateMirror({
 if (import.meta.main) {
   const project = process.cwd();
   assertReleaseSource(project);
-  const port = Number(process.env.BOXTEAM_UPDATE_MIRROR_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在 release 的 .env 中设置 BOXTEAM_UPDATE_MIRROR_PORT");
-  const publicKey = process.env.BOXTEAM_COMPONENT_PUBLIC_KEY;
-  if (!publicKey) throw new Error("请在 release 的 .env 中设置原发行公钥 BOXTEAM_COMPONENT_PUBLIC_KEY");
-  const localRelease = process.env.BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE;
+  const port = Number(process.env.BACKYARD_UPDATE_MIRROR_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("请在镜像的 out/update-mirror/.env 中设置 BACKYARD_UPDATE_MIRROR_PORT");
+  const publicKey = process.env.BACKYARD_COMPONENT_PUBLIC_KEY;
+  if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BACKYARD_COMPONENT_PUBLIC_KEY");
+  const localRelease = process.env.BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE;
+  const channel = process.env.BACKYARD_UPDATE_MIRROR_CHANNEL?.trim() || "stable";
+  if (channel !== "stable" && !localRelease) throw new Error("测试渠道需要设置 BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE");
   const mirror = await serveUpdateMirror({
-    root: path.join(project, "out", "update-mirror"), publicKey, host: "0.0.0.0", port,
+    root: path.join(project, "out", channel === "insiders" ? "update-mirror-insiders" : "update-mirror"),
+    publicKey, host: "0.0.0.0", port, channel,
     localRelease: localRelease ? path.resolve(project, localRelease) : undefined,
   });
   console.log(`内网更新源 ${mirror.url}，Windows 完整安装包 ${new URL("installers/latest.exe", mirror.url)}`);

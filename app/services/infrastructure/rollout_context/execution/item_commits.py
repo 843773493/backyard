@@ -206,6 +206,7 @@ class CanonicalItemCommitMixin:
         execution_id: str,
         checkpoint_ns: str = "",
         commit_kind: str = CommitKind.ITEM_CONVERGENCE,
+        context_selected: bool = True,
     ) -> tuple[int, ...]:
         """原子追加一组 canonical item，并为流式 block 分配连续序号。
 
@@ -402,6 +403,7 @@ class CanonicalItemCommitMixin:
                     checkpoint_ns=checkpoint_ns,
                     item_ids=resolved_item_ids,
                     source_kind="display_only" if execution_origin == "internal" else "canonical",
+                    context_selected=context_selected,
                 )
                 self._storage._commit_connection(connection)
                 return tuple(dict.fromkeys(existing_commit_ids))
@@ -484,6 +486,7 @@ class CanonicalItemCommitMixin:
                 checkpoint_ns=checkpoint_ns,
                 item_ids=(item.item_id for item in pending),
                 source_kind="display_only" if execution_origin == "internal" else "canonical",
+                context_selected=context_selected,
             )
             self._storage._commit_connection(connection)
             return tuple(dict.fromkeys((*existing_commit_ids, commit_id)))

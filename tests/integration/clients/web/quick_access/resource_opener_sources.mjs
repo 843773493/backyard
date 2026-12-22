@@ -6,12 +6,12 @@ import { testControl } from '../../../../support/e2e_control/browser_client.mjs'
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 import { confirmContentCategories } from './default_interactions.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
-const expectedWorkspaceId = process.env.BOXTEAM_BROWSER_WORKSPACE_ID;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+const expectedWorkspaceId = process.env.BACKYARD_BROWSER_WORKSPACE_ID;
 if (!base || !output || !screenshot || !expectedWorkspaceId) throw new Error('规范来源验收缺少隔离目标、预期工作区身份或产物目录');
-const requestOwner = request => ({ gatewayId: request.headers()['x-boxteam-target-gateway-id'],
-  workspaceId: request.headers()['x-boxteam-workspace-id'] });
+const requestOwner = request => ({ gatewayId: request.headers()['x-backyard-target-gateway-id'],
+  workspaceId: request.headers()['x-backyard-workspace-id'] });
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_resource_opener_sources.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], sources: [], links: [], addressRequests: [], fileReads: [], executions: [],
   boundary: '真实Gateway／后端／正式Workbench；model_stream精确回放；产品执行产生工具结果及规范引用，不预写历史、浏览器存储或HTTP响应' };
@@ -39,7 +39,7 @@ try {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+        'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
       } : {}) }, body: data === undefined ? undefined : JSON.stringify(data) });
     const payload = await response.json();
     if (!response.ok || payload.code !== 0 || payload.request_id !== response.headers.get('X-Request-ID')) {
@@ -66,7 +66,7 @@ try {
   result.owner = owner;
   result.phase = 'execute-output';
   await testControl({ action: 'plan_model', session_id: owner.sessionId, thread_id: owner.threadId,
-    interactions: JSON.parse(process.env.BOXTEAM_SOURCE_INTERACTIONS) });
+    interactions: JSON.parse(process.env.BACKYARD_SOURCE_INTERACTIONS) });
   const accepted = await api(`/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`,
     { operation_id: newOperationId(), message: { content: '生成完整工具结果' }, run: {} }, owner);
   expect(accepted.thread_id).toBe(owner.threadId);
@@ -82,7 +82,7 @@ try {
   const tool = history.items.flatMap(turn => turn.response_items).find(part => part.kind === 'tool_result'
     && part.result?.includes('/tool-results/'));
   // 使用原执行历史真正返回的引用，不按 Session 或工具调用 ID 拼造 URI。
-  const toolUri = tool?.result.match(/boxteam:\/\/[^\s]+\/tool-results\/tool_[0-9a-f]{24}\.txt/)?.[0];
+  const toolUri = tool?.result.match(/backyard:\/\/[^\s]+\/tool-results\/tool_[0-9a-f]{24}\.txt/)?.[0];
   expect(toolUri).toBeTruthy();
   result.tool = { uri: toolUri, turnId: accepted.turn_id, partId: tool.id };
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
@@ -109,7 +109,7 @@ try {
   };
   await command('workbench.action.closeAllEditors');
   result.phase = 'baseline-source';
-  await open(`boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`);
+  await open(`backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`);
   await expect(text(0).locator('.view-lines')).toContainText('资源打开归属基线');
   result.phase = 'copy-source-reference';
   await command('workbench.action.showCommands');
@@ -118,7 +118,7 @@ try {
   await expect(copyCommand).toHaveCount(1);
   await copyCommand.click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(
-    `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`);
+    `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/agent-spec/root/AGENTS.md`);
   expect(result.sources.filter(read => read.phase === result.phase)).toEqual([]);
   expect(result.fileReads.filter(read => read.phase === result.phase)).toEqual([]);
   await expect(groups).toHaveCount(1);
@@ -129,7 +129,7 @@ try {
   await expect(groups).toHaveCount(2);
   await expect(text(0).locator('.view-lines')).toContainText('资源打开归属基线');
   await expect(text(1).locator('.view-lines')).toContainText('large-output-line-0000');
-  await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+  await expect(page.locator('section.backyard-thread')).toHaveCount(0);
   await expect(groups.nth(1).locator('.tab.active')).toHaveAttribute('data-resource-name', /^tool_[0-9a-f]{24}\.txt$/);
   expect(result.sources.filter(read => read.phase === result.phase)).toEqual([
     { phase: result.phase, gatewayId: owner.gatewayId, workspaceId: owner.workspaceId,
@@ -138,7 +138,7 @@ try {
   ]);
   result.toolArtifactOpened = true;
   result.phase = 'copy-tool-reference';
-  await command('boxteam.resource.copyUri');
+  await command('backyard.resource.copyUri');
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(address.reference_uri);
   expect(result.sources.filter(read => read.phase === result.phase)).toEqual([]);
   expect(result.fileReads.filter(read => read.phase === result.phase)).toEqual([]);
@@ -149,7 +149,7 @@ try {
   await expect(quick.locator('input')).toHaveValue(/^:/);
   await quick.locator('input').fill(':1201'); await page.keyboard.press('Enter');
   await expect(page.locator('[id="status.editor.selection"]')).toHaveText('行 1201，列 1');
-  await expect(text(1).locator('.view-lines')).toContainText('BOXTEAM_MIDDLE_SECRET_7F3A9C');
+  await expect(text(1).locator('.view-lines')).toContainText('BACKYARD_MIDDLE_SECRET_7F3A9C');
   await expect(text(1).getByRole('textbox')).toHaveAttribute('aria-autocomplete', 'none');
   await text(1).getByRole('textbox').focus(); await page.keyboard.insertText('UNEXPECTED TOOL MUTATION');
   await expect(text(1).locator('.view-lines')).not.toContainText('UNEXPECTED TOOL MUTATION');
@@ -158,7 +158,7 @@ try {
   result.phase = 'split-tool-result';
   await command('workbench.action.splitEditorRight');
   await expect(groups).toHaveCount(3);
-  await expect(text(2).locator('.view-lines')).toContainText('BOXTEAM_MIDDLE_SECRET_7F3A9C');
+  await expect(text(2).locator('.view-lines')).toContainText('BACKYARD_MIDDLE_SECRET_7F3A9C');
   expect(result.sources.filter(read => read.phase === result.phase)).toEqual([]);
   result.toolArtifactSplitShared = true;
   result.phase = 'tool-result-refresh-restore';
@@ -166,7 +166,7 @@ try {
   await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }), command('workbench.action.reloadWindow')]);
   await expect(groups).toHaveCount(3);
   await expect(text(0).locator('.view-lines')).toContainText('资源打开归属基线');
-  for (const index of [1, 2]) await expect(text(index).locator('.view-lines')).toContainText('BOXTEAM_MIDDLE_SECRET_7F3A9C');
+  for (const index of [1, 2]) await expect(text(index).locator('.view-lines')).toContainText('BACKYARD_MIDDLE_SECRET_7F3A9C');
   expect(result.sources.filter(read => read.phase === result.phase && read.body.uri === address.uri)).toHaveLength(1);
   result.toolArtifactRestored = true;
   await command('workbench.action.closeAllEditors');
@@ -176,7 +176,7 @@ try {
   expect(result.sources.filter(read => read.phase === result.phase)).toHaveLength(1);
   result.toolArtifactReopen = true;
   result.phase = 'unsupported-source';
-  const collection = `boxteam://workspace/${owner.workspaceId}/resources/session`;
+  const collection = `backyard://workspace/${owner.workspaceId}/resources/session`;
   // 原命令直接调用同一 Opener；成功路径已通过 Quick Input，能力拒绝核验精确领域错误。
   const [denied] = await Promise.all([
     page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/resources/navigation'
@@ -195,7 +195,7 @@ try {
   result.phase = 'copy-file-candidate';
   await command('workbench.action.quickOpen', 'AGENTS.md');
   await expect(quick).toContainText('文件 · 本次查询完成');
-  const candidate = quick.locator('[data-quick-input-id^="boxteam-file:"]').filter({ hasText: 'AGENTS.md' });
+  const candidate = quick.locator('[data-quick-input-id^="backyard-file:"]').filter({ hasText: 'AGENTS.md' });
   await expect(candidate).toHaveCount(1);
   result.fileCandidateId = await candidate.getAttribute('data-quick-input-id');
   await candidate.hover();
@@ -225,12 +225,12 @@ try {
   result.noExecutionOrFileFallback = true;
 
   result.phase = 'search-original-item';
-  const query = process.env.BOXTEAM_SOURCE_SEARCH_QUERY;
+  const query = process.env.BACKYARD_SOURCE_SEARCH_QUERY;
   expect(query).toBeTruthy();
   await command('workbench.action.quickOpen', `content ${query}`);
   await quick.locator('[data-quick-input-id="content-category-tool"]').click();
   await confirmContentCategories(quick, ['tool']);
-  const threadUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
+  const threadUri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
   const hit = quick.locator(`[data-quick-input-id^="${threadUri}#${tool.id}/"]`);
   await expect(hit).toHaveCount(1);
   const around = page.waitForResponse(response => new URL(response.url()).pathname
@@ -242,7 +242,7 @@ try {
   result.searchLocation = { status: aroundResponse.status(), payload: located, request: aroundResponse.request().postDataJSON() };
   expect(aroundResponse.status()).toBe(200);
   expect(located.data.located_message.reference.item_id).toBe(tool.id);
-  const thread = page.locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"]:visible`);
+  const thread = page.locator(`section.backyard-thread[data-thread-id="${owner.threadId}"]:visible`);
   await expect(thread.locator('.chat-message-location mark')).toHaveText(query);
   await expect(thread.locator('textarea')).toBeEditable();
   result.searchItemLocated = true;

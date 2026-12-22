@@ -55,7 +55,7 @@ from tests.integration.backend.sessions.test_rollout_fork_modes import (
 @pytest.fixture(scope="session", autouse=True)
 def legacy_runtime_paths():
     # 源码归档仍完整隔离；工作区不嵌套在归档内，避免旧 SQLite VFS 的路径长度上限。
-    output = Path(os.environ["BOXTEAM_LEGACY_INPUT_OUTPUT"])
+    output = Path(os.environ["BACKYARD_LEGACY_INPUT_OUTPUT"])
     context_for = TestRunContext.from_test_file
 
     def relocated(cls, test_file, **options):
@@ -68,7 +68,7 @@ def legacy_runtime_paths():
 
 
 def publish(case: BackupCase, **evidence: object) -> None:
-    target = Path(os.environ["BOXTEAM_LEGACY_INPUT_RECEIPT"])
+    target = Path(os.environ["BACKYARD_LEGACY_INPUT_RECEIPT"])
     target.write_text(json.dumps({
         "session_id": case.session_id, "thread_id": case.thread_id, "message_id": case.message_id,
         "index": case.index_path.relative_to(case.workspace).as_posix(),
@@ -160,6 +160,6 @@ async def test_generate_forks(production_fork_container, fork_execution_message,
         items = tuple(database.execute("SELECT item_id, content_hash FROM item_catalog ORDER BY item_sequence"))
     locator = connection.execute("SELECT relative_locator FROM attachment_blobs LIMIT 1").fetchone()[0]
     case = BackupCase(container.workspace_root, container.workspace_root / "unused-snapshot", index,
-                      container.workspace_root / ".boxteam/attachments" / locator,
+                      container.workspace_root / ".bkyd/attachments" / locator,
                       source.session_id, thread, accepted.message_id, items)
     publish(case, fork_keys=keys, fork_payloads=payloads, captures=[asdict(capture) for capture in captures])

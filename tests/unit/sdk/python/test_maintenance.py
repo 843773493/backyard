@@ -3,8 +3,8 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 
 @pytest.mark.asyncio

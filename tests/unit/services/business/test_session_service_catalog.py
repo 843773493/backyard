@@ -103,7 +103,7 @@ def factory_resolver(
         node_id=request.node.nodeid,
         template_items=(),
     )
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     assert isinstance(resolver, SessionCatalogPathResolver)
     from app.core.workspace_identity import load_or_create_workspace_id
@@ -161,13 +161,6 @@ async def test_create_and_get_reads_title_and_parent_from_resolver(
     assert "parent_session_id" not in manifest
     assert set(manifest) == {"session_id", "workspace_id", "created_at"}
     assert workspace.node(child.session_id).session_kind == "normal"
-
-    # child thread 列表读 owner control store：普通 Session 无控制库 →
-    # 空列表（delegated child Session manifest 不再参与投影）。
-    async with service.session_read_admission(parent.session_id):
-        threads = await service.list_child_threads(parent.session_id)
-    assert threads.total == 0
-    assert threads.items == []
 
 
 @pytest.mark.asyncio

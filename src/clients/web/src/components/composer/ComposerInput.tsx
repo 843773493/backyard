@@ -40,9 +40,16 @@ export default function ComposerInput({
   }, [textareaRef, hidden, input.value]);
 
   return <div className="composer-surface new-chat-input-container" style={hidden ? { display: "none" } : undefined}>
+    <span className="composer-ornament composer-ornament-backdrop" aria-hidden="true">
+      <span className="composer-ornament-band top">
+        <span className="composer-ornament-cap" />
+        <span className="composer-ornament-body" />
+        <span className="composer-ornament-cap right" />
+      </span>
+    </span>
     <div className="new-chat-input-area">
       <span className="composer-ornament" aria-hidden="true">
-        {["top", "bottom-left", "bottom-right"].map(position => (
+        {["bottom-left", "bottom-right"].map(position => (
           <span key={position} className={`composer-ornament-band ${position}`}>
             {position !== "bottom-left" && <span className="composer-ornament-cap" />}
             <span className="composer-ornament-body" />
@@ -102,7 +109,7 @@ export default function ComposerInput({
 export function ComposerSendButton({ label, tooltip = label, children, ...button }: Omit<ComponentPropsWithoutRef<"button">, "title" | "className"> & {
   label: string; tooltip?: string;
 }) {
-  return <TooltipButton {...button} className="send-button" data-bt-button-slot={buttonThemeSlots.composerPrimaryAction}
+  return <TooltipButton {...button} className="send-button" data-bkyd-button-slot={buttonThemeSlots.composerPrimaryAction}
     aria-label={label} tooltip={tooltip}>
     {children ?? <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
       <path d="M1.5 1.5L14.5 8L1.5 14.5V9L10 8L1.5 7V1.5Z" />

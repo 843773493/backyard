@@ -98,7 +98,6 @@ class ResourceActivationBodyStore(Protocol):
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        activation_snapshot_id: str,
         payloads: Sequence[object],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:

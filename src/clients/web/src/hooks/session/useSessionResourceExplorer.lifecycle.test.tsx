@@ -69,7 +69,7 @@ describe("目录页随登记 owner 释放", () => {
   test("移除一个 Gateway 的工作区只释放其目录页与展开态", async () => {
     installGatewayFetch(withDefaultGatewayApiResponses(({ path, init }) => {
       if (!path.endsWith("/children")) return undefined;
-      const gateway = new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id");
+      const gateway = new Headers(init?.headers).get("X-Backyard-Target-Gateway-Id");
       const owner = [ownerA, ownerB].find(target => target.gateway_id === gateway);
       return owner ? page(owner.gateway_id, 4, owner) : undefined;
     }));

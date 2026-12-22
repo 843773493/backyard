@@ -5,7 +5,7 @@ import logging
 from contextlib import aclosing
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 

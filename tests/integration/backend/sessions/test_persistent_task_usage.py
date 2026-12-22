@@ -162,8 +162,8 @@ async def test_thread_delete_settles_accepted_action_and_retries_original_accoun
         selection = await sessions.thread_selection(session_id, child)
         operation = create_prefixed_id("op")
         route = f"/api/v1/sessions/{session_id}/threads/{child}/deletion"
-        headers = {"X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
-                   "X-BoxTeam-Navigation-Actor": "user:test-user"}
+        headers = {"X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+                   "X-Backyard-Navigation-Actor": "user:test-user"}
         request = {"operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
                    "expected_thread_catalog_revision": selection.thread_catalog_revision}
 

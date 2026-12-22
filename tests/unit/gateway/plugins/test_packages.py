@@ -73,7 +73,7 @@ def configured_node_bin(monkeypatch: pytest.MonkeyPatch) -> str:
     if node is None:
         pytest.skip("测试主机没有 Node")
     executable = str(Path(node).resolve(strict=True))
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", executable)
+    monkeypatch.setenv("BACKYARD_NODE_BIN", executable)
     return executable
 
 
@@ -98,6 +98,48 @@ def _write_manifest_archive(tmp_path: Path, manifest: dict[str, object]) -> Path
 def _install_manifest(tmp_path: Path, manifest: dict[str, object]) -> None:
     archive_path = _write_manifest_archive(tmp_path, manifest)
     PluginPackageStore(tmp_path / "installed").install_zip(archive_path)
+
+
+@pytest.mark.parametrize("source_field", ["directory", "archive"])
+def test_workspace_entrypoint_requires_current_bundled_artifact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_field: str,
+) -> None:
+    manifest = {
+        "package_id": "example.workspace",
+        "version": "1.0.0",
+        "name": "Workspace plugin",
+        "plugins": [{"id": "workspace", "name": "Workspace plugin", "instance_scope": "workspace",
+                     "workspace_host_contract_version": 1, "entrypoint": ["entry.py"], "contributes": {}}],
+    }
+    files = {"plugin.jsonc": json.dumps(manifest).encode(), "entry.py": b"VALUE = 1\n"}
+    source = tmp_path / "bundle"
+    store = PluginPackageStore(tmp_path / "installed")
+    if source_field == "directory":
+        source.mkdir()
+        for name, content in files.items():
+            (source / name).write_bytes(content)
+        install = store.install_directory
+    else:
+        _write_zip(source, files)
+        install = store.install_zip
+
+    with pytest.raises(ValueError, match="只能由当前应用发行装配安装"):
+        install(source)
+    assert store.inventory() == []
+    package = install(source, bundled=True)
+    runtime_manifest = tmp_path / "runtime-manifest.json"
+    runtime_manifest.write_text(json.dumps({"bundled_plugins": [{
+        "package_id": "example.workspace", "package_version": "1.0.0", source_field: source.name,
+    }]}), encoding="utf-8")
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(runtime_manifest))
+
+    entry = store.workspace_entrypoint("example.workspace", "1.0.0", "workspace")
+    assert entry == package.root / "entry.py"
+    with pytest.raises(ValueError, match="当前发行清单未选中"):
+        store.workspace_entrypoint("example.workspace", "2.0.0", "workspace")
+    entry.write_bytes(b"VALUE = 2\n")
+    with pytest.raises(ValueError, match="已安装文件偏离"):
+        store.workspace_entrypoint("example.workspace", "1.0.0", "workspace")
 
 
 @pytest.mark.parametrize(
@@ -236,7 +278,7 @@ def test_zip_paths_reject_duplicate_entries(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "member", [".VENV/python.cfg", ".NPMRC", "private/.NPMRC", ".BOXTEAM-PLUGIN.JSON"],
+    "member", [".VENV/python.cfg", ".NPMRC", "private/.NPMRC", ".BACKYARD-PLUGIN.JSON"],
 )
 def test_zip_paths_reject_case_insensitive_product_private_paths(tmp_path: Path, member: str) -> None:
     archive_path = tmp_path / "package.zip"
@@ -476,7 +518,7 @@ def test_installed_manifest_uses_the_same_skill_tool_admission(
     store = PluginPackageStore(tmp_path / "installed")
     package, version = "example.tools", "1.0.0"
     installed = store.get(package, version)
-    metadata_path = installed.root / ".boxteam-plugin.json"
+    metadata_path = installed.root / ".backyard-plugin.json"
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     metadata["manifest"]["plugins"][0]["contributes"]["skills"][0]["tool_bindings"][0]["tool_id"] = "arbitrary.tool"
     metadata_path.write_text(json.dumps(metadata), encoding="utf-8")

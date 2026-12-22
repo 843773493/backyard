@@ -23,6 +23,7 @@ from app.schemas.gateway.service_plugin import (
     PluginConfigurationSchemasDTO,
     PluginRuntimeStatusDTO,
 )
+from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.config import ConfigEventDTO
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.llm_probe import (
@@ -83,6 +84,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         GatewayDiagnosticLogDTO,
         GatewayInstanceResourcesDTO,
         GatewayManagementDirectoryDTO,
+        GatewayWorkspaceListDTO,
         ThreadExecutionControlDTO,
         ThreadCompactionStatusDTO,
         ThreadSelectionDTO,

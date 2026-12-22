@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -62,8 +62,8 @@ class WorkingCopyCase:
 
 @pytest.fixture
 async def copy_case(tmp_path: Path, session_bundle_factory) -> AsyncIterator[WorkingCopyCase]:
-    session_bundle_factory(tmp_path / ".boxteam/sessions", SESSION_ID)
-    ledger_path = tmp_path / ".boxteam/resources.sqlite"
+    session_bundle_factory(tmp_path / ".bkyd/sessions", SESSION_ID)
+    ledger_path = tmp_path / ".bkyd/resources.sqlite"
     leases = ExternalResourceLeaseLedger(state_path=ledger_path)
     with closing(AttachmentBlobStore(tmp_path, leases=leases)) as store:
         ref, = await store.persist_inline(SESSION_ID, [AttachmentRef(
@@ -171,7 +171,7 @@ async def test_local_fork_claim_hands_retention_to_target_runtime_without_export
     snapshot, = store.capture_fork_attachments(record, same_storage_owner=True, references=((ref.file_id, True),))
     assert snapshot.source_attachment_id == snapshot.target_attachment_id
     store.release_session_references(record.source_session_id)
-    leases = ExternalResourceLeaseLedger(state_path=store._workspace_root / ".boxteam/resources.sqlite")
+    leases = ExternalResourceLeaseLedger(state_path=store._workspace_root / ".bkyd/resources.sqlite")
     assert await store.process_pending_directories(leases=leases) == ()  # prepared claim 保护发布前的来源。
     claims = store._catalog.fork_attachment_claim_ids(record.copy_operation_id)
     store._catalog.reserve_fork_attachment_owners(copy_operation_id=record.copy_operation_id, claim_ids=claims)
@@ -199,7 +199,7 @@ async def test_cross_workspace_export_claim_retains_source_until_original_releas
     snapshot, = case.snapshots
     assert snapshot.source_attachment_id != snapshot.target_attachment_id
     source.release_session_references(record.source_session_id)
-    leases = ExternalResourceLeaseLedger(state_path=source._workspace_root / ".boxteam/resources.sqlite")
+    leases = ExternalResourceLeaseLedger(state_path=source._workspace_root / ".bkyd/resources.sqlite")
     directory = source._catalog.get_directory(snapshot.source_attachment_id)
     assert directory.release_pending == 1
     assert await source.process_pending_directories(leases=leases) == ()

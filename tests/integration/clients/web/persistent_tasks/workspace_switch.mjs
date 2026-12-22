@@ -5,9 +5,9 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { openWorkbench, sessionTasks, persistentTasksPanel } from "./workbench.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const secondary = JSON.parse(process.env.BOXTEAM_SECONDARY_WORKSPACE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const secondary = JSON.parse(process.env.BACKYARD_SECONDARY_WORKSPACE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, "必须指定浏览器产物目录");
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let context;
@@ -22,7 +22,7 @@ try {
     const response = await fetch("/api/gateway/auth/local-credential");
     if (!response.ok) throw new Error(`凭据读取失败：${response.status}`);
     const headers = { "X-Local-Token": (await response.json()).data.token,
-      "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId };
+      "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId };
     const receipts = [];
     for (const url of ["/api/gateway/health", "/api/gateway/workspaces", "/api/v1/workspace"]) {
       const result = await fetch(url, { headers });
@@ -43,8 +43,8 @@ try {
     if (await row.getAttribute("aria-current") !== "location") {
       const response = page.waitForResponse((entry) => entry.request().method() === "POST"
         && new URL(entry.url()).pathname === `/api/gateway/workspaces/${owner.workspaceId}/activate`
-        && entry.request().headers()["x-boxteam-target-gateway-id"] === owner.gatewayId);
-      await page.evaluate(target => globalThis.workbench.commands.executeCommand("boxteam.workspace.activate", target),
+        && entry.request().headers()["x-backyard-target-gateway-id"] === owner.gatewayId);
+      await page.evaluate(target => globalThis.workbench.commands.executeCommand("backyard.workspace.activate", target),
         { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId });
       assert.equal((await response).status(), 200);
     }
@@ -54,8 +54,8 @@ try {
     const panel = await persistentTasksPanel(page);
     const surface = page.locator('.native-workspace-panel[data-panel-kind="persistentTasks"]');
     if (await surface.getAttribute("data-workspace-id") !== owner.workspaceId) {
-      await page.locator('[data-scope-command="boxteam.panel.selectWorkspace"]').click();
-      await page.locator(".boxteam-search-dropdown").getByRole("option", { name: workspaceName, exact: true }).click();
+      await page.locator('[data-scope-command="backyard.panel.selectWorkspace"]').click();
+      await page.locator(".backyard-search-dropdown").getByRole("option", { name: workspaceName, exact: true }).click();
     }
     await expect(surface).toHaveAttribute("data-workspace-id", owner.workspaceId);
     return panel;
@@ -77,14 +77,14 @@ try {
   await expect(summary.getByRole("region", { name: "当前会话目标", exact: true })).toContainText("工作区 B 暂停目标");
   await panel.getByRole("button", { name: "编辑任务", exact: true }).click();
   const form = panel.getByRole("form", { name: "编辑任务" });
-  assert.equal(await form.getByLabel("工作线程链接", { exact: true }).inputValue(), secondary.targetUri);
+  assert.equal(await form.getByLabel("任务执行线程链接", { exact: true }).inputValue(), secondary.targetUri);
   await form.getByLabel("任务名称", { exact: true }).fill("工作区 B 编辑任务");
   await form.getByRole("button", { name: "保存任务", exact: true }).click();
   await panel.getByRole("heading", { name: "工作区 B 编辑任务", exact: true }).waitFor();
-  await panel.getByRole("button", { name: "检查试运行", exact: true }).click();
-  await panel.getByText("检查试运行 · 检查已结束", { exact: true }).waitFor();
-  await panel.getByRole("button", { name: "立即检查", exact: true }).click();
-  await panel.getByText("内容已保存，尚不代表模型已消费", { exact: false }).waitFor();
+  await panel.getByRole("button", { name: "仅检查条件", exact: true }).click();
+  await panel.getByText("仅检查条件 · 检查已结束", { exact: true }).waitFor();
+  await panel.getByRole("button", { name: "立即检查并按条件执行", exact: true }).click();
+  await panel.getByText("内容已保存，尚未确认进入模型请求", { exact: false }).waitFor();
   await panel.getByRole("button", { name: "暂停任务", exact: true }).click();
   await panel.getByRole("button", { name: "恢复任务", exact: true }).waitFor();
   await page.screenshot({ path: path.join(artifacts, "workspace-b.png"), fullPage: true });

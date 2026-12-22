@@ -6,20 +6,20 @@ import path from "node:path";
 const parent = new AsyncLocalStorage();
 
 export class Perf {
-  constructor(context, { mode = process.env.BOXTEAM_TEST_PERF_MODE ?? "basic" } = {}) {
+  constructor(context, { mode = process.env.BACKYARD_TEST_PERF_MODE ?? "basic" } = {}) {
     this.mode = mode;
     this.directory = context.performanceDir;
-    this.identity = { schema_version: 1, run_id: process.env.BOXTEAM_TEST_RUN_ID ?? path.basename(context.runRoot),
-      suite_id: process.env.BOXTEAM_TEST_SUITE ?? null, test_id: process.env.PYTEST_CURRENT_TEST?.replace(/ \((setup|call|teardown)\)$/, "") ?? context.testId,
+    this.identity = { schema_version: 1, run_id: process.env.BACKYARD_TEST_RUN_ID ?? path.basename(context.runRoot),
+      suite_id: process.env.BACKYARD_TEST_SUITE ?? null, test_id: process.env.PYTEST_CURRENT_TEST?.replace(/ \((setup|call|teardown)\)$/, "") ?? context.testId,
       worker_id: process.env.PYTEST_XDIST_WORKER ?? "main", pid: process.pid, clock: "performance.now" };
     this.bytes = 0;
     this.dropped = 0;
-    this.limit = Number(process.env.BOXTEAM_TEST_PERF_LIMIT ?? 64 * 1024 * 1024);
+    this.limit = Number(process.env.BACKYARD_TEST_PERF_LIMIT ?? 64 * 1024 * 1024);
     if (this.mode !== "off") {
       mkdirSync(this.directory, { recursive: true });
       this.path = path.join(this.directory, `performance-${process.pid}-${randomUUID()}.jsonl`);
       this.fd = openSync(this.path, "wx");
-      const suiteDir = process.env.BOXTEAM_TEST_PERF_DIR;
+      const suiteDir = process.env.BACKYARD_TEST_PERF_DIR;
       try {
         if (suiteDir) {
           mkdirSync(path.join(suiteDir, "links"), { recursive: true });

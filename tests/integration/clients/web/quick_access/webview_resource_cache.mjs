@@ -9,7 +9,7 @@ const required = name => {
 };
 
 async function launchWeb({ run, result, usePage }) {
-  const profile = required('BOXTEAM_WEBVIEW_PROFILE');
+  const profile = required('BACKYARD_WEBVIEW_PROFILE');
   await mkdir(profile, { recursive: true });
   let context;
   const open = async () => {
@@ -23,7 +23,7 @@ async function launchWeb({ run, result, usePage }) {
   };
   await open();
   result.boundary += '；独立 Web profile，正常关闭 Chromium 后同来源重启';
-  return { baseUrl: required('BOXTEAM_BROWSER_BASE_URL'),
+  return { baseUrl: required('BACKYARD_BROWSER_BASE_URL'),
     async reload() { await context.close(); await open(); },
   };
 }

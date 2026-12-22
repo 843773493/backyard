@@ -28,11 +28,11 @@ from tests.support.workspaces import prepare_test_workspace
 
 def _chatgpt_auth_sources() -> tuple[Path, Path]:
     user_home = Path.home()
-    boxteam_home = Path(
-        os.environ.get("BOXTEAM_HOME", str(user_home / ".boxteams"))
+    backyard_home = Path(
+        os.environ.get("BACKYARD_HOME", str(user_home / ".backyard"))
     ).expanduser()
     return (
-        boxteam_home / "auth" / "chatgpt" / "auth.json",
+        backyard_home / "auth" / "chatgpt" / "auth.json",
         user_home / ".codex" / "auth.json",
     )
 
@@ -106,7 +106,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     workspace = prepare_test_workspace(
         workspace_root=output_root / "workspace",
         template_root=project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json", "README.md"),
+        template_items=(".bkyd/workspace-identity.json", "README.md"),
     )
     return str(workspace)
 
@@ -119,13 +119,13 @@ def e2e_backend_process(
     e2e_backend_port: int,
     is_debug: bool,
 ) -> Generator[subprocess.Popen[str], None, None]:
-    """使用隔离 BOXTEAM_HOME 启动真实后端，并在结束后删除测试凭据。"""
+    """使用隔离 BACKYARD_HOME 启动真实后端，并在结束后删除测试凭据。"""
     litellm_auth, codex_auth = _chatgpt_auth_sources()
     if not litellm_auth.is_file() and not codex_auth.is_file():
-        pytest.skip("需要 BoxTeam ChatGPT OAuth 或 Codex OAuth 凭据")
+        pytest.skip("需要 Backyard ChatGPT OAuth 或 Codex OAuth 凭据")
 
     context = TestRunContext.from_test_file(Path(request.node.path))
-    isolated_home = context.boxteam_home_for_node("chatgpt-oauth")
+    isolated_home = context.backyard_home_for_node("chatgpt-oauth")
     token_dir = isolated_home / "auth" / "chatgpt"
     if isolated_home.exists():
         shutil.rmtree(isolated_home)
@@ -148,7 +148,7 @@ def e2e_backend_process(
         target_auth.chmod(0o600)
 
     debugpy_port = (
-        int(os.environ["BOXTEAM_E2E_BACKEND_DEBUGPY_PORT"])
+        int(os.environ["BACKYARD_E2E_BACKEND_DEBUGPY_PORT"])
         if is_debug
         else None
     )
@@ -157,7 +157,7 @@ def e2e_backend_process(
         port=e2e_backend_port,
         log_name="chatgpt-oauth-provider-e2e",
         debugpy_port=debugpy_port,
-        boxteam_home=isolated_home,
+        backyard_home=isolated_home,
         env_overrides={
             "CHATGPT_TOKEN_DIR": str(token_dir),
             "CHATGPT_AUTH_FILE": "auth.json",

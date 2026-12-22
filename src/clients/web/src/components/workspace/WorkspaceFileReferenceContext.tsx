@@ -2,55 +2,59 @@ import React, {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
 } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import {
   HttpRequestError,
   createWorkspaceFileDownloadRequest,
-  getWorkspaceFileContent,
   getWorkspaceFiles,
-  resolveWorkspaceFileReferences,
 } from "../../api";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { getWorkspaceRawFileMimeType, type WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
+import { getWorkspaceFileDisplayPath, getWorkspaceFileReferenceTarget, revealWorkspaceFileEntry, type WorkspaceFileDownloadTarget } from "../../api/workspaceFilesystem";
 import { getFileTransferHost } from "../../utils/fileTransferHost";
+import { copyTextToClipboardFromPromise } from "../../utils/clipboard";
 import type { WorkspaceFileContent, WorkspaceFileNode } from "../../types/backend";
 import {
   isExplicitWorkspaceFileTarget,
-  isWorkspaceTextFilePath,
   parseWorkspaceFileReference,
+  type WorkspaceFileSelection,
   type WorkspaceFileReference,
 } from "../../utils/workspaceFileReferences";
 import { errorMessage } from "../../utils/errorMessage";
 
+export type ResolvedWorkspaceReference = {
+  status: "resolved";
+  reference: WorkspaceFileReference;
+  kind: "file" | "directory";
+  rootLabel?: string;
+  previewable: boolean;
+  nativeReveal: boolean;
+  content?: WorkspaceFileContent;
+};
+
 export type WorkspaceFileReferenceResolution =
-  | {
-      status: "resolved";
-      reference: WorkspaceFileReference;
-      content: WorkspaceFileContent;
-    }
+  | ResolvedWorkspaceReference
   | { status: "missing" }
   | { status: "error"; message: string };
 
 interface WorkspaceFileReferenceContextValue {
   apiPort: number;
   workspaceId: string | null;
-  resolve: (target: string, exact?: boolean) => Promise<WorkspaceFileReferenceResolution>;
-  open: (
-    resolution: Extract<WorkspaceFileReferenceResolution, { status: "resolved" }>,
-  ) => void | Promise<void>;
-  openInEditor: (target: string, exact?: boolean) => Promise<void>;
-  copyReferenceUri: (target: string, exact?: boolean) => Promise<void>;
-  openInFiles?: (target: string, exact?: boolean) => Promise<void>;
+  resolve: (target: string, exact?: boolean, previewText?: boolean) => Promise<WorkspaceFileReferenceResolution>;
+  openReference: (target: string, options?: { exact?: boolean; allowDownload?: boolean; signal?: AbortSignal }) => Promise<WorkspaceFileReferenceResolution>;
+  openInEditor: (reference: WorkspaceFileReference) => void | Promise<void>;
+  copyReferenceUri: (reference: WorkspaceFileReference, includeSelection?: boolean) => Promise<void>;
+  copyReferencePath: (path: string, relative: boolean) => Promise<void>;
+  revealInFiles: (target: ResolvedWorkspaceReference) => void;
+  revealNative: (path: string) => Promise<void>;
+  openInFiles: (reference: WorkspaceFileReference) => Promise<void>;
+  openBrowser?: (url: string) => Promise<void>;
   download: (target: WorkspaceFileDownloadTarget) => Promise<void>;
-  downloadReference: (target: string) => Promise<void>;
+  downloadReference: (target: ResolvedWorkspaceReference) => Promise<void>;
 }
-
-type WorkspaceFileLookup =
-  | { status: "resolved"; content: WorkspaceFileContent }
-  | { status: "missing" }
-  | { status: "error"; message: string };
 
 type WorkspaceFilePathLookup =
   | { status: "found"; path: string }
@@ -129,7 +133,7 @@ const WorkspaceFileReferenceContext = createContext<WorkspaceFileReferenceContex
   null,
 );
 
-/** 相对简写的同名查找在预览与复制中使用同一规则，显式目标不改投。 */
+/** 用户发起的所有动作共用相对简写解析，显式目标不改投。 */
 async function lookupReference<T>(
   apiPort: number, workspaceId: string, path: string, exact: boolean,
   read: (path: string) => Promise<T>,
@@ -150,62 +154,43 @@ async function lookupReference<T>(
 export function WorkspaceFileReferenceProvider({
   apiPort,
   workspaceId,
-  onOpen,
+  onOpenInEditor,
   onOpenInFiles,
+  onRevealInFiles,
   onCopyUri,
+  onOpenBrowser,
   children,
 }: {
   apiPort: number;
   workspaceId: string | null;
-  onOpen: (reference: WorkspaceFileReference) => void | Promise<void>;
-  onOpenInFiles?: (content: WorkspaceFileContent, reference: WorkspaceFileReference) => void;
-  onCopyUri: (path: string) => Promise<void>;
+  onOpenInEditor: (reference: WorkspaceFileReference) => void | Promise<void>;
+  onOpenInFiles: (content: WorkspaceFileContent, reference: WorkspaceFileReference) => void;
+  onRevealInFiles: (target: { path: string; rootLabel?: string; directory: boolean }) => void;
+  onCopyUri: (path: string, selection?: WorkspaceFileSelection) => Promise<void>;
+  onOpenBrowser?: (url: string) => Promise<void>;
   children: React.ReactNode;
 }) {
   const resolve = useCallback(
-    async (target: string, exact = false): Promise<WorkspaceFileReferenceResolution> => {
+    async (target: string, exact = false, previewText = true): Promise<WorkspaceFileReferenceResolution> => {
       if (!workspaceId) return { status: "error", message: t("workspace.fileReference.missingWorkspace") };
-      let reference: WorkspaceFileReference | null;
       try {
-        reference = parseWorkspaceFileReference(target);
+        const reference = parseWorkspaceFileReference(target);
+        if (!reference) return { status: "missing" };
+        const entry = await lookupReference(apiPort, workspaceId, reference.path, exact,
+          path => getWorkspaceFileReferenceTarget(apiPort, path, workspaceId, previewText));
+        if (entry.kind !== "file" && entry.kind !== "directory") {
+          throw new Error(t("chat.file.invalidTarget", target));
+        }
+        return { status: "resolved", kind: entry.kind, previewable: entry.previewable,
+          nativeReveal: entry.native_reveal, rootLabel: entry.root_label, content: entry.preview,
+          reference: { ...reference, path: entry.path, selection: entry.kind === "directory" ? null : reference.selection } };
       } catch (error: unknown) {
-        return { status: "error", message: errorMessage(error) };
+        return !exact && error instanceof HttpRequestError && error.status === 404
+          ? { status: "missing" }
+          : { status: "error", message: errorMessage(error) };
       }
-      if (!reference) {
-        return { status: "missing" };
-      }
-      if (!isWorkspaceTextFilePath(reference.path)) {
-        return { status: "missing" };
-      }
-      const request = (async (): Promise<WorkspaceFileLookup> => {
-          try {
-            return { status: "resolved", content: await lookupReference(apiPort, workspaceId, reference.path, exact,
-              path => getWorkspaceFileContent(apiPort, path, workspaceId)) };
-          } catch (error: unknown) {
-            return !exact && error instanceof HttpRequestError && error.status === 404
-              ? { status: "missing" }
-              : { status: "error", message: errorMessage(error) };
-          }
-        })();
-      return request.then((lookup): WorkspaceFileReferenceResolution =>
-        lookup.status === "resolved"
-          ? { ...lookup, reference: { ...reference, path: lookup.content.path } }
-          : lookup,
-      );
     },
     [apiPort, workspaceId],
-  );
-
-  const open = useCallback(
-    (
-      resolution: Extract<
-        WorkspaceFileReferenceResolution,
-        { status: "resolved" }
-      >,
-    ) => {
-      return onOpen(resolution.reference);
-    },
-    [onOpen],
   );
 
   const download = useCallback((target: WorkspaceFileDownloadTarget) =>
@@ -213,55 +198,45 @@ export function WorkspaceFileReferenceProvider({
       apiPort, target.path, target.name, gatewayWorkspaceKey(target),
     )), [apiPort]);
 
-  const downloadReference = useCallback(async (target: string) => {
+  const downloadReference = useCallback(async ({ kind, reference: { path } }: ResolvedWorkspaceReference) => {
     if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
-    const reference = parseWorkspaceFileReference(target);
-    if (!reference) throw new Error(t("fileTree.menu.downloadFailed"));
-    const { path } = reference;
-    const segment = path.split(/[\\/]/).filter(Boolean).at(-1) ?? path;
-    const name = path.startsWith("boxteam://") ? decodeURIComponent(segment) : segment;
-    // 下载使用精确目标，不读文本正文，也不进入预览的同名查找。
-    await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(apiPort, path, name, workspaceId));
+    const segment = decodeURIComponent(path.slice(path.lastIndexOf("/") + 1));
+    await getFileTransferHost().downloadWorkspaceFile(createWorkspaceFileDownloadRequest(
+      apiPort, path, kind === "directory" ? `${segment}.zip` : segment, workspaceId));
   }, [apiPort, workspaceId]);
+  const revealInFiles = useCallback(({ kind, rootLabel, reference }: ResolvedWorkspaceReference) => {
+    onRevealInFiles({ path: reference.path, rootLabel, directory: kind === "directory" });
+  }, [onRevealInFiles]);
 
-  const requireTextFile = useCallback(async (target: string, exact?: boolean) => {
+  const openIntent = useRef(0);
+  useEffect(() => () => { openIntent.current++; }, [workspaceId]);
+  const openReference = useCallback(async (target: string,
+    { exact, allowDownload, signal }: { exact?: boolean; allowDownload?: boolean; signal?: AbortSignal } = {}) => {
+    const intent = ++openIntent.current;
     const result = await resolve(target, exact);
-    if (result.status === "error") throw new Error(result.message);
-    if (result.status === "missing") throw new Error(t("chat.file.notFound", target));
+    if (openIntent.current !== intent || signal?.aborted || result.status !== "resolved") return result;
+    if (result.kind === "directory") revealInFiles(result);
+    else if (result.content) onOpenInFiles(result.content, result.reference);
+    else if (allowDownload && !result.previewable) await downloadReference(result);
     return result;
-  }, [resolve]);
-  const openInEditor = useCallback(async (target: string, exact?: boolean) => {
-    if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
-    const reference = parseWorkspaceFileReference(target);
-    if (!reference) throw new Error(t("chat.file.notFound", target));
-    if (isWorkspaceTextFilePath(reference.path) && !exact) {
-      const result = await requireTextFile(target, exact);
-      await onOpen(result.reference);
-      return;
-    }
-    const [path] = await resolveWorkspaceFileReferences(apiPort, [reference.path], workspaceId);
-    await onOpen({ ...reference, path });
-  }, [apiPort, onOpen, requireTextFile, workspaceId]);
-  const copyReferenceUri = useCallback(async (target: string, exact = false) => {
-    if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
-    const reference = parseWorkspaceFileReference(target);
-    if (!reference) throw new Error(t("chat.file.notFound", target));
-    // 非精确文本简写可能指向唯一同名文件，只检查响应头，不读取正文。
-    const path = !exact && isWorkspaceTextFilePath(reference.path) && !isExplicitWorkspaceFileTarget(reference.path)
-      ? await lookupReference(apiPort, workspaceId, reference.path, exact, async path => {
-        await getWorkspaceRawFileMimeType(apiPort, path, workspaceId);
-        return path;
-      }) : reference.path;
-    const [uri] = await resolveWorkspaceFileReferences(apiPort, [path], workspaceId);
-    await onCopyUri(uri);
-  }, [apiPort, onCopyUri, workspaceId]);
+  }, [downloadReference, onOpenInFiles, revealInFiles, resolve]);
   const value = useMemo(() => ({
-    apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, copyReferenceUri,
-    openInFiles: onOpenInFiles ? async (target: string, exact?: boolean) => {
-      const result = await requireTextFile(target, exact);
-      onOpenInFiles(result.content, result.reference);
-    } : undefined,
-  }), [apiPort, workspaceId, resolve, open, openInEditor, download, downloadReference, copyReferenceUri, onOpenInFiles, requireTextFile]);
+    apiPort, workspaceId, resolve, openReference, openInEditor: onOpenInEditor, download, downloadReference, revealInFiles,
+    openBrowser: onOpenBrowser,
+    copyReferenceUri: (reference: WorkspaceFileReference, includeSelection?: boolean) =>
+      onCopyUri(reference.path, includeSelection ? reference.selection ?? undefined : undefined),
+    copyReferencePath: (path: string, relative: boolean) =>
+      copyTextToClipboardFromPromise(getWorkspaceFileDisplayPath(apiPort, workspaceId, path, relative)),
+    revealNative: async (path: string) => { await revealWorkspaceFileEntry(apiPort, path, workspaceId); },
+    openInFiles: async (reference: WorkspaceFileReference) => {
+      const intent = ++openIntent.current;
+      if (!workspaceId) throw new Error(t("workspace.fileReference.missingWorkspace"));
+      const target = await getWorkspaceFileReferenceTarget(apiPort, reference.path, workspaceId, true);
+      if (!target.preview) throw new Error(t("chat.file.notPreviewable", reference.path));
+      if (intent === openIntent.current) onOpenInFiles(target.preview, reference);
+    },
+  }), [apiPort, workspaceId, resolve, openReference, onOpenInEditor, onOpenBrowser, onCopyUri, onOpenInFiles,
+    download, downloadReference, revealInFiles]);
   return (
     <WorkspaceFileReferenceContext.Provider value={value}>
       {children}

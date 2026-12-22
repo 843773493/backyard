@@ -53,12 +53,12 @@ def test_app_container_freezes_configured_compaction_catalog_sources(
             ]
         }
     }
-    (context.workspace_root / ".boxteam").mkdir()
-    (context.workspace_root / ".boxteam/workspace.jsonc").write_text(
+    (context.workspace_root / ".bkyd").mkdir()
+    (context.workspace_root / ".bkyd/workspace.jsonc").write_text(
         json.dumps(config, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
 
     container = _build_owned_container(context.workspace_root, monkeypatch, request)
     request.addfinalizer(

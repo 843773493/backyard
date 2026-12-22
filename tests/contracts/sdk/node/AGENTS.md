@@ -4,7 +4,7 @@ Node SDK 的公开 exports 和跨语言日志样本合同。
 
 ## 可修改内容
 
-从 @boxteam/plugin-sdk 公开入口导入并检查稳定数据合同。
+从 @backyard/plugin-sdk 公开入口导入并检查稳定数据合同。
 
 ## 不可修改内容
 

@@ -141,6 +141,7 @@ class RegistryRuntimeMixin:
             mounts.append(MountedWorkspace(
                 member.workspace_id,
                 self.local_workspace_root(member.workspace_id),
+                plugin_creation=target.plugin_creation,
             ))
         if len({mount.workspace_root for mount in mounts}) != len(mounts):
             raise RuntimeError("Backend 完整成员的 root binding 重复")

@@ -39,7 +39,7 @@ from tests.support.fork_deadline import ForkDeadlineRegistry
 
 
 def _release_match(case: RestartRuntimeSourceCase, barrier: str) -> None:
-    control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+    control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
         "action": "release_match", "barrier_id": barrier,
     })
 
@@ -82,7 +82,7 @@ async def test_task_prefix_hard_restart_reuses_frozen_owner_and_initial_job(
     case.control.arm_match("task-child", "thread.runtime.acquired", {
         "session_id": session, "task_trigger": "seed",
     })
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     session_dir = resolver.resolve_session_node(session)
     deadline = fork_deadlines.for_operation(target=thread, operation_key=key)
     case.control.release(model_call, "model.response_ready")

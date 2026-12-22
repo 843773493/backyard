@@ -40,13 +40,15 @@ def install_frozen_agents_md_chain(
     activation: ResourceActivationSnapshotRef,
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
     read_committed_source: Callable[[Callable[[ResourceActivationSnapshotRef], str]], str | None],
-) -> None:
+    *,
+    inherited_activation: Callable[[], ResourceActivationSnapshotRef] | None = None,
+) -> dict[str, tuple[str, str]]:
     """只读已封存 detail；来源 observation/applied 继续归原 CSM/Saver 事务。"""
     binding = _chain_binding(activation)
     if binding is None:
         if any(source.source_id == WORKSPACE_AGENTS_SOURCE_ID for source in manager.descriptors()):
             raise RuntimeError("resource-activation-snapshot-conflict: 冻结快照缺少 AGENTS chain")
-        return
+        return {}
     content = agents_content(read_payload(activation, binding))
     manager.register(ContextSourceDescriptor(
         source_id=WORKSPACE_AGENTS_SOURCE_ID, source_kind="workspace_agents", name="AGENTS.md",
@@ -67,3 +69,10 @@ def install_frozen_agents_md_chain(
         ),
     )
     manager.observe(WORKSPACE_AGENTS_SOURCE_ID, content, revision=binding.revision).require_tracked()
+    if inherited_activation is None:
+        return {}
+    frozen = inherited_activation()
+    inherited = _chain_binding(frozen)
+    if inherited is None or inherited.revision == binding.revision:
+        return {}
+    return {WORKSPACE_AGENTS_SOURCE_ID: (inherited.revision, agents_content(read_payload(frozen, inherited)))}

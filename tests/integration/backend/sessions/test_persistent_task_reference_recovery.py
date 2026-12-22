@@ -46,7 +46,7 @@ async def test_corrupt_evaluation_reference_is_rejected_without_rewriting_histor
     original_detail = (await case.client.get(detail_url)).json()["data"]
     assemblies = case.sql(judge_id, judge_thread, "SELECT assembly_id,request_hash FROM context_assemblies")
     assert len(assemblies) == 1
-    database = case.workspace / ".boxteam/state/workspace.sqlite"
+    database = case.workspace / ".bkyd/state/workspace.sqlite"
     with closing(sqlite3.connect(database)) as connection:
         original = connection.execute(
             "SELECT evaluation_json FROM persistent_task_runs WHERE run_id=?", (run["run_id"],),

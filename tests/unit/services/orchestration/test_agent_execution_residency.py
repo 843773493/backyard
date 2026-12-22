@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner

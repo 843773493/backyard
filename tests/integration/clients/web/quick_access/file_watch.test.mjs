@@ -19,7 +19,7 @@ const { fileProvider, FileChangeType, FileSystemProviderErrorCode, toFileSystemP
   gateway, workspaceFileUri, gatewayWorkspaceKey, installSessionApiFetchMock, unwrapSessionApiFetch,
   invalidateGatewayToken, workspaceContext } = await import(pathToFileURL(bundle).href);
 const owner = workspaceId => ({ gatewayId: 'gateway-test', workspaceId });
-const rootUri = id => `boxteam://gateway-test/workspace/${id}/resources/files/root`;
+const rootUri = id => `backyard://gateway-test/workspace/${id}/resources/files/root`;
 const uri = (id, name, root = rootUri(id)) => workspaceFileUri(owner(id), root + '/' + name, root);
 const encoder = new TextEncoder();
 const receipt = { boundary: '真实注册入口、Provider及共享WS内的领域SSE解码；仅路由解析和HTTP响应为显式资产', checks: [] };
@@ -32,7 +32,7 @@ async function withTransport(callback) {
   installSessionApiFetchMock(async ({ path, init }) => {
     expect(path).toBe('/api/v1/workspace/files/events');
     const connection = { request: JSON.parse(init.body),
-      owner: new Headers(init.headers).get('X-BoxTeam-Workspace-Id'), cancelled: false };
+      owner: new Headers(init.headers).get('X-Backyard-Workspace-Id'), cancelled: false };
     connections.push(connection);
     return new Response(new ReadableStream({
       start(controller) { connection.controller = controller; },
@@ -117,7 +117,7 @@ async function withMetadata(callback) {
   const routes = spyOn(gateway, 'resolveWorkspace').mockImplementation(async target => gatewayWorkspaceKey(target));
   const hash = value => createHash('sha256').update(value).digest('hex');
   installSessionApiFetchMock(async ({ path, init, url, method }) => {
-    const owner = new Headers(init.headers).get('X-BoxTeam-Workspace-Id');
+    const owner = new Headers(init.headers).get('X-Backyard-Workspace-Id');
     const body = method === 'POST' || method === 'PUT' ? JSON.parse(init.body) : undefined;
     calls.push({ path, method, owner, body });
     const requestId = 'metadata-' + calls.length;

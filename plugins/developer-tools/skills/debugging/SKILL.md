@@ -1,6 +1,6 @@
 ---
 name: debugging
-description: 保存 JavaScript/Node.js 的 BoxTeam 调试配置，或调试源码、设置断点、查看变量、求值和单步执行。
+description: 保存 JavaScript/Node.js 的 Backyard 调试配置，或调试源码、设置断点、查看变量、求值和单步执行。
 allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, create_debug_configuration, start_debugging, stop_debugging, step_over, step_into, step_out, continue_execution, pause_execution, restart_debugging, add_breakpoint, add_logpoint, remove_breakpoint, clear_all_breakpoints, list_breakpoints, list_variable_names, get_variables_values, evaluate_expression
 ---
 
@@ -20,7 +20,7 @@ allowed-tools: list_debug_runs, select_debug_run, list_debug_configurations, cre
 {"tool_name":"create_debug_configuration","arguments":{"name":"平方和调试","fileFullPath":"debug_demo.js","workingDirectory":"."}}
 ```
 
-`name` 是显示名，`configurationName` 是已配置的 launch profile，未知就省略。文件和目录按目标工作区解释，优先用相对路径（也支持同工作区绝对路径和文件资源 URI）；不猜入口，不把工作区外路径改成相对路径。保存 BoxTeam 调试方案使用上述工具，不以 `.vscode/launch.json` 代替。工作台「运行和调试 → 工作区调试配置」显示同一工作区的方案。
+`name` 是显示名，`configurationName` 是已配置的 launch profile，未知就省略。文件和目录按目标工作区解释，优先用相对路径（也支持同工作区绝对路径和文件资源 URI）；不猜入口，不把工作区外路径改成相对路径。保存 Backyard 调试方案使用上述工具，不以 `.vscode/launch.json` 代替。工作台「运行和调试 → 工作区调试配置」显示同一工作区的方案。
 
 ## 先看状态再行动
 

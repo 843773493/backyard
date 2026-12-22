@@ -73,7 +73,7 @@ async def test_glob_overview_native_and_uri_targets_share_owner_without_relay_cw
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_glob_overview_skill_directories_reopen_encoded_children_without_tracking(overview_case, synchronous):
     workspace, _owner, tool = overview_case
-    root = workspace / ".boxteam" / "skills" / "demo"
+    root = workspace / ".bkyd" / "skills" / "demo"
     (root / "references" / "scripts").mkdir(parents=True)
     (root / "SKILL.md").write_text("skill")
     names = ("中文 %.txt", "%2e%2e.txt", ".hidden.txt")
@@ -132,7 +132,7 @@ async def test_glob_overview_limits_and_external_paths_fail_without_redirecting(
     (workspace / "escape").symlink_to(outside, target_is_directory=True)
     message, error = await _list(tool, "escape", synchronous=synchronous)
     assert message.status == "error" and error["code"] == "capability_denied"
-    message, error = await _list(tool, "boxteam-session://private", synchronous=synchronous)
+    message, error = await _list(tool, "backyard-session://private", synchronous=synchronous)
     assert message.status == "error" and error["owner"] == "resource_uri_grammar"
 
 

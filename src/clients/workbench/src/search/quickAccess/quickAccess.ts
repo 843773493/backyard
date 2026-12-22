@@ -45,8 +45,8 @@ import { chooseSearchOwners, searchOwnerKey } from './quickAccessScope.js';
 import type { SessionNavigation } from '../../sessions/navigation/sessionNavigation.js';
 import type { ResourceOpenOptions } from '../../resources/resourceOpener.js';
 import type { ThreadEditorOptions } from '../../sessions/threadPane.js';
-import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { COPY_RESOURCE_URI, supportsResourceReference } from '../../resources/resourceActions.js';
 import { sessionActionCommands, type SessionAction } from '../sessionActions.js';
 import { t } from '../../../../shared/core/i18n/index.js';
@@ -200,7 +200,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const previousFilter = run.normalized;
     const openLink = !this.contentMode && !this.category && !run.options.filesOnly && !run.options.fileSearchDelegate
       && !run.options.handleAccept && /^[a-z][a-z0-9+.-]+:\/\//i.test(original);
-    const resourceLink = openLink || /^boxteam:/i.test(original);
+    const resourceLink = openLink || /^backyard:/i.test(original);
     if (this.contentMode && !run.options.contentCategories?.length) return this.contentCategories(run, original);
     const parsed = this.contentMode || this.category || run.options.filesOnly || resourceLink ? undefined : extractRangeFromFilter(original, ['@']);
     run.range = parsed?.range;
@@ -229,7 +229,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     if (!run.symbolMode && active?.resource) run.globalPicks = { items: [...run.picker.items], active };
     const global = run.globalPicks?.active;
     const symbolSegments = original.split('@');
-    if (!this.contentMode && !this.category && !resourceLink && previousFilter && !run.options.filesOnly && global?.resource?.scheme === 'boxteam-file' && symbolSegments.length > 1
+    if (!this.contentMode && !this.category && !resourceLink && previousFilter && !run.options.filesOnly && global?.resource?.scheme === 'backyard-file' && symbolSegments.length > 1
       && (!(global.label.includes('@') || global.description?.includes('@')) || symbolSegments.length > 2)) {
       run.symbolMode = true;
       return this.symbolPicks(run, global, symbolSegments.at(-1)!.trim(), disposables, token).then(accepted)
@@ -434,22 +434,22 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       const resource = editor.resource;
       const owner = resource && editorResourceOwner(resource);
       if (!resource || !owner || !run.owners.some(target => sameSearchOwner(owner, target))) continue;
-      if (this.category === 'Thread' && resource.scheme !== 'boxteam-thread') continue;
-      if (run.options.handleAccept && resource.scheme !== 'boxteam-file') continue;
-      const description = resource.scheme === 'boxteam-file' ? `${owner.workspaceId} · ${resource.path.split('/').slice(3, -1).join('/')}`
+      if (this.category === 'Thread' && resource.scheme !== 'backyard-thread') continue;
+      if (run.options.handleAccept && resource.scheme !== 'backyard-file') continue;
+      const description = resource.scheme === 'backyard-file' ? `${owner.workspaceId} · ${resource.path.split('/').slice(3, -1).join('/')}`
         : isEditorInput(editor) ? editor.getDescription() : editor.description;
       const pick = this.resourcePick(run, resource, description,
         isEditorInput(editor) ? editor.getName() : editor.label, undefined, editor);
       if (!picks.has(pick.id)) picks.set(pick.id, pick);
     }
-    const items = [...picks.values()], threads = items.filter(pick => pick.resource?.scheme === 'boxteam-thread');
+    const items = [...picks.values()], threads = items.filter(pick => pick.resource?.scheme === 'backyard-thread');
     const rank = (items: ResourcePick[]) => rankResourcePicks(items, filter, run.cache,
       this.configuration.getValue<string>('search.quickOpen.history.filterSortOrder') === 'recency');
     // 文件与来源沿原历史同步展示；只有 Thread 等待权威可见性确认。
     if (!threads.length) return { items: rank(items) };
     run.visibleRecentThreads ??= this.confirmRecentThreads(run, threads.slice(0, 12));
-    return { items: rank(items.filter(pick => pick.resource?.scheme !== 'boxteam-thread')),
-      pending: run.visibleRecentThreads.then(visible => rank(items.filter(pick => pick.resource?.scheme !== 'boxteam-thread' || visible.has(pick.id)))) };
+    return { items: rank(items.filter(pick => pick.resource?.scheme !== 'backyard-thread')),
+      pending: run.visibleRecentThreads.then(visible => rank(items.filter(pick => pick.resource?.scheme !== 'backyard-thread' || visible.has(pick.id)))) };
   }
 
   private async confirmRecentThreads(run: AccessRun, picks: readonly ResourcePick[]): Promise<ReadonlySet<string>> {
@@ -489,16 +489,16 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     const side = run.options.includeOpenToSideButton !== false;
     const dirty = editor && isEditorInput(editor) && editor.isDirty() && !editor.isSaving();
     const copyReference = !run.options.fileSearchDelegate && !run.options.handleAccept && supportsResourceReference(resource);
-    const forkThread = copyReference && resource.scheme === 'boxteam-thread' && !message && !trace;
-    const location: ThreadEditorOptions | undefined = message ? { boxteamMessage: message } : trace ? { boxteamTrace: trace } : undefined;
+    const forkThread = copyReference && resource.scheme === 'backyard-thread' && !message && !trace;
+    const location: ThreadEditorOptions | undefined = message ? { backyardMessage: message } : trace ? { backyardTrace: trace } : undefined;
     const input = editor ?? { resource, label: title, options: location };
     const open = (mods: IKeyMods, background: boolean, side = false) => reference
-      ? this.openResource(run, reference.uri, reference.owner, title, mods, background, side, resource.scheme === 'boxteam-file' ? { selection: run.range } : location)
+      ? this.openResource(run, reference.uri, reference.owner, title, mods, background, side, resource.scheme === 'backyard-file' ? { selection: run.range } : location)
       : this.open(run, input, mods, background, side);
     return { id: message ? `${resource.toString()}#${message.reference!.item_id}/${message.reference!.start_codepoint}`
       : trace ? `${resource.toString()}#trace/${trace.reference!.event_id}/${trace.reference!.start_codepoint}` : resource.toString(), resource, editor, label: title, description, detail,
       ariaLabel: `${title} ${description ?? ''}${dirty ? t('quickAccess.unsavedSuffix') : ''}`,
-      iconClass: ThemeIcon.asClassName(resource.scheme === 'boxteam-thread' ? Codicon.commentDiscussion : Codicon.file),
+      iconClass: ThemeIcon.asClassName(resource.scheme === 'backyard-thread' ? Codicon.commentDiscussion : Codicon.file),
       buttons: [...(side ? [this.sideButton] : []),
         ...(editor ? [{ iconClass: ThemeIcon.asClassName(dirty ? Codicon.circleFilled : Codicon.close), tooltip: t('quickAccess.removeRecent'), alwaysVisible: !!dirty }] : []),
         ...(copyReference ? [{ iconClass: ThemeIcon.asClassName(Codicon.copy), tooltip: t('quickAccess.copyUri') }] : []),
@@ -533,7 +533,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       this.report(this.instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand(sessionActionCommands[kind], target)));
     };
     const open = (mods: IKeyMods, background: boolean, side = false) => this.openResource(run, uri, owner, title, mods, background, side,
-      requestLog ? { boxteamRequestLog: requestLog } : undefined);
+      requestLog ? { backyardRequestLog: requestLog } : undefined);
     return { id: requestLog ? `request:${searchOwnerKey(owner)}/${sessionId}/${requestLog.reference!.file_name}/${requestLog.reference!.start_codepoint}` : `session:${searchOwnerKey(owner)}/${sessionId}`, sessionTarget: target, label: title, description, detail,
       iconClass: ThemeIcon.asClassName(Codicon.commentDiscussion),
       buttons: [...(side ? [this.sideButton] : []),
@@ -556,7 +556,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
         this.assertAccess(run);
         const target = await gateway.resolveWorkspaceTarget(this.requestOwner(run, owner));
         this.assertAccess(run);
-        const view = await this.views.openView<SessionNavigation>('boxteam.sessions', !event.inBackground);
+        const view = await this.views.openView<SessionNavigation>('backyard.sessions', !event.inBackground);
         if (!view) throw new Error(t('quickAccess.sessionNavigationUnavailable'));
         await view.revealFolder(target, nodeId, !event.inBackground);
       })()) };
@@ -569,7 +569,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
       label, description, detail, iconClass: ThemeIcon.asClassName(Codicon.output),
       accept: (_mods, event) => this.report((async () => {
         this.assertAccess(run);
-        await this.instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('boxteam.output.openLog',
+        await this.instantiation.invokeFunction(accessor => accessor.get(ICommandService).executeCommand('backyard.output.openLog',
           { gateway_id: reference.gateway_id, gateway_connection_id: gatewayConnectionId,
             workspace_id: location.scope?.workspace_ids[0], log_id: reference.log_id, location }));
       })()) };
@@ -613,7 +613,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     return run.invocation.run(async () => {
     this.assertAccess(run);
     const openToSide = side || mods.alt || this.openPinned() && mods.ctrlCmd;
-    const options: ResourceOpenOptions = { fromUserGesture: true, boxteamResourceOwner: this.requestOwner(run, owner), boxteamResourceLabel: title,
+    const options: ResourceOpenOptions = { fromUserGesture: true, backyardResourceOwner: this.requestOwner(run, owner), backyardResourceLabel: title,
       openToSide,
       editorOptions: { ...location, sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background } };
     if (openToSide) {
@@ -632,7 +632,7 @@ export class WorkspaceQuickAccess extends PickerQuickAccessProvider<ResourcePick
     if (!this.groups.getGroup(run.group)) throw new Error(t('quickAccess.invokingGroupClosed'));
     const group = side || mods.alt || this.openPinned() && mods.ctrlCmd ? SIDE_GROUP : ACTIVE_GROUP;
     const options = { sourceGroup: run.group, pinned: mods.ctrlCmd || background || this.openPinned(), preserveFocus: background,
-      selection: editor.resource?.scheme === 'boxteam-thread' ? undefined : selection ?? run.range };
+      selection: editor.resource?.scheme === 'backyard-thread' ? undefined : selection ?? run.range };
     if (group === SIDE_GROUP) {
       await run.editorState.restore();
       this.assertAccess(run);

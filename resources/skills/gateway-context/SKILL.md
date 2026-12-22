@@ -21,10 +21,10 @@ allowed-tools: read_context, search_context
 
 以下展示 URI 的逻辑形态；实际调用仍须携带该资源返回的 `resource_identity` 与匹配的 `scope`。
 
-- Session：`boxteam://workspace/{backend_workspace_id}/resources/session/{session_id}`，scope 为 `workspace`。
-- 工作区 Session inventory：`boxteam://workspace/{backend_workspace_id}/resources/session/inventory`，scope 为 `workspace`。
-- Gateway Session inventory：`boxteam://gateway/{gateway_id}/resources/session/inventory`，scope 为 `gateway`。
-- 远端资源在 scope 前增加稳定 Gateway authority，例如 `boxteam://{gateway_id}/workspace/{backend_workspace_id}/resources/session/{session_id}`；指向本机的显式 authority 会规范化移除。
+- Session：`backyard://workspace/{backend_workspace_id}/resources/session/{session_id}`，scope 为 `workspace`。
+- 工作区 Session inventory：`backyard://workspace/{backend_workspace_id}/resources/session/inventory`，scope 为 `workspace`。
+- Gateway Session inventory：`backyard://gateway/{gateway_id}/resources/session/inventory`，scope 为 `gateway`。
+- 远端资源在 scope 前增加稳定 Gateway authority，例如 `backyard://{gateway_id}/workspace/{backend_workspace_id}/resources/session/{session_id}`；指向本机的显式 authority 会规范化移除。
 
 ## 工具参数 schema
 

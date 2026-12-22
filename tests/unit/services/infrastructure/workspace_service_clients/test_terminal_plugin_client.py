@@ -19,7 +19,7 @@ TERMINAL_ID = "term_00000000400070008000000000000001"
 
 
 def test_terminal_client_rejects_another_plugin_binding() -> None:
-    with pytest.raises(ValueError, match="只能消费 boxteam.developer-tools/terminal"):
+    with pytest.raises(ValueError, match="只能消费 backyard.developer-tools/terminal"):
         TerminalPluginClient(workspace_id=WORKSPACE_ID, binding=PluginBinding(
             package_id="another.tools", package_version="0.1.0", plugin_id="terminal",
             enabled=True, workspace_id=WORKSPACE_ID,
@@ -29,7 +29,7 @@ def test_terminal_client_rejects_another_plugin_binding() -> None:
 @pytest.fixture
 async def terminal_plugin_client():
     client = TerminalPluginClient(gateway_url="http://terminal.test", workspace_id=WORKSPACE_ID,
-        binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+        binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
             plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID))
     yield client
     await client.aclose()
@@ -123,7 +123,7 @@ async def test_revision_and_one_use_grant_consume_internal_owner_transport(
 
     async def request(method: str, path: str, payload: object = None, *, service=None) -> dict[str, object]:
         if service is not None:
-            service.append(PluginServiceReference(gateway_id="gateway_test", package_id="boxteam.developer-tools",
+            service.append(PluginServiceReference(gateway_id="gateway_test", package_id="backyard.developer-tools",
                 package_version="0.1.0", plugin_id="terminal", instance_id="original", service_id="socket",
                 workspace_id=WORKSPACE_ID))
         calls.append((method, path, payload))
@@ -158,7 +158,7 @@ async def test_response_protocol_failures_preserve_diagnostics_and_fail_at_the_c
 ) -> None:
     response = {"data": data}
     headers = {} if stage == "grant.service" else {
-        "X-BoxTeam-Plugin-Instance-Id": "original", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+        "X-Backyard-Plugin-Instance-Id": "original", "X-Backyard-Plugin-Gateway-Id": "gateway_test",
     }
     resource_http(lambda request: httpx.Response(200, json=response, headers=headers))
     with caplog.at_level(logging.ERROR), pytest.raises(TypeError) as caught:
@@ -192,7 +192,7 @@ async def test_current_config_binding_routes_through_gateway_without_rediscovery
     def snapshot(version, enabled=True):
         payload = workspace_config_snapshots.base.to_dict()
         payload["plugins"] = {"runtime": {"entries": [{
-            "package_id": "boxteam.developer-tools", "plugin_id": "terminal",
+            "package_id": "backyard.developer-tools", "plugin_id": "terminal",
             "package_version": version, "enabled": enabled}]}}
         return workspace_config_snapshots.build(payload)
     config_service.get_snapshot.side_effect = [snapshot("0.1.0"), snapshot("0.2.0"), snapshot("0.2.0", False)]
@@ -213,9 +213,9 @@ async def test_current_config_binding_routes_through_gateway_without_rediscovery
     assert [request.url.params["package_version"] for request in requests] == ["0.1.0", "0.2.0"]
     for request in requests:
         assert request.url.host == "gateway.test"
-        assert request.url.path == "/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/api/terminals"
-        assert request.headers["x-boxteam-workspace-id"] == WORKSPACE_ID
-        assert request.headers["x-boxteam-resource-owner"] == "workspace-terminal"
+        assert request.url.path == "/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http/api/terminals"
+        assert request.headers["x-backyard-workspace-id"] == WORKSPACE_ID
+        assert request.headers["x-backyard-resource-owner"] == "workspace-terminal"
         assert request.headers["x-local-token"]
         assert request.extensions["timeout"]["read"] == 10
 
@@ -243,10 +243,10 @@ async def test_changes_use_gateway_workspace_scope_and_ignore_heartbeat(
         await anext(changes)
     assert len(requests) == 1
     request = requests[0]
-    assert request.url.path == "/api/gateway/service-plugins/boxteam.developer-tools/terminal/services/http/api/terminals/events"
+    assert request.url.path == "/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http/api/terminals/events"
     assert request.url.params["workspace_id"] == WORKSPACE_ID
     assert request.url.params["package_version"] == "0.1.0"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
     assert request.headers["X-Local-Token"] == "test-token"
 
 
@@ -273,6 +273,19 @@ async def test_changes_preserve_http_error_status(
     with pytest.raises(TerminalRequestError) as caught:
         await anext(terminal_plugin_client.changes())
     assert caught.value.status == 503
+
+
+@pytest.mark.asyncio
+async def test_changes_report_transport_failure_stage_and_type(
+    terminal_plugin_client: TerminalPluginClient, resource_http,
+) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("peer closed without response", request=request)
+
+    resource_http(fail)
+    with pytest.raises(ConnectionError, match="打开订阅.*RemoteProtocolError") as caught:
+        await anext(terminal_plugin_client.changes())
+    assert isinstance(caught.value.__cause__, httpx.RemoteProtocolError)
 
 
 @pytest.mark.asyncio

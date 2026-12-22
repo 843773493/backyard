@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from boxteam_plugin_sdk.failures import bounded_failure_text
+from backyard_plugin_sdk.failures import bounded_failure_text
 
 from app.schemas.gateway.channels import ChannelFailureDTO
 

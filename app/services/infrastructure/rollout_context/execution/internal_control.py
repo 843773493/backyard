@@ -105,7 +105,7 @@ class InternalExecutionControlMixin:
     ) -> tuple[InternalInterruptEvent, ...]:
         """恢复只处理本物理 owner；fork 继承日志保留原来源身份且不可操作。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, "") as connection:
+            with self._storage.read_connection(session_id, thread_id, "", stable_metadata=True) as connection:
                 rows = connection.execute(
                     "SELECT e.execution_id FROM executions e JOIN control_events c "
                     "ON c.entity_id=e.execution_id AND c.entity_type='internal_execution' "

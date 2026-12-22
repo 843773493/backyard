@@ -46,7 +46,7 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
     inprocess_model_replay, wait_kind: str, observation: str,
 ) -> None:
     token = secrets.token_hex(32)
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", token)
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", token)
     deadlines: list[asyncio.Timeout] = []
 
     def capture_deadline(seconds: float) -> asyncio.Timeout:
@@ -189,7 +189,7 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
                 catalog.get_directory(attachment_id)
             for container in mounted_case.containers:
                 with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                    container.workspace_root / ".boxteam/attachments", exclusive=True,
+                    container.workspace_root / ".bkyd/attachments", exclusive=True,
                 ):
                     pytest.fail("附件原关闭结束前不得归还Backend维护锁")
             response = await asyncio.wait_for(client.get(
@@ -205,7 +205,7 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
             assert history.read_bytes() == canonical and locator.is_dir()
             with (
                 closing(build_session_catalog_components(
-                    selected.workspace_root / ".boxteam/sessions", selected.workspace_id,
+                    selected.workspace_root / ".bkyd/sessions", selected.workspace_id,
                 )) as cold_catalog,
                 workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=cold_catalog),
                 closing(AttachmentBlobStore(selected.workspace_root, path_resolver=cold_catalog.resolver)) as cold,
@@ -216,7 +216,7 @@ async def test_attachment_close_retains_original_owner_until_sync_work_finishes(
                 assert record is not None and record.relative_locator
             assert main.app.state.workspace_lifespan is None
             for container in mounted_case.containers:
-                with AttachmentMaintenanceLock(container.workspace_root / ".boxteam/attachments", exclusive=True):
+                with AttachmentMaintenanceLock(container.workspace_root / ".bkyd/attachments", exclusive=True):
                     pass
     finally:
         release.set()

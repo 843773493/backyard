@@ -1,5 +1,5 @@
 import buttonThemeSlots from '../../../../../app/schemas/gateway/button_theme_slots.json';
-import type { PluginThemeButton, PluginThemeButtonTexture } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginThemeButton, PluginThemeButtonTexture } from '../types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 
 export { buttonThemeSlots };
 export const buttonSlots = Object.values(buttonThemeSlots);

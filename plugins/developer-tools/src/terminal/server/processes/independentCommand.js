@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { access, mkdir, open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { loadPluginProcessRuntime } from "../../../processRuntime.js";
+import { terminalToolsDirectory } from "./terminalEnvironment.js";
 
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
@@ -10,7 +11,7 @@ const SPLIT = "/usr/bin/split";
 const CHUNK_BYTES = 128 * 1024;
 const CHUNK_NAME = /^output\.[0-9]+$/;
 const INVOCATION_ID = /^[0-9a-f]{32}$/;
-// boxteam.version:terminal.independent-execution
+// backyard.version:terminal.independent-execution
 export const INDEPENDENT_COMMAND_RECORD_VERSION = 1;
 const UNIT_PROPERTIES = [
   "LoadState", "Description", "InvocationID", "ActiveState", "SubState", "MainPID", "ExecMainPID",
@@ -60,8 +61,8 @@ export class IndependentCommand {
       throw new Error("独立后台命令记录的所有权无效");
     }
     this.directory = path.join(stateDir, terminalId);
-    this.unit = `boxteam-${terminalId}.service`;
-    this.description = `BoxTeam Terminal ${ownership}`;
+    this.unit = `backyard-${terminalId}.service`;
+    this.description = `Backyard Terminal ${ownership}`;
     this.ownership = ownership;
     this.invocationId = invocationId;
   }
@@ -74,11 +75,12 @@ export class IndependentCommand {
     await systemCommand(SYSTEMD_RUN, [
       "--user", "--quiet", "--no-ask-password", `--unit=${this.unit}`, `--description=${this.description}`,
       "--service-type=exec", "--expand-environment=no", `--working-directory=${cwd}`,
+      `--setenv=BACKYARD_TERMINAL_TOOLS_DIR=${terminalToolsDirectory()}`,
       "--property=Restart=no", "--property=RemainAfterExit=yes", "--property=ExitType=cgroup",
       "--property=KillMode=control-group", "--property=TimeoutStopSec=2s",
       "--property=StandardInput=null", "--property=StandardOutput=null", "--property=StandardError=null",
-      "--", SHELL, "-c", RUN_COMMAND, "boxteam-terminal", this.directory, OUTPUT_FILTER,
-      shell, login ? "-lc" : "-c", command,
+      "--", SHELL, "-c", RUN_COMMAND, "backyard-terminal", this.directory, OUTPUT_FILTER,
+      shell, login ? "-lc" : "-c", `export PATH="$BACKYARD_TERMINAL_TOOLS_DIR:$PATH"\n${command}`,
     ]);
   }
 

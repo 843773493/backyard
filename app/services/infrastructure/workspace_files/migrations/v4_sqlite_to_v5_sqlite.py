@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def migrate(store: WorkspaceFileStore, workspace: Path, index_assets: tuple[str, ...]) -> None:
     # TODO：0.0.43 工作区使用 v4；该来源退出受支持升级范围后移除此步骤。
-    holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
+    holder = OperationHolderGate(workspace / ".bkyd/sessions", namespace="workspace_files")
     path = native_io_path(holder.lock_for(store.workspace_id).path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(mode=0o600, exist_ok=True)

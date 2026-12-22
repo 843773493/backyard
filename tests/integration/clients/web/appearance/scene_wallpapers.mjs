@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { checkSceneWallpapers, openBackgroundSettings } from '../../../../support/workbench/scenarios/scene_wallpapers.mjs';
 import assert from 'node:assert/strict';
 
-const input = JSON.parse(process.env.BOXTEAM_SCENE_UI_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_SCENE_UI_FIXTURE);
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
   args: ['--enable-unsafe-swiftshader'] });
 try {
@@ -65,10 +65,10 @@ try {
   assert(!requests.some(path => path.endsWith('/scene.pkg')), '浏览来源只读取缩略图');
   await choice.click();
   const root = page.locator('.monaco-workbench');
-  await expect(root).toHaveClass(/boxteam-theme-background/);
+  await expect(root).toHaveClass(/backyard-theme-background/);
   await panel.getByRole('combobox', { name: /场景播放|Scene playback/ }).selectOption('motion');
   if (input.playable) {
-    await expect(root.frameLocator(':scope > .boxteam-scene-wallpaper.is-ready > iframe').locator('canvas')).toHaveCount(1, { timeout: 30_000 });
+    await expect(root.frameLocator(':scope > .backyard-scene-wallpaper.is-ready > iframe').locator('canvas')).toHaveCount(1, { timeout: 30_000 });
     await page.keyboard.press('Escape');
     await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeAllEditors'));
     await page.screenshot({ path: join(input.artifacts, 'wallpaper-library-applied.png') });
@@ -77,7 +77,7 @@ try {
   }
   assert(requests.some(path => /\/assets\/manual\/.*\/scene\.pkg$/.test(path)));
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(root).toHaveClass(/boxteam-theme-background/);
+  await expect(root).toHaveClass(/backyard-theme-background/);
   panel = await openBackgroundSettings(page);
   source = await openLibrary();
   await expect(source).toHaveValue('manual');

@@ -137,7 +137,7 @@ async def derived_preparation_case(production_context, summary_model, request, m
     config.use_llm_credentials = nullcontext
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: (config.get_snapshot(), definitions)),
-        selection_store=ToolSelectionStore(boxteam_root=workspace / ".boxteam"),
+        selection_store=ToolSelectionStore(backyard_root=workspace / ".bkyd"),
         config_service=config, test_supported_tools={"read_file"})
     activation = ResourceActivationCoordinator(registry=ResourceRegistry(), saver=saver,
         body_store=ResourceActivationBodyStore(saver._storage, saver._detail_store))

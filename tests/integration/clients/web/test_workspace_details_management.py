@@ -12,7 +12,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id, workspace_identity_path
 from tests.harness.python.web_workbench import (
@@ -31,9 +31,9 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def workspace_details_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_WORKSPACE_DETAILS_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_WORKSPACE_DETAILS_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_network: TargetGatewayNetwork) -> None:
@@ -69,13 +69,13 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     )
     workspace_identity_path(workspace_root).unlink(missing_ok=True)
     install_test_workspace_config(workspace_root=workspace_root,
-        config_path=network.workspace_roots[0] / ".boxteam/workspace.jsonc",
-        schema_path=network.workspace_roots[0] / ".boxteam/workspace_schema.jsonc")
+        config_path=network.workspace_roots[0] / ".bkyd/workspace.jsonc",
+        schema_path=network.workspace_roots[0] / ".bkyd/workspace_schema.jsonc")
     marker = workspace_root / "details-kept.txt"
     marker.write_text("注销登记保留文件和会话\n")
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "工作区详情验收需要 Chromium"
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -84,8 +84,8 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     with chromium_temporary_environment(context.runtime_root_for_node("browser") / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
             timeout=315, env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_BROWSER_ARTIFACTS": str(context.artifacts_dir),
-                "BOXTEAM_WORKSPACE_DETAILS_FIXTURE": json.dumps({
+                "BACKYARD_BROWSER_ARTIFACTS": str(context.artifacts_dir),
+                "BACKYARD_WORKSPACE_DETAILS_FIXTURE": json.dumps({
                     "baseUrl": str(local.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
                     "workspaceId": network.workspace_id, "connectionId": connection_id,
                     "workspaceRoot": str(workspace_root), "remoteRoot": str(network.workspace_roots[1]),
@@ -97,16 +97,13 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     assert process.returncode == 0, f"{process.stdout}\n{process.stderr}\n{context.artifacts_dir}"
     result = json.loads((context.artifacts_dir / "result.json").read_text())
     assert result["phase"] == "completed" and not result["pageErrors"] and not result["unexpectedCalls"]
-    denied = result["deniedRegistration"]
+    denied = result["deniedDirectory"]
     remote_observations = [json.loads(line) for line in network.observation_paths["gateway-b"].read_text().splitlines()]
     rejected = [item for item in remote_observations if item["request_id"] == denied["requestId"]]
     assert len(rejected) == 1
-    assert rejected[0]["method"] == "POST" and rejected[0]["path"] == "/api/gateway/federation/managed-workspaces"
+    assert rejected[0]["method"] == "GET" and rejected[0]["path"] == "/api/gateway/federation/directories"
     assert rejected[0]["status"] == 403 and rejected[0]["response_request_id"] == denied["requestId"]
-    assert denied["detail"] == "工作区创建失败: stage=workspace_create, error=HTTPStatusError"
-    limitation = result["observationReleaseLimitation"]
-    assert limitation["status"] == 409 and limitation["requestId"]
-    assert any(item["kind"] == "proxy_stream" for item in limitation["blockers"])
+    assert "stage=directory_browse, error=HTTPStatusError" in denied["detail"]
     assert result["workspaceId"] == read_workspace_id(workspace_root)
     assert marker.read_text() == "注销登记保留文件和会话\n"
     assert result["removedReload"] and result["sessionPreserved"]

@@ -344,7 +344,6 @@ class ResourceActivationCoordinator:
         bodies = self._body_store.write_resource_bodies(
             owner_session_id=owner_session_id,
             owner_thread_id=owner_thread_id,
-            activation_snapshot_id=snapshot_id,
             payloads=tuple(item.payload for item in selected),
             checkpoint_ns=checkpoint_ns,
         )

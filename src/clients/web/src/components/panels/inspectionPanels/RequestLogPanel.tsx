@@ -8,11 +8,7 @@ import { formatDateTime } from "../../../utils/format";
 import type { RequestLogKeyFlow } from "../../../state/requestLogDisplay/index";
 import type { LLMRequestLogSummaryDTO } from "../../../types/backend";
 import { useRequestLogDetail, useRequestLogChain } from "../../../hooks/runtime/useRequestLogLoader";
-import { useScrollWindow } from "../../eventQueue/useScrollWindow";
 import RequestLogCard from "./RequestLogCard";
-
-export const INITIAL_VISIBLE_REQUEST_LOG_COUNT = 10;
-export const OLDER_REQUEST_LOG_BATCH_SIZE = 10;
 
 const RequestLogKeyFlowSummary = React.memo(function RequestLogKeyFlowSummary({
   acceptedSkillLoads,
@@ -106,6 +102,7 @@ export default function RequestLogPanel({
   scopeKey,
   active,
   onRetryRequestLogs,
+  onLoadOlderRequestLogs,
 }: {
   navigation?: RequestLogNavigation;
   onCloseNavigation?: () => void;
@@ -119,16 +116,8 @@ export default function RequestLogPanel({
   scopeKey: string;
   active: boolean;
   onRetryRequestLogs: () => void;
+  onLoadOlderRequestLogs?: () => void;
 }) {
-  const { firstVisibleIndex, handleListScroll, listRef } = useScrollWindow({
-    active,
-    scopeKey,
-    itemCount: logs.length,
-    initialVisibleCount: INITIAL_VISIBLE_REQUEST_LOG_COUNT,
-    olderBatchSize: OLDER_REQUEST_LOG_BATCH_SIZE,
-  });
-  const renderedLogs = logs.slice(firstVisibleIndex);
-  const hasOlderLogs = firstVisibleIndex > 0;
   if (navigation) return <LocatedRequestLog key={`${navigation.match.reference?.file_name}/${navigation.match.reference?.start_codepoint}`} navigation={navigation} onClose={onCloseNavigation} />;
   // 请求视图是逐次审计模型输入、输出和请求组成来源的入口。
   // 大体积 Prompt、工具 schema 与 JSON 必须按层级懒展开；不要恢复成默认渲染全部内容，
@@ -140,7 +129,6 @@ export default function RequestLogPanel({
         <div className="panel-header-meta">
           {error && logs.length > 0 && <PanelFeedback message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} />}
           <span>{t("inspection.request.logs", formatNumber(logs.length))}</span>
-          <span>{t("inspection.request.shown", formatNumber(renderedLogs.length))}</span>
           <span>{t("inspection.request.order")}</span>
           <span>{sessionId || t("inspection.request.noSession")}</span>
           {loadedAt ? <span>{t("inspection.request.loadedAt", formatDateTime(loadedAt))}</span> : null}
@@ -150,25 +138,22 @@ export default function RequestLogPanel({
 
       {error && !logs.length ? <ListFeedback kind="error" message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} /> : null}
       {logs.length > 0 ? (
-        <div
-          className="panel-list"
-          ref={listRef}
-          onScroll={handleListScroll}
-        >
-          {hasOlderLogs ? (
-            <div className="request-log-load-older" role="status">
-
-              {t("inspection.request.scrollOlder")}
-            </div>
-          ) : null}
+        <div className="panel-list" key={scopeKey}>
           <RequestLogChain key={loadedAt} logs={logs} apiPort={apiPort} workspaceId={workspaceId} active={active} />
-          {renderedLogs.map((log, index) => (
+          {logs.map((log, index) => (
             <RequestLogEntry
               key={`${log.file_name}-${loadedAt}`}
               summary={log} apiPort={apiPort} workspaceId={workspaceId} active={active}
-              chronologicalIndex={firstVisibleIndex + index}
+              chronologicalIndex={index}
             />
           ))}
+          {onLoadOlderRequestLogs && (
+            <div className="request-log-load-older">
+              <button type="button" className="bkyd-button" disabled={loading} onClick={onLoadOlderRequestLogs}>
+                {t("inspection.request.loadEarlier")}
+              </button>
+            </div>
+          )}
         </div>
       ) : null}
 
@@ -198,8 +183,8 @@ function RequestLogEntry({ summary, apiPort, workspaceId, active, chronologicalI
         <span>{formatDateTime(new Date(summary.recorded_at).toISOString())}</span></span>
       <span>{t("inspection.request.expandSize", formatNumber(summary.size_bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }))}</span>
     </button>
-    {open && error ? <div className="bt-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
-      <button type="button" className="bt-error-action" onClick={() => setOpen(false)}>{t("inspection.request.closeRetry")}</button></div>
+    {open && error ? <div className="bkyd-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
+      <button type="button" className="bkyd-error-action" onClick={() => setOpen(false)}>{t("inspection.request.closeRetry")}</button></div>
       : open ? <div role="status">{t("inspection.request.loadingOne")}</div> : null}
   </article>;
 }
@@ -207,13 +192,13 @@ function RequestLogEntry({ summary, apiPort, workspaceId, active, chronologicalI
 function RequestLogChain({ logs, apiPort, workspaceId, active }: {
   logs: LLMRequestLogSummaryDTO[]; apiPort: number; workspaceId: string | null; active: boolean;
 }) {
-  const { loading, load, flow, error } = useRequestLogChain(logs, apiPort, workspaceId, active);
+  const { count, loading, load, flow, error } = useRequestLogChain(logs, apiPort, workspaceId, active);
   if (flow) return <RequestLogKeyFlowSummary {...flow} />;
   return <section className="panel-card request-log-key-flow">
-    <button type="button" disabled={loading} onClick={load}>
-      {loading ? t("inspection.request.loadingChain") : t("inspection.request.loadChain")}
+    <button type="button" className="request-log-collapse-summary request-log-chain-action" disabled={loading} onClick={load}>
+      {loading ? t("inspection.request.loadingChain") : t("inspection.request.loadChain", formatNumber(count))}
     </button>
-    {error ? <div className="failure-summary bt-error-notice" role="alert">{failureSummary(t("inspection.request.chainFailed", error))}</div> : null}
+    {error ? <div className="failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.request.chainFailed", error))}</div> : null}
   </section>;
 }
 
@@ -232,7 +217,7 @@ function LocatedRequestLog({ navigation, onClose }: { navigation: RequestLogNavi
   return <section className="panel-view request-log-panel" aria-label={t("inspection.request.locatedAria")}>
     <div className="panel-header"><span>{t("inspection.request.sessionRecord", navigation.match.reference?.file_name)}</span>
       <button type="button" onClick={onClose}>{t("inspection.request.closeLocation")}</button></div>
-    {navigation.error ? <div className="empty-state error-state failure-summary bt-error-notice" role="alert">{failureSummary(t("inspection.request.matchFailed", navigation.error))}</div>
+    {navigation.error ? <div className="empty-state error-state failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.request.matchFailed", navigation.error))}</div>
       : location ? <div className="panel-list">
         {source && <section aria-label={t("inspection.request.originalAria")}><p>{t("inspection.match.original", formatNumber(location.reference!.start_codepoint), formatNumber(location.reference!.end_codepoint))}</p>
           <pre>{source.hasBefore ? "…" : ""}{source.before}<mark ref={mark}>{source.match}</mark>{source.after}{source.hasAfter ? "…" : ""}</pre></section>}

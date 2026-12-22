@@ -17,7 +17,7 @@ from app.core.mounted_workspaces import (
     MountedWorkspace,
     mounted_workspace_manifest_digest,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
@@ -42,7 +42,7 @@ from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigStartupContractDTO,
 )
-from app.schemas.runtime_control import RuntimeShutdownRequest
+from app.schemas.runtime_control import RuntimeShutdownAccepted, RuntimeShutdownRequest
 
 if TYPE_CHECKING:
     from app.gateway.registry import GatewayWorkspaceRegistry
@@ -131,7 +131,7 @@ def _validate_workspace_id(workspace_id: str) -> str:
 def _workspace_backend_headers(workspace_id: str) -> dict[str, str]:
     return {
         "X-Local-Token": "local-dev-token",
-        "X-BoxTeam-Workspace-Id": _validate_workspace_id(workspace_id),
+        "X-Backyard-Workspace-Id": _validate_workspace_id(workspace_id),
     }
 
 
@@ -181,14 +181,15 @@ def _validate_config_proof(
 
 def _request_runtime_shutdown(
     url: str, payload: RuntimeShutdownRequest, token: str,
-) -> None:
+) -> int:
     with httpx.Client(timeout=2, trust_env=False) as client:
         response = client.post(url,
             json=payload.model_dump(), headers={"X-Local-Token": token})
         response.raise_for_status()
-        accepted = dict(response.json()["data"])
-    if accepted.pop("accepted") is not True or type(payload).model_validate(accepted) != payload:
+        accepted = RuntimeShutdownAccepted.model_validate(response.json()["data"])
+    if (accepted.process_id, accepted.backend_generation) != (payload.process_id, payload.backend_generation):
         raise RuntimeError("受管服务未确认原进程身份的关闭请求")
+    return accepted.grace_period_seconds
 
 
 def _bind_backend_shutdown(process: ManagedProcess | AdoptedManagedProcess, contract: ManagedBackendContract) -> None:
@@ -209,7 +210,7 @@ async def verify_managed_backend_group(
         raise RuntimeError("Backend 启动输入与完整成员身份不匹配")
     manifest_digest = mounted_workspace_manifest_digest(mounts)
     if backend_id is None:
-        backend_id = await asyncio.to_thread(read_backend_id, get_boxteam_home())
+        backend_id = await asyncio.to_thread(read_backend_id, get_backyard_home())
     process_id = None
     config_proofs = {}
     for member, mount in zip(contract.members, mounts, strict=True):
@@ -267,7 +268,7 @@ async def _adopt_workspace_backend(
             if not isinstance(payload, dict):
                 raise TypeError("Backend 健康响应必须是 JSON 对象")
             if backend_id is None:
-                backend_id = await asyncio.to_thread(read_backend_id, get_boxteam_home())
+                backend_id = await asyncio.to_thread(read_backend_id, get_backyard_home())
             if for_shutdown:
                 # 冷启动只回收经原代次核实的写入者，不把未发布的实际挂载接纳为权威。
                 if not isinstance(payload.get("mount_manifest_digest"), str):
@@ -341,7 +342,7 @@ async def start_managed_backend_runtime(
         isinstance(preferred_backend_port, bool) or not 1 <= preferred_backend_port <= 65535
     ):
         raise ValueError(f"Backend 首选端口非法: {preferred_backend_port}")
-    backend_id = await asyncio.to_thread(load_or_create_backend_id, get_boxteam_home())
+    backend_id = await asyncio.to_thread(load_or_create_backend_id, get_backyard_home())
     if owner.backend_id is not None and owner.backend_id != backend_id:
         raise RuntimeError("Backend 安装域与原 owner 不匹配，不能隐式改绑")
     original = owner.contract
@@ -394,7 +395,7 @@ async def start_managed_backend_runtime(
                 port=port, log_dir=log_dir,
                 logging_startup=registry.runtime_logging_startup(),
                 extra_env={
-                    **({"BOXTEAM_BACKEND_START_DRAINED": "1"} if start_drained else {}),
+                    **({"BACKYARD_BACKEND_START_DRAINED": "1"} if start_drained else {}),
                 },
                 debug_port=contract.debug_port, connection_drain_timeout_seconds=connection_drain_timeout_seconds,
             )

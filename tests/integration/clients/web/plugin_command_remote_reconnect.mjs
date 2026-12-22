@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_REMOTE_PLUGIN_COMMAND_INPUT);
+const input = JSON.parse(process.env.BACKYARD_REMOTE_PLUGIN_COMMAND_INPUT);
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_plugin_command_remote_reconnect.py');
 const receipt = { phase: 'initialize', pageErrors: [], streams: [], calls: [] };
 const streamByRequest = new Map();
@@ -75,16 +75,16 @@ try {
 
   const row = page.getByTestId(`workspace-node-${JSON.stringify([input.gatewayB, input.workspaceId])}`);
   await expect(row).toBeVisible();
-  await command('boxteam.workspace.activate', { gatewayId: input.gatewayB, workspaceId: input.workspaceId });
+  await command('backyard.workspace.activate', { gatewayId: input.gatewayB, workspaceId: input.workspaceId });
   await expect(row).toHaveAttribute('aria-current', 'location');
   const targetHeaders = {
-    'X-BoxTeam-Target-Gateway-Id': input.gatewayB,
-    'X-BoxTeam-Workspace-Id': input.workspaceId,
-    'X-BoxTeam-Gateway-Connection-Id': input.connectionId,
+    'X-Backyard-Target-Gateway-Id': input.gatewayB,
+    'X-Backyard-Workspace-Id': input.workspaceId,
+    'X-Backyard-Gateway-Connection-Id': input.connectionId,
   };
   const roots = await api('/api/v1/workspace/files/roots', { headers: targetHeaders });
   const fileUri = await page.evaluate(({ gatewayId, workspaceId, rootUri }) => globalThis.workbench.URI.from({
-    scheme: 'boxteam-file', authority: gatewayId,
+    scheme: 'backyard-file', authority: gatewayId,
     path: `/${workspaceId}/${encodeURIComponent(rootUri)}/remote-command-owner.txt`,
   }).toString(), { gatewayId: input.gatewayB, workspaceId: input.workspaceId, rootUri: roots.workspace_uri });
   await command('_workbench.open', fileUri, [undefined, { pinned: true }]);
@@ -94,7 +94,7 @@ try {
   const target = { gateway_id: input.gatewayB, gateway_connection_id: input.connectionId, workspace_id: input.workspaceId };
   await expect.poll(() => receipt.streams.length).toBe(1);
   expect(receipt.streams[0].target).toEqual(target);
-  const commandId = 'boxteam.plugin:proof.remote-command-ui/commands/execute';
+  const commandId = 'backyard.plugin:proof.remote-command-ui/commands/execute';
   const palette = page.locator('.quick-input-widget').filter({ visible: true });
   const openCommand = async () => {
     if (await palette.isVisible()) await page.keyboard.press('Escape');

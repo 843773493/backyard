@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Annotated, cast
 
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
@@ -21,12 +21,14 @@ from app.schemas.gateway.plugin_private_inputs import (
     PluginParameterDelivery,
     PluginParameterDeliveryRequest,
 )
+from app.schemas.gateway.service_plugin import RestartPluginRequest
 from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginCreation,
     WorkspacePluginOwnerIdentity,
     WorkspacePluginPackageReferences,
     WorkspacePluginPrepareApproval,
     WorkspacePluginPrepareAuthorization,
+    WorkspacePluginRecoveryReceipt,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
@@ -40,7 +42,6 @@ from app.services.infrastructure.config.source_document import (
 )
 from app.services.infrastructure.config.state import ConfigConflictError
 from configs.plugin_parameters import plugin_parameters
-from configs.plugin_versions import BUNDLED_PLUGIN_VERSION, resolve_plugin_version
 
 router = APIRouter(
     prefix="/api/internal/service-plugins",
@@ -54,7 +55,7 @@ def workspace_plugin_owner_identity(
 ) -> WorkspacePluginOwnerIdentity:
     require_current_gateway_id("Workspace 插件配置交付")
     backend_id = getattr(request.app.state, "backend_id", None)
-    backend_generation = os.environ.get("BOXTEAM_BACKEND_GENERATION")
+    backend_generation = os.environ.get("BACKYARD_BACKEND_GENERATION")
     if not isinstance(backend_id, str) or not backend_id or not backend_generation:
         raise HTTPException(503, "Backend 插件配置 owner 身份尚未就绪")
     return WorkspacePluginOwnerIdentity(workspace_id=container.workspace_id, backend_id=backend_id,
@@ -77,7 +78,7 @@ async def workspace_plugin_parameters(
             raise HTTPException(409, "插件参数交付的原绑定或配置 revision 已失效")
         binding = payload.binding
         values = plugin_parameters(active.to_dict()).get(binding.package_id, {}).get(binding.plugin_id, {})
-        store = PluginPrivateInputStore(directory=container.workspace_root / ".boxteam/credentials/plugins",
+        store = PluginPrivateInputStore(directory=container.workspace_root / ".bkyd/credentials/plugins",
             gateway_id=gateway_id, workspace_id=container.workspace_id)
         try:
             resolved = store.resolve(values, package_id=binding.package_id, plugin_id=binding.plugin_id,
@@ -99,14 +100,43 @@ async def workspace_plugin_bindings(
     with config_service.publication_lock:
         active = config_service.get_snapshot()
         bindings, referenced_bindings = config_service.get_workspace_plugin_binding_snapshot()
+        host_plugins = []
+        binding = container.team_lifecycle.binding
+        if (binding is not None and binding in bindings and container.workspace_config_committed.is_set()
+                and (revision := config_service.get_active_commit_revision()) is not None):
+            host_plugins.append(container.team_lifecycle.slot(
+                require_current_gateway_id("Workspace 插件状态"), active.revision, revision,
+            ))
         snapshot = WorkspacePluginSnapshot(
             parameters=plugin_parameters(active.to_dict()),
             **identity.model_dump(),
             revision=active.revision,
             bindings=bindings,
             referenced_bindings=referenced_bindings,
+            host_plugins=host_plugins,
         )
     return APIResponse(data=snapshot, request_id=request_id)
+
+
+@router.post("/recover", response_model=APIResponse[WorkspacePluginRecoveryReceipt])
+async def recover_workspace_plugin(
+    payload: RestartPluginRequest,
+    request_id: Annotated[str, Depends(get_request_id)],
+    container: Annotated[AppContainer, Depends(workspace_control_scope)],
+    identity: Annotated[WorkspacePluginOwnerIdentity, Depends(workspace_plugin_owner_identity)],
+) -> APIResponse[WorkspacePluginRecoveryReceipt]:
+    if payload.gateway_id != require_current_gateway_id("Workspace 插件恢复"):
+        raise HTTPException(409, "Workspace 插件恢复目标不符")
+    config = container.config_service
+    with config.publication_lock:
+        revision = config.get_active_commit_revision()
+        if revision is None or not container.workspace_config_committed.is_set():
+            raise HTTPException(409, "Workspace 尚无已提交的插件配置")
+        try:
+            slot = container.team_lifecycle.recover(payload, config.get_active_snapshot().revision, revision)
+        except ConfigConflictError as error:
+            raise HTTPException(409, str(error)) from error
+    return APIResponse(data=WorkspacePluginRecoveryReceipt(**identity.model_dump(), status=slot), request_id=request_id)
 
 
 @router.post("/authorize-preparation", response_model=APIResponse[WorkspacePluginPrepareApproval])
@@ -164,13 +194,10 @@ async def initialize_workspace_plugins(
         plugins = cast(dict[str, dict[str, object]], workspace.get("plugins", {}))
         if "entries" in plugins.get("runtime", {}):
             return APIResponse(data=True, request_id=request_id)
-        entries = [binding.model_dump(mode="json", exclude={"workspace_id"}) for binding in payload.bindings]
-        for entry in entries:
-            if f"{entry['package_id']}/{entry['plugin_id']}" in payload.follow_bundled:
-                version = entry["package_version"]
-                entry["package_version"] = BUNDLED_PLUGIN_VERSION
-                if resolve_plugin_version(entry)["package_version"] != version:
-                    raise HTTPException(409, "发行版本已变更，不能用新版替代未结清创建中的冻结插件版本")
+        try:
+            entries = payload.config_entries()
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
         text = set_source_value(document.jsonc, ("config_version",), service.get_snapshot().to_dict()["config_version"])
         text = set_source_value(text, ("settings", "workspace", "plugins", "runtime", "entries"), entries)
         saved = await service.save_source_edit(source_key=source_key, gateway_id=gateway_id,

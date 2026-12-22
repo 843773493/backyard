@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 from PIL import Image
 
 from app.gateway.federation.ports import principal_ref_for_gateway
@@ -47,9 +47,9 @@ from tests.support.processes.gateway import (
 @pytest.fixture
 def browser_workbench_assets(request: pytest.FixtureRequest) -> Path:
     """默认验证当前源码；也可单独验证指定的原生发行包 Workbench 资产。"""
-    packaged = os.getenv("BOXTEAM_TEST_BROWSER_PACKAGED_WEB_ASSETS")
+    packaged = os.getenv("BACKYARD_TEST_BROWSER_PACKAGED_WEB_ASSETS")
     if packaged is None:
-        return source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+        return source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     path = Path(packaged).resolve(strict=True)
     assert (path / "index.html").is_file() and (path / "version.json").is_file()
     assert (path / "out/main.js").is_file()
@@ -147,8 +147,8 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
 
     port_block = integration_ports_for_file(Path(request.node.fspath))
     gateway_port = port_block.port(20)
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
-    workspace_config_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
+    workspace_config_path = workspace_root / ".bkyd" / "workspace.jsonc"
     workspace_config = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
     workspace_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
@@ -157,7 +157,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
     )
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
-    executable = os.environ.get("BOXTEAM_TEST_MANUAL_BROWSER_ELECTRON")
+    executable = os.environ.get("BACKYARD_TEST_MANUAL_BROWSER_ELECTRON")
     web_assets = request.getfixturevalue("browser_workbench_assets") if executable is None else None
     with ExitStack() as lifetime:
         gateway = start_gateway_process(
@@ -165,8 +165,8 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             default_backend_url=None,
             port=gateway_port,
             artifacts_dir=artifacts / "gateway",
-            boxteam_home=gateway_home,
-            extra_env={"BOXTEAM_WEB_ASSETS": str(web_assets)} if web_assets else None,
+            backyard_home=gateway_home,
+            extra_env={"BACKYARD_WEB_ASSETS": str(web_assets)} if web_assets else None,
         )
         lifetime.callback(close_gateway_process, gateway)
         async with httpx.AsyncClient(
@@ -184,8 +184,8 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
                 client, gateway_id=gateway_id, workspace_id=workspace_id,
                 package_version=prepared_developer_tools_package.name, plugin_ids=("browser",),
             )
-            client.headers.update({"X-BoxTeam-Workspace-Id": workspace_id,
-                                   "X-BoxTeam-Target-Gateway-Id": gateway_id})
+            client.headers.update({"X-Backyard-Workspace-Id": workspace_id,
+                                   "X-Backyard-Target-Gateway-Id": gateway_id})
             session_title = "手动浏览器首航 E2E"
             session_response = await client.post(
                 "/api/v1/sessions",
@@ -203,8 +203,8 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_E2E_BASE_URL": f"http://127.0.0.1:{gateway_port}",
-                "BOXTEAM_E2E_FIXTURE": json.dumps(
+                "BACKYARD_E2E_BASE_URL": f"http://127.0.0.1:{gateway_port}",
+                "BACKYARD_E2E_FIXTURE": json.dumps(
                     {
                         "sessionTitle": session_title,
                         "workspaceId": workspace_id,
@@ -218,8 +218,8 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
                     },
                     ensure_ascii=False,
                 ),
-                "BOXTEAM_E2E_RESULT_PATH": str(result_path),
-                "BOXTEAM_E2E_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_E2E_RESULT_PATH": str(result_path),
+                "BACKYARD_E2E_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )
@@ -230,10 +230,10 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             assert (native.parent / "resources/app.asar").is_file()
             command = ["xvfb-run", "-a", "node", command[1]]
             environment.update({
-                "BOXTEAM_ELECTRON_EXECUTABLE": str(native),
-                "BOXTEAM_ELECTRON_GATEWAY": environment["BOXTEAM_E2E_BASE_URL"],
-                "BOXTEAM_ELECTRON_RUNTIME": str(context.runtime_root_for_node(request.node.nodeid) / "native"),
-                "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
+                "BACKYARD_ELECTRON_EXECUTABLE": str(native),
+                "BACKYARD_ELECTRON_GATEWAY": environment["BACKYARD_E2E_BASE_URL"],
+                "BACKYARD_ELECTRON_RUNTIME": str(context.runtime_root_for_node(request.node.nodeid) / "native"),
+                "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
             })
         with chromium_temporary_environment(temporary) as temporary_environment:
             playwright_result = await asyncio.to_thread(
@@ -274,7 +274,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
         if executable is not None:
             assert browser_result["nativeCaptureSaved"] is True
             assert len(browser_result["native"]["launches"]) == len(browser_result["native"]["exits"]) == 1
-            directory = workspace_root / ".boxteam/browser-manager/captures"
+            directory = workspace_root / ".bkyd/browser-manager/captures"
             captures = list(directory.glob("*.jpg"))
             assert len(captures) == 1, "原生按键长按应只发布一份截图"
             with Image.open(captures[0]) as image:
@@ -313,7 +313,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             assert all(not requests[route] for requests in owner_requests.values()), route
         samples = []
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers={
-            **LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id,
+            **LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id,
         }, timeout=20) as client:
             for _ in range(21):
                 started = time.perf_counter()
@@ -334,7 +334,7 @@ async def test_manual_browser_creation_attaches_and_accepts_first_navigation(
             "samples": samples, "p50_ms": durations[9], "p95_ms": durations[18], "max_ms": durations[-1],
         }, indent=2) + "\n", encoding="utf-8")
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers={
-            **LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id,
+            **LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id,
         }, timeout=20) as client:
             resource_url = f"/api/v1/resources/{browser_result['browser_id']}"
             resource = (await client.get(resource_url)).raise_for_status().json()["data"]
@@ -378,7 +378,7 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
             request_url = urlsplit(self.path)
             destination, = parse_qs(request_url.query).get("document", [""])
             if request_url.path != "/redirect" or not re.fullmatch(
-                r"https://[a-f0-9-]+\.boxteam-preview\.invalid/workspace-document/other-document\.html", destination,
+                r"https://[a-f0-9-]+\.backyard-preview\.invalid/workspace-document/other-document\.html", destination,
             ):
                 self.send_error(404)
                 return
@@ -389,7 +389,7 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
 
     def prepare(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
         workspace = prepare_communication_workspace(context, model_port, gateway_port)
-        path = workspace / ".boxteam" / "workspace.jsonc"
+        path = workspace / ".bkyd" / "workspace.jsonc"
         config = commentjson.loads(path.read_text(encoding="utf-8"))
         config["settings"]["workspace"].setdefault("runtime", {}).setdefault("browser", {})["recording_max_bytes"] = recording_limit
         path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -398,7 +398,7 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
     async with open_communication_triad(
         context, prepare, ports=ports, browser_plugin_nodes=("b",),
         prepared_developer_tools_package=prepared_developer_tools_package,
-        gateway_environment={"BOXTEAM_WEB_ASSETS": str(browser_workbench_assets)},
+        gateway_environment={"BACKYARD_WEB_ASSETS": str(browser_workbench_assets)},
     ) as nodes:
         source, target = nodes["a"], nodes["b"]
         # 只在目标侧放文件，避免误读入口 Gateway 或第三个工作区时仍因同名装具通过。
@@ -408,14 +408,14 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         assert chromium_path, "SSH Browser 验收需要 Chromium"
         result_path = artifacts / "manual-browser-connection-result.json"
         env = {
-            "BOXTEAM_E2E_BASE_URL": str(source.client.base_url),
-            "BOXTEAM_E2E_FIXTURE": json.dumps({
+            "BACKYARD_E2E_BASE_URL": str(source.client.base_url),
+            "BACKYARD_E2E_FIXTURE": json.dumps({
                 "sessionId": session["session_id"], "threadId": session["thread_id"],
                 "gatewayId": target.gateway_id, "workspaceId": target.workspace_id, "sshTarget": True,
                 "recordingLimit": recording_limit,
             }),
-            "BOXTEAM_E2E_RESULT_PATH": str(result_path),
-            "BOXTEAM_E2E_SCREENSHOT_PATH": str(artifacts / "ssh-browser-failure.png"),
+            "BACKYARD_E2E_RESULT_PATH": str(result_path),
+            "BACKYARD_E2E_SCREENSHOT_PATH": str(artifacts / "ssh-browser-failure.png"),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
         }
         command = [
@@ -451,27 +451,27 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         assert 0 < result["limitedRecordingBytes"] <= recording_limit
         session_download = result["sessionDownload"]
         headers = {
-            "X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-            "X-BoxTeam-Workspace-Id": target.workspace_id,
-            "X-BoxTeam-Gateway-Connection-Id": session_download["originalConnectionId"],
+            "X-Backyard-Target-Gateway-Id": target.gateway_id,
+            "X-Backyard-Workspace-Id": target.workspace_id,
+            "X-Backyard-Gateway-Connection-Id": session_download["originalConnectionId"],
         }
         url = "/api/v1/resources/browser-captures"
         page = (await source.client.get(url, headers=headers)).raise_for_status().json()["data"]
         captures = {item["id"]: item for item in page["items"]}
         capture_ids = list(captures)
         def capture_uri(capture_id: str) -> str:
-            return f"boxteam://{target.gateway_id}/workspace/{target.workspace_id}/resources/browser-captures/{capture_id}"
+            return f"backyard://{target.gateway_id}/workspace/{target.workspace_id}/resources/browser-captures/{capture_id}"
         assert all(item["uri"] == capture_uri(capture_id) for capture_id, item in captures.items())
         first = (await source.client.get(url, headers=headers, params={"limit": 2})).raise_for_status().json()["data"]
         second = (await source.client.get(url, headers=headers, params={
             "limit": 2, "before": first["before"],
         })).raise_for_status().json()["data"]
         assert first["items"] + second["items"] == page["items"] and second["before"] is None
-        published = target.workspace / ".boxteam/browser-manager/captures"
+        published = target.workspace / ".bkyd/browser-manager/captures"
         assert set(capture_ids) == {path.name for path in published.iterdir() if path.is_file()}
         assert not list((published / ".pending").iterdir())
-        assert not (source.workspace / ".boxteam/browser-manager/captures").exists()
-        assert not (nodes["c"].workspace / ".boxteam/browser-manager/captures").exists()
+        assert not (source.workspace / ".bkyd/browser-manager/captures").exists()
+        assert not (nodes["c"].workspace / ".bkyd/browser-manager/captures").exists()
         recordings = [event["capture"] for event in result["recordingStates"] if event["phase"] == "saved"]
         assert [record["reason"] for record in recordings] == ["stopped", "limit", "authorization_changed"]
         assert len(capture_ids) == 4
@@ -512,17 +512,17 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
             assert edited["edit"]["state"] == "active", edited
 
         assert session_download["requestId"]
-        assert session_download["bytes"] == len(b"boxteam-browser-session-download")
+        assert session_download["bytes"] == len(b"backyard-browser-session-download")
         assert all(item.get("title") != "session-download.txt" for item in captures.values())
         session_path = session_download["path"]
-        selected_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": session_download["connectionId"]}
+        selected_headers = {**headers, "X-Backyard-Gateway-Connection-Id": session_download["connectionId"]}
         session_bytes = (await source.client.get(session_path, headers=selected_headers)).raise_for_status().content
-        assert session_bytes == b"boxteam-browser-session-download"
+        assert session_bytes == b"backyard-browser-session-download"
         target_resource_url = f"/api/v1/workspaces/{target.workspace_id}/resources/{result['browser_id']}"
         owner_resource = (await source.client.get(target_resource_url, headers=selected_headers)).raise_for_status().json()["data"]
         operation_url = f"{target_resource_url}/browser-operation"
         browser_command = {"expected_revision": owner_resource["owner_revision"]}
-        preview_uri = f"boxteam://workspace/{target.workspace_id}/resources/files/root/{ordinary_path}"
+        preview_uri = f"backyard://workspace/{target.workspace_id}/resources/files/root/{ordinary_path}"
         await deny_capture_capabilities("read")
         ordinary_browser = await source.client.post(
             operation_url, headers=selected_headers, json={**browser_command, "action": "read"},
@@ -620,7 +620,7 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         ))
         alternate_id, = (link["gateway_connection_id"] for link in linked["remote_gateways"]
                          if link["gateway_connection_id"] != original_id)
-        routed_headers = {**headers, "X-BoxTeam-Gateway-Connection-Id": alternate_id}
+        routed_headers = {**headers, "X-Backyard-Gateway-Connection-Id": alternate_id}
         params = {"uri": recording["uri"]}
         prepared = (await source.client.get("/api/gateway/files/download-binding", headers=routed_headers,
             params=params)).raise_for_status().json()["data"]["url"]

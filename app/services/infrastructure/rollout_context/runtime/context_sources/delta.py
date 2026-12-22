@@ -1,4 +1,4 @@
-"""Context source delta 的唯一 revision、diff 与队列实现。"""
+"""Context source delta 的正文校验、diff 与队列。"""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from app.domain.itemized.epoch.prefix_epoch import (
         ProviderProfileItemFrame,
         SourceFrames,
 )
+from app.prompting import internal_message_factory
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         ContextSourceDelta,
 )
@@ -31,7 +32,6 @@ class SourceDeltaMixin:
                 return
             if (
                 state.pending_kind not in {"activation", "rebuild"}
-                and state.latest_revision == state.latest_visible_committed_revision
                 and state.latest_content == state.latest_visible_committed_content
             ):
                 state.latest_content = state.latest_visible_committed_content
@@ -42,21 +42,31 @@ class SourceDeltaMixin:
             # 观察只合并来源标记；中间版本不会发给模型，不提前计算其 diff。
             self._pending[state.source_id] = None
 
-        @staticmethod
-        def _build_source_delta(state: SourceState) -> ContextSourceDelta:
+        def _build_source_delta(
+            self, state: SourceState, inherited: tuple[str, str] | None = None,
+        ) -> ContextSourceDelta:
             if state.latest_revision is None or state.latest_content is None:
                 raise RuntimeError("Context source 缺少 latest revision/content")
             content = state.latest_content
             previous_content = state.latest_visible_committed_content
+            inherited_revision = None
             kind: Literal["activation", "delta", "rebuild"] = state.pending_kind or (
                 "activation" if previous_content is None else "delta"
             )
-            if (kind not in {"activation", "rebuild"} and previous_content is not None
+            if inherited is not None and inherited[0] != state.latest_revision:
+                inherited_revision, previous_content = inherited
+                kind = "delta"
+            if kind != "rebuild" and state.source_kind == "csm_protocol":
+                content = internal_message_factory.build(kind="csm_protocol_update", control=content).content
+            elif (kind not in {"activation", "rebuild"} and previous_content is not None
                     and (state.descriptor is None or not state.descriptor.full_updates)):
-                content = _source_update_content(
-                    state.name, state.latest_visible_committed_revision, state.latest_revision,
-                    previous_content, content,
-                )
+                content = source_unified_diff(previous_content, content) or content
+            update_key = None
+            if inherited_revision is not None:
+                assert self._owner is not None
+                update_key = f"{self._owner.thread_id}:{state.persisted_state_revision}"
+            elif state.descriptor is not None and state.descriptor.replaces_retained_history:
+                update_key = f"{state.selection_sequence}:{state.persisted_state_revision}"
             return ContextSourceDelta(
                 source_id=state.source_id,
                 source_name=state.name,
@@ -66,23 +76,14 @@ class SourceDeltaMixin:
                     state.latest_visible_committed_revision
                 ),
                 content=content,
-                content_hash=_revision(content),
+                content_hash=source_content_hash(content),
                 observation_provenance=tuple(state.observed_revisions),
                 kind=kind,
                 selection_sequence=state.selection_sequence,
                 control_revision=state.persisted_state_revision,
-                update_key=(f"{state.selection_sequence}:{state.persisted_state_revision}"
-                            if state.descriptor is not None and state.descriptor.replaces_retained_history else None),
+                update_key=update_key,
+                inherited_base_revision=inherited_revision,
             )
-
-
-def _source_update_content(
-    name: str, previous_revision: str | None, revision: str, before: str, after: str,
-) -> str:
-    # 正文相同也可能有新 owner revision；仍须发布此次版本更新。
-    return source_unified_diff(
-        before, after, fromfile=f"{name}@{previous_revision}", tofile=f"{name}@{revision}",
-    ) or after
 
 
 def index_source_frames(
@@ -121,11 +122,13 @@ def _adopt_restored_baseline(
     return True
 
 
-def _revision(content: str) -> str:
+def source_content_hash(content: str) -> str:
     return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
 
 
 __all__ = [
-    "SourceDeltaMixin", "_adopt_restored_baseline", "_revision",
-    "index_source_frames",
+        "SourceDeltaMixin",
+        "_adopt_restored_baseline",
+        "index_source_frames",
+        "source_content_hash",
 ]

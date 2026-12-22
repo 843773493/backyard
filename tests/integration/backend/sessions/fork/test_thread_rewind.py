@@ -134,7 +134,7 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
     forked = await fork_child(case, session, "rewind-isolated-child")
     child = forked.thread_id
     assert forked.session.session_id == session and child != main
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
     assert roots[main] != roots[child]
 
@@ -240,7 +240,7 @@ async def _assert_main_replay_isolated(case: CommunicationCase, *, action: str, 
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
     captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    read_inherited_items = RolloutContextStore(case.workspace / ".boxteam/sessions").storage.read_shared_fork_items
+    read_inherited_items = RolloutContextStore(case.workspace / ".bkyd/sessions").storage.read_shared_fork_items
     proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
                                           read_inherited_items=read_inherited_items)
               for thread in (main, child)}
@@ -274,7 +274,7 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
     forked = await fork_child(case, session, "compaction-isolated-child")
     child = forked.thread_id
     assert child != main
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
     main_before = state(roots[main])
     child_input = await complete(case, session, child, "child 未摘要的独立输入", "child 未摘要的独立回答")
@@ -343,7 +343,7 @@ async def test_main_compaction_preserves_child_storage_request_and_restart(
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_before.canonical)
     captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    read_inherited_items = RolloutContextStore(case.workspace / ".boxteam/sessions").storage.read_shared_fork_items
+    read_inherited_items = RolloutContextStore(case.workspace / ".bkyd/sessions").storage.read_shared_fork_items
     proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
                                           read_inherited_items=read_inherited_items)
               for thread in (main, child)}

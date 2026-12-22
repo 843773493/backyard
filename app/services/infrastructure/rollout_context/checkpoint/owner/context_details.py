@@ -23,6 +23,7 @@ from app.domain.itemized.resource_activation import (
 )
 from app.services.infrastructure.rollout_context.activation.retention import (
     retire_settled_activation_payloads,
+    unlink_retired_activation_payloads,
 )
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     retire_snapshot,
@@ -296,13 +297,14 @@ class ContextDetailOwnerMixin:
             return len(candidates)
 
     def retire_settled_resource_activations(self, session_id: str, thread_id: str) -> int:
-        """在原 owner 事务内释放旧激活物化记录，留待现有 detail GC 清理正文。"""
+        """在原事务内退役旧激活并解除请求绑定，回报本轮修改的行数。"""
         storage = self._storage.storage
         with storage.write_connection(session_id, thread_id) as connection:
             connection.execute("BEGIN IMMEDIATE")
             retired = retire_settled_activation_payloads(connection)
+            unlinked = unlink_retired_activation_payloads(connection)
             storage._commit_connection(connection)
-            return retired
+            return retired + unlinked
 
     def gc_context_plan_details(
         self,
@@ -331,29 +333,14 @@ class ContextDetailOwnerMixin:
         )
         if not candidates:
             return ()
-        # 引用检查与tombstone共用原线程写锁，避免正常并发seal使周期任务失败。
-        # 文件回收放在锁外；新seal已经不能再引用unavailable详情。
         with self._storage.storage._lock(thread_id, checkpoint_ns, session_id=session_id):
             referenced = self._storage.assemblies.find_referenced_context_details(
                 session_id, thread_id, detail_refs=candidates, checkpoint_ns=checkpoint_ns,
             )
-            removable = tuple(ref for ref in candidates if ref not in referenced)
-            # 先提交可恢复tombstone，物理删除失败或崩溃后仍由同一候选入口重试。
+            removed = tuple(ref for ref in candidates if ref not in referenced)
             self._storage.assemblies.mark_context_plan_details_unavailable(
-                session_id, thread_id, detail_refs=removable, checkpoint_ns=checkpoint_ns,
+                session_id, thread_id, detail_refs=removed, checkpoint_ns=checkpoint_ns,
             )
-        retired = frozenset(ref for ref in removable if candidates[ref])
-        removed = self._detail_store.gc(
-            session_id=session_id,
-            thread_id=thread_id,
-            expired_before=expired_before,
-            allowed_refs=removable,
-            retired_refs=retired,
-        )
-        self._storage.assemblies.forget_reclaimed_details(
-            session_id, thread_id, detail_refs=(ref for ref in removed if ref in retired),
-            checkpoint_ns=checkpoint_ns,
-        )
         return removed
 
 

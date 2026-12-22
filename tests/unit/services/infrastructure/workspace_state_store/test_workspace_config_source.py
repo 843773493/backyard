@@ -18,9 +18,9 @@ from app.services.infrastructure.workspace_state_store import WorkspaceStateStor
 
 def test_shared_generation_binding_uses_materialized_cas_instead_of_local_counter(workspace_root):
     with WorkspaceStateStore(workspace_root=workspace_root) as store:
-        first = store.sync_config_source(config_key="user", uri="boxteam://config/old",
+        first = store.sync_config_source(config_key="user", uri="backyard://config/old",
             config_version=4, presence="present", payload={"value": "same"}, layer_digest="digest")
-        current = store.sync_config_source(config_key="user", uri="boxteam://config/current",
+        current = store.sync_config_source(config_key="user", uri="backyard://config/current",
             config_version=4, presence="present", payload={"value": "same"}, layer_digest="digest")
         assert current.source_generation == 2
         bound = store.update_source_generation(config_key="user", source_generation=1,
@@ -53,7 +53,7 @@ def _write_legacy_workspace_config_only_row(
     ``workspace_config`` 并写入唯一一行。重新以当前 schema 打开时，合并回调必须
     把这一行还原为等价 present layer 行；这锁定 T-1 证据 3 的活兼容语义。
     """
-    path = workspace_root / ".boxteam" / "state" / "workspace.sqlite"
+    path = workspace_root / ".bkyd" / "state" / "workspace.sqlite"
     database = SQLiteStateDatabase(
         path=path,
         schema_version=13,

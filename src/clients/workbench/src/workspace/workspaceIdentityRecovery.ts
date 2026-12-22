@@ -29,7 +29,7 @@ async function selectRecoveryFiles(): Promise<unknown> {
 }
 
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.workspaceIdentity.importRecovery', title: { value: t('workbench.identityRecovery.import'), original: actionTitles['workbench.identityRecovery.import'] }, f1: true }); }
+  constructor() { super({ id: 'backyard.workspaceIdentity.importRecovery', title: { value: t('workbench.identityRecovery.import'), original: actionTitles['workbench.identityRecovery.import'] }, f1: true }); }
   async run(accessor: ServicesAccessor, input?: unknown, options?: { automatic?: boolean }): Promise<unknown> {
     const groups = accessor.get(IEditorGroupsService);
     const storage = accessor.get(IStorageService), instantiation = accessor.get(IInstantiationService);
@@ -54,7 +54,7 @@ registerAction2(class extends Action2 {
     }
     // 无 Gateway 来源的旧面板键保留，不因当前连接恰有同名 alias 而改投。
     for (const key of storage.keys(StorageScope.WORKSPACE, StorageTarget.MACHINE)) {
-      if (key.startsWith('boxteam.workspacePanel.gw_')) editors.issues.push({ key, message: t('workbench.identityRecovery.oldPanel') });
+      if (key.startsWith('backyard.workspacePanel.gw_')) editors.issues.push({ key, message: t('workbench.identityRecovery.oldPanel') });
     }
     report.batches.push(editors);
     try { await storage.flush(WillSaveStateReason.NONE); }

@@ -107,7 +107,7 @@ async def _wait_for_browser_plugin(
             last = _gateway_response_data(response)
             if isinstance(last, dict):
                 plugin = next((item for item in last.get("plugins", [])
-                    if item.get("binding", {}).get("package_id") == "boxteam.developer-tools"
+                    if item.get("binding", {}).get("package_id") == "backyard.developer-tools"
                     and item.get("binding", {}).get("plugin_id") == "browser"
                     and item.get("binding", {}).get("workspace_id") == workspace_id), None)
                 if isinstance(plugin, dict) and plugin.get("state") == "ready":
@@ -123,7 +123,7 @@ def _set_remote_workspace_gateway_url(
 from pathlib import Path
 
 workspace, gateway_url = sys.argv[1:]
-path = Path(workspace) / '.boxteam' / 'workspace.jsonc'
+path = Path(workspace) / '.bkyd' / 'workspace.jsonc'
 path.parent.mkdir(parents=True, exist_ok=True)
 config = commentjson.loads(path.read_text(encoding='utf-8')) if path.exists() else {}
 config['settings']['workspace'].setdefault('runtime', {}).setdefault('gateway', {}).setdefault('connection', {})['url'] = gateway_url
@@ -149,7 +149,7 @@ async def _wait_for_remote_workspace_gateway_url(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str, gateway_url: str,
     previous_revision: int,
 ) -> None:
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id}
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     async with asyncio.timeout(30):
         while True:
@@ -162,7 +162,7 @@ async def _wait_for_remote_workspace_gateway_url(
 
 
 def _install_remote_developer_tools_plugin(
-    target: GatewaySshTarget, *, gateway_id: str, gateway_port: int, boxteam_home: str,
+    target: GatewaySshTarget, *, gateway_id: str, gateway_port: int, backyard_home: str,
 ) -> str:
     script = """import hashlib, json, os, shutil, subprocess, sys
 from pathlib import Path
@@ -171,7 +171,7 @@ from tests.support.plugin_package import install_plugin, native_plugin_target
 
 gateway_id, repository, package_path, port, home = sys.argv[1:]
 Path(package_path).parent.mkdir(parents=True, exist_ok=True)
-node = os.environ.get('BOXTEAM_NODE_BIN') or shutil.which('node')
+node = os.environ.get('BACKYARD_NODE_BIN') or shutil.which('node')
 bun = shutil.which('bun')
 if not node or not bun:
     raise RuntimeError('目标机缺少 Node 或 Bun')
@@ -182,7 +182,7 @@ token = (Path(home) / 'state/gateway/credentials/local-token').read_text(encodin
 with httpx.Client(base_url=f'http://127.0.0.1:{port}', headers={'X-Local-Token': token}, trust_env=False) as client:
     result = install_plugin(lambda path, body: client.post(path, json=body), gateway_id=gateway_id,
         path=package_path, expected_digest=hashlib.sha256(Path(package_path).read_bytes()).hexdigest())
-if result.artifact.package_id != 'boxteam.developer-tools':
+if result.artifact.package_id != 'backyard.developer-tools':
     raise RuntimeError(f'开发工具插件远端安装失败: {result}')
 print(json.dumps(result.artifact.package_version))
 """
@@ -190,7 +190,7 @@ print(json.dumps(result.artifact.package_version))
     package_path = _remote_join(target, target.repository_path, *artifacts.parts, "developer-tools.zip")
     arguments = (
         _remote_python(target), "-c", script, gateway_id, target.repository_path, package_path,
-        str(gateway_port), boxteam_home,
+        str(gateway_port), backyard_home,
     )
     if target.platform == "windows":
         command = _powershell_command(
@@ -276,10 +276,10 @@ def isolated_gateway_state(
     """每个测试函数都从干净的 Gateway 持久状态开始。
 
     Gateway 注册表把远程连接和投影分开落盘：scoped 保存会沿用注册表元数据里
-    已有的 `remote_gateway_connections`，因此在已经写入过元数据的 BOXTEAM_HOME
+    已有的 `remote_gateway_connections`，因此在已经写入过元数据的 BACKYARD_HOME
     上新增配置声明的远程 Gateway 时，连接不会再次落盘，只剩投影。下一次
     Gateway 启动就会因为“投影引用未知连接”而按 fail-closed 拒绝加载。这里在
-    每个测试函数开始前整体重建隔离 BOXTEAM_HOME，保证单个用例内写入的是自洽
+    每个测试函数开始前整体重建隔离 BACKYARD_HOME，保证单个用例内写入的是自洽
     的完整快照；用例内部的多次重启仍然共享同一份持久化状态。
     """
 
@@ -311,15 +311,15 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
     bun_executable = shutil.which("bun")
     if node_executable is None or bun_executable is None:
         raise RuntimeError("Gateway Launcher E2E 需要 PATH 中存在 node 和 bun")
-    launcher_entry = project_root / "packages" / "launcher" / "bin" / "boxteam.mjs"
+    launcher_entry = project_root / "packages" / "launcher" / "bin" / "bkyd.mjs"
     if not launcher_entry.is_file():
         raise FileNotFoundError(f"Launcher 入口不存在: {launcher_entry}")
 
-    boxteam_home = output_root / "boxteam-home"
-    prepare_test_home(boxteam_home)
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    backyard_home = output_root / "backyard-home"
+    prepare_test_home(backyard_home)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     credential_path = (
-        boxteam_home / "state" / "gateway" / "credentials" / "local-token"
+        backyard_home / "state" / "gateway" / "credentials" / "local-token"
     )
     credential_path.parent.mkdir(parents=True, exist_ok=True)
     credential_path.write_text("local-dev-token\n", encoding="utf-8")
@@ -339,26 +339,26 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
         "w", encoding="utf-8"
     )
     environment = os.environ.copy()
-    environment["BOXTEAM_HOME"] = str(boxteam_home)
-    environment["BOXTEAM_PROJECT_ROOT"] = str(project_root)
-    environment["BOXTEAM_RUNTIME_MANIFEST"] = str(runtime_manifest)
-    environment["BOXTEAM_PYTHON_BIN"] = str(python_executable)
-    environment["BOXTEAM_NODE_BIN"] = node_executable
-    environment["BOXTEAM_GATEWAY_PORT"] = str(gateway_port)
-    environment["BOXTEAM_GATEWAY_URL"] = f"http://127.0.0.1:{gateway_port}"
-    environment["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
+    environment["BACKYARD_HOME"] = str(backyard_home)
+    environment["BACKYARD_PROJECT_ROOT"] = str(project_root)
+    environment["BACKYARD_RUNTIME_MANIFEST"] = str(runtime_manifest)
+    environment["BACKYARD_PYTHON_BIN"] = str(python_executable)
+    environment["BACKYARD_NODE_BIN"] = node_executable
+    environment["BACKYARD_GATEWAY_PORT"] = str(gateway_port)
+    environment["BACKYARD_GATEWAY_URL"] = f"http://127.0.0.1:{gateway_port}"
+    environment["BACKYARD_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
     environment["WORKSPACE_ROOT"] = str(workspace_root)
-    environment["BOXTEAM_DEVELOPMENT_RESTART_RUNNER"] = bun_executable
-    environment["BOXTEAM_DEVELOPMENT_RESTART_SCRIPT"] = str(
+    environment["BACKYARD_DEVELOPMENT_RESTART_RUNNER"] = bun_executable
+    environment["BACKYARD_DEVELOPMENT_RESTART_SCRIPT"] = str(
         project_root / "scripts" / "launch" / "dev.mjs"
     )
-    environment["BOXTEAM_DEVELOPMENT_RESTART_CWD"] = str(project_root)
-    environment.pop("BOXTEAM_GATEWAY_ROOT", None)
-    environment.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
+    environment["BACKYARD_DEVELOPMENT_RESTART_CWD"] = str(project_root)
+    environment.pop("BACKYARD_GATEWAY_ROOT", None)
+    environment.pop("BACKYARD_DEFAULT_BACKEND_URL", None)
     for variable in (
-        "BOXTEAM_CONFIG_CANDIDATE_REF",
-        "BOXTEAM_CONFIG_GENERATION",
-        "BOXTEAM_CONFIG_FENCING_TOKEN",
+        "BACKYARD_CONFIG_CANDIDATE_REF",
+        "BACKYARD_CONFIG_GENERATION",
+        "BACKYARD_CONFIG_FENCING_TOKEN",
     ):
         environment.pop(variable, None)
 
@@ -433,7 +433,7 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             expected_page_title = "Gateway Docker Browser"
             browser_response = await client.post(
                 "/api/v1/resources/browsers",
-                headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                headers={"X-Backyard-Workspace-Id": workspace_id},
                 json={
                     "session_id": session_id,
                     "url": browser_url,
@@ -450,7 +450,7 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert created_browser["metadata"].get("url") == browser_url, created_browser
             assert created_browser["metadata"].get("title") == expected_page_title, created_browser
 
-            gateway_config_path = boxteam_home / "config" / "gateway.jsonc"
+            gateway_config_path = backyard_home / "config" / "gateway.jsonc"
             gateway_config = commentjson.loads(
                 gateway_config_path.read_text(encoding="utf-8")
             )
@@ -551,7 +551,7 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             )
 
             gateway_database = sqlite3.connect(
-                boxteam_home / "state" / "gateway" / "gateway.sqlite"
+                backyard_home / "state" / "gateway" / "gateway.sqlite"
             )
             try:
                 restart_intent = gateway_database.execute(
@@ -633,7 +633,7 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert restarted_browser_instance["instance_id"] == first_browser_instance_id
             restored_browser_response = await client.get(
                 f"/api/v1/resources/{browser_id}",
-                headers={"X-BoxTeam-Workspace-Id": workspace_id}
+                headers={"X-Backyard-Workspace-Id": workspace_id}
             )
             assert restored_browser_response.status_code == 200, (
                 restored_browser_response.text
@@ -646,12 +646,12 @@ async def test_gateway_restart_reuses_browser_plugin_and_live_page(
             assert restored_browser["metadata"]["title"] == expected_page_title
             assert restored_browser["status"] == "running"
             detached = await client.post(
-                f"/api/v1/resources/{browser_id}/detach", headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                f"/api/v1/resources/{browser_id}/detach", headers={"X-Backyard-Workspace-Id": workspace_id},
                 json={"expected_revision": restored_browser["owner_revision"], "thread": restored_browser["source_thread"]},
             )
             assert detached.status_code == 200, detached.text
             delete_response = await client.post(
-                f"/api/v1/resources/{browser_id}/delete", headers={"X-BoxTeam-Workspace-Id": workspace_id},
+                f"/api/v1/resources/{browser_id}/delete", headers={"X-Backyard-Workspace-Id": workspace_id},
                 json={"expected_revision": detached.json()["data"]["owner_revision"]},
             )
             assert delete_response.status_code == 200, delete_response.text
@@ -676,8 +676,8 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
     docker_e2e_paths: GatewayTargetE2EPaths,
 ):
     # TODO：在具备发行配置所需 Provider 凭据的 Docker 目标复验远端资源路由。
-    if os.getenv("BOXTEAM_RUN_DOCKER_GATEWAY_E2E") != "1":
-        pytest.skip("设置 BOXTEAM_RUN_DOCKER_GATEWAY_E2E=1 后运行 Docker SSH 辅助服务 e2e")
+    if os.getenv("BACKYARD_RUN_DOCKER_GATEWAY_E2E") != "1":
+        pytest.skip("设置 BACKYARD_RUN_DOCKER_GATEWAY_E2E=1 后运行 Docker SSH 辅助服务 e2e")
     docker_error = docker_daemon_error()
     if docker_error is not None:
         pytest.skip(f"Docker daemon 当前不可访问: {docker_error}")
@@ -689,7 +689,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
     tunnels = port_block.port_range("ssh-tunnels", count=16)
     tunnel_port_range = (tunnels[0], tunnels[-1])
     remote_workspace_path = docker_e2e_paths.remote_workspace
-    remote_boxteam_home = docker_e2e_paths.remote_boxteam_home
+    remote_backyard_home = docker_e2e_paths.remote_backyard_home
 
     gateway: GatewayProcess | None = None
     remote_gateway_pid: str | None = None
@@ -706,16 +706,16 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             target=docker_target,
             remote_workspace_path=remote_workspace_path,
             remote_gateway_port=remote_gateway_port,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
         remote_gateway_id, workspace_id = read_remote_workspace_owner(
             docker_target,
             remote_workspace_path=remote_workspace_path,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
         remote_headers = {
-            "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Target-Gateway-Id": remote_gateway_id,
+            "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Target-Gateway-Id": remote_gateway_id,
         }
         write_gateway_remote_gateway_config(
             workspace_root=local_workspace,
@@ -727,7 +727,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
         )
         remote_gateway_declared = True
         gateway_env = {
-            "BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
+            "BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
                 docker_target.known_hosts_path
             ),
         }
@@ -774,11 +774,11 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             )
             package_version = _install_remote_developer_tools_plugin(
                 docker_target, gateway_id=remote_gateway_id, gateway_port=remote_gateway_port,
-                boxteam_home=remote_boxteam_home,
+                backyard_home=remote_backyard_home,
             )
             workspace_headers = {
-                "X-BoxTeam-Workspace-Id": workspace_id,
-                "X-BoxTeam-Target-Gateway-Id": remote_gateway_id,
+                "X-Backyard-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": remote_gateway_id,
             }
             plugins = await enable_developer_tools_plugins(
                 client, gateway_id=remote_gateway_id, workspace_id=workspace_id,
@@ -864,7 +864,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             browser_service = browser_grant.json()["data"]["service"]
             assert browser_service == {
                 "gateway_id": remote_gateway_id,
-                "package_id": "boxteam.developer-tools",
+                "package_id": "backyard.developer-tools",
                 "package_version": package_version,
                 "plugin_id": "browser",
                 "instance_id": browser_instance["instance_id"],
@@ -872,7 +872,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
                 "workspace_id": workspace_id,
             }
             browser_ws_path = (
-                f"/api/gateway/service-plugins/boxteam.developer-tools/browser/instances/"
+                f"/api/gateway/service-plugins/backyard.developer-tools/browser/instances/"
                 f"{browser_service['instance_id']}/services/socket/browser"
             )
             browser_ws_query = urlencode({
@@ -902,7 +902,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             terminal_service = grant_response.json()["data"]["service"]
             assert terminal_service == {
                 "gateway_id": remote_gateway_id,
-                "package_id": "boxteam.developer-tools",
+                "package_id": "backyard.developer-tools",
                 "package_version": package_version,
                 "plugin_id": "terminal",
                 "instance_id": terminal_instance["instance_id"],
@@ -911,7 +911,7 @@ async def test_gateway_routes_remote_browser_and_terminal_services(
             }
             terminal_ws_url = (
                 f"ws://127.0.0.1:{gateway.port}/api/gateway/service-plugins/"
-                f"boxteam.developer-tools/terminal/instances/{terminal_service['instance_id']}"
+                f"backyard.developer-tools/terminal/instances/{terminal_service['instance_id']}"
                 f"/services/socket/terminal?package_version={package_version}&workspace_id={workspace_id}"
                 f"&target_gateway_id={remote_gateway_id}&token=local-dev-token"
             )

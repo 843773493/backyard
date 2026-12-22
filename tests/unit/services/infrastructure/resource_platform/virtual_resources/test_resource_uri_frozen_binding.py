@@ -139,7 +139,7 @@ def test_provenance_hides_physical_paths() -> None:
     }
     with pytest.raises(ValueError):
         ResourceProvenance(
-            display_uri="boxteam://gateway/gw-1/resources/skills/s/SKILL.md",
+            display_uri="backyard://gateway/gw-1/resources/skills/s/SKILL.md",
             resource_id="res/gw/secret",
             source_id="src-1",
             semantic_revision="rev-1",
@@ -148,9 +148,9 @@ def test_provenance_hides_physical_paths() -> None:
     with pytest.raises(ValueError):
         SemanticResourceDescriptor(
             resource_id="res-1",
-            source_id="/home/hyf/.boxteams/skills/s/SKILL.md",
+            source_id="/home/hyf/.backyard/skills/s/SKILL.md",
             kind="skills",
-            display_uri="boxteam://gateway/gw-1/resources/skills/s/SKILL.md",
+            display_uri="backyard://gateway/gw-1/resources/skills/s/SKILL.md",
             semantic_revision="rev-1",
             semantic_hash="hash-1",
         )
@@ -164,7 +164,7 @@ def test_provenance_hides_physical_paths() -> None:
     )
     rendered = repr(provenance)
     assert "/home" not in rendered
-    assert ".boxteams" not in rendered
+    assert ".backyard" not in rendered
 
 
 @pytest.mark.parametrize("identity", [
@@ -209,7 +209,7 @@ def test_handle_rejects_locator_style_snapshot_ref() -> None:
     with pytest.raises(ValueError):
         ResolvedResourceHandle(
             descriptor=descriptor,
-            snapshot_ref="/home/hyf/.boxteams/skills/s/SKILL.md",
+            snapshot_ref="/home/hyf/.backyard/skills/s/SKILL.md",
             capabilities=_CAPS,
             provenance=provenance,
         )

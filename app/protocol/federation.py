@@ -8,8 +8,8 @@
 from __future__ import annotations
 
 # Workspace 的 HTTP adapter 声明拒绝是否允许跨 Gateway 披露。
-WORKSPACE_ERROR_DISCLOSURE_HEADER = "X-BoxTeam-Workspace-Error-Disclosure"
-WAIT_RELAY_DEADLINE_HEADER = "X-BoxTeam-Wait-Relay-Deadline"
+WORKSPACE_ERROR_DISCLOSURE_HEADER = "X-Backyard-Workspace-Error-Disclosure"
+WAIT_RELAY_DEADLINE_HEADER = "X-Backyard-Wait-Relay-Deadline"
 WAIT_RELAY_MARGIN_SECONDS = 10.0
 
 

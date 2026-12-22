@@ -35,7 +35,7 @@ class RecoveryCase:
 
     def startup(self, *, preview: bool = False) -> dict[str, object]:
         return prepare_startup_migrations(
-            boxteam_home=self.home, project_root=Path.cwd(), gateway_root=self.home / "state/gateway",
+            backyard_home=self.home, project_root=Path.cwd(), gateway_root=self.home / "state/gateway",
             workspaces=(self.workspace,), preview=preview,
         )
 
@@ -44,7 +44,7 @@ class RecoveryCase:
 def recovery_case(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[RecoveryCase]:
     home, workspace = tmp_path / "home", tmp_path / "workspace"
     workspace.mkdir()
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     domain = request.param
     store = (GatewayStateStore(path=home / "state/gateway/gateway.sqlite") if domain == "gateway"
              else WorkspaceStateStore(workspace_root=workspace))
@@ -121,7 +121,7 @@ def test_pending_configuration_preserves_identity_and_requires_frozen_sources(re
         assert _dump(case.store.path) == before
         assert not (case.home / "config/.runtime-logging-migration.json").exists()
         return
-    preview = preview_runtime_logging_migration(boxteam_home=case.home, workspaces=(case.workspace,))
+    preview = preview_runtime_logging_migration(backyard_home=case.home, workspaces=(case.workspace,))
     assert preview.unsettled == ()
     assert _dump(case.store.path) == before
     case.store.close()
@@ -275,7 +275,7 @@ def test_interrupted_restore_resumes_in_original_direction(recovery_case: Recove
     with monkeypatch.context() as patch:
         patch.setattr(publisher._publish, "__kwdefaults__", {**defaults, "replace_database": interrupt})
         with pytest.raises(RuntimeError, match="模拟回退中断"):
-            publisher.commit_runtime_logging_migration(boxteam_home=case.home, restore=True)
-    result = publisher.commit_runtime_logging_migration(boxteam_home=case.home)
+            publisher.commit_runtime_logging_migration(backyard_home=case.home, restore=True)
+    result = publisher.commit_runtime_logging_migration(backyard_home=case.home)
     assert result["state"] == "restored"
     assert _dump(case.store.path) == before

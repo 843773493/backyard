@@ -19,12 +19,12 @@ def chromium_temporary_environment(temporary: Path) -> Iterator[dict[str, str]]:
             descriptor = os.open(temporary, os.O_RDONLY | os.O_DIRECTORY)
             short_path = f"/proc/{os.getpid()}/fd/{descriptor}"
         elif os.name == "posix" and Path("/tmp").is_dir():
-            alias_root = tempfile.TemporaryDirectory(prefix="bt-", dir="/tmp")
+            alias_root = tempfile.TemporaryDirectory(prefix="t-", dir="/tmp")
             alias = Path(alias_root.name) / "t"
             alias.symlink_to(temporary.resolve(), target_is_directory=True)
             short_path = str(alias)
         elif os.name == "nt":
-            alias_root = tempfile.TemporaryDirectory(prefix="bt-")
+            alias_root = tempfile.TemporaryDirectory(prefix="t-")
             alias = Path(alias_root.name) / "t"
             # Junction 不要求符号链接权限；只创建别名，正文仍归正式 runtime。
             subprocess.run(

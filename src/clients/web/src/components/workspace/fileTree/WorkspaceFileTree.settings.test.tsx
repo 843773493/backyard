@@ -8,8 +8,8 @@ import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 
 const OWNER = { gatewayId: "gateway_00000000000040008000000000000001", workspaceId: "00000000-0000-4000-8000-000000000001" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const ROOT = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
-const FILESYSTEM = `boxteam://gateway/${OWNER.gatewayId}/resources/files/01900000000070008000000000000001`;
+const ROOT = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
+const FILESYSTEM = `backyard://gateway/${OWNER.gatewayId}/resources/files/01900000000070008000000000000001`;
 
 const originalFetch = globalThis.fetch;
 const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -90,8 +90,8 @@ async function mountTree(
     const url = new URL(input instanceof Request ? input.url : String(input), "http://127.0.0.1");
     if (url.pathname.startsWith("/api/v1/")) {
       const headers = new Headers(init?.headers);
-      expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-      expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+      expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+      expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     }
     if (url.pathname === "/api/gateway/auth/local-credential") {
       return apiResponse({ token: "token" });

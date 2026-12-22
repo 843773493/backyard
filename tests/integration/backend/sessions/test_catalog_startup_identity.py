@@ -49,11 +49,11 @@ def startup_container(
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
     clear_test_provider_api_keys(config)
-    (context.workspace_root / ".boxteam").mkdir()
-    (context.workspace_root / ".boxteam/workspace.jsonc").write_text(
+    (context.workspace_root / ".bkyd").mkdir()
+    (context.workspace_root / ".bkyd/workspace.jsonc").write_text(
         json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
     return _build_owned_container(context.workspace_root, monkeypatch, request)
 
 
@@ -94,9 +94,9 @@ def construction_registry(
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
         template_items=(),
     )
-    (root / ".boxteam").mkdir()
-    (root / ".boxteam/workspace.jsonc").write_bytes(
-        (startup_container.workspace_root / ".boxteam/workspace.jsonc").read_bytes()
+    (root / ".bkyd").mkdir()
+    (root / ".bkyd/workspace.jsonc").write_bytes(
+        (startup_container.workspace_root / ".bkyd/workspace.jsonc").read_bytes()
     )
     workspace_id = load_or_create_workspace_id(root)
     registry = container_module.WorkspaceContainerRegistry(
@@ -147,7 +147,7 @@ async def test_failed_container_construction_releases_owned_stores_and_allows_re
     assert caught.value is failure, "保留原错误和traceback，不能依赖GC释放资源"
     assert len(activity_owners) == 1
     assert len(attachment_owners) == (1 if stage == "files" else 0)
-    probe = SQLiteProcessOwnership(root / ".boxteam/state/workspace.sqlite")
+    probe = SQLiteProcessOwnership(root / ".bkyd/state/workspace.sqlite")
     probe.acquire()
     probe.release()
     for owner in activity_owners:
@@ -177,7 +177,7 @@ async def test_failed_construction_retains_catalog_until_original_close_succeeds
 ) -> None:
     registry = construction_registry
     mount, = registry.mounted_workspaces.mounts
-    sessions_root = mount.workspace_root / ".boxteam/sessions"
+    sessions_root = mount.workspace_root / ".bkyd/sessions"
     original_close = SessionCatalogStore.close
     construction_error = RuntimeError("配置装配失败")
     close_error = OSError("原catalog关闭失败")

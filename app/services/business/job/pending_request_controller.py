@@ -124,7 +124,7 @@ class JobPendingRequestController:
             message = await run_sync_shielded(self._input_owner.accepted_job_message, reference)
             content, attachments = message.content, message.attachments
             created_at = message.created_at.isoformat()
-            metadata = {**message.metadata, "boxteam_model_plan_id": job.message_metadata.get("boxteam_model_plan_id")}
+            metadata = {**message.metadata, "backyard_model_plan_id": job.message_metadata.get("backyard_model_plan_id")}
         display = project_message_for_display(content, metadata)
         return PendingRequestDTO(
             **reference.model_dump(), content=display.content, attachments=list(attachments) if display.visible else [],
@@ -273,14 +273,31 @@ class JobPendingRequestController:
         transition_job_status(job, JobStatus.cancelled, error_message="消息已从队列撤回")
 
     async def withdraw(
-        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False,
     ) -> dict[str, QueueWithdrawalOutcome]:
         async with self._lock:
             if self._guard is not None:
                 self._guard(session_id, thread_id)
+            if for_edit:
+                if self._execution_queue is None or len(message_ids) != 1:
+                    raise RuntimeError("取回编辑需要一个原生排队输入")
+                message_id = message_ids[0]
+                snapshot = await self._execution_queue.snapshot(session_id, thread_id)
+                target = next((item for item in snapshot.requests if item.message_id == message_id), None)
+                if target is None or target.operation_id is None or target.job_id is not None or target.task_trigger:
+                    raise RuntimeError("消息已不在可编辑的排队状态")
+                if target.attachments:
+                    if self._input_owner is None:
+                        raise RuntimeError("取回编辑缺少消息附件校验入口")
+                    try:
+                        await run_sync_shielded(self._input_owner.verify_attachment_references, target.attachments)
+                    except (OSError, ValueError, RuntimeError) as error:
+                        raise RuntimeError(f"附件无法取回，消息留在原队列：{error}") from error
             outcomes = await self._execution_queue.withdraw_composer_inputs(
                 session_id, thread_id, message_ids,
             ) if self._execution_queue is not None else {}
+            if for_edit:
+                return {message_id: outcomes.get(message_id, "not_pending")}
             remaining = set(message_ids).difference(outcomes)
             if remaining:
                 jobs_by_id = self._get_jobs()

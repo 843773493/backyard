@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
@@ -81,22 +83,22 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
 
     terminal_input = _build_terminal_input(
-        command_text="echo BOXTEAM_CMD_OK",
+        command_text="echo BACKYARD_CMD_OK",
         working_directory=r"C:\workspace\demo",
         shell_executable=None,
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert "${SHELL" not in terminal_input
     assert "printf" not in terminal_input
     assert 'cd /d "C:\\workspace\\demo"' in terminal_input
-    assert "echo __BOXTEAM_CMD_START_test__" in terminal_input
-    assert 'call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
-    assert 'echo __BOXTEAM_CMD_DONE_test__:%__BOXTEAM_RC%' not in terminal_input
-    assert "echo BOXTEAM_CMD_OK & call echo" in terminal_input
-    assert "\r\ncall echo __BOXTEAM_CMD_DONE_test__" not in terminal_input
+    assert "echo __BACKYARD_CMD_START_test__" in terminal_input
+    assert 'call echo __BACKYARD_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
+    assert 'echo __BACKYARD_CMD_DONE_test__:%__BACKYARD_RC%' not in terminal_input
+    assert "echo BACKYARD_CMD_OK & call echo" in terminal_input
+    assert "\r\ncall echo __BACKYARD_CMD_DONE_test__" not in terminal_input
 
 
 def test_windows_cmd_interactive_command_has_no_queued_completion_input(
@@ -110,13 +112,13 @@ def test_windows_cmd_interactive_command_has_no_queued_completion_input(
         working_directory=None,
         shell_executable=None,
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert terminal_input == (
-        "echo __BOXTEAM_CMD_START_test__\r\n"
-        "date & call echo __BOXTEAM_CMD_DONE_test__:%%ERRORLEVEL%%\r"
+        "echo __BACKYARD_CMD_START_test__\r\n"
+        "date & call echo __BACKYARD_CMD_DONE_test__:%%ERRORLEVEL%%\r"
     )
 
 
@@ -129,8 +131,8 @@ def test_windows_powershell_wrapper_preserves_command_and_markers(
         working_directory=r"C:\workspace\demo",
         shell_executable=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
         login=True,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     encoded_script = terminal_input.rstrip("\r").split()[-1]
@@ -138,10 +140,10 @@ def test_windows_powershell_wrapper_preserves_command_and_markers(
     assert "${SHELL" not in terminal_input
     assert "-EncodedCommand" in terminal_input
     assert "Set-Location -LiteralPath 'C:\\workspace\\demo'" in script
-    assert "Write-Output '__BOXTEAM_CMD_START_test__'" in script
+    assert "Write-Output '__BACKYARD_CMD_START_test__'" in script
     encoded_command = base64.b64encode('Write-Output "中文"'.encode()).decode()
     assert encoded_command in script
-    assert "__BOXTEAM_CMD_DONE_test__:" in script
+    assert "__BACKYARD_CMD_DONE_test__:" in script
 
 
 def test_posix_wrapper_quotes_working_directory() -> None:
@@ -150,8 +152,8 @@ def test_posix_wrapper_quotes_working_directory() -> None:
         working_directory="/workspace with spaces",
         shell_executable="/bin/sh",
         login=False,
-        start_marker="__BOXTEAM_CMD_START_test__",
-        done_marker="__BOXTEAM_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_test__",
+        done_marker="__BACKYARD_CMD_DONE_test__",
     )
 
     assert terminal_input == (
@@ -275,8 +277,8 @@ class _FakeTerminalClient:
             terminal["buffer"] = f"{terminal['buffer']}{data}"
             self.pending_output[terminal_id] += data
             return dict(terminal)
-        start_marker = re.search(r"(__BOXTEAM_CMD_START_[a-f0-9]+__)", data)
-        done_marker = re.search(r"(__BOXTEAM_CMD_DONE_[a-f0-9]+__)", data)
+        start_marker = re.search(r"(__BACKYARD_CMD_START_[a-f0-9]+__)", data)
+        done_marker = re.search(r"(__BACKYARD_CMD_DONE_[a-f0-9]+__)", data)
         assert start_marker is not None
         assert done_marker is not None
         terminal["last_command"] = command
@@ -439,7 +441,7 @@ async def test_exec_command_requires_trusted_thread_binding_before_create(termin
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("workdir", ["parry_arena", "..", ".boxteam", ""])
+@pytest.mark.parametrize("workdir", ["parry_arena", "..", ".bkyd", ""])
 async def test_exec_command_keeps_shell_native_relative_workdirs(
     terminal_env: TerminalEnvironment, workdir: str,
 ) -> None:
@@ -481,7 +483,7 @@ async def test_exec_command_resolves_directory_uri_in_bound_workspace(
         tail_segments=("root", directory.name),
         gateway_authority=gateway_id if qualified else None,
     )
-    command = "printf boxteam://literal-command-text"
+    command = "printf backyard://literal-command-text"
     try:
         execute = create_exec_command_tool(
             SESSION_A, terminal_owner=terminal_env.owner, invocation_context=terminal_env.context,
@@ -833,7 +835,7 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
     rid = str(owned["terminal_id"])
     long_command = "printf " + "x" * 30_000
     client.terminals[rid].update(last_command=long_command, last_command_status="running")
-    mark = "__BOXTEAM_CMD_DONE_abc__"
+    mark = "__BACKYARD_CMD_DONE_abc__"
     client.terminals[rid]["last_command_done_marker"] = mark
     client.pending_output[rid] = f"last line\n{mark}:0\n"
     listed = await call("list_terminal_sessions", {})
@@ -883,7 +885,7 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
         transport = TerminalPluginClient(
             workspace_id=WORKSPACE_ID, gateway_url="http://terminal.test",
             binding=PluginBinding(
-                workspace_id=WORKSPACE_ID, package_id="boxteam.developer-tools",
+                workspace_id=WORKSPACE_ID, package_id="backyard.developer-tools",
                 package_version="0.1.1", plugin_id="terminal", enabled=False,
             ),
         )
@@ -943,6 +945,76 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
             assert receipt["limit"] == 64 and receipt["creation_outcome"] == "not_created"
         else:
             assert receipt["creation_outcome"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("winerror", "blocked", "lifetime"), [
+    (5, False, "managed"),
+    (32, False, "managed"),
+    (5, True, "managed"),
+    (32, True, "independent"),
+])
+async def test_exec_command_retries_only_windows_receipt_publication(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+    winerror: int, blocked: bool, lifetime: str,
+) -> None:
+    owner, client, context = terminal_env.owner, terminal_env.client, terminal_env.context
+    tool = create_exec_command_tool(SESSION_A, terminal_owner=owner, invocation_context=context)
+    record_path = native_io_path(owner._store.path)
+    candidates: list[Path] = []
+    receipt_published = False
+    create = client.create_terminal
+    independent_commands: list[object] = []
+    replace = Path.replace
+
+    async def create_once(*, independent: object = None, **arguments: Any) -> dict[str, Any]:
+        if independent is not None:
+            independent_commands.append(independent)
+        return await create(**arguments)
+
+    def replace_receipt(source: Path, target: Path) -> Path:
+        nonlocal receipt_published
+        if (target == record_path and not receipt_published
+                and json.loads(source.read_bytes())["records"][0]["status"] == "running"):
+            candidates.append(source)
+            if len(candidates) == 1 or blocked:
+                error = PermissionError(errno.EACCES, "终端记录替换被拒绝", str(target))
+                error.winerror = winerror
+                raise error
+            receipt_published = True
+        return replace(source, target)
+
+    call_id = context.require_tool_call_id()
+    with monkeypatch.context() as fault:
+        fault.setattr(client, "create_terminal", create_once)
+        fault.setattr(Path, "replace", replace_receipt)
+        result = await tool.ainvoke({
+            "name": tool.name, "type": "tool_call", "id": call_id,
+            "args": {"cmd": "echo ready", "yield_time_ms": 1, "lifetime": lifetime},
+        })
+
+    assert isinstance(result, ToolMessage) and result.tool_call_id == call_id
+    assert len(client.terminals) == 1 and client.next_id == 2
+    assert len(candidates) == (4 if blocked else 2) and len(set(candidates)) == 1
+    assert not candidates[0].exists()
+    assert len(independent_commands) == (1 if lifetime == "independent" else 0)
+    if not blocked:
+        assert result.status == "success" and len(client.writes) == 1
+        return
+
+    assert result.status == "error" and not client.writes
+    receipt = json.loads(result.content)
+    assert receipt["creation_outcome"] == "unknown"
+    if lifetime == "independent":
+        assert (receipt["submission"], receipt["operation_id"]) == ("unknown", call_id)
+        assert "勿重复派发" in receipt["error"]
+    else:
+        assert receipt["submission"] == "not_dispatched" and "命令未提交" in receipt["error"]
+    record, = owner._store.all()
+    persisted, = json.loads(record_path.read_bytes())["records"]
+    assert record.reconciliation_status == persisted["reconciliation_status"] == "unknown"
+    lease, = owner._leases.leases_for_resource(record.resource_id)
+    assert (lease.status, lease.operation_id) == ("reconcile_required", call_id)
 
 
 @pytest.mark.asyncio

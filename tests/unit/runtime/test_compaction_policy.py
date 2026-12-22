@@ -24,7 +24,7 @@ async def policy_configuration(tmp_path: Path) -> AsyncIterator[SimpleNamespace]
             "apply_fraction": 0.85,
         }}}},
     }), encoding="utf-8")
-    source = tmp_path / ".boxteam/workspace.jsonc"
+    source = tmp_path / ".bkyd/workspace.jsonc"
     source.parent.mkdir()
     document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "../shared.jsonc", "settings": {
         "workspace": {"context": {"compaction": {}},

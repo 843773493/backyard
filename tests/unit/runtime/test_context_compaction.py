@@ -174,7 +174,7 @@ async def test_cancelled_wait_cancels_only_its_original_task(compaction_runtime_
 
 @pytest.mark.parametrize("protocol", ["chat", "responses"])
 async def test_observation_batching_changes_only_approximation_rounding(compaction_runtime_case, monkeypatch, protocol):
-    from boxteam_plugin_sdk.lifecycle import LifetimeScope
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
     from langchain_core.messages import AIMessage
 
     from app.agents.providers.wire_finalize import ChatWireProfile, ResponsesWireProfile
@@ -239,7 +239,7 @@ async def test_observation_notifications_coalesce_into_running_worker(
     compaction_runtime_case,
     monkeypatch,
 ):
-    from boxteam_plugin_sdk.lifecycle import LifetimeScope
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
     from langchain_core.messages import AIMessage
 
     from app.agents.providers.wire_finalize import ChatWireProfile
@@ -329,7 +329,7 @@ async def test_observation_notifications_coalesce_into_running_worker(
 
 @pytest.mark.parametrize("transition", ["generation", "close"])
 async def test_observation_worker_cannot_write_after_scope_transition(compaction_runtime_case, monkeypatch, transition):
-    from boxteam_plugin_sdk.lifecycle import LifetimeScope
+    from backyard_plugin_sdk.lifecycle import LifetimeScope
     from langchain_core.messages import AIMessage
 
     from app.agents.providers.wire_finalize import ChatWireProfile

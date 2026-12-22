@@ -5,7 +5,7 @@ import path from 'node:path';
 import { ALPINE_LAKE_FILES, buildAlpineLakeDirectory } from '../assemble.mjs';
 
 test('独立装配使用同一源主题派生背景变体，保留素材及指定发行版本', () => {
-  const base = process.env.BOXTEAM_TEST_SUITE === 'unit-alpine-lake-package'
+  const base = process.env.BACKYARD_TEST_SUITE === 'unit-alpine-lake-package'
     ? path.resolve('out/tests/plugins/alpine-lake/tests/assemble/workspace')
     : os.tmpdir();
   mkdirSync(base, { recursive: true });

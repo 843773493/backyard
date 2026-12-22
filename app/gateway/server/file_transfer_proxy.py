@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from boxteam_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.http import verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -75,7 +75,7 @@ def file_transfer_policy(request: Request, segments: list[str]) -> FileTransferP
     capabilities: list[Capability] = ["read" if request.method == "GET" else "file_write"]
     if operation == ["attachments", "from-file"]:
         capabilities.append("read")
-    if "x-boxteam-attachment-result-key" in request.headers:
+    if "x-backyard-attachment-result-key" in request.headers:
         capabilities.append("file_write")
     receiver: Literal["ensure", "running"] | None = None
     chunk = complete = False

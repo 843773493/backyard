@@ -1,7 +1,7 @@
 import { attachServiceUrl } from "./serviceAddress.js";
 import { bindBrowserInputEvents } from "./browserInputEvents.js";
 import { receiveResourceAppearance } from "./shared/resourceAppearance.js";
-import { decodeBrowserBinaryFrame, encodeBrowserClientMessage } from "@boxteam/plugin-sdk/browser-protocol";
+import { decodeBrowserBinaryFrame, encodeBrowserClientMessage } from "@backyard/plugin-sdk/browser-protocol";
 import { bindBrowserToolbarEvents } from "./browserToolbarEvents.js";
 import { createBrowserModalUi } from "./browserModalUi.js";
 import { createBrowserCollaborationUi } from "./browserCollaborationUi.js";
@@ -31,7 +31,7 @@ const ownerApiBase = window.location.origin;
 let ownerResource = null;
 let attachRequest = null;
 let browserDownloadService = null;
-const participantStorageKey = `boxteam-browser-participant:${workspaceId || "local"}:${browserId || "unknown"}`;
+const participantStorageKey = `backyard-browser-participant:${workspaceId || "local"}:${browserId || "unknown"}`;
 let participantId = window.sessionStorage.getItem(participantStorageKey);
 if (!participantId) {
   participantId = createOpaqueId("user");
@@ -286,7 +286,7 @@ function addBrowserToolLog(level, message) {
   const entry = { level, message, time: new Date() };
   browserToolLogs = [...browserToolLogs, entry].slice(-100);
   const logger = console[level] || console.log;
-  logger.call(console, `[BoxTeam Browser] ${message}`);
+  logger.call(console, `[Backyard Browser] ${message}`);
 }
 
 function formatBrowserToolLogs() {
@@ -309,7 +309,7 @@ async function copyBrowserLogs() {
 
 async function initializeGatewayAuth() {
   if (!gatewayMode || !targetGatewayId) throw new Error("请从明确 Gateway 和工作区的 Browser 资源入口打开");
-  backendRequestHeaders["X-BoxTeam-Workspace-Id"] = workspaceId;
+  backendRequestHeaders["X-Backyard-Workspace-Id"] = workspaceId;
   const response = await fetch(`${window.location.origin}/api/gateway/auth/local-credential`);
   if (!response.ok) {
     throw new Error(`获取 Gateway 本地凭据失败: ${response.status}`);
@@ -321,8 +321,8 @@ async function initializeGatewayAuth() {
   }
   gatewayToken = token;
   backendRequestHeaders["X-Local-Token"] = token;
-  backendRequestHeaders["X-BoxTeam-Target-Gateway-Id"] = targetGatewayId;
-  if (gatewayConnectionId) backendRequestHeaders["X-BoxTeam-Gateway-Connection-Id"] = gatewayConnectionId;
+  backendRequestHeaders["X-Backyard-Target-Gateway-Id"] = targetGatewayId;
+  if (gatewayConnectionId) backendRequestHeaders["X-Backyard-Gateway-Connection-Id"] = gatewayConnectionId;
 }
 
 function backendWsUrl(service) {
@@ -1692,7 +1692,7 @@ const browserHostActions = {
 let canViewActivity = false;
 let pendingHtmlTarget;
 function postPresentationAction(action, fields) {
-  window.parent.postMessage({ type: "boxteam.browser.presentation.action", browserId, action, ...fields }, window.location.origin);
+  window.parent.postMessage({ type: "backyard.browser.presentation.action", browserId, action, ...fields }, window.location.origin);
 }
 for (const [action, button] of Object.entries(browserHostActions)) {
   button.addEventListener("click", () => {
@@ -1729,7 +1729,7 @@ window.addEventListener("message", (event) => {
   if (window.parent === window || event.source !== window.parent || event.origin !== window.location.origin) return;
   const presentation = event.data;
   if (presentation?.browserId !== browserId) return;
-  if (presentation.type === "boxteam.browser.html.selection" && selectingHtml) {
+  if (presentation.type === "backyard.browser.html.selection" && selectingHtml) {
     selectingHtml = false;
     if (presentation.error) setStatus(presentation.error, true);
     else if (typeof presentation.uri === "string" && attached && ownerResource) {
@@ -1740,7 +1740,7 @@ window.addEventListener("message", (event) => {
     }
     return;
   }
-  if (presentation.type !== "boxteam.browser.presentation") return;
+  if (presentation.type !== "backyard.browser.presentation") return;
   resourceMenu = presentation.resourceMenu;
   resourceSwitch.hidden = !resourceMenu;
   if (resourceMenu) resourceSwitchTrigger.setAttribute("aria-label", resourceMenu.label);
@@ -1786,11 +1786,11 @@ document.querySelector("#open-browser-find").addEventListener("click", () => {
   findInput.select();
 });
 
-window.BOXTEAM_BROWSER_CLIENT_READY = true;
-const earlyNavigationUrl = typeof window.BOXTEAM_BROWSER_EARLY_URL === "string"
-  ? window.BOXTEAM_BROWSER_EARLY_URL.trim()
+window.BACKYARD_BROWSER_CLIENT_READY = true;
+const earlyNavigationUrl = typeof window.BACKYARD_BROWSER_EARLY_URL === "string"
+  ? window.BACKYARD_BROWSER_EARLY_URL.trim()
   : "";
-window.BOXTEAM_BROWSER_EARLY_URL = null;
+window.BACKYARD_BROWSER_EARLY_URL = null;
 if (earlyNavigationUrl) {
   navigate(earlyNavigationUrl);
 }

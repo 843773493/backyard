@@ -45,7 +45,7 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
   readDirectory(sdkRoot);
   const version = pluginSdkVersion(language, inputs.get(language === "node" ? "package.json" : "pyproject.toml").toString("utf8"));
   inputs.set("LICENSE", readFileSync(path.join(projectRoot, "LICENSE")));
-  const resource = path.join("src", language === "python" ? "boxteam_plugin_sdk/resources" : "resources/logging", "runtime-contract.json");
+  const resource = path.join("src", language === "python" ? "backyard_plugin_sdk/resources" : "resources/logging", "runtime-contract.json");
   inputs.set(resource, readFileSync(path.join(projectRoot, "resources/logging/runtime-contract.json")));
   for (const [file, content] of [...inputs].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
     input.update(file).update("\0").update(content);
@@ -111,5 +111,5 @@ export function buildPluginSdk({ projectRoot, language, outputRoot = path.join(p
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const language = process.argv[2];
-  console.log(JSON.stringify(buildPluginSdk({ projectRoot: process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd(), language })));
+  console.log(JSON.stringify(buildPluginSdk({ projectRoot: process.env.BACKYARD_PROJECT_ROOT ?? process.cwd(), language })));
 }

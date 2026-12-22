@@ -1,8 +1,8 @@
 import http from "node:http";
 import { open } from "node:fs/promises";
 import { pipeline } from "node:stream/promises";
-import { verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
-import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
+import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
+import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
 import { BrowserTransportGrantRejected } from "../browserManager.js";
 import { SCREENSHOT_RETENTION_MS } from "../browserStateStore.js";
 import { activityFacts, isAgentRequest, normalizePathname, requestWorkspace } from "./requestContext.js";
@@ -14,7 +14,7 @@ function sendJson(response, status, data) {
     "content-length": Buffer.byteLength(body),
     "access-control-allow-origin": "*",
     "access-control-allow-methods": "GET,POST,PATCH,DELETE,OPTIONS",
-    "access-control-allow-headers": "content-type,x-boxteam-workspace-id",
+    "access-control-allow-headers": "content-type,x-backyard-workspace-id",
   });
   response.end(body);
 }
@@ -86,7 +86,7 @@ function assertAgentAccessAllowed(request, browser) {
 }
 
 function requestActor(request) {
-  const actor = String(request.headers["x-boxteam-actor"] || "").trim();
+  const actor = String(request.headers["x-backyard-actor"] || "").trim();
   return actor || "user:http";
 }
 
@@ -135,7 +135,7 @@ async function runHttpOperation(request, browser, action, callback, { visible = 
 }
 
 function requireOwner(request) {
-  if (request.headers["x-boxteam-resource-owner"] !== "workspace-browser") {
+  if (request.headers["x-backyard-resource-owner"] !== "workspace-browser") {
     const error = new Error("Browser 管理命令必须经 Workspace Browser owner");
     error.statusCode = 403;
     throw error;
@@ -147,7 +147,7 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
   return http.createServer(async (request, response) => {
     response.setHeader("access-control-allow-origin", "*");
     response.setHeader("access-control-allow-methods", "GET,POST,PATCH,DELETE,OPTIONS");
-    response.setHeader("access-control-allow-headers", "content-type,x-boxteam-workspace-id");
+    response.setHeader("access-control-allow-headers", "content-type,x-backyard-workspace-id");
     if (request.method === "OPTIONS") {
       response.writeHead(204);
       response.end();
@@ -251,7 +251,16 @@ export function createBrowserHttpServer({ plugin, manager, workspaceId, workspac
             error.statusCode = 400;
             throw error;
           }
-          await manager.syncOwnerRevision(browserId, payload.owner_revision, { forStop: payload.for_stop });
+          const retained = payload.retained_associations;
+          if (retained != null && (!Array.isArray(retained)
+            || retained.some(value => value !== null && typeof value !== "string") || (payload.for_stop && retained.length))) {
+            const error = new Error("Browser 保留连接必须是 owner 确认的关联，停止时不得保留连接");
+            error.statusCode = 400;
+            throw error;
+          }
+          await manager.syncOwnerRevision(browserId, payload.owner_revision, {
+            forStop: payload.for_stop, retainedAssociations: retained,
+          });
           sendJson(response, 200, { data: manager.get(browserId).snapshot() });
           return;
         }

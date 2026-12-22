@@ -52,9 +52,9 @@ def run_artifact_project(artifact_project: Path):
         result = subprocess.run(command, cwd=artifact_project, capture_output=True, text=True,
                                 timeout=30, check=False, env=os.environ | {
                                     "PYTHONPATH": str(Path.cwd()), "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
-                                    "BOXTEAM_TEST_RUN_ID": run_id,
+                                    "BACKYARD_TEST_RUN_ID": run_id,
                                     # 子项目路径不能登记到父仓库矩阵的相对性能索引。
-                                    "BOXTEAM_TEST_PERF_DIR": "",
+                                    "BACKYARD_TEST_PERF_DIR": "",
                                 })
         evidence = artifact_project / f"pytest-{run_id}.json"
         evidence.write_text(json.dumps({"command": command, "exit_code": result.returncode,
@@ -363,7 +363,7 @@ def test_direct_pytest_exports_identity_to_javascript(run_artifact_project, arti
         stream.write('''
 import os
 def pytest_configure(config):
-    for name in ("BOXTEAM_TEST_RUN_ID", "BOXTEAM_TEST_RUN_STARTED_AT", "PYTEST_XDIST_TESTRUNUID"):
+    for name in ("BACKYARD_TEST_RUN_ID", "BACKYARD_TEST_RUN_STARTED_AT", "PYTEST_XDIST_TESTRUNUID"):
         os.environ.pop(name, None)
 ''')
     module = (Path.cwd() / "tests/harness/js/run-context.mjs").as_uri()
@@ -373,8 +373,8 @@ console.log(JSON.stringify({{run: context.runRoot, artifacts: context.artifactsD
     result, _, _ = run_artifact_project('''
 import json, os, subprocess
 def test_case(case):
-    assert os.environ["BOXTEAM_TEST_RUN_ID"]
-    assert os.environ["BOXTEAM_TEST_RUN_STARTED_AT"]
+    assert os.environ["BACKYARD_TEST_RUN_ID"]
+    assert os.environ["BACKYARD_TEST_RUN_STARTED_AT"]
     response = subprocess.run(["node", "--input-type=module", "--eval", SCRIPT, str(case.test_file)],
                               check=True, capture_output=True, text=True, timeout=5)
     node_id = os.environ["PYTEST_CURRENT_TEST"].rsplit(" (", 1)[0]

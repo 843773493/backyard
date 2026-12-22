@@ -71,36 +71,61 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const galleryTitle = useId();
+  const scope = useRef<{ signal: AbortSignal; baseline: Promise<boolean> }>();
   useEffect(() => {
     const controller = new AbortController();
-    void listGatewayUiAssets(apiPort, controller.signal).then(setAssets)
-      .catch(cause => { if (!controller.signal.aborted) setError(cause); });
+    setAssets(undefined);
+    setOperation(undefined);
+    setError(undefined);
+    setNotice(undefined);
+    const baseline = listGatewayUiAssets(apiPort, controller.signal).then(items => {
+      if (!controller.signal.aborted) setAssets(previous => previous ?? items);
+      return true;
+    }, cause => {
+      if (!controller.signal.aborted) setError(cause);
+      return false;
+    });
+    scope.current = { signal: controller.signal, baseline };
     return () => controller.abort();
-  }, [apiPort]);
-  const run = async (action: () => Promise<void>, kind = 'edit') => {
+  }, [apiPort, gatewayId, setNotice]);
+  const run = async (action: (signal: AbortSignal) => Promise<void>, kind = 'edit') => {
+    const signal = scope.current?.signal;
+    if (!signal || signal.aborted) return;
     setOperation(kind); setError(undefined); setNotice(undefined);
-    try { await action(); }
-    catch (cause) { setError(cause); }
-    finally { setOperation(undefined); }
+    try { await action(signal); }
+    catch (cause) { if (!signal.aborted) setError(cause); }
+    finally { if (!signal.aborted) setOperation(undefined); }
   };
-  const reload = async () => { setAssets(await listGatewayUiAssets(apiPort)); };
+  const reload = async (signal: AbortSignal) => {
+    const items = await listGatewayUiAssets(apiPort, signal);
+    if (!signal.aborted) setAssets(items);
+  };
   const upload = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]; event.target.value = '';
-    if (file) void run(async () => {
+    const baseline = scope.current?.baseline;
+    if (file) void run(async signal => {
       const asset = await uploadGatewayUiAsset(apiPort, file);
       notifyAppearanceAssetChanged({ gatewayId, assetId: asset.asset_id, available: true });
-      await reload();
-      setNotice({ id: 'upload', message: t('gateway.theme.assetImported') });
+      const initialized = assets !== undefined || await baseline;
+      if (signal.aborted) return;
+      if (!initialized) await reload(signal);
+      else setAssets(previous => [asset, ...(previous ?? []).filter(item => item.asset_id !== asset.asset_id)]
+        .sort((left, right) => right.imported_at.localeCompare(left.imported_at)));
+      if (!signal.aborted) {
+        setError(undefined);
+        setNotice({ id: 'upload', message: t('gateway.theme.assetImported') });
+      }
     }, 'upload');
   };
-  const remove = async (asset: GatewayUiAsset) => {
+  const remove = async (asset: GatewayUiAsset, signal: AbortSignal) => {
     try {
-      setAssets(await deleteGatewayUiAsset(apiPort, asset.asset_id));
+      const items = await deleteGatewayUiAsset(apiPort, asset.asset_id);
+      if (!signal.aborted) setAssets(items);
       notifyAppearanceAssetChanged({ gatewayId, assetId: asset.asset_id, available: false });
     }
     catch (cause) {
       // 写入失败后重读权威列表，不把未确认的删除显示为成功。
-      try { await reload(); }
+      try { if (!signal.aborted) await reload(signal); }
       catch (readError) { throw new AggregateError([cause, readError], t('gateway.theme.deleteAndReloadFailed', errorMessage(cause), errorMessage(readError))); }
       throw cause;
     }
@@ -116,14 +141,14 @@ export default function GatewayBackgroundAssets({ apiPort, gatewayId, image, onU
   </>;
   const rows = (items: GatewayUiAsset[]) => <ul className="background-image-list">{items.map(asset =>
     <ImageRow key={asset.asset_id} asset={asset} selected={asset === current} copied={notice?.id === asset.asset_id ? notice.message : undefined} busy={busy}
-      onSelect={() => void run(async () => { await onUseImage(imageUrl(asset)); setGalleryOpen(false); })}
-      onCopy={texture => void run(async () => {
+      onSelect={() => void run(async signal => { await onUseImage(imageUrl(asset)); if (!signal.aborted) setGalleryOpen(false); })}
+      onCopy={texture => void run(async signal => {
         await copyTextToClipboard(texture
           ? JSON.stringify({ mode: 'image', gateway_id: gatewayId, asset_id: asset.asset_id, slice: 1 })
           : imageUrl(asset));
-        setNotice({ id: asset.asset_id, message: t(texture ? 'gateway.theme.exampleCopied' : 'appearance.imageLinkCopied') });
+        if (!signal.aborted) setNotice({ id: asset.asset_id, message: t(texture ? 'gateway.theme.exampleCopied' : 'appearance.imageLinkCopied') });
       })}
-      onDelete={() => void run(() => remove(asset))} />)}</ul>;
+      onDelete={() => void run(signal => remove(asset, signal))} />)}</ul>;
   return <section className="gateway-theme-section background-library panel-feedback-host" aria-label={t('appearance.imageLibrary')}>
     <div className="appearance-actions">
       {!galleryOpen && <div className="background-library-feedback">{feedback}</div>}

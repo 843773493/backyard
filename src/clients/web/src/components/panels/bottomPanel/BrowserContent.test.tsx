@@ -71,9 +71,9 @@ test("删除中的 Browser 只禁用本行，其他行和创建入口仍可操�
   const { renderer } = mount(target, null, null, undefined, {
     items: [target, other], isResourceBusy: resource => resource.resource_id === target.resource_id,
   });
-  const rows = renderer.root.findAllByProps({ className: "resource-tree-main" });
+  const rows = renderer.root.findAllByType("button").filter(button => button.props.className === "resource-tree-main");
   expect(rows.map(row => row.props.disabled)).toEqual([true, false]);
-  const deleteButtons = renderer.root.findAllByProps({ className: "resource-action-delete" });
+  const deleteButtons = renderer.root.findAllByType("button").filter(button => button.props.className === "resource-action-delete");
   expect(deleteButtons.map(button => button.props.disabled)).toEqual([true, false]);
   expect(renderer.root.findByProps({ "aria-pressed": false }).props.disabled).toBe(false);
   expect(renderer.root.findByProps({ "aria-label": "新建浏览器" }).props.disabled).toBe(false);

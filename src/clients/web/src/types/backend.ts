@@ -12,12 +12,13 @@ import type {
   SessionCatalogSearchResultsDTO,
   SessionCatalogExportDTO,
   ThreadExecutionControlDTO as ProtocolThreadExecutionControlDTO,
-} from "./protocol_generated/boxteam/workspace/v2/public";
+} from "./protocol_generated/backyard/workspace/v2/public";
 import type { ConfigSourceDTO, ConfigSourcesDTO, Session, SessionResource } from "./protocol";
 
 export type {
   LLMRequestLogSummaryDTO,
-} from "./protocol_generated/boxteam/workspace/v2/public";
+  LLMRequestLogSummaryPageDTO,
+} from "./protocol_generated/backyard/workspace/v2/public";
 
 export type ThreadExecutionControlDTO = Omit<ProtocolThreadExecutionControlDTO, "job_id" | "execution_id" | "state"> & {
   job_id: string | null;
@@ -144,7 +145,7 @@ export type {
 } from "./protocol";
 export type {
   NodeDebugVariableDTO as NodeDebugVariable,
-} from "./protocol_generated/boxteam/workspace/v2/public";
+} from "./protocol_generated/backyard/workspace/v2/public";
 export type { AttachmentRef } from "./protocol";
 export type QueueDispatchPolicy =
   | "after_execution"
@@ -202,7 +203,7 @@ export type {
 import type { TraceEventDTO } from "../protocol/jsonTypes";
 import type {
   LLMRequestLogRecordDTO,
-} from "./protocol_generated/boxteam/workspace/v2/public";
+} from "./protocol_generated/backyard/workspace/v2/public";
 import type {
   AddLocalWorkspaceRequest as GeneratedAddLocalWorkspaceRequest,
   AddRemoteGatewayRequest as GeneratedAddRemoteGatewayRequest,
@@ -347,9 +348,10 @@ export type GatewayRemoteConnectionSummary = GatewayRemoteConnectionSummaryDTO;
 export type GatewayServiceStatus = GatewayServiceStatusDTO;
 export type GatewayWorkspaceList = Omit<
   Required<GatewayWorkspaceListDTO>,
-  "items"
+  "items" | "directory_cursor"
 > & {
   items: GatewayWorkspace[];
+  directory_cursor?: string | null;
 };
 
 export type GatewayResourceScopeError = GatewayResourceScopeErrorDTO;

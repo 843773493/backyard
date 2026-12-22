@@ -7,6 +7,7 @@ import WorkspaceFileTree from "../../../../../src/clients/web/src/components/wor
 import "../../../../../src/clients/web/src/styles/foundation/theme.css";
 import "../../../../../src/clients/web/src/index.css";
 import "../../../../../src/clients/web/src/styles/foundation/workbenchLayout.css";
+import "../../../../../src/clients/web/src/styles/workspace/fileTree.css";
 import type { WorkspaceFileNode } from "../../../../../src/clients/web/src/types/backend";
 import { gatewayWorkspaceKey } from "../../../../../src/clients/web/src/api/workspaceIdentity";
 
@@ -15,7 +16,7 @@ const gatewayId = parameters.get("gatewayId");
 const workspaceId = parameters.get("workspaceId");
 if (!gatewayId || !workspaceId) throw new Error("布局装具缺少完整工作区 owner");
 const workspaceKey = gatewayWorkspaceKey({ gatewayId, workspaceId });
-const WORKSPACE_ROOT = `boxteam://workspace/${workspaceId}/resources/files/root`;
+const WORKSPACE_ROOT = `backyard://workspace/${workspaceId}/resources/files/root`;
 const ignoreExpandedPathsChange = (_paths: string[]) => {};
 const ignoreSearchClose = () => {};
 const ignoreFileOpen = (_node: WorkspaceFileNode) => {};

@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -36,7 +36,7 @@ REQUEST_ID = "request-managed-cwd"
 
 @pytest.fixture
 async def cwd_store(tmp_path: Path, session_bundle_factory) -> AsyncIterator[tuple[AttachmentBlobStore, Path, str]]:
-    session_bundle_factory(tmp_path / ".boxteam/sessions", SESSION_ID)
+    session_bundle_factory(tmp_path / ".bkyd/sessions", SESSION_ID)
     with closing(AttachmentBlobStore(tmp_path)) as store:
         ref, = await store.persist_inline(SESSION_ID, [AttachmentRef(
             file_id="inline:cwd.txt", name="cwd.txt", content_type="text/plain", data_url="data:text/plain;base64,Y3dk",

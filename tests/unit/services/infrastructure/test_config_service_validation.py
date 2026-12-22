@@ -14,12 +14,12 @@ from configs.installer import (
     install_workspace_configuration,
 )
 from configs.runtime import read_jsonc_object
+from tests.support.workspaces import write_model_fixture_inline
 
 
 @pytest.fixture
 def validation_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    inline = tmp_path / "workspace_inline.jsonc"
-    inline.write_bytes(Path("configs/workspace_inline.jsonc").read_bytes())
+    inline = write_model_fixture_inline(tmp_path / "workspace_inline.jsonc")
     schema = tmp_path / "workspace_schema.jsonc"
     schema.write_bytes(Path("configs/workspace_schema.jsonc").read_bytes())
     install_user_configuration(config_root=tmp_path, profile="default")

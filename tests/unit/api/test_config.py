@@ -57,6 +57,8 @@ def _base_config() -> dict[str, object]:
             "llm": {"providers": {"primary": {
                 "config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}},
+            }}, "model_plans": {"default": {
+                "name": "测试方案", "primary": {"provider_id": "primary", "model_id": "default"},
             }}},
             "default_agent": "default",
             "agents": {"default": {
@@ -119,7 +121,7 @@ async def test_config_sources_endpoint_exposes_layers_and_schema(
 
     assert response.request_id == "req-config-sources"
     assert response.data is not None
-    assert response.data.schema_uri.startswith("boxteam://inline/")
+    assert response.data.schema_uri.startswith("backyard://inline/")
     assert response.data.schema_uri.endswith("/resources/config/workspace_schema")
     assert [source.layer for source in response.data.sources] == [
         "inline",
@@ -153,10 +155,10 @@ async def test_config_sources_endpoint_never_exposes_real_path(
     )
     assert str(tmp_path) not in dumped
     assert str(Path.cwd() / "configs") not in dumped
-    assert response.data.sources[0].uri.startswith("boxteam://inline/")
+    assert response.data.sources[0].uri.startswith("backyard://inline/")
     assert response.data.sources[0].uri.endswith("/resources/config/workspace_inline")
-    assert response.data.sources[1].uri.startswith("boxteam://")
-    assert response.data.sources[2].uri.startswith("boxteam://")
+    assert response.data.sources[1].uri.startswith("backyard://")
+    assert response.data.sources[2].uri.startswith("backyard://")
     assert response.data.sources[0].layer == "inline"
     assert response.data.sources[0].precedence == 0
     assert response.data.sources[0].source_key == "inline"
@@ -164,7 +166,7 @@ async def test_config_sources_endpoint_never_exposes_real_path(
     assert response.data.sources[1].precedence == 1
     assert response.data.sources[2].layer == "user_local"
     assert response.data.sources[2].precedence == 2
-    assert response.data.schema_uri.startswith("boxteam://inline/")
+    assert response.data.schema_uri.startswith("backyard://inline/")
     assert response.data.schema_uri.endswith("/resources/config/workspace_schema")
     body = response.model_dump_json()
     assert str(tmp_path) not in body
@@ -262,6 +264,6 @@ async def test_config_endpoint_metadata_never_exposes_real_path(
     assert _REAL_PATH_PATTERN.search(dumped) is None
     # 来源位置仍以 URI 兄弟字段对外，不暴露原生路径。
     sources = metadata["source_details"]
-    assert sources[0]["uri"].startswith("boxteam://inline/")
+    assert sources[0]["uri"].startswith("backyard://inline/")
     assert sources[0]["uri"].endswith("/resources/config/workspace_inline")
-    assert all(source["uri"].startswith("boxteam://") for source in sources[1:])
+    assert all(source["uri"].startswith("backyard://") for source in sources[1:])

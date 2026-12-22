@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 // 仅替换被测Node后端的Chromium启动参数和日志writer边界，不代填资源状态。
-const control = process.env.BOXTEAM_TEST_BROWSER_RUNTIME_CONTROL;
+const control = process.env.BACKYARD_TEST_BROWSER_RUNTIME_CONTROL;
 if (path.basename(process.argv[1] || "") === "entry.js") {
   if (!control) throw new Error("Browser运行时故障测试缺少显式control");
   const { chromium } = createRequire(pathToFileURL(process.argv[1]))("playwright");

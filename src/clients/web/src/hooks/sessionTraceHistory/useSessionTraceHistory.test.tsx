@@ -20,8 +20,8 @@ function installTraceBackend(handler: Parameters<typeof installSessionApiFetchMo
   installSessionApiFetchMock((request) => {
     expect(/^\/api\/v1\/sessions\/[^/]+\/traces$/.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     businessRequests.push(request.path);
     return handler(request);
   });
@@ -44,7 +44,7 @@ function session(sessionId: string): Session {
     session_id: sessionId,
     workspace_id: OWNER.workspaceId,
     resource_identity: `fixture-${sessionId}`,
-    uri: `boxteam://workspace/${OWNER.workspaceId}/resources/session/${sessionId}`,
+    uri: `backyard://workspace/${OWNER.workspaceId}/resources/session/${sessionId}`,
     scope: "workspace",
     title: sessionId,
     archived_at: undefined,

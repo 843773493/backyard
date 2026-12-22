@@ -187,7 +187,7 @@ class JobServiceProtocol(Protocol):
     ) -> PendingRequestListDTO: ...
 
     async def withdraw_pending(
-        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], for_edit: bool = False,
     ) -> PendingRequestWithdrawalDTO: ...
 
     async def start_job(

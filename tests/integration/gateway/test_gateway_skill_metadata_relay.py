@@ -25,7 +25,7 @@ from tests.support.target_gateway_network import (
 
 @pytest.fixture
 def plugin_capable_target_gateway_network(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest):
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", LOCAL_TOKEN_HEADERS["X-Local-Token"])
     return request.getfixturevalue("target_gateway_network")
 
 
@@ -46,8 +46,8 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
     relay_headers = {
         TARGET_GATEWAY_ID_HEADER: gateway_b,
-        "X-BoxTeam-Workspace-Id": workspace_id,
-        "X-BoxTeam-Gateway-Connection-Id": connection_id,
+        "X-Backyard-Workspace-Id": workspace_id,
+        "X-Backyard-Gateway-Connection-Id": connection_id,
     }
 
     def publish_read_policy(*, enabled: bool) -> None:
@@ -124,7 +124,7 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     assert connected_response.headers["X-Request-ID"] == connected_response.json()["request_id"] == "skill-metadata-connected-relay"
     assert connected_response.json()["data"] == native
     entry, = [item for item in native["entries"] if item["name"] == "metadata-proof"]
-    assert entry["display_uri"].startswith(f"boxteam://gateway/{gateway_b}/resources/skills/")
+    assert entry["display_uri"].startswith(f"backyard://gateway/{gateway_b}/resources/skills/")
     assert entry["layer"] == "gateway" and entry["available"] is True
     assert "content" not in entry and "private_uri" not in entry
 
@@ -151,13 +151,13 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
             "WORKSPACE_SKILL_BODY_B"
         ))
     workspace_source = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    source = client_b.get(workspace_source, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+    source = client_b.get(workspace_source, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
     document = commentjson.loads(source["jsonc"])
     document["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = (
         f"http://127.0.0.1:{topology['ports'][3]}"
     )
     connection_config = client_b.put(workspace_source, headers={
-        "X-Request-ID": "skill-proof-gateway-url", "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Request-ID": "skill-proof-gateway-url", "X-Backyard-Workspace-Id": workspace_id,
     }, json={
         "gateway_id": gateway_b, "workspace_id": workspace_id,
         "source_key": "workspace_root_mutable_override",
@@ -182,14 +182,14 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
         path=str(archive_path),
         expected_digest=hashlib.sha256(archive_path.read_bytes()).hexdigest(),
     )
-    source = client_b.get(workspace_source, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+    source = client_b.get(workspace_source, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
     document = commentjson.loads(source["jsonc"])
     document["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
         "package_id": "workspace.skill.proof", "plugin_id": "guide",
         "package_version": "1.0.0", "enabled": True,
     }]}
     configured = client_b.put(workspace_source, headers={
-        "X-Request-ID": "skill-proof-bind", "X-BoxTeam-Workspace-Id": workspace_id,
+        "X-Request-ID": "skill-proof-bind", "X-Backyard-Workspace-Id": workspace_id,
     }, json={
         "gateway_id": gateway_b, "workspace_id": workspace_id,
         "source_key": "workspace_root_mutable_override",
@@ -218,13 +218,13 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     assert plugin_entry is not None, {"metadata": plugin_metadata, "plugin_status": plugin_status}
     skill_uri = plugin_entry["display_uri"]
     assert plugin_entry["plugin"]["workspace_id"] == workspace_id
-    assert skill_uri.startswith(f"boxteam://gateway/{gateway_b}/resources/skills/")
+    assert skill_uri.startswith(f"backyard://gateway/{gateway_b}/resources/skills/")
 
     def read_skill(client: httpx.Client, request_id: str, *, relay: bool, audience: str = workspace_id) -> dict:
         response = client.post("/api/v1/resources/navigation", headers={
             "X-Request-ID": request_id,
             TARGET_GATEWAY_ID_HEADER: gateway_b,
-            "X-BoxTeam-Workspace-Id": audience,
+            "X-Backyard-Workspace-Id": audience,
             **(relay_headers if relay else {}),
         }, json={"uri": skill_uri, "operation": "read"})
         assert response.status_code == 200, response.text
@@ -254,7 +254,7 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     sibling_skill = client_b.post("/api/v1/resources/navigation", headers={
         "X-Request-ID": "skill-proof-sibling-audience",
         TARGET_GATEWAY_ID_HEADER: gateway_b,
-        "X-BoxTeam-Workspace-Id": str(uuid4()),
+        "X-Backyard-Workspace-Id": str(uuid4()),
     }, json={"uri": skill_uri, "operation": "read"})
     assert sibling_skill.status_code in {403, 404}, sibling_skill.text
     assert sibling_skill.headers["X-Request-ID"] == sibling_skill.json()["request_id"] == "skill-proof-sibling-audience"

@@ -10,7 +10,7 @@ export async function verifyFileWatch({ page, command, result, workspace, resour
   const observe = response => {
     const request = response.request(), url = new URL(request.url());
     if (!['/api/v1/workspace/files/content', '/api/v1/workspace/files/raw'].includes(url.pathname) || url.searchParams.get('path') !== path) return;
-    const receipt = { route: request.headers()['x-boxteam-workspace-id'], status: response.status(), path };
+    const receipt = { route: request.headers()['x-backyard-workspace-id'], status: response.status(), path };
     if (request.method() === 'GET') { reads.push(receipt); lastRead = Date.now(); }
     if (request.method() === 'PUT') saves.push(receipt);
   };

@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from app.core.exceptions import NotFoundError
-
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.services.infrastructure.rollout_context.assembly import content_store
@@ -59,6 +58,7 @@ from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
 
@@ -215,7 +215,7 @@ def test_contribution_cold_read_uses_only_selected_frozen_detail(shared_assembli
 
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         connect = cold._storage.storage._connect
-        read = cold._detail_store._files.read
+        read = cold._detail_store._read_payload
 
         def observed_connection(*args, **kwargs):
             db = connect(*args, **kwargs)
@@ -227,7 +227,7 @@ def test_contribution_cold_read_uses_only_selected_frozen_detail(shared_assembli
             return read(ref, **kwargs)
 
         monkeypatch.setattr(cold._storage.storage, "_connect", observed_connection)
-        monkeypatch.setattr(cold._detail_store._files, "read", observed_detail)
+        monkeypatch.setattr(cold._detail_store, "_read_payload", observed_detail)
         assert cold.read_context_contribution(
             session, thread, historical_owner=(session, thread),
             assembly_id=first.assembly_id, contribution_id=contribution_id,
@@ -262,7 +262,7 @@ def test_contribution_read_rejects_invalid_binding_or_body_without_repair(shared
     contribution_id = "source-full:instruction:R01:instructions:1"
     selection = next(entry for entry in first.selection if entry.included and entry.contribution_id == contribution_id)
     record = saver._storage.assemblies.get_context_plan_detail(session, thread, detail_ref=selection.detail_ref)
-    target = saver._detail_store._files.path(record.detail_ref)
+    target = DetailPayload.for_owner(saver._detail_store, record.detail_ref)
     owner = (session, thread)
     expected = "source-mismatch"
     errors = (ValueError, KeyError, DetailUnavailableError)
@@ -287,10 +287,10 @@ def test_contribution_read_rejects_invalid_binding_or_body_without_repair(shared
             connection.execute("UPDATE context_plan_details SET sensitive=1 WHERE detail_ref=?", (detail_ref_key(record.detail_ref),))
         expected = "受保护" if damage == "protected" else "8 MiB"
     elif damage == "missing":
-        target.unlink()
-        expected = "FileNotFoundError, errno=2"
+        target.replace(None)
+        expected = "正文缺失"
     elif damage == "corrupt":
-        target.write_bytes(b"{}")
+        target.replace(b"{}")
         expected = "manifest"
     else:
         mutate_seal_projection(connection,"UPDATE context_assembly_contributions SET content_hash=? WHERE assembly_id=? AND contribution_id=?",
@@ -365,10 +365,6 @@ def test_browser_observer_exposes_missing_content_without_repair(assembly_contro
     assert connection.execute("SELECT snapshot_json FROM context_assemblies ORDER BY rowid").fetchall() == before
 
 
-
-
-
-
 def test_schema21_upgrade_preserves_historical_jcs_hashes_and_jsonl(shared_assemblies):
     saver, session, thread, connection, _manager, _first, _second = shared_assemblies
     restore_schema21(connection)
@@ -415,10 +411,6 @@ def test_packed_replay_restores_independent_json_fields(shared_assemblies):
     decoded["tool_snapshot"][0]["function"]["description"] = "只编辑这个字段"
     assert canonical_json_bytes(decoded["tool_set_refs"]) == original
     assert canonical_json_bytes(load_snapshot(connection, raw)) == canonical_json_bytes(first.to_dict())
-
-
-
-
 
 
 def test_seal_failure_rolls_back_packed_assembly(production_context, monkeypatch):

@@ -11,7 +11,7 @@ const required = name => {
   if (!value) throw new Error(`语言模型验收缺少 ${name}`);
   return value;
 };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_language_models.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], workerScripts: [], reads: [],
   boundary: '真实Gateway／后端／正式Workbench／原JSON扩展和Worker；无响应替身，未预写模型或分析结果，模型回放仅供后端启动' };
@@ -33,10 +33,10 @@ try {
     const url = new URL(request.url());
     if (url.pathname.endsWith('/workspace/files/raw') && url.searchParams.get('path')?.endsWith('/same.json')) {
       result.reads.push({ phase: result.phase, uri: url.searchParams.get('path'),
-        workspaceId: request.headers()['x-boxteam-workspace-id'], gatewayId: request.headers()['x-boxteam-target-gateway-id'] });
+        workspaceId: request.headers()['x-backyard-workspace-id'], gatewayId: request.headers()['x-backyard-target-gateway-id'] });
     }
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = (path, init = {}) => page.evaluate(async ({ path, init }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
@@ -47,12 +47,12 @@ try {
     }
     return body.data;
   }, { path, init });
-  const headers = target => ({ 'X-BoxTeam-Target-Gateway-Id': target.gateway_id, 'X-BoxTeam-Workspace-Id': target.workspace_id });
+  const headers = target => ({ 'X-Backyard-Target-Gateway-Id': target.gateway_id, 'X-Backyard-Workspace-Id': target.workspace_id });
   const health = await api('/api/gateway/health'), listing = await api('/api/gateway/workspaces');
   const targetA = listing.active_workspace;
   expect(targetA.gateway_id).toBe(health.gateway_id);
   const registered = await api('/api/gateway/managed-workspaces', { method: 'POST', body: JSON.stringify({
-    root_path: required('BOXTEAM_LANGUAGE_OTHER_WORKSPACE'), name: 'Language B',
+    root_path: required('BACKYARD_LANGUAGE_OTHER_WORKSPACE'), name: 'Language B',
   }) });
   const targetB = registered.items.find(item => item.name === 'Language B');
   expect(targetB).toBeTruthy();
@@ -68,7 +68,7 @@ try {
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => {
     await globalThis.workbench.commands.executeCommand(id, ...args);
   }, { id, args });
-  const uri = target => page.evaluate(target => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: target.gatewayId,
+  const uri = target => page.evaluate(target => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: target.gatewayId,
     path: `/${target.workspaceId}/${encodeURIComponent(target.rootUri)}/same.json` }).toString(), target);
   const resources = await Promise.all(targets.map(uri));
   const symbols = resource => page.evaluate(async resource => {

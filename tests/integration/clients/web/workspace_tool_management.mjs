@@ -5,8 +5,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_TOOLS_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_TOOLS_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], requests: [], changes: [] };
 const activationRequests = [];
@@ -22,7 +22,7 @@ try {
   });
   const api = (url, body) => page.evaluate(async ({ url, body, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
-    const headers = { 'X-Local-Token': credential.token, 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId };
+    const headers = { 'X-Local-Token': credential.token, 'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId };
     if (body) headers['Content-Type'] = 'application/json';
     const response = await fetch(url, { method: body ? 'PATCH' : 'GET', headers, body: body ? JSON.stringify(body) : undefined });
     const envelope = await response.json();
@@ -71,7 +71,7 @@ try {
   await expect(fieldMenu).toHaveCount(0);
   const catalogRequest = () => page.waitForResponse(response => response.request().method() === 'GET'
     && new URL(response.url()).pathname === '/api/v1/tools'
-    && response.request().headers()['x-boxteam-workspace-id'] === fixture.workspaceId);
+    && response.request().headers()['x-backyard-workspace-id'] === fixture.workspaceId);
   const firstOpenStarted = performance.now();
   const firstCatalog = catalogRequest();
   await summary.click();
@@ -121,8 +121,8 @@ try {
       const envelope = await response.json();
       assert.equal(envelope.request_id, response.headers()['x-request-id']);
       const requestHeaders = response.request().headers();
-      assert.equal(requestHeaders['x-boxteam-target-gateway-id'], fixture.gatewayId);
-      assert.equal(requestHeaders['x-boxteam-workspace-id'], fixture.workspaceId);
+      assert.equal(requestHeaders['x-backyard-target-gateway-id'], fixture.gatewayId);
+      assert.equal(requestHeaders['x-backyard-workspace-id'], fixture.workspaceId);
       const body = response.request().postDataJSON();
       assert.equal(body.agent_id, agentId);
       assert.deepEqual(body.changes.map(change => change.tool_id), [mutable.tool_id]);

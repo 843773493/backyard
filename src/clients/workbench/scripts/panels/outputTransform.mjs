@@ -34,15 +34,15 @@ export function transformOutput(root, path, contents, replaceOnce) {
         'const lineCount = model.getLineCount();\n\t\tconst lastContentLine = model.getLineMaxColumn(lineCount) === 1 ? lineCount - 1 : lineCount;\n\t\tfor (let lineNumber = fromLineNumber; lineNumber <= lastContentLine; lineNumber++) {');
       contents = replaceOnce(contents,
         'if (e.reason !== CursorChangeReason.Explicit) {',
-        "if (this.channelId?.startsWith('boxteam.log.') || e.reason !== CursorChangeReason.Explicit) {");
+        "if (this.channelId?.startsWith('backyard.log.') || e.reason !== CursorChangeReason.Explicit) {");
       contents = replaceOnce(contents, 'private readonly editor: OutputEditor;',
         'private readonly editor: OutputEditor;\n\tget outputCodeEditor(): ICodeEditor | undefined { return this.editor.getControl(); }');
       contents = replaceOnce(contents,
         'fromLineNumber >= entry.range.startLineNumber && fromLineNumber <= entry.range.endLineNumber',
-        "(activeChannel.id.startsWith('boxteam.log.') || fromLineNumber >= entry.range.startLineNumber) && fromLineNumber <= entry.range.endLineNumber");
+        "(activeChannel.id.startsWith('backyard.log.') || fromLineNumber >= entry.range.startLineNumber) && fromLineNumber <= entry.range.endLineNumber");
       contents = replaceOnce(contents, 'for (let i = fromLogLevelEntryIndex; i < logEntries.length; i++) {',
         `const firstEntryLine = logEntries[fromLogLevelEntryIndex].range.startLineNumber;
-			if (activeChannel.id.startsWith('boxteam.log.') && fromLineNumber < firstEntryLine
+			if (activeChannel.id.startsWith('backyard.log.') && fromLineNumber < firstEntryLine
 				&& (filters.includePatterns.length || filters.excludePatterns.length)) {
 				const lastFragmentLine = firstEntryLine - 1;
 				const range = new Range(fromLineNumber, 1, lastFragmentLine, model.getLineMaxColumn(lastFragmentLine));
@@ -79,7 +79,7 @@ export function parseLogEntryAt(`);
       contents = replaceOnce(contents, 'parseLogEntryAt(model, lineNumber);', 'parseLogEntryAt(model, lineNumber, managed);');
       // 受管窗口可能从日志记录的中部开始，后续可解析记录仍用真实的物理行号参与筛选。
       contents = replaceOnce(contents, 'if (!parseLogEntryAt(model, 1)) {',
-        "const managedWindow = this.resource.path.split('/').at(-1)?.startsWith('boxteam.log.');\n\t\t\tif (!managedWindow && !parseLogEntryAt(model, 1)) {");
+        "const managedWindow = this.resource.path.split('/').at(-1)?.startsWith('backyard.log.');\n\t\t\tif (!managedWindow && !parseLogEntryAt(model, 1)) {");
       contents = replaceOnce(contents, 'changeStartLineNumber(e, logEntryStartLineNumber)))',
         'changeStartLineNumber(e, managedWindow ? e.range.startLineNumber + (lastLogEntry?.range.endLineNumber ?? 0) : logEntryStartLineNumber), managedWindow))');
     }

@@ -58,7 +58,7 @@ gateway/
 
 日志IO集中在[logging/](logging/AGENTS.md)：`cli.mjs`和`dev.mjs`消费日志输出与路径，`detached-process.mjs`复用同一描述符初始化。正常与故障fixture分别位于`out/tests/packages/launcher/src/logging/<测试名>/workspace/<run_id>/`；owner只释放本次持有的描述符。故障fixture按平台和场景保留输入及对应artifacts；既有初始化、短写和失败归属覆盖不变，新增创建/交付边界以Linux、macOS和Windows替身核调用顺序及错误身份，不启动后台进程。轮转fixture通过文件长度触发大小阈值，不分配同等大小的正文缓冲区；文件系统是否稀疏存储取决于宿主，不能据此宣称跨平台性能收益。
 
-`gateway/supervisor.mjs`的就绪探针按单调时钟共享请求及重试预算；只观察HTTP状态并取消正文，超时保留最后原因。每个待启动Gateway持有自己的取消信号，退出或就绪竞争结束即取消该探针，不能让旧generation继续轮询。`gateway/readiness.test.mjs`以随机端口的隔离HTTP服务验证请求释放，以进程替身验证实际supervisor入口的取消交付；不启动用户服务。
+`gateway/supervisor.mjs`的就绪探针按单调时钟共享请求及重试预算，核对健康响应的PID与原生启动回执一致；其它实例占用端口时拒绝报告就绪。每个待启动Gateway持有自己的取消信号，退出或就绪竞争结束即取消该探针，不能让旧generation继续轮询。`gateway/readiness.test.mjs`以随机端口的隔离HTTP服务验证请求释放和实例冲突，以进程替身验证实际supervisor入口的取消交付；不启动用户服务。
 
 `instance-lock.mjs`先排他创建锁，再写入并关闭描述符；初始化失败只清理本次尚未交付的锁，单一异常原样抛出，多重失败按发生顺序聚合并保留首个原因。两份`instance-lock*.test.mjs`分别验证实例冲突/失效替换和初始化失败，输入放各自`out/tests/packages/launcher/src/<测试名>/workspace/<run_id>/<scenario>/`。运行和场景目录独占创建，结束后保留正式现场；正常业务释放仍删除当前锁，不能为留证改变被测行为。
 
@@ -109,5 +109,5 @@ out/tests/packages/launcher/src/instance-lock-errors/
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
 - Launcher停止默认等待160秒，比Gateway的150秒结清／释放期限多10秒；时间替身测试须核实际升级时刻，不能真等或只检查常量定义。
-- npm与standalone默认共用当前用户的`.boxteams`，source-development仍用`.boxteams-dev`；CLI冻结绝对Home后再交付配置和进程。start/config init统一经`acquireLauncherInstance`准入，短时原生文件锁串行检查并发布实例身份，生命周期锁保护后续初始化与服务运行。普通start同版本复用现有实例，通过原控制通道等待就绪，不重复初始化、探测或停止原服务；不兼容版本明确报来源，切换须显式restart。config init遇到运行或启动中的实例拒绝修改；记录损坏保留并报错。迁移仍由原configs/SQLite owner执行，不另建恢复或服务管理框架。
+- npm与standalone默认共用当前用户的`.backyard`，source-development仍用`.backyard-dev`；CLI冻结绝对Home后再交付配置和进程。start/config init统一经`acquireLauncherInstance`准入，短时原生文件锁串行检查并发布实例身份，生命周期锁保护后续初始化与服务运行。普通start同版本复用现有实例，通过原控制通道等待就绪，不重复初始化、探测或停止原服务；不兼容版本明确报来源，切换须显式restart。config init遇到运行或启动中的实例拒绝修改；记录损坏保留并报错。迁移仍由原configs/SQLite owner执行，不另建恢复或服务管理框架。
 - `instance-start.test.mjs`从真实CLI启动两个独立Node进程，以真实文件锁、控制Socket和日志核同时启动、等待、版本冲突、禁止运行期初始化及启动失败。仅Python配置初始化和Gateway进程为替身；不启动用户服务，不证明Windows命名管道或原生桌面验收。现场与原始输出保存在`out/tests/packages/launcher/src/instance-start/{workspace,artifacts}/<run_id>/`。

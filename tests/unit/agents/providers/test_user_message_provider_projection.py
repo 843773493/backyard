@@ -3,8 +3,8 @@ from copy import deepcopy
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.runtime.network_proxy import ProxyRoutes
 
 DIRECT_PROXY_ROUTES = ProxyRoutes(())
@@ -16,12 +16,12 @@ def _message() -> HumanMessage:
             {"type": "text", "text": "请看图片"},
             {
                 "type": "text",
-                "text": "<attachment path='.boxteam/sessions/s/attachments/a.png'>",
+                "text": "<attachment path='.bkyd/sessions/s/attachments/a.png'>",
                 "metadata": {
                     "origin": "generated",
                     "kind": "attachment_manifest",
                     "schema_version": 1,
-                    "file_id": "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
+                    "file_id": "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
                 },
             },
             {
@@ -31,14 +31,14 @@ def _message() -> HumanMessage:
                     "origin": "generated",
                     "kind": "attachment_preview",
                     "schema_version": 1,
-                    "file_id": "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
+                    "file_id": "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
                 },
             },
         ],
         response_metadata={
             "attachments": [
                 {
-                    "file_id": "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
+                    "file_id": "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_7f071235805fbf58a2524f77bff76e13",
                     "name": "a.png",
                     "content_type": "image/png",
                 }
@@ -50,7 +50,7 @@ def _message() -> HumanMessage:
 def test_chat_completions_projects_user_blocks_without_mutating_source():
     message = _message()
     source = deepcopy(message.content)
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -70,7 +70,7 @@ def test_chat_completions_projects_user_blocks_without_mutating_source():
 
 def test_responses_projects_input_text_and_input_image():
     message = _message()
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -91,7 +91,7 @@ def test_responses_projects_input_text_and_input_image():
 
 def test_anthropic_messages_uses_litellm_chat_projection():
     message = _message()
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="claude-test",
         api_key="test-key",
         api_base="https://example.com",
@@ -125,7 +125,7 @@ def _image_tool_message() -> ToolMessage:
 
 def test_chat_completions_without_vision_replays_tool_image_as_text():
     message = _image_tool_message()
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -151,7 +151,7 @@ def test_chat_completions_without_vision_replays_tool_image_as_text():
 
 def test_chat_completions_with_vision_keeps_tool_image_block():
     message = _image_tool_message()
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -188,7 +188,7 @@ def multimodal_tool_result():
 def test_chat_tool_results_preserve_media_in_actual_wire(multimodal_tool_result, as_dict):
     message = multimodal_tool_result
     source = deepcopy(message)
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/test-model", api_key="test-key", api_base="https://example.com/v1",
         image_input_replay=True,
         proxy_routes=DIRECT_PROXY_ROUTES,
@@ -211,7 +211,7 @@ def test_chat_tool_results_preserve_media_in_actual_wire(multimodal_tool_result,
 def test_responses_reports_each_media_type_and_keeps_resource_link(multimodal_tool_result):
     message = multimodal_tool_result
     source = deepcopy(message)
-    model = BoxteamOpenAIResponsesModel(
+    model = BackyardOpenAIResponsesModel(
         model="openai/test-model", api_key="test-key", api_base="https://example.com/v1",
         proxy_routes=DIRECT_PROXY_ROUTES,
     )

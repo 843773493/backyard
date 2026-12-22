@@ -5,9 +5,9 @@ import { ServiceCollection } from '../../../upstream/src/vs/platform/instantiati
 import { IUriIdentityService } from '../../../upstream/src/vs/platform/uriIdentity/common/uriIdentity.js';
 import { IWorkspaceContextService } from '../../../upstream/src/vs/platform/workspace/common/workspace.js';
 import { QueryBuilder } from '../../../upstream/src/vs/workbench/services/search/common/queryBuilder.js';
-import type { FederatedSearchQueryDTO } from '../../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
-import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { FederatedSearchQueryDTO } from '../../../../web/src/types/protocol_generated/backyard/search/v1/public.js';
+import type { TurnMessageMatchDTO, LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { GatewayDiagnosticLogLocateRequest } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { workspaceFileSource } from '../../workspace/workspaceFiles.js';
 import { fileOptions, validateQuery } from '../query.js';
 import { SearchWorkspaceContext, type SearchScope } from '../scope.js';

@@ -28,9 +28,9 @@ def custom_tool_workspace_template_copy_paths(template_root: Path) -> tuple[str,
             [
                 item.name
                 for item in template_root.iterdir()
-                if item.name not in {".boxteam", "fixture"}
+                if item.name not in {".bkyd", "fixture"}
             ]
-            + [".boxteam/AGENTS.md", ".boxteam/skills"]
+            + [".bkyd/AGENTS.md", ".bkyd/skills"]
         )
     )
 
@@ -83,7 +83,7 @@ def prepare_custom_tool_test_workspace(
         manifest_path.write_bytes(manifest_bytes)
 
     with fixture_catalog_scope():
-        sessions_root = workspace_root / ".boxteam" / "sessions"
+        sessions_root = workspace_root / ".bkyd" / "sessions"
         boundary_session_ids: list[str] = []
         with stage("workspace.boundary_catalog_seed", count=len(boundary_sessions)):
             for item in boundary_sessions:

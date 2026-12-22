@@ -78,6 +78,9 @@ class SessionCatalogReadService:
             projection_revision=CATALOG_PROJECTION_RULES_VERSION,
         )
 
+    async def diagnostic_session_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, str | None]]]:
+        return await run_sync_shielded(self._path_resolver.catalog_store.diagnostic_session_range, after=after, limit=limit)
+
     async def discover_main_thread(self, session_id: str) -> str | None:
         """按目录可见性定点读取已冻结的 main Thread。"""
         def read() -> str | None:

@@ -21,7 +21,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
@@ -41,7 +41,7 @@ from tests.support.processes.gateway import (
 async def test_message_content_search_opens_unloaded_child_and_exact_original_range(
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
     prepared_developer_tools_package: Path,
     web_workbench_assets: Path,
 ) -> None:
@@ -50,13 +50,13 @@ async def test_message_content_search_opens_unloaded_child_and_exact_original_ra
         pytest.fail("消息正文验收需要 Chromium")
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=backend_url,
-        boxteam_home=chat_backend_boxteam_home,
+        backyard_home=chat_backend_backyard_home,
         port=integration_ports_for_file(Path(request.node.path)).port(20),
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     result_path = context.artifacts_dir / "message-content.json"
     command = ["node", "tests/integration/clients/web/quick_access/message_content.mjs"]
@@ -88,11 +88,11 @@ async def test_message_content_search_opens_unloaded_child_and_exact_original_ra
             completed = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
-                     "BOXTEAM_MESSAGE_SEARCH_INTERACTIONS": json.dumps(interactions),
-                     "BOXTEAM_TOOL_SEARCH_QUERY": LARGE_TEST_TARGET_VALUE,
-                     "BOXTEAM_TOOL_SEARCH_SHA256": hashlib.sha256(LARGE_TEST_OUTPUT.encode()).hexdigest(),
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_MESSAGE_SEARCH_INTERACTIONS": json.dumps(interactions),
+                     "BACKYARD_TOOL_SEARCH_QUERY": LARGE_TEST_TARGET_VALUE,
+                     "BACKYARD_TOOL_SEARCH_SHA256": hashlib.sha256(LARGE_TEST_OUTPUT.encode()).hexdigest(),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=210, check=False,
             )

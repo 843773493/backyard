@@ -36,7 +36,7 @@ for (const split of [false, true]) {
     function invoke(label, args) {
       const command = [process.execPath, path.join(root, "scripts/launch/dev.mjs"), ...args];
       const result = spawnSync(command[0], command.slice(1), { cwd: root, encoding: "utf8", timeout: 10_000,
-        env: { ...process.env, BOXTEAM_FRONTEND_ROOT: root, BOXTEAM_PROJECT_ROOT: backend } });
+        env: { ...process.env, BACKYARD_FRONTEND_ROOT: root, BACKYARD_PROJECT_ROOT: backend } });
       writeFileSync(path.join(artifacts, `${label}.json`), JSON.stringify({ command, ...result }));
       expect(result.error).toBeUndefined();
       return result;

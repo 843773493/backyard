@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -132,7 +132,7 @@ class ThreadInitialExecutionService:
                         session_id, frozen.message.content, thread_id=intent.thread_id,
                         execution_binding=binding,
                         message_id=f"seed-{intent.execution_binding_id}", message_created_at=intent.intent_created_at,
-                        message_metadata={**frozen.message.metadata, "boxteam_model_plan_id": selection.model_plan_id},
+                        message_metadata={**frozen.message.metadata, "backyard_model_plan_id": selection.model_plan_id},
                         agent_id=selection.agent_id,
                     )
                 finally:

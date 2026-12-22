@@ -52,8 +52,8 @@ class ProviderModelCandidate:
     cooldown: ModelCooldown = field(default_factory=ModelCooldown, repr=False, compare=False)
 
 
-MODEL_FAILED_CUSTOM_EVENT = "boxteam_model_failed"
-_SELECTED_PROVIDER: ContextVar[ProviderModelCandidate | None] = ContextVar("boxteam_selected_provider", default=None)
+MODEL_FAILED_CUSTOM_EVENT = "backyard_model_failed"
+_SELECTED_PROVIDER: ContextVar[ProviderModelCandidate | None] = ContextVar("backyard_selected_provider", default=None)
 
 
 def current_selected_provider() -> BaseChatModel | None:

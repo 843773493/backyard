@@ -276,7 +276,7 @@ def is_source_path(path: str) -> bool:
         raise DeliveryError("Git 返回了非仓库相对源码路径")
     parts = normalized.parts
     if not parts or any(
-        part in GENERATED_COMPONENTS or part == ".boxteam" for part in parts
+        part in GENERATED_COMPONENTS or part == ".bkyd" for part in parts
     ):
         return False
     if is_secret_path(path):
@@ -418,7 +418,7 @@ def author_source_paths(author: Path) -> set[str]:
             name
             for name in directories
             if name not in GENERATED_COMPONENTS
-            and name != ".boxteam"
+            and name != ".bkyd"
             and name not in symlink_directories
             and not is_secret_path((relative_current / name).as_posix())
             and not (

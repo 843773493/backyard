@@ -10,9 +10,9 @@ from functools import partial
 from urllib.parse import urlsplit
 
 import httpx
-from boxteam_plugin_sdk.failures import public_error
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.failures import public_error
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect
 from pydantic import ValidationError
 from starlette.types import Message
@@ -39,7 +39,7 @@ from app.schemas.gateway.realtime import RealtimeRequest
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
-_ROUTING_HEADERS = {"x-boxteam-target-gateway-id", "x-boxteam-workspace-id", "x-boxteam-gateway-connection-id", "last-event-id"}
+_ROUTING_HEADERS = {"x-backyard-target-gateway-id", "x-backyard-workspace-id", "x-backyard-gateway-connection-id", "last-event-id"}
 _WINDOW_BYTES = 1024 * 1024
 
 

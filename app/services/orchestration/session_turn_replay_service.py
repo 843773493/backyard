@@ -9,8 +9,8 @@ from dataclasses import asdict
 from typing import Literal
 from uuid import uuid4
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.job_service import JobServiceProtocol, ThreadNotIdleError
 from app.core.checkpoint_config import build_checkpoint_config

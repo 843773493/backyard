@@ -30,29 +30,29 @@ from tests.support.processes.workspace import (
 LOCAL_TOKEN_HEADERS = {"X-Local-Token": TEST_LOCAL_CONTROL_TOKEN}
 
 
-def _test_boxteam_home(workspace_root: Path) -> Path:
-    return workspace_root.resolve().parent / "boxteam-home"
+def _test_backyard_home(workspace_root: Path) -> Path:
+    return workspace_root.resolve().parent / "backyard-home"
 
 
-def reset_gateway_persistent_state(*, workspace_root: Path, boxteam_home: Path | None = None) -> None:
-    """删除隔离工作区旁的 BOXTEAM_HOME，清空 Gateway 跨运行持久状态。
+def reset_gateway_persistent_state(*, workspace_root: Path, backyard_home: Path | None = None) -> None:
+    """删除隔离工作区旁的 BACKYARD_HOME，清空 Gateway 跨运行持久状态。
 
     工作区注册表（gateway.sqlite）、导航树、会话目录缓存和生成器定义都持久化在
-    ``<boxteam-home>/state/gateway``，与工作区一样跨测试运行存活。工作区后端端口
+    ``<backyard-home>/state/gateway``，与工作区一样跨测试运行存活。工作区后端端口
     由测试文件在 ``tests/`` 下的排序位置决定，测试文件集合变化会让同一工作区路径
     产生不同的 workspace_id 注册项；上一次运行遗留的注册项被本次 Gateway 加载后，
     导航节点集合与跨工作区目录聚合结果会多算一份。重建工作区前必须清掉它。
 
-    这里整体删除 BOXTEAM_HOME 而不是只删 ``state/gateway``：``config/gateway.jsonc``
+    这里整体删除 BACKYARD_HOME 而不是只删 ``state/gateway``：``config/gateway.jsonc``
     同样跨运行留存，测试会把它改成非默认值（poll_interval_seconds、远程 Gateway
     声明等），只清 state 会让这些残留继续被下一次运行加载。``auth/`` 属附带删除，
     integration 用例不配置 ChatGPT OAuth provider，凭据目录按需重新迁移。
     """
 
-    boxteam_home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
-    observe_test_path(boxteam_home, "workspace")
-    if boxteam_home.exists():
-        shutil.rmtree(boxteam_home)
+    backyard_home = (backyard_home or _test_backyard_home(workspace_root)).resolve()
+    observe_test_path(backyard_home, "workspace")
+    if backyard_home.exists():
+        shutil.rmtree(backyard_home)
 
 
 @dataclass(slots=True)
@@ -134,7 +134,7 @@ def start_gateway_process(
     ssh_tunnel_port_range: tuple[int, int] | None = None,
     extra_env: dict[str, str] | None = None,
     refresh_config: bool = False,
-    boxteam_home: Path | None = None,
+    backyard_home: Path | None = None,
     artifacts_dir: Path | None = None,
     asgi_app: str = "app.gateway.main:app",
     bootstrap_workspace: bool = True,
@@ -143,44 +143,44 @@ def start_gateway_process(
     project_root = Path.cwd().resolve()
     python_executable = resolve_workspace_python_executable(project_root)
     workspace_root = workspace_root.resolve()
-    boxteam_home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
+    backyard_home = (backyard_home or _test_backyard_home(workspace_root)).resolve()
     observe_test_path(workspace_root, "workspace")
-    prepare_test_home(boxteam_home, force=refresh_config)
+    prepare_test_home(backyard_home, force=refresh_config)
     overrides = extra_env or {}
     env = os.environ | overrides
     env["WORKSPACE_ROOT"] = str(workspace_root)
-    env["BOXTEAM_HOME"] = str(boxteam_home)
-    # 测试 Gateway 的全局状态必须跟随隔离的 BOXTEAM_HOME，不能继承宿主环境的路径。
-    env.pop("BOXTEAM_GATEWAY_ROOT", None)
-    env["BOXTEAM_PROJECT_ROOT"] = str(project_root)
+    env["BACKYARD_HOME"] = str(backyard_home)
+    # 测试 Gateway 的全局状态必须跟随隔离的 BACKYARD_HOME，不能继承宿主环境的路径。
+    env.pop("BACKYARD_GATEWAY_ROOT", None)
+    env["BACKYARD_PROJECT_ROOT"] = str(project_root)
     if bootstrap_workspace:
-        env["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
+        env["BACKYARD_DEFAULT_USER_WORKSPACE_ROOT"] = str(workspace_root)
     else:
-        env.pop("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", None)
-        env.pop("BOXTEAM_USER_WORKSPACE_ROOT", None)
-    env["BOXTEAM_GATEWAY_URL"] = f"http://127.0.0.1:{port}"
-    env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
+        env.pop("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", None)
+        env.pop("BACKYARD_USER_WORKSPACE_ROOT", None)
+    env["BACKYARD_GATEWAY_URL"] = f"http://127.0.0.1:{port}"
+    env.pop("BACKYARD_DEFAULT_BACKEND_URL", None)
     env["PYTHONUNBUFFERED"] = "1"
-    env["BOXTEAM_PYTHON_BIN"] = overrides.get("BOXTEAM_PYTHON_BIN", str(python_executable))
-    if "BOXTEAM_NODE_BIN" not in overrides:
+    env["BACKYARD_PYTHON_BIN"] = overrides.get("BACKYARD_PYTHON_BIN", str(python_executable))
+    if "BACKYARD_NODE_BIN" not in overrides:
         node_executable = shutil.which("node", path=env.get("PATH"))
         if node_executable is None:
             raise RuntimeError("Gateway 测试需要 PATH 中存在 node")
-        env["BOXTEAM_NODE_BIN"] = node_executable
-    gateway_root = boxteam_home / "state" / "gateway"
+        env["BACKYARD_NODE_BIN"] = node_executable
+    gateway_root = backyard_home / "state" / "gateway"
     credential_path = gateway_root / "credentials" / "local-token"
     credential_path.parent.mkdir(parents=True, exist_ok=True)
     credential_path.write_text(f"{TEST_LOCAL_CONTROL_TOKEN}\n", encoding="utf-8")
     credential_path.chmod(0o600)
     if ssh_tunnel_port_range is not None:
-        env["BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN"] = str(ssh_tunnel_port_range[0])
-        env["BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX"] = str(ssh_tunnel_port_range[1])
+        env["BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN"] = str(ssh_tunnel_port_range[0])
+        env["BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX"] = str(ssh_tunnel_port_range[1])
     if default_backend_url is not None:
         if not default_backend_url.strip():
             raise ValueError("Gateway attached backend URL 不能为空")
-        env["BOXTEAM_DEFAULT_BACKEND_URL"] = default_backend_url
+        env["BACKYARD_DEFAULT_BACKEND_URL"] = default_backend_url
     else:
-        env.pop("BOXTEAM_DEFAULT_BACKEND_URL", None)
+        env.pop("BACKYARD_DEFAULT_BACKEND_URL", None)
     cmd = [
         str(python_executable),
         "-m",
@@ -196,7 +196,7 @@ def start_gateway_process(
         "--log-level",
         "warning",
     ]
-    log_dir = artifacts_dir or workspace_root / ".boxteam" / "logs"
+    log_dir = artifacts_dir or workspace_root / ".bkyd" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     # 输入检查完成后才打开日志；进程创建成功后再移交给 GatewayProcess。
     with ExitStack() as log_files:
@@ -269,14 +269,14 @@ def workspace_id_from_response(response: httpx.Response) -> str:
     return str(data["workspace_id"])
 
 
-def reset_gateway_user_configuration(*, workspace_root: Path, boxteam_home: Path | None = None) -> None:
-    """重建测试 BOXTEAM_HOME 的用户配置，移除测试写入的远程 Gateway 声明。
+def reset_gateway_user_configuration(*, workspace_root: Path, backyard_home: Path | None = None) -> None:
+    """重建测试 BACKYARD_HOME 的用户配置，移除测试写入的远程 Gateway 声明。
 
     测试声明的远程 Gateway 会留在用户配置里跨运行生效；只有显式重建用户配置
     才能让它不再被后续 Gateway 启动重新加载。
     """
 
-    home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
+    home = (backyard_home or _test_backyard_home(workspace_root)).resolve()
     prepare_test_home(home, force=True)
 
 
@@ -288,9 +288,9 @@ def write_gateway_remote_gateway_config(
     remote_gateway_port: int,
     private_key_path: Path,
     remote_pair_command: str,
-    boxteam_home: Path | None = None,
+    backyard_home: Path | None = None,
 ) -> None:
-    home = (boxteam_home or _test_boxteam_home(workspace_root)).resolve()
+    home = (backyard_home or _test_backyard_home(workspace_root)).resolve()
     config_path = prepare_test_home(home)
     payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
     payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = [

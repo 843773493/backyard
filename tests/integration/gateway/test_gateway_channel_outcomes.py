@@ -119,7 +119,7 @@ async def _create_bound_chat(
     workspace_id: str | None = None,
 ) -> _BoundChat:
     target_workspace_id = workspace_id or case.workspace_id
-    workspace_headers = {"X-BoxTeam-Workspace-Id": target_workspace_id}
+    workspace_headers = {"X-Backyard-Workspace-Id": target_workspace_id}
     await _emit_fixture_message(
         control,
         provider_id=case.provider_id,
@@ -211,7 +211,7 @@ async def _turn_detail(
     response = await case.client.post(
         f"/api/v1/sessions/{bound.session_id}/threads/{bound.thread_id}/history",
         json={"turn_ids": [turn_id], "include": ["final_response"]},
-        headers={"X-BoxTeam-Workspace-Id": bound.workspace_id},
+        headers={"X-Backyard-Workspace-Id": bound.workspace_id},
     )
     response.raise_for_status()
     items = cast(list[dict[str, object]], response.json()["data"]["items"])
@@ -264,8 +264,8 @@ async def _create_nondefault_workspace(case: ChannelGatewayCase) -> tuple[str, s
     )
     install_test_workspace_config(
         workspace_root=root,
-        config_path=case.context.workspace_root / ".boxteam/workspace.jsonc",
-        schema_path=case.context.workspace_root / ".boxteam/workspace_schema.jsonc",
+        config_path=case.context.workspace_root / ".bkyd/workspace.jsonc",
+        schema_path=case.context.workspace_root / ".bkyd/workspace_schema.jsonc",
     )
     response = await case.client.post(
         "/api/gateway/workspaces/local",
@@ -566,7 +566,7 @@ async def test_offline_workspace_and_unknown_send_are_never_replayed(
         calls_before = {path.name for path in case.replay.artifacts.glob("*.json")}
         sends_before = await _send_state(control)
         offline_workspace_headers = {
-            "X-BoxTeam-Workspace-Id": offline_workspace_id,
+            "X-Backyard-Workspace-Id": offline_workspace_id,
         }
 
         response = await case.client.post(

@@ -7,11 +7,11 @@ import { taskName } from '../../../web/src/components/workspace/persistentTasks/
 
 export type TaskPresentationAction = 'details' | 'history' | 'edit';
 export class PersistentTasksInput extends EditorInput {
-  static readonly ID = 'boxteam.editor.persistentTasks';
+  static readonly ID = 'backyard.editor.persistentTasks';
   readonly resource: URI;
   constructor(readonly owner: WorkspaceRouteOwner, readonly task: PersistentTaskDTO) {
     super();
-    this.resource = URI.from({ scheme: 'boxteam-persistent-task', authority: owner.gatewayId, path: `/${owner.workspaceId}/${task.task_id}` });
+    this.resource = URI.from({ scheme: 'backyard-persistent-task', authority: owner.gatewayId, path: `/${owner.workspaceId}/${task.task_id}` });
   }
   get typeId(): string { return PersistentTasksInput.ID; }
   override get editorId(): string { return PersistentTasksInput.ID; }

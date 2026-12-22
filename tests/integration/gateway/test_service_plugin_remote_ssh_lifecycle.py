@@ -53,8 +53,8 @@ from tests.support.workspaces import (
     prepare_default_test_workspace,
 )
 
-_REMOTE_ALIAS = os.environ.get("BOXTEAM_REMOTE_PLUGIN_GATEWAY_ALIAS")
-_REMOTE_RECEIPT = os.environ.get("BOXTEAM_REMOTE_PLUGIN_GATEWAY_RECEIPT")
+_REMOTE_ALIAS = os.environ.get("BACKYARD_REMOTE_PLUGIN_GATEWAY_ALIAS")
+_REMOTE_RECEIPT = os.environ.get("BACKYARD_REMOTE_PLUGIN_GATEWAY_RECEIPT")
 _PACKAGE_ID = "remote.ssh.lifecycle"
 _PLUGIN_ID = "http_probe"
 _ENVIRONMENT_NAME = "REMOTE_PLUGIN_ACCEPTANCE_SECRET"
@@ -168,16 +168,16 @@ def _plugin_archive(version: str, *, target: PluginPackageTarget, runtime: Liter
     }
     source = '''
 import hashlib, json, os, sys
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 import asyncio
 from fastapi import FastAPI, Request
 from fastapi.responses import StreamingResponse
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 import uvicorn
 configure_application_logging(service='remote-lifecycle-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
-parameters = json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
+parameters = json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS'])
 effects = []
 app = FastAPI()
 async def shutdown(): server.should_exit = True
@@ -209,16 +209,16 @@ async def echo_stream(request: Request):
             await asyncio.sleep(0.05)
     return StreamingResponse(frames(), media_type='application/x-ndjson')
 server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1',
-    port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+    port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 server.run()
 '''
     node_source = '''
 import http from 'node:http';
 import { createHash } from 'node:crypto';
-const { createPluginRuntimeManagement } = await import('@boxteam/plugin-sdk/runtime');
-const { createRuntimeLogger } = await import('@boxteam/plugin-sdk/logging');
+const { createPluginRuntimeManagement } = await import('@backyard/plugin-sdk/runtime');
+const { createRuntimeLogger } = await import('@backyard/plugin-sdk/logging');
 const logger = createRuntimeLogger('remote-lifecycle-probe');
-const parameters = JSON.parse(process.env.BOXTEAM_PLUGIN_PARAMETERS);
+const parameters = JSON.parse(process.env.BACKYARD_PLUGIN_PARAMETERS);
 const effects = [];
 const readJson = async request => { let body=''; for await (const chunk of request) body+=chunk; return body ? JSON.parse(body) : {}; };
 const management = createPluginRuntimeManagement({ service:'remote-lifecycle-probe', logger, readJson,
@@ -327,7 +327,7 @@ def test_serve_isolated_windows_gateway_for_remote_lifecycle_acceptance(
     """专用 Windows target test owner；由 Linux 验收完成后通过 task Home sentinel 关闭。"""
     if sys.platform != "win32":
         pytest.skip("只在配置了专用 server Home 的 Windows 目标运行")
-    home_value = os.environ.get("BOXTEAM_HOME")
+    home_value = os.environ.get("BACKYARD_HOME")
     if not home_value:
         pytest.skip("没有隔离 Windows Gateway server Home")
     home = Path(home_value)
@@ -335,7 +335,7 @@ def test_serve_isolated_windows_gateway_for_remote_lifecycle_acceptance(
     ready_path = home / ".remote-plugin-server-ready.json"
     if not (home.parent / ".remote-plugin-server-mode").is_file():
         pytest.skip(f"没有显式启用一次性 Windows Gateway server test: home={home}")
-    if not os.environ.get("BOXTEAM_TEST_PREPARED_LAUNCHER"):
+    if not os.environ.get("BACKYARD_TEST_PREPARED_LAUNCHER"):
         pytest.skip("需要已准备的发行 Launcher，不使用源码 Gateway 替代发行入口")
     stop_path.unlink(missing_ok=True)
     ready_path.unlink(missing_ok=True)
@@ -406,7 +406,7 @@ def remote_gateway_clients(
         config_path=Path("configs/tests/workspace/default.jsonc"),
         schema_path=Path("configs/workspace_schema.jsonc"),
     )
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     gateway_config_path = prepare_test_home(home)
     gateway_config = commentjson.loads(gateway_config_path.read_text(encoding="utf-8"))
     gateway_settings = gateway_config.setdefault("settings", {}).setdefault("gateway", {})
@@ -448,7 +448,7 @@ def remote_gateway_clients(
             workspace_root=workspace,
             default_backend_url=None,
             port=ports.port(0),
-            boxteam_home=home,
+            backyard_home=home,
             artifacts_dir=context.artifacts_dir / "gateway-a",
             extra_env={_ENVIRONMENT_NAME: _RELAY_ENVIRONMENT_VALUE},
         )
@@ -545,8 +545,8 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         request_id = f"remote-plugin-relay-{len(evidence)}"
         response = client_a.request(method, path, json=body, headers={
             "X-Request-ID": request_id,
-            "X-BoxTeam-Target-Gateway-Id": gateway_b,
-            "X-BoxTeam-Gateway-Connection-Id": connection_id or "",
+            "X-Backyard-Target-Gateway-Id": gateway_b,
+            "X-Backyard-Gateway-Connection-Id": connection_id or "",
         })
         record(response, request_id)
         assert response.status_code == expected_status, response.text
@@ -650,8 +650,8 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         if remote:
             response = client.get(path, headers={
                 "X-Request-ID": request_id,
-                "X-BoxTeam-Target-Gateway-Id": gateway_b,
-                "X-BoxTeam-Gateway-Connection-Id": connection_id or "",
+                "X-Backyard-Target-Gateway-Id": gateway_b,
+                "X-Backyard-Gateway-Connection-Id": connection_id or "",
             })
         else:
             response = client.get(path, headers={"X-Request-ID": request_id})
@@ -675,8 +675,8 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         lines: list[str] = []
         with client_a.stream("POST" if side_effect else "GET", path, headers={
             "X-Request-ID": request_id,
-            "X-BoxTeam-Target-Gateway-Id": gateway_b,
-            "X-BoxTeam-Gateway-Connection-Id": connection_id or "",
+            "X-Backyard-Target-Gateway-Id": gateway_b,
+            "X-Backyard-Gateway-Connection-Id": connection_id or "",
         }, timeout=httpx.Timeout(30, read=5)) as response:
             record(httpx.Response(
                 status_code=response.status_code,

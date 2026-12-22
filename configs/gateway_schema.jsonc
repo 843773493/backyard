@@ -991,9 +991,9 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/gateway-config-v6.json",
-  "x-boxteam-config-domain": "gateway",
-  "x-boxteam-policy-manifest": [
+  "$id": "https://backyard.dev/schemas/gateway-config-v6.json",
+  "x-backyard-config-domain": "gateway",
+  "x-backyard-policy-manifest": [
     {
       "pattern": "/auxiliary_windows",
       "policy": "immediate_read",
@@ -1133,5 +1133,5 @@
       "identity_key": "connection_id"
     }
   ],
-  "title": "BoxTeam Gateway Config Schema"
+  "title": "Backyard Gateway Config Schema"
 }

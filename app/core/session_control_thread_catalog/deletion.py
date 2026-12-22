@@ -197,6 +197,8 @@ def register_thread_delete(
         if read_thread_delete_scope(control, intent) != plan.scope:
             return None
         if plan.state == "deleting":
+            if control.get_collaboration_ledger_revision() > 0:
+                control.schedule_collaboration_maintenance()
             revision = connection.execute(
                 "UPDATE thread_catalog_metadata SET revision=revision+1, "
                 "retired_queue_revision=retired_queue_revision+? WHERE id=1 RETURNING revision",

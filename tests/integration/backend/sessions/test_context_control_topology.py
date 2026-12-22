@@ -44,7 +44,7 @@ async def test_skill_untrack_lease_precedes_topology_release_and_delete(
     container = case.runner.container
     service = container.session_service
     name = "topology-tracked-skill"
-    skill = case.runner.workspace / ".boxteam" / "skills" / name / "SKILL.md"
+    skill = case.runner.workspace / ".bkyd" / "skills" / name / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     skill.write_text(f"---\nname: {name}\ndescription: 控制准入竞争\n---\n冻结的 Skill 正文。\n")
 

@@ -1,13 +1,13 @@
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
-import { copyTextToClipboard } from "../../utils/clipboard";
+import { copyTextToClipboard, copyTextToClipboardFromPromise } from "../../utils/clipboard";
 import { errorMessage } from "../../utils/errorMessage";
 import AnchoredOverlay from "../overlays/AnchoredOverlay";
 import TooltipButton from "../overlays/TooltipButton";
 import { useActionFeedback } from "./ActionButton";
 
-export default function CopyButton({ text, label, className, iconOnly, buttonRef }: {
-  text: string; label: string; className?: string; iconOnly?: boolean; buttonRef?: RefObject<HTMLButtonElement>;
+export default function CopyButton({ text, resolveText, label, className, iconOnly, buttonRef }: {
+  text: string; resolveText?: (reference: string) => Promise<string>; label: string; className?: string; iconOnly?: boolean; buttonRef?: RefObject<HTMLButtonElement>;
 }) {
   const localAnchor = useRef<HTMLButtonElement>(null);
   const anchor = buttonRef ?? localAnchor;
@@ -24,7 +24,8 @@ export default function CopyButton({ text, label, className, iconOnly, buttonRef
     setFailure(undefined);
     setNotice(undefined);
     try {
-      await copyTextToClipboard(text);
+      if (resolveText) await copyTextToClipboardFromPromise(resolveText(text));
+      else await copyTextToClipboard(text);
       if (current === attempt.current) setNotice({ id: text, message: t("chat.actions.copied") });
     } catch (cause) {
       if (current === attempt.current) setFailure(t("child.copyFailed", errorMessage(cause)));

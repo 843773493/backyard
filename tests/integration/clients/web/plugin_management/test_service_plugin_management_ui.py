@@ -199,7 +199,7 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             **plugin_source["artifact"], "package_version": "2.0.0", "target": incompatible,
         }]
         plugin_source["release_download"].set()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     new_workspace_path = context.workspace_root / f"created-{context.run_root.name}-{scenario}"
     later_workspace_path = context.workspace_root / f"later-{context.run_root.name}-{scenario}"
     if scenario == "single":
@@ -210,8 +210,8 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
         configuration["$schema"] = "./workspace_schema.jsonc"
         user_config.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     gateway = start_gateway_process(workspace_root=workspace_root, default_backend_url=None,
-        port=plugin_gateway_port, boxteam_home=home,
-        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        port=plugin_gateway_port, backyard_home=home,
+        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             health = client.get("/api/gateway/health").raise_for_status().json()["data"]
@@ -235,7 +235,7 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
         result_path = context.artifacts_dir / "plugin-management-ui.json"
         driver = Path(__file__).with_name("plugin_batch_management_ui.mjs" if scenario == "batch" else "service_plugin_management_ui.mjs")
         environment = os.environ | {
-            "BOXTEAM_PLUGIN_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
+            "BACKYARD_PLUGIN_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
                 "packagePath": str(package_path), "versionPaths": version_paths,
                 "workspaceOnlyPaths": workspace_only_paths,
                 "newWorkspacePath": str(new_workspace_path), "laterWorkspacePath": str(later_workspace_path),
@@ -356,7 +356,7 @@ async def test_service_plugin_management_ui_installs_and_edits_each_owner(
             assert result["createdWorkspaceBlockedUninstall"]
             assert result["newWorkspace"]["workspace_id"] != result["owner"]["workspaceId"]
             assert all(not psutil.pid_exists(pid) for pid in result["exitedPids"])
-            packages_root = context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/ui.preference-probe"
+            packages_root = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/ui.preference-probe"
             assert not packages_root.exists(), "完整卸载后包版本目录仍存在"
             assert result["explicitVersionSwitch"] and result["installKeptBindings"]
             assert result["disabledVersionStayedDisabled"] and result["invalidVersionKeptBinding"]

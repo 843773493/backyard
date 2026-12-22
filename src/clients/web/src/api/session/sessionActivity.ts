@@ -1,6 +1,7 @@
 import type {
   APIResponse,
   CursorPage,
+  Session,
   SessionActivity,
 } from "../../types/backend";
 import { defineRealtimeEvent, REALTIME_IDLE_TIMEOUT_MS } from "../../../../../shared/realtime.js";
@@ -53,19 +54,30 @@ export async function streamSessionActivity(
   options: {
     after?: number;
     signal?: AbortSignal;
-    onEvent?: (event: SessionActivity, cursor: number) => void;
+    onReady?: (cursor: number) => void;
+    onEvent?: (event: SessionActivity & { session?: Session | null }, cursor: number) => void;
     onActivity?: () => void;
     onDisconnected?: (error: unknown) => void;
   } = {},
 ): Promise<void> {
-  let after = options.after ?? 0;
+  let after = options.after;
   try {
-    await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/session-catalog/events/stream?after=${after}`, headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
+    await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/session-catalog/events/stream${after === undefined ? "" : `?after=${after}`}`, headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
       signal: options.signal,
       idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
       onActivity: options.onActivity,
       onDisconnected: options.onDisconnected,
       events: {
+        ready: defineRealtimeEvent(data => {
+          const cursor = (data as { cursor?: number } | null)?.cursor;
+          if (cursor === undefined || !Number.isSafeInteger(cursor) || cursor < 0) {
+            throw new Error("Workspace 会话活动流缺少有效的起始游标");
+          }
+          return cursor;
+        }, cursor => {
+          after = cursor;
+          options.onReady?.(cursor);
+        }),
         session_activity: defineRealtimeEvent(
           (data, frame) => {
             if (!frame.id) throw new Error("Workspace 会话活动流缺少 id 行");
@@ -75,10 +87,11 @@ export async function streamSessionActivity(
             }
             return {
               cursor,
-              event: data as SessionActivity,
+              event: data as SessionActivity & { session?: Session | null },
             };
           },
           ({ cursor, event }) => {
+            if (after !== undefined && cursor <= after) return;
             options.onEvent?.(event, cursor);
             after = cursor;
           },
@@ -86,14 +99,14 @@ export async function streamSessionActivity(
         cursor_gone: defineRealtimeEvent(
           (data, frame) => data,
           () => {
-            throw new SessionActivityCursorGoneError(after);
+            throw new SessionActivityCursorGoneError(after ?? 0);
           },
         ),
       },
     });
   } catch (error) {
     if (error instanceof HttpRequestError && error.status === 410) {
-      throw new SessionActivityCursorGoneError(after);
+      throw new SessionActivityCursorGoneError(after ?? 0);
     }
     throw error;
   }

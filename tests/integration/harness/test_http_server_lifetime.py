@@ -68,7 +68,7 @@ def test_generation_stub_preserves_workspace_identity(request: pytest.FixtureReq
     port = integration_ports_for_file(Path(request.node.path)).port(20)
     with generation_target_stub(port, workspace_id="fixture-workspace") as state, httpx.Client(trust_env=False) as client:
         response = client.get(f"http://127.0.0.1:{port}/api/v1/health", headers={
-            "X-BoxTeam-Workspace-Id": "fixture-workspace",
+            "X-Backyard-Workspace-Id": "fixture-workspace",
         }, timeout=2)
         assert response.status_code == 200
         assert response.json()["workspace_id"] == "fixture-workspace"

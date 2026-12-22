@@ -4,8 +4,8 @@ import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/ConfigurationEntities.js';
-import type { ConfigPlanModelOptionsDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import { definitionObject, definitionValue, type DefinitionObject } from '../../../../web/src/components/settings/configurationDefinition.js';
+import type { ConfigPlanModelOptionsDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { ModelReference } from '../../../../web/src/types/backend.js';
 import ModelReferencePicker, { type ModelReferenceChoice } from '../../../../web/src/components/settings/ModelReferencePicker.js';
 import { ModelRequestParameterFields } from '../../../../web/src/components/settings/ModelOptionFields.js';
@@ -134,8 +134,15 @@ function PlanMemberParameters({ document, member, source, disabled, override, mo
   const waiting = useDelayedBusy(open && !error && !model);
   const memberParameters = definitionObject(definitionValue(member, requestParametersPath));
   return <details className="configuration-option-section" open={open} onToggle={event => onOpen(event.currentTarget.open)}>
-    <summary>{t('configuration.plan.memberParameters')} {open && error && <PanelFeedback message={error} />}
-      {waiting && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('configuration.inspect.loading')} />}</summary>
+    <summary className="configuration-member-summary">
+      <span className="feedback-row">
+        <span>{t('configuration.plan.memberParameters')}</span>
+        <span className="feedback-row-status">
+          {open && error && <PanelFeedback message={error} />}
+          {waiting && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('configuration.inspect.loading')} />}
+        </span>
+      </span>
+    </summary>
     {open ? <>
       {Object.keys(memberParameters).length ? <small>{t('configuration.plan.memberParameterSource', source)}</small> : null}
       {override && !disabled ? <button type="button" onClick={override.apply}>{override.label}</button> : null}

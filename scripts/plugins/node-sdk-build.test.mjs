@@ -32,7 +32,7 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
     expect(builds).toBe(1);
     writeFileSync(source, original + '\nexport const watchProbe = "已更新";\n');
     await until(() => readFileSync(output, "utf8").includes("watchProbe"));
-    const probe = spawnSync(process.env.BOXTEAM_NODE_BIN ?? "node", ["--input-type=module", "-e",
+    const probe = spawnSync(process.env.BACKYARD_NODE_BIN ?? "node", ["--input-type=module", "-e",
       `const sdk = await import(${JSON.stringify(pathToFileURL(output).href)}); console.log(sdk.watchProbe);`],
       { cwd: artifacts, encoding: "utf8", timeout: 5000 });
     writeFileSync(path.join(artifacts, "consumer.json"), JSON.stringify(probe));
@@ -51,8 +51,8 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
     await until(() => existsSync(addedOutput));
     rmSync(added);
     await until(() => !existsSync(addedOutput));
-    const generated = path.join(root, "sdk/node/src/generated/boxteam/gateway/v3/added.js");
-    const generatedOutput = path.join(root, "sdk/node/dist/generated/boxteam/gateway/v3/added.js");
+    const generated = path.join(root, "sdk/node/src/generated/backyard/gateway/v3/added.js");
+    const generatedOutput = path.join(root, "sdk/node/dist/generated/backyard/gateway/v3/added.js");
     mkdirSync(path.dirname(generated), { recursive: true });
     writeFileSync(generated, "export const value = 3;\n");
     await until(() => existsSync(generatedOutput));
@@ -77,7 +77,7 @@ test("SDK watch 发布真实 JS、资源及新增删除入口，语法错误保�
     writeFileSync(path.join(artifacts, "builds.json"), JSON.stringify({ builds, output, modified }));
   } finally { await compiler.dispose(); }
   rmSync(output);
-  const child = spawn(process.env.BOXTEAM_NODE_BIN ?? "node", [path.resolve("sdk/node/build.mjs"), "--watch"],
+  const child = spawn(process.env.BACKYARD_NODE_BIN ?? "node", [path.resolve("sdk/node/build.mjs"), "--watch"],
     { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
   let diagnostic = "";
   child.stdout.on("data", bytes => { diagnostic += bytes; });

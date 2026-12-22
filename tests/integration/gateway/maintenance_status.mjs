@@ -6,8 +6,8 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const { baseUrl, cdpPort } = JSON.parse(process.env.BOXTEAM_MAINTENANCE_TEST_BROWSER);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const { baseUrl, cdpPort } = JSON.parse(process.env.BACKYARD_MAINTENANCE_TEST_BROWSER);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts);
 const browser = await chromium.launch({
   executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -59,7 +59,7 @@ try {
     await selecting;
     await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`\\b${scheme}\\b`));
     const scan = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-      `http://127.0.0.1:${cdpPort}`, '--selector', '.settings-management-body > .boxteam-react-surface >> .maintenance-settings'], { timeout: 30_000 });
+      `http://127.0.0.1:${cdpPort}`, '--selector', '.settings-management-body > .backyard-react-surface >> .maintenance-settings'], { timeout: 30_000 });
     await writeFile(path.join(artifacts, `maintenance-contrast-${scheme}.log`), scan.stdout + scan.stderr);
     await page.screenshot({ path: path.join(artifacts, `maintenance-${scheme}.png`) });
   }

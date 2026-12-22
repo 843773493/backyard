@@ -104,8 +104,8 @@ export function installGatewayFetch(
       }
       if (method === "GET" && parsed.pathname === "/api/v1/session-catalog/children") {
         return catalogChildrenResponse("catalog-revision-4", [], parsed.searchParams.get("parent_node_id"), 4, {
-          gateway_id: new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id")!,
-          workspace_id: new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")!,
+          gateway_id: new Headers(init?.headers).get("X-Backyard-Target-Gateway-Id")!,
+          workspace_id: new Headers(init?.headers).get("X-Backyard-Workspace-Id")!,
         });
       }
       throw new Error(`测试收到未声明请求: ${method} ${parsed.pathname}`);
@@ -119,7 +119,7 @@ export function catalogReadResponse(request: GatewayFetchRequest, data: Record<s
   const query = new URL(request.url, "http://localhost").searchParams;
   const nodeIds = [...new Set(query.getAll("node_id"))].sort();
   const headers = new Headers(request.init?.headers);
-  const sync = { gateway_id: headers.get("X-BoxTeam-Target-Gateway-Id"), workspace_id: headers.get("X-BoxTeam-Workspace-Id"), source: "authoritative", stale: false };
+  const sync = { gateway_id: headers.get("X-Backyard-Target-Gateway-Id"), workspace_id: headers.get("X-Backyard-Workspace-Id"), source: "authoritative", stale: false };
   const scope = request.path.endsWith("/export") ? {
     node_ids: nodeIds, complete: nodeIds.length === 0,
     items: nodeIds.length ? (data.items as { node_id: string }[]).filter(node => nodeIds.includes(node.node_id)) : data.items,

@@ -22,6 +22,7 @@ import './panels/workspacePanelState.js';
 import './workspace/workspaceIdentityRecovery.js';
 import './workspace/workspaceFileLabels.js';
 import './shell/developmentRuntime.js';
+import './shell/installationUpdate.js';
 import './shell/localData.js';
 import './search/searchService.js';
 import './settings/sources/commands.js';
@@ -37,27 +38,27 @@ const replaceFileViews = () => {
 replaceFileViews();
 views.onViewsRegistered(events => { if (events.some(event => event.viewContainer.id === VIEW_CONTAINER.id)) queueMicrotask(replaceFileViews); });
 views.registerViews([{
-  id: 'boxteam.sessions', name: { value: t('workbench.view.sessions'), original: actionTitles['workbench.view.sessions'] }, ctorDescriptor: new SyncDescriptor(SessionNavigation),
+  id: 'backyard.sessions', name: { value: t('workbench.view.sessions'), original: actionTitles['workbench.view.sessions'] }, ctorDescriptor: new SyncDescriptor(SessionNavigation),
   order: 0, canToggleVisibility: true, canMoveView: true, collapsed: false,
 }, {
   id: filesViewId, name: { value: t('workspace.editor.files'), original: 'Files' },
   ctorDescriptor: new SyncDescriptor(WorkspaceFilesView),
   order: 1, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }, {
-  id: 'boxteam.archivedSessions', name: { value: t('thread.archive.sessions'), original: actionTitles['thread.archive.sessions'] },
+  id: 'backyard.archivedSessions', name: { value: t('thread.archive.sessions'), original: actionTitles['thread.archive.sessions'] },
   ctorDescriptor: new SyncDescriptor(ArchivedSessionsPane),
   order: 1.5, canToggleVisibility: true, canMoveView: true, collapsed: true,
 }], VIEW_CONTAINER);
 
 const persistentTasks = Registry.as<IViewContainersRegistry>(ViewExtensions.ViewContainersRegistry).registerViewContainer({
-  id: 'boxteam.persistentTasks', title: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] }, icon: Codicon.checklist,
-  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['boxteam.persistentTasks', { mergeViewWithContainerWhenSingleView: true }]),
-  storageId: 'boxteam.persistentTasks', order: 6, hideIfEmpty: true,
+  id: 'backyard.persistentTasks', title: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] }, icon: Codicon.checklist,
+  ctorDescriptor: new SyncDescriptor(ViewPaneContainer, ['backyard.persistentTasks', { mergeViewWithContainerWhenSingleView: true }]),
+  storageId: 'backyard.persistentTasks', order: 6, hideIfEmpty: true,
 }, ViewContainerLocation.Panel);
 views.registerViews([{
-  id: 'boxteam.persistentTasks.tasks', name: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] },
+  id: 'backyard.persistentTasks.tasks', name: { value: t('workbench.view.persistentTasks'), original: actionTitles['workbench.view.persistentTasks'] },
   canToggleVisibility: true, canMoveView: true, ctorDescriptor: new SyncDescriptor(WorkspacePanel),
-  openCommandActionDescriptor: { id: 'boxteam.persistentTasks.focus', title: { value: t('workbench.view.openPersistentTasks'), original: actionTitles['workbench.view.openPersistentTasks'] } },
+  openCommandActionDescriptor: { id: 'backyard.persistentTasks.focus', title: { value: t('workbench.view.openPersistentTasks'), original: actionTitles['workbench.view.openPersistentTasks'] } },
 }], persistentTasks);
 
 // 终端沿用原生容器与打开动作；输出直接使用原生视图及通道注册。
@@ -72,20 +73,20 @@ for (const [kind, containerId, titleKey] of [
     views.deregisterViews([original], container);
   }
   views.registerViews([{
-    id: `boxteam.workspace.${kind}`, name: { value: t(titleKey), original: actionTitles[titleKey] }, order: -1,
+    id: `backyard.workspace.${kind}`, name: { value: t(titleKey), original: actionTitles[titleKey] }, order: -1,
     canToggleVisibility: true, canMoveView: true,
     ctorDescriptor: new SyncDescriptor(WorkspacePanel),
     openCommandActionDescriptor: original?.openCommandActionDescriptor,
   }], container);
 }
 registerAction2(class FocusWorkspaceTerminal extends Action2 {
-  constructor() { super({ id: 'boxteam.terminal.focus', title: { value: t('workbench.view.openWorkspaceTerminal'), original: actionTitles['workbench.view.openWorkspaceTerminal'] }, f1: false }); }
+  constructor() { super({ id: 'backyard.terminal.focus', title: { value: t('workbench.view.openWorkspaceTerminal'), original: actionTitles['workbench.view.openWorkspaceTerminal'] }, f1: false }); }
   async run(accessor: ServicesAccessor): Promise<void> {
-    await accessor.get(IViewsService).openView('boxteam.workspace.terminal', true);
+    await accessor.get(IViewsService).openView('backyard.workspace.terminal', true);
   }
 });
 registerAction2(class FocusOutput extends Action2 {
-  constructor() { super({ id: 'boxteam.output.focus', title: { value: t('workbench.view.openWorkspaceOutput'), original: actionTitles['workbench.view.openWorkspaceOutput'] }, f1: false }); }
+  constructor() { super({ id: 'backyard.output.focus', title: { value: t('workbench.view.openWorkspaceOutput'), original: actionTitles['workbench.view.openWorkspaceOutput'] }, f1: false }); }
   async run(accessor: ServicesAccessor): Promise<void> { await accessor.get(IViewsService).openView('workbench.panel.output', true); }
 });
 for (const [kind, titleKey, openKey, icon, order] of [
@@ -94,7 +95,7 @@ for (const [kind, titleKey, openKey, icon, order] of [
   ['browser', 'workbench.view.browser', 'workbench.view.openBrowser', Codicon.browser, 5],
   ['transfers', 'workbench.view.fileTransfers', 'workbench.view.openFileTransfers', Codicon.cloudUpload, 8],
 ] as const) {
-  const id = `boxteam.${kind}`;
+  const id = `backyard.${kind}`;
   const container = containers.registerViewContainer({
     id, title: { value: t(titleKey), original: actionTitles[titleKey] }, icon, order,
     ctorDescriptor: new SyncDescriptor(ViewPaneContainer, [id, { mergeViewWithContainerWhenSingleView: true }]),

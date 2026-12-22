@@ -41,7 +41,7 @@ class SessionResourceProviderRegistry:
             raise ValueError(f"后台资源类型没有注册 provider: kind={kind}")
         return provider
 
-    async def changes(self, session_id: str) -> AsyncIterator[None]:
+    async def changes(self, session_id: str) -> AsyncIterator[frozenset[str] | None]:
         sources = [aiter(provider.changes(session_id)) for provider in self.providers()]
         waiting = {asyncio.create_task(anext(source)): source for source in sources}
         try:
@@ -51,14 +51,20 @@ class SessionResourceProviderRegistry:
             yield None
             while waiting:
                 done, _ = await asyncio.wait(waiting, return_when=asyncio.FIRST_COMPLETED)
+                changed: set[str] = set()
+                full_read = False
                 for task in done:
                     source = waiting.pop(task)
                     try:
-                        task.result()
+                        ids = task.result()
                     except StopAsyncIteration as error:
                         raise RuntimeError("会话资源观察源意外结束") from error
                     waiting[asyncio.create_task(anext(source))] = source
-                yield None
+                    if ids is None:
+                        full_read = True
+                    else:
+                        changed.update(ids)
+                yield None if full_read or len(changed) > 128 else frozenset(changed)
         finally:
             for task in waiting:
                 task.cancel()
@@ -71,13 +77,17 @@ class SessionResourceProviderRegistry:
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]:
-        providers = self.providers()
+        providers = self.providers() if resource_ids is None else tuple(
+            provider for provider in self.providers() if provider.kind != "background_task"
+        )
         provider_results = await asyncio.gather(
             *(
                 provider.list_resources(
                     session_id,
                     include_history=include_history,
+                    resource_ids=resource_ids,
                 )
                 for provider in providers
             )

@@ -81,8 +81,8 @@ def catalog_case() -> Iterator[CatalogCase]:
     application.dependency_overrides[get_workspace_search_service] = lambda: search_service
     with TestClient(application, raise_server_exceptions=False, headers={
         "X-Request-ID": REQUEST_ID,
-        "X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
-        "X-BoxTeam-Navigation-Actor": "user:test-user",
+        "X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+        "X-Backyard-Navigation-Actor": "user:test-user",
     }) as client:
         yield CatalogCase(client, service, application)
 

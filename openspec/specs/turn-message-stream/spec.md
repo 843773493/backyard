@@ -457,7 +457,7 @@ Turn 清理时销毁，不得跨 Turn、跨 session 或按“当前 model call�
 
 ### Requirement: [Recovery] Reconnection uses cursor replay and authoritative snapshots
 
-系统 MUST 支持客户端携带 `after_seq` 重连。服务端能够补齐游标之后的事件时 MUST 按序补发；无法保证完整事件区间时 MUST 返回完整 snapshot，并从 snapshot 序号之后继续发送新事件。客户端应用 snapshot 时 MUST 替换该消息流的完整 live projection。
+系统 MUST 支持客户端携带 `after_seq` 重连。精确流订阅能够补齐游标之后的事件时 MUST 按序补发。Thread 常驻正文观察按跨端状态同步约定选择快照或短窗口重放。无法保证完整事件区间时 MUST 返回完整 snapshot，并从 snapshot 序号之后继续发送新事件。客户端应用 snapshot 时 MUST 替换该消息流的完整 live projection。
 
 消息流 JSON/SSE 边界中的 `event_seq` 与 `snapshot_seq` MUST 是非负整数，而不是 Protobuf JSON 默认的 int64 字符串表示；客户端可以直接用它们做连续性和游标运算。
 
@@ -465,7 +465,7 @@ Turn 清理时销毁，不得跨 Turn、跨 session 或按“当前 model call�
 
 #### Scenario: Reconnect with an available event range
 
-- **WHEN** 客户端携带最后确认的 `after_seq` 重连且服务端保留该游标之后的事件
+- **WHEN** 客户端携带最后确认的 `after_seq` 重连精确流订阅，且服务端保留该游标之后的事件
 - **THEN** 服务端按 event_seq 连续补发缺失事件，客户端恢复后继续接收实时事件
 
 #### Scenario: Reconnect after the event range is compacted
@@ -734,6 +734,7 @@ Web 客户端 MUST 以消息流事件更新展示镜像，但不得仅凭本地 
 #### Scenario: 重复执行启动恢复
 - **WHEN** 同一 execution 已按终态提交补齐镜像，再次运行已有启动恢复
 - **THEN** 不新增终态事件，不重复业务执行，已闭合流保持原事件身份及原因
+- **AND** 已有完整终态交接且无需检查失联修正时，只核对保留文件是否存在，实际读取时再校验过程正文。后续裁剪仍核对原执行终态，且该查证不启动 Rollout 升级
 
 #### Scenario: 原 owner 确认后续控制修正
 - **WHEN** 原 execution_lost 提交后，owner 按原规则提交 cancelled／interrupted 修正

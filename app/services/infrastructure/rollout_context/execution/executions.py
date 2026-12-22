@@ -167,7 +167,7 @@ class RolloutExecutionsMixin:
                     "Turn.status 与 terminal outcome 不匹配: "
                     f"status={turn_status}, outcome={outcome}"
                 )
-        with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns) as connection:
+        with self._storage.write_connection(session_id, owner_thread_id, checkpoint_ns, history_prune=True) as connection:
             if outcome == ControlOutcome.EXECUTION_LOST.value:
                 admission = self._context.executions.execution_admission(
                     session_id, thread_id=owner_thread_id, execution_id=execution_id,

@@ -18,7 +18,7 @@ for (const platform of ["linux", "win32"]) for (const scenario of ["existing", "
     const observation = path.join(artifacts, "observation.json");
     mkdirSync(path.dirname(ready), { recursive: true });
     mkdirSync(artifacts, { recursive: true });
-    const record = { pid: 987654321, ready_at: "fixture", project_root: root, boxteam_home: home };
+    const record = { pid: 987654321, ready_at: "fixture", project_root: root, backyard_home: home };
     if (scenario === "existing") writeFileSync(ready, JSON.stringify(record));
     const preload = path.join(artifacts, "preload.mjs");
     // 加载实际 manager 后才模拟平台，避免原生依赖按虚假平台选包；不触及真实实例。
@@ -77,8 +77,8 @@ for (const platform of ["linux", "win32"]) for (const scenario of ["existing", "
     `);
     const command = [process.execPath, preload, "start"];
     const result = spawnSync(command[0], command.slice(1), { cwd: projectRoot, encoding: "utf8", timeout: 8000,
-      env: { ...process.env, BOXTEAM_PROJECT_ROOT: root, BOXTEAM_FRONTEND_ROOT: projectRoot,
-        BOXTEAM_HOME: home, BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT: path.join(home, "boxteam_workspace"), BOXTEAM_DEV_PORT_OFFSET: "0" } });
+      env: { ...process.env, BACKYARD_PROJECT_ROOT: root, BACKYARD_FRONTEND_ROOT: projectRoot,
+        BACKYARD_HOME: home, BACKYARD_DEFAULT_USER_WORKSPACE_ROOT: path.join(home, "backyard_workspace"), BACKYARD_DEV_PORT_OFFSET: "0" } });
     writeFileSync(path.join(artifacts, "process.json"), JSON.stringify({ command, ...result }));
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(scenario === "existing" ? 0 : 1);

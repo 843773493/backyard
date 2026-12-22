@@ -36,27 +36,27 @@ export function dockerComposeEnvironment({ target, projectRoot }) {
   const gid = String(target.docker.hostGid ?? process.getgid?.() ?? 1000);
   return {
     ...process.env,
-    BOXTEAM_TARGET_UID: uid,
-    BOXTEAM_TARGET_GID: gid,
-    BOXTEAM_TARGET_IMAGE: target.docker.image,
-    BOXTEAM_TARGET_SSH_PORT: String(target.ssh.port),
-    BOXTEAM_TARGET_REPOSITORY: persistent.repository,
-    BOXTEAM_TARGET_HOME: persistent.home,
-    BOXTEAM_TARGET_CACHES: persistent.caches,
-    BOXTEAM_TARGET_SSH: persistent.ssh,
-    BOXTEAM_TARGET_ARTIFACTS: persistent.artifacts,
-    BOXTEAM_TARGET_AUTHORIZED_KEY: path.join(
+    BACKYARD_TARGET_UID: uid,
+    BACKYARD_TARGET_GID: gid,
+    BACKYARD_TARGET_IMAGE: target.docker.image,
+    BACKYARD_TARGET_SSH_PORT: String(target.ssh.port),
+    BACKYARD_TARGET_REPOSITORY: persistent.repository,
+    BACKYARD_TARGET_HOME: persistent.home,
+    BACKYARD_TARGET_CACHES: persistent.caches,
+    BACKYARD_TARGET_SSH: persistent.ssh,
+    BACKYARD_TARGET_ARTIFACTS: persistent.artifacts,
+    BACKYARD_TARGET_AUTHORIZED_KEY: path.join(
       projectRoot,
       "asset",
       "gateway_ssh",
-      "boxteam_gateway_e2e_ed25519.pub",
+      "backyard_gateway_e2e_ed25519.pub",
     ),
   };
 }
 
 function dockerCommandPrefix() {
-  const prefix = split(process.env.BOXTEAM_DOCKER_COMMAND?.trim() ?? "docker");
-  if (!prefix[0]) throw new Error("BOXTEAM_DOCKER_COMMAND 不能为空");
+  const prefix = split(process.env.BACKYARD_DOCKER_COMMAND?.trim() ?? "docker");
+  if (!prefix[0]) throw new Error("BACKYARD_DOCKER_COMMAND 不能为空");
   return prefix;
 }
 
@@ -136,7 +136,7 @@ function assertDockerKnownHostPatternsPreserved(patternRows, stagedKnownHostsPat
 
 function replaceDockerKnownHost(target, knownHostsPath, hostKeyOutput) {
   const knownHostsDirectory = path.dirname(knownHostsPath);
-  const stagingDirectory = mkdtempSync(path.join(knownHostsDirectory, ".boxteam-known-hosts-"));
+  const stagingDirectory = mkdtempSync(path.join(knownHostsDirectory, ".backyard-known-hosts-"));
   const stagedKnownHostsPath = path.join(stagingDirectory, path.basename(knownHostsPath));
   const knownHostsExists = existsSync(knownHostsPath);
   const knownHostsMode = knownHostsExists

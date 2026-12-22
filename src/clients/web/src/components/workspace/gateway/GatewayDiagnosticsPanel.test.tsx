@@ -237,7 +237,7 @@ test("诊断摘要不复制日志、错误正文或未知扩展字段", async ()
 });
 
 test("存储位置只展示原诊断归属，设置失败显示简短原因", async () => {
-  const snapshot = { ...diagnostics(), control_directory: String.raw`C:\BoxTeam\control`, log_directory: String.raw`C:\BoxTeam\logs` };
+  const snapshot = { ...diagnostics(), control_directory: String.raw`C:\Backyard\control`, log_directory: String.raw`C:\Backyard\logs` };
   const targets: unknown[] = [];
   installGatewayFetch(({ path }) => path === "/api/gateway/diagnostics"
     ? Response.json({ data: snapshot, request_id: "req_storage" }) : undefined, { token: "diag-token" });

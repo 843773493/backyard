@@ -4,8 +4,8 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.internal_message import (
     PreparedInternalMessage,

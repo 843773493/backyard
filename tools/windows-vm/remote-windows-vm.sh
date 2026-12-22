@@ -109,7 +109,7 @@ sync_checkout() {
     --exclude /node_modules/
     --exclude '**/node_modules/'
     --exclude /out/
-    --exclude /.boxteam/
+    --exclude /.bkyd/
     --exclude '**/__pycache__/'
     --exclude /.pytest_cache/
   )
@@ -154,7 +154,7 @@ set -euo pipefail
 state=$1
 repo=$2
 config=$state/config.env
-backup=$state/config.env.boxteam-backup
+backup=$state/config.env.backyard-backup
 mkdir -p -- "$state"
 if [[ -f "$config" && ! -f "$backup" ]]; then
   cp -p -- "$config" "$backup"
@@ -177,7 +177,7 @@ restore_share() {
 set -euo pipefail
 state=$1
 config=$state/config.env
-backup=$state/config.env.boxteam-backup
+backup=$state/config.env.backyard-backup
 [[ -f "$backup" ]] || { printf "share backup is missing: %s\n" "$backup" >&2; exit 78; }
 cp -p -- "$backup" "$config"
 chmod 600 "$config"
@@ -287,12 +287,12 @@ push_packaging_artifacts() {
   require_config
   local source="$REPO_ROOT/out/packaging/windows-x64"
   local destination="$REMOTE_REPO/out/packaging/windows-x64"
-  local boxteam_version
-  boxteam_version=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).version" "$REPO_ROOT/package.json")
-  [[ -n "$boxteam_version" ]] || {
+  local backyard_version
+  backyard_version=$(node -p "JSON.parse(require('fs').readFileSync(process.argv[1], 'utf8')).version" "$REPO_ROOT/package.json")
+  [[ -n "$backyard_version" ]] || {
     die "根 package.json 缺少有效 version" push-packaging 78
   }
-  [[ -f "$source/standalone/boxteam-runtime-windows-x64-${boxteam_version}.zip" ]] || {
+  [[ -f "$source/standalone/backyard-runtime-windows-x64-${backyard_version}.zip" ]] || {
     die "Linux 交叉打包便携 ZIP 不存在: $source/standalone" push-packaging 78
   }
   [[ -d "$source/tarballs" && -d "$source/release-assets" ]] || {

@@ -9,7 +9,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -24,7 +24,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(prepare_test_workspace(
         workspace_root=context.output_root / "workspace",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     ))
 
 
@@ -48,9 +48,9 @@ async def test_first_default_quick_open_completes_file_branch(
     result_path = context.artifacts_dir / "file-branch.json"
     gateway = await asyncio.to_thread(
         start_gateway_process, workspace_root=Path(e2e_workspace_root_path), default_backend_url=None,
-        port=file_branch_gateway_port, boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        port=file_branch_gateway_port, backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     command = ["bun", "tests/e2e/clients/web/quick_access_file_branch.mjs"]
     supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
@@ -59,8 +59,8 @@ async def test_first_default_quick_open_completes_file_branch(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
                 subprocess.run, supervised_command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=120, check=False,
             )

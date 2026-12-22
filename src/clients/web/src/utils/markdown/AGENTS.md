@@ -14,7 +14,7 @@ markdown/
 
 与相邻文件的边界：
 
-- `utils/media/`：媒体附件类型判定与 `SelectedAttachment` 构造，与 Markdown 文本无关。
+- `utils/media/`：媒体附件类型与文件元数据判定，与 Markdown 文本无关。
 - `utils/selection/`：浏览器元素选择与工作区目录选择，与 Markdown 无关。
 - `utils/workspaceFileReferences.ts`：工作区文件引用文本处理，与 Markdown 链接解析职责不同，不并入。
 - `types/`：后端协议类型的权威来源，本包只消费不定义。

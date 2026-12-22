@@ -1,7 +1,7 @@
 """模型可见的 name-only Skill 激活工具。
 
 结果 schema 固定为:status/name/mode/display_uri/revision/content_hash/
-append_status/tracked/queued/source_rebound/error。display_uri 只能是 boxteam:// 虚拟
+append_status/tracked/queued/source_rebound/error。display_uri 只能是 backyard:// 虚拟
 资源 URI;结果永远不含物理路径、provider locator、credential 或正文。
 
 snapshot/tracked 从发起调用时已冻结的 Turn/ModelCall SkillCatalog

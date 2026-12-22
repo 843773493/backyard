@@ -21,9 +21,9 @@ export function publishMainSceneStatus(value: SceneWallpaperStatus): void {
   statusChange.fire();
 }
 
-function loadRenderer(layer: HTMLElement, signal: AbortSignal): Promise<NonNullable<Window['boxteamCreateScene']>> {
+function loadRenderer(layer: HTMLElement, signal: AbortSignal): Promise<NonNullable<Window['backyardCreateScene']>> {
   const frame = mainWindow.document.createElement('iframe');
-  frame.src = FileAccess.asBrowserUri('boxteam/sceneRenderer.html').toString(true);
+  frame.src = FileAccess.asBrowserUri('backyard/sceneRenderer.html').toString(true);
   frame.title = 'Scene wallpaper renderer';
   frame.tabIndex = -1;
   return new Promise((resolve, reject) => {
@@ -32,7 +32,7 @@ function loadRenderer(layer: HTMLElement, signal: AbortSignal): Promise<NonNulla
     frame.addEventListener('load', () => {
       signal.removeEventListener('abort', abort);
       if (signal.aborted) return;
-      const create = frame.contentWindow?.boxteamCreateScene;
+      const create = frame.contentWindow?.backyardCreateScene;
       if (create) resolve(create);
       else reject(new Error('场景渲染模块加载失败'));
     }, { once: true });
@@ -89,7 +89,7 @@ export class SceneWallpaper extends Disposable {
       }
     } else if (visible && this.scene && this.status === 'loading') {
       const layer = mainWindow.document.createElement('div');
-      layer.className = 'boxteam-scene-wallpaper';
+      layer.className = 'backyard-scene-wallpaper';
       layer.setAttribute('aria-hidden', 'true');
       this.container.prepend(layer);
       const playback: Playback = { layer, abort: new AbortController(), remaining: 30_000, startedAt: 0, ready: false };

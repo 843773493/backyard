@@ -7,7 +7,7 @@ import { testControl } from '../../e2e_control/browser_client.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`显示语言验收缺少 ${name}`); return value; };
 export async function runLocalization({ run, launch }) {
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], consoleErrors: [], modelRequests: [],
   externalTranslationRequests: [], localeRequests: [], receipts: [], reloads: [], timings: [],
   boundary: '真实 Gateway／Workspace 与正式 Workbench。语言只经原 Quick Pick／清除命令更改；Thread、草稿、脏文件和分屏从产品生成，不预写语言、缓存或恢复状态。' };
@@ -37,7 +37,7 @@ try {
       const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
       const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
         headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+          'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
         } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: response.status, payload: await response.json(), requestId: response.headers.get('X-Request-ID') };
     }, { path, owner, body });
@@ -53,7 +53,7 @@ try {
   };
   const verifyLateMarkdownPreview = async (locale, expectedWarning, expectedLabel, resourceLocale, hasBundle) => {
     result.phase = `late-markdown-preview-${locale}`;
-    const uri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale-preview.md`;
+    const uri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale-preview.md`;
     await open(uri);
     await command('markdown.showPreview');
     const preview = page.frameLocator('iframe.webview:visible').frameLocator('iframe#active-frame');
@@ -77,7 +77,7 @@ try {
   };
   const verifyImagePreview = async locale => {
     result.phase = `image-preview-${locale}`;
-    await open(`boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/assets/test.jpg`);
+    await open(`backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/assets/test.jpg`);
     const viewer = page.locator('.image-preview-editor:visible .image-viewer');
     await expect(viewer).toHaveClass(/ready/);
     const label = locale === 'en' ? 'Image Preview: test.jpg' : '图片预览：test.jpg';
@@ -103,7 +103,7 @@ try {
     const scopeSelector = pluginScopeSelector(page);
     await expect(scopeSelector).toHaveAccessibleName(locale === 'en' ? /^Configuration Scope · / : /^配置范围 · /);
     await scopeSelector.click();
-    const fixedScopes = page.locator('.boxteam-search-dropdown .search-dropdown-fixed');
+    const fixedScopes = page.locator('.backyard-search-dropdown .search-dropdown-fixed');
     for (const name of locale === 'en' ? ['Gateway Configuration', 'New Workspace Template']
       : ['Gateway 配置', '新工作区模板']) {
       await expect(fixedScopes.getByRole('option', { name, exact: true })).toBeVisible();
@@ -140,9 +140,9 @@ try {
     await quick.locator(`[data-quick-input-id="link:${uri}"]`).click();
     await expect(quick).not.toBeVisible();
   };
-  const pane = identity => page.locator(`section.boxteam-thread[data-workspace-id="${identity.workspaceId}"]`
+  const pane = identity => page.locator(`section.backyard-thread[data-workspace-id="${identity.workspaceId}"]`
     + `[data-session-id="${identity.sessionId}"][data-thread-id="${identity.threadId}"]`);
-  const threadUri = identity => `boxteam://${identity.gatewayId}/workspace/${identity.workspaceId}/resources/session/${identity.sessionId}/threads/${identity.threadId}`;
+  const threadUri = identity => `backyard://${identity.gatewayId}/workspace/${identity.workspaceId}/resources/session/${identity.sessionId}/threads/${identity.threadId}`;
   await writeUserSettings({ page, command }, { 'files.autoSave': 'off' });
   for (const [index, identity] of identities.entries()) {
     await open(threadUri(identity));
@@ -150,7 +150,7 @@ try {
     await expect(pane(identity).getByTestId('composer-send')).toHaveAttribute('aria-label', '发送消息');
   }
   result.phase = 'product-dirty-file-and-split';
-  const file = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale.txt`;
+  const file = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/locale.txt`;
   await open(file);
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   const editor = group => group.locator('.editor-instance .monaco-editor').filter({ visible: true });
@@ -215,7 +215,7 @@ try {
   const runningThread = await api(`/api/v1/sessions/${runningSession.session_id}/main-thread`, owner);
   const runningIdentity = { ...owner, sessionId: runningSession.session_id, threadId: runningThread.thread_id };
   const planned = await testControl({ action: 'plan_model', session_id: runningIdentity.sessionId, thread_id: runningIdentity.threadId,
-    interactions: JSON.parse(required('BOXTEAM_LOCALIZATION_MODEL_INTERACTIONS')) });
+    interactions: JSON.parse(required('BACKYARD_LOCALIZATION_MODEL_INTERACTIONS')) });
   expect(planned).toHaveLength(1);
   executionCallId = planned[0];
   await testControl({ action: 'arm', operation_id: executionCallId, phase: 'model.response_ready' });
@@ -375,7 +375,7 @@ try {
     await verifyRecovered('发送消息');
     result.nativeRestartRestored = true;
   }
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   result.phase = 'complete';
 } catch (error) {
   failure = error; result.error = error instanceof Error ? error.stack : String(error);

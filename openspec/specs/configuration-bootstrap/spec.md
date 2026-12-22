@@ -1,20 +1,20 @@
 ## Purpose
 
-定义 BoxTeam 用户配置从首次安装到日常启动的完整生命周期，包括缺失初始化、显式强制重建、版本化 schema 安装、源码开发配置安装，以及单父来源链与热重载判定。
+定义 Backyard 用户配置从首次安装到日常启动的完整生命周期，包括缺失初始化、显式强制重建、版本化 schema 安装、源码开发配置安装，以及单父来源链与热重载判定。
 ## Requirements
 ### Requirement: 仅在缺失时初始化、升级或迁移配置布局
 配置初始化 SHALL（必须）仅在 Gateway 或 Workspace 用户配置不存在时，从对应普通静态 JSONC 模板创建该配置及同目录 schema；普通启动 MUST NOT（不得）完整重建或覆盖现有用户配置，但 SHALL 在加载前执行保留用户值的逐版本迁移。
 
 #### Scenario: 安装后首次启动
-- **WHEN** `boxteam` 启动且用户配置不存在
+- **WHEN** `bkyd` 启动且用户配置不存在
 - **THEN** 内置生成器在 Gateway 启动前以原子方式创建带当前 `config_version` 和稳定内置工具 ID 的 Gateway、Workspace 配置及各自同目录 schema
 
 #### Scenario: 配置已经是当前版本
-- **WHEN** `boxteam` 启动且用户配置已经是当前版本
+- **WHEN** `bkyd` 启动且用户配置已经是当前版本
 - **THEN** 启动流程验证并加载配置，不重写其内容
 
 #### Scenario: 配置属于旧版本
-- **WHEN** `boxteam` 启动且用户配置版本低于当前版本
+- **WHEN** `bkyd` 启动且用户配置版本低于当前版本
 - **THEN** 启动流程保留用户自定义值并原子升级该配置，然后验证和加载迁移结果
 
 #### Scenario: 部分配置已经存在
@@ -36,7 +36,7 @@
 - **THEN** 两个 schema 和两个普通配置模板来自已打包的 runtime 资源，且每个 `$schema` 解析到配置同目录
 
 ### Requirement: 开发配置隔离
-源码开发启动 MUST（必须）在进程启动前将源码 `.env`、完整 `gateway_dev.jsonc`、完整 `workspace_dev.jsonc` 和两个 schema 安装到 development `BOXTEAM_HOME`。运行期 MUST NOT（不得）直接读取源码 `.env` 或源码配置模板，且不得修改正常安装使用的 `BOXTEAM_HOME`。
+源码开发启动 MUST（必须）在进程启动前将源码 `.env`、完整 `gateway_dev.jsonc`、完整 `workspace_dev.jsonc` 和两个 schema 安装到 development `BACKYARD_HOME`。运行期 MUST NOT（不得）直接读取源码 `.env` 或源码配置模板，且不得修改正常安装使用的 `BACKYARD_HOME`。
 
 #### Scenario: 源码开发启动
 - **WHEN** development profile 启动
@@ -47,7 +47,7 @@
 - **THEN** development profile 在启动任何服务前失败，并报告源配置路径
 
 ### Requirement: 统一运行时配置来源
-development、源码安装和 npm 安装的 runtime MUST（必须）只从 `${BOXTEAM_HOME}/config/.env`、Gateway 的显式入口 `${BOXTEAM_HOME}/config/gateway_local.jsonc`、当前工作区的显式入口 `.boxteam/workspace.jsonc` 及各入口明确引用的同域祖先加载配置；用户可显式选择其它合法入口。
+development、源码安装和 npm 安装的 runtime MUST（必须）只从 `${BACKYARD_HOME}/config/.env`、Gateway 的显式入口 `${BACKYARD_HOME}/config/gateway_local.jsonc`、当前工作区的显式入口 `.bkyd/workspace.jsonc` 及各入口明确引用的同域祖先加载配置；用户可显式选择其它合法入口。
 
 #### Scenario: 运行源码开发版本
 - **WHEN** Gateway 或 Workspace Backend 在 development profile 中启动
@@ -92,7 +92,7 @@ Workspace runtime SHALL（必须）按实际单父链解析用户级与当前工
 Gateway 与 Workspace SHALL（必须）对 JSONC 文件变化、配置 API/UI 修改使用同一条候选配置流水线。流水线 MUST（必须）在提交前完成实际单父链解析、schema 校验、业务预检和生效策略分类；有效值或需展示的来源归属变化按各自发布合同处理。
 
 #### Scenario: 工作区级 JSONC 被修改
-- **WHEN** 用户修改当前工作区 `.boxteam/workspace.jsonc`
+- **WHEN** 用户修改当前工作区 `.bkyd/workspace.jsonc`
 - **THEN** Workspace 沿该入口的实际父链生成完整候选快照，不只解析本地片段或静默忽略变化
 
 #### Scenario: 连续修改多个配置来源
@@ -202,7 +202,7 @@ MCP 提交 SHALL 复用现有配置 applying journal、claim 与 promotion owner
 
 #### Scenario: Gateway 不越权读取 Workspace 候选
 - **WHEN** Gateway 触发 Workspace backend 重启并等待配置证明
-- **THEN** Gateway 只传递不透明 candidate_ref 并接收脱敏 proof/结果，不打开 Workspace `.boxteam/` 数据库，也不在 Gateway SQLite 保存 Workspace 候选 payload
+- **THEN** Gateway 只传递不透明 candidate_ref 并接收脱敏 proof/结果，不打开 Workspace `.bkyd/` 数据库，也不在 Gateway SQLite 保存 Workspace 候选 payload
 
 ### Requirement: Applying 必须具有单占用、fencing 和崩溃恢复协议
 

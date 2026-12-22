@@ -83,7 +83,7 @@ async def test_cancel_before_task_body_runs_converges_to_cancelled(job_service_f
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
 
@@ -112,7 +112,7 @@ async def test_cancel_before_task_body_releases_fifo_head(job_service_factory,
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     await service.control(
         first.job_id,
@@ -125,7 +125,7 @@ async def test_cancel_before_task_body_releases_fifo_head(job_service_factory,
         message_id="msg_second",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     for _ in range(200):
         if service._jobs[second.job_id].status == JobStatus.completed:
@@ -180,7 +180,7 @@ async def _run_concurrent_cancel_case(index: int, session_lifecycle_guard, monke
         message_id=f"msg_{index}",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     holder.append(dispatch.job_id)
     started.set()
@@ -214,7 +214,7 @@ async def test_pause_before_task_body_preserves_original_task(
         session_id, "第一条", message_id="msg_pause",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
     original_task = job.task
@@ -284,7 +284,7 @@ async def test_cancel_after_task_body_started_keeps_task_path_terminal(
         message_id="msg_running",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
     await entered.wait()
@@ -322,7 +322,7 @@ async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
     first = await service.start_job(
         session_id, "第一条", message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(), thread_id=thread_id,
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     job = service._jobs[first.job_id]
     queue = await service._bus.subscribe(first.job_id, subscriber_kind="test_cancel")
@@ -331,7 +331,7 @@ async def test_cancel_paused_drains_terminal_owner_and_keeps_queued_job_paused(
     second = await service.start_job(
         session_id, "第二条", message_id="msg_second",
         message_created_at=datetime.now(UTC).isoformat(), thread_id=thread_id,
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     queued = service._jobs[second.job_id]
     try:
@@ -397,7 +397,7 @@ async def test_force_interrupt_paused_releases_slot(
         message_id="msg_first",
         message_created_at=datetime.now(UTC).isoformat(),
         thread_id=job_fixture_thread_id(session_id),
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     await executor.started.wait()
 
@@ -456,7 +456,7 @@ async def test_cancel_active_without_live_task_releases_slot(job_service_factory
             session_id, "第一条", message_id="msg_taskless",
             message_created_at=datetime.now(UTC).isoformat(),
             thread_id=job_fixture_thread_id(session_id), execution_binding=identity,
-            message_metadata={"boxteam_model_plan_id": "default"},
+            message_metadata={"backyard_model_plan_id": "default"},
         )
 
     if task_finished:

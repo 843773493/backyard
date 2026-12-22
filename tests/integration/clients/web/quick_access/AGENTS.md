@@ -72,7 +72,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `file_input.test.mjs` 编译真实 `FileEditorInput` 及同一源码转换，只在文件服务／模型引用服务边界提供计数装具；验证并发引用、解析中关闭与失败后重试，不替代真实页面或 Gateway 模型验收。
 
-`test_quick_access_interactions.py` 使用独立的正式 Workbench 页面，通过真实 Gateway／Workspace 和 Chromium 验证原 Quick Input 的输入焦点、ARIA、键盘、焦点失去策略、预览恢复和本地设置；服务与 Query Provider 不作替身。运行资产默认沿共享 `web_workbench_assets` fixture；`BOXTEAM_QUICK_ACCESS_WEB_ASSETS` 可显式复用已准备的不可变 dist，收据记录实际路径及 main.js 指纹。独立页面不得改变共享 fixture。
+`test_quick_access_interactions.py` 使用独立的正式 Workbench 页面，通过真实 Gateway／Workspace 和 Chromium 验证原 Quick Input 的输入焦点、ARIA、键盘、焦点失去策略、预览恢复和本地设置；服务与 Query Provider 不作替身。运行资产默认沿共享 `web_workbench_assets` fixture；`BACKYARD_QUICK_ACCESS_WEB_ASSETS` 可显式复用已准备的不可变 dist，收据记录实际路径及 main.js 指纹。独立页面不得改变共享 fixture。
 
 `change_documents.test.mjs` 核只读模型的稳定身份、并发共享、凭据失效和最后引用释放；`test_change_documents.py` 通过真实工具写入隔离 Git 工作区，经 Gateway 和正式 Workbench 验证列表不读取正文、点开显示当前 diff、分屏共享与刷新恢复。
 
@@ -97,7 +97,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 资源淘汰场景仅通过原 Cache API 删除测试 CSS／字体两条记录，保留其它缓存条目；刷新仍经过原 Worker／宿主和真实文件 owner 重建。该具名故障注入不表示产品新增清理入口，也不证明配额失败诊断、工作台受保护数据清理或 Electron 重启。
 
-同场景在真实缓存建立后删除生成的 CSS，核 owner 的原404／错误码／request_id、Worker 404及旧样式不再生效；恢复该文件后必须取得新字节和validator。原件操作仅限本测试工作区，不替换响应或预写缓存。`BOXTEAM_WEBVIEW_CACHE_ASSETS` 可显式复用已构建的不可变静态产物，保留主包指纹；未指定时仍沿公共构建fixture。
+同场景在真实缓存建立后删除生成的 CSS，核 owner 的原404／错误码／request_id、Worker 404及旧样式不再生效；恢复该文件后必须取得新字节和validator。原件操作仅限本测试工作区，不替换响应或预写缓存。`BACKYARD_WEBVIEW_CACHE_ASSETS` 可显式复用已构建的不可变静态产物，保留主包指纹；未指定时仍沿公共构建fixture。
 
 非 root POSIX 同页对已有缓存的 CSS 原件撤销读取权限，要求原 describe 返回 PermissionError／request_id，隔离 Worker 拒绝旧字节且其它样式保持；恢复权限后同一缓存经当前描述复用，零额外正文读取。保留故障时 Cache Storage 原件，不清浏览器数据；Windows ACL 仍需目标机器的独立验收。
 
@@ -111,7 +111,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 只读恢复故障验收先经产品生成更改、来源及正常编辑器组状态；离开产品文档后，只改坏该组中一条来源序列化记录，分别注入未知版本和损坏 JSON。核重复刷新保留错误、零来源读取、相邻 Diff 正常恢复，以及原占位按钮只移除展示记录；新打开继续通过 Quick Open 的规范 URI Opener。该明确存储故障注入不代表正常业务预写状态，不代替 Electron 或所有资源删除场景。
 
-`test_localization` 经过真实 Gateway／Workspace 与正式 Workbench，英文浏览器在无偏好时默认中文，语言只经原 Quick Pick／清除命令改变；多 Thread 草稿、脏文件及分屏从产品入口生成，核取消重载、双向重载恢复、插件管理双语和晚创建 Markdown 的本地翻译。第三个 Thread 经 Composer 接受实际执行，复用 model_stream 的精确调用身份与响应屏障，核两次语言重载期间同一 Job 保持运行、一次模型调用及释放后的原文回复；只在本组 fixture 选择既有受控 ASGI 装配，不改变通用 metadata fixture。`BOXTEAM_LOCALIZATION_WEB_ASSETS` 可显式复用本批已成功构建的不可变产物，收据保留路径、版本及主包指纹；未设置时沿公共构建 fixture。端口、Home、工作区及进程监督仍沿本测试 owner，不使用开发实例，不以页面通过代替 Electron 验收。
+`test_localization` 经过真实 Gateway／Workspace 与正式 Workbench，英文浏览器在无偏好时默认中文，语言只经原 Quick Pick／清除命令改变；多 Thread 草稿、脏文件及分屏从产品入口生成，核取消重载、双向重载恢复、插件管理双语和晚创建 Markdown 的本地翻译。第三个 Thread 经 Composer 接受实际执行，复用 model_stream 的精确调用身份与响应屏障，核两次语言重载期间同一 Job 保持运行、一次模型调用及释放后的原文回复；只在本组 fixture 选择既有受控 ASGI 装配，不改变通用 metadata fixture。`BACKYARD_LOCALIZATION_WEB_ASSETS` 可显式复用本批已成功构建的不可变产物，收据保留路径、版本及主包指纹；未设置时沿公共构建 fixture。端口、Home、工作区及进程监督仍沿本测试 owner，不使用开发实例，不以页面通过代替 Electron 验收。
 
 `tests/support/workbench/scenarios/localization.mjs` 共享这组语言业务步骤；Web 与真实 Electron 分别创建自己的运行 owner、工作区、端口及客户端。原生入口额外核同窗口重载和正常关窗恢复。
 
@@ -121,7 +121,7 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 `bootstrap_localization.test.mjs` 使用实际 bootstrap、浏览器动态模块及当前完整词典，只有 main 求值观察器、具名资源503与Storage读取失败是显式替身。`locale_service.test.mjs` 经正式源码转换运行实际语言服务及宿主方法，在对话框、Storage写入与展示提交依赖注入取消／失败，核原错传播及零shutdown；两者不替代真实Gateway页面、原生Electron或完整发行验收。
 
-`test_workspace_actions` 的条件模式场景通过真实 Gateway 和正式 Workbench，遍历原帮助虚拟列表，核 term／task／debug／debug consoles 的真实空态、目标插件库存回执及安装来源选择后取消。mcpr／issue 按实际注册条件记录缺失，不把空列表或源码同源当作运行互通及 Electron 验收；POST 仅放行具名只读查询和订阅。可用 `BOXTEAM_WORKSPACE_ACTIONS_WEB_ASSETS` 显式复用本批不可变资产，保留主包指纹；Home、端口和进程仍归本用例隔离。
+`test_workspace_actions` 的条件模式场景通过真实 Gateway 和正式 Workbench，遍历原帮助虚拟列表，核 term／task／debug／debug consoles 的真实空态、目标插件库存回执及安装来源选择后取消。mcpr／issue 按实际注册条件记录缺失，不把空列表或源码同源当作运行互通及 Electron 验收；POST 仅放行具名只读查询和订阅。可用 `BACKYARD_WORKSPACE_ACTIONS_WEB_ASSETS` 显式复用本批不可变资产，保留主包指纹；Home、端口和进程仍归本用例隔离。
 
 `recent_history.mjs` 与真实 Electron 共用产品创建、原最近资源／命令历史及三项 preserveInput 配置的业务步骤；先关闭原搜索动作的选区种入以独立验证输入记忆。坏 JSON／未知版本／缺失 owner 只在离开产品文档后破坏一条真实 Thread 记录，重启保留原错并单条移除；正常状态不预写历史。凭据负例只改下一次真实 HTTP 发送边界的 token，401／原因／request_id 均由 Gateway 产生并原样返回。工作区通过原 managed API 删除登记、在隔离测试工作区搬迁及复用原路径，核旧稳定身份拒绝替代目标、重登记原 UUID 后恢复草稿；原 HistoryService 的打开失败单条移除行为保留，恢复从原规范 URI 进入。不新增产品 hook／IPC，不代替真实双 Gateway 切换或其它平台验收。
 
@@ -131,8 +131,8 @@ Thread 分支候选合同同时运行真实名称查询与最近编辑器投影�
 
 发起组合同覆盖空组及模式转接，符号 Provider 的当前活动组与显式发起组必须不同。真实 Trace 场景关闭定位后通过原分屏命令复制 Pane 视图态，核无新增 locate 请求且不恢复已关闭的定位。
 
-大纲加载取消合同实例化真实 ChatSurface，只用子类替换渲染出口及具名阅读控制器，核临时卸下／重新挂载、立即恢复展示、恢复位置仅执行一次，以及后续接受替换旧恢复；不将宿主边界检查称作真实 Gateway 页面验收。
+大纲加载取消合同实例化真实 ThreadEditorSurface，只用子类替换渲染出口及具名阅读控制器，核临时卸下／重新挂载、立即恢复展示、恢复位置仅执行一次，以及后续接受替换旧恢复；不将宿主边界检查称作真实 Gateway 页面验收。
 
-Thread 视图态合同运行真实 Pane setInput／clearInput、ChatSurface 和原 memento；仅路由解析、工作台服务和内存 Storage 为具名依赖边界。核标签切回、关闭重开、组隔离、原 restoreViewState 开关、明确定位优先及恢复事件原因；不代替页面重载和真实 Gateway 验收。
+Thread 视图态合同运行真实 Pane setInput／clearInput、ThreadEditorSurface 和原 memento；仅路由解析、工作台服务和内存 Storage 为具名依赖边界。核标签切回、关闭重开、组隔离、原 restoreViewState 开关、明确定位优先及恢复事件原因；不代替页面重载和真实 Gateway 验收。
 
-阅读恢复合同分别核控制器已挂载和延迟挂载：PROGRAMMATIC 只恢复位置且不切换展示，NAVIGATION 才进入聊天并采用主动定位；通过真实 ChatSurface 的统一入口验证，不以具名控制器证明实际日志页或浏览器重载验收。
+阅读恢复合同分别核控制器已挂载和延迟挂载：PROGRAMMATIC 只恢复位置且不切换展示，NAVIGATION 才进入聊天并采用主动定位；通过真实 ThreadEditorSurface 的统一入口验证，不以具名控制器证明实际日志页或浏览器重载验收。

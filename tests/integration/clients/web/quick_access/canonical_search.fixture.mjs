@@ -21,10 +21,10 @@ export async function canonicalSearchContract({ category, mismatch = false, omit
   const targets = owners.map(owner => ({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, name: '同名工作区', status: 'ready', connection_kind: 'local', remote_gateways: [] }));
   const names = { '会话': 'catalog', 'Thread': 'thread', '文件': 'file', '会话消息': 'message', '工具结果': 'tool_result', 'LLM 请求记录': 'llm_request', 'Trace': 'trace' };
   const content = !['会话', 'Thread', '文件'].includes(category), operation = content ? 'content' : 'name';
-  const roots = owners.map(owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`);
+  const roots = owners.map(owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`);
   // Session 沿原本机简称，Thread 沿原带 Gateway 地址；接受时必须保留相应 owner。
-  const sessionUri = index => `boxteam://workspace/${owners[index].workspaceId}/resources/session/session`;
-  const threadUri = index => `boxteam://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/session/threads/child`;
+  const sessionUri = index => `backyard://workspace/${owners[index].workspaceId}/resources/session/session`;
+  const threadUri = index => `backyard://${owners[index].gatewayId}/workspace/${owners[index].workspaceId}/resources/session/session/threads/child`;
   const uris = owners.map((_, index) => category === '文件' ? roots[index] + '/needle-canonical.ts'
     : category === 'Thread' || category === '会话消息' || category === '工具结果' ? threadUri(index) : sessionUri(index));
   const thread = index => ({ workspace_id: owners[index].workspaceId, session_id: 'session', thread_id: 'child', thread_uri: omitUri ? '' : threadUri(index),
@@ -68,7 +68,7 @@ export async function canonicalSearchContract({ category, mismatch = false, omit
     if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'canonical-search' } });
     if (path === '/api/gateway/workspaces') return ok({ items: targets });
     if (path === '/api/gateway/health') return ok({ gateway_id: owners[0].gatewayId });
-    if (path === '/api/v1/workspace/files/roots') return ok({ workspace_uri: roots[new Headers(init.headers).get('X-BoxTeam-Target-Gateway-Id') === owners[0].gatewayId ? 0 : 1] });
+    if (path === '/api/v1/workspace/files/roots') return ok({ workspace_uri: roots[new Headers(init.headers).get('X-Backyard-Target-Gateway-Id') === owners[0].gatewayId ? 0 : 1] });
     if (path === '/api/gateway/resource-addresses/parse') {
       const body = JSON.parse(init.body); parses.push(body);
       return ok({ gateway_id: body.resource_gateway_id, scope: 'workspace', scope_id: owners[1].workspaceId, uri: body.uri, reference_uri: body.uri,

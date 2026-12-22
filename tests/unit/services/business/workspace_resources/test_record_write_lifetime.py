@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources import records as records_module
 from app.services.business.workspace_resources.records import ThreadRef
 from tests.support.resource_owners.browser import (
@@ -40,12 +41,12 @@ async def write_barrier(
     writers: list[int] = []
     loop = asyncio.get_running_loop()
     assert resource_owner.owner is not None
-    pending = resource_owner.owner._store.path.with_suffix(".tmp")
+    record_path = native_io_path(resource_owner.owner._store.path)
     replace = Path.replace
     blocked_write = 1
 
     def publishing(path: Path, target: Path) -> Path:
-        if path == pending:
+        if target == record_path:
             writers.append(threading.get_ident())
             if len(writers) == blocked_write:
                 loop.call_soon_threadsafe(entered.set)
@@ -237,7 +238,7 @@ async def test_unstarted_creation_cleanup_survives_repeated_cancellation_and_exp
 ) -> None:
     owner = resource_owner.owner
     assert owner is not None
-    pending = owner._store.path.with_suffix(".tmp")
+    record_path = native_io_path(owner._store.path)
     loop = asyncio.get_running_loop()
     entered = [asyncio.Event(), asyncio.Event()]
     release = [threading.Event(), threading.Event()]
@@ -247,7 +248,7 @@ async def test_unstarted_creation_cleanup_survives_repeated_cancellation_and_exp
 
     def publishing(path: Path, target: Path) -> Path:
         nonlocal writes
-        if path == pending:
+        if target == record_path:
             index = writes
             writes += 1
             if index < 2:

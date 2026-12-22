@@ -1,12 +1,13 @@
 import os from "node:os";
 import path from "node:path";
 import { resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
+import { productEdition } from "./configuration/product-edition.mjs";
 import { captureRuntimeCommand } from "./runtime-command.mjs";
 
-export function defaultBoxteamHome(distribution, homeDirectory = os.homedir()) {
+export function defaultBackyardHome(distribution, homeDirectory = os.homedir(), edition) {
   return path.join(
     homeDirectory,
-    distribution === "source-development" ? ".boxteams-dev" : ".boxteams",
+    distribution === "source-development" ? ".backyard-dev" : productEdition(edition).homeDirectory,
   );
 }
 
@@ -17,14 +18,14 @@ export async function initializeUserConfiguration({
   processRuntimeRoot = runtime.applicationRoot,
   captureCommand = captureRuntimeCommand,
 }) {
-  const boxteamHome =
-    environment.BOXTEAM_HOME?.trim() ||
-    defaultBoxteamHome(runtime.distribution);
+  const backyardHome =
+    environment.BACKYARD_HOME?.trim() ||
+    defaultBackyardHome(runtime.distribution, undefined, runtime.edition);
   const childEnvironment = {
     ...environment,
-    BOXTEAM_HOME: boxteamHome,
-    BOXTEAM_NODE_BIN: resolveNodeExecutable(runtime),
-    BOXTEAM_RUNTIME_MANIFEST: runtime.manifestPath,
+    BACKYARD_HOME: backyardHome,
+    BACKYARD_NODE_BIN: resolveNodeExecutable(runtime),
+    BACKYARD_RUNTIME_MANIFEST: runtime.manifestPath,
     ...(runtime.distribution !== "source-development" ? { PYTHONDONTWRITEBYTECODE: "1" } : {}),
     // stdout JSON 与下方解码共用UTF-8，不依赖目标终端的默认代码页。
     PYTHONIOENCODING: "utf-8",
@@ -36,14 +37,14 @@ export async function initializeUserConfiguration({
       .join(path.delimiter),
   };
   const command = [
-    runtime.pythonExecutable, "-m", "configs.boxteam", ...args,
+    runtime.pythonExecutable, "-m", "configs.backyard", ...args,
     "--bundled-plugins", JSON.stringify(runtime.bundledPlugins),
   ];
   try {
     const { stdout } = await captureCommand(command, {
       cwd: runtime.applicationRoot, env: childEnvironment, processRuntimeRoot,
     });
-    return { boxteamHome, environment: childEnvironment, output: stdout.trim() };
+    return { backyardHome, environment: childEnvironment, output: stdout.trim() };
   } catch (error) {
     if (typeof error.code === "number" || error.signal) {
       throw new Error(

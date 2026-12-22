@@ -370,7 +370,7 @@ async def browser_plugin_gateway(
     run = TestRunContext.from_test_file(Path(request.node.fspath)).prepare()
     artifacts = run.artifacts_dir
     gateway_port = integration_ports_for_file(Path(request.node.fspath)).port(60)
-    home = run.boxteam_home_for_node(request.node.nodeid)
+    home = run.backyard_home_for_node(request.node.nodeid)
     async with developer_tools_gateway_for_workspace(
         workspace_root,
         artifacts,

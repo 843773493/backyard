@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, expect, mock, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmTestResultDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+import { ConfigSourceDocumentDTO, type LlmDiscoverRequest, type LlmTestResultDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 import { ModelConnectionProbe, type ModelProbeEditor } from './ModelConnectionProbe.js';
 import { SecretsClient } from '../../api/secrets.js';
 
@@ -269,7 +269,7 @@ test('本窗口密钥回执及显式元数据刷新使旧观察过期，另一Ga
   respond((url, init) => {
     calls.push(`${init.method ?? 'GET'} ${url.pathname}`);
     if (url.pathname.endsWith('/llm/test')) return modelTestResponse(JSON.parse(String(init.body)), { source: 'vault', secret_id: id, revision });
-    if (url.pathname.includes('/secrets')) return ok({ gateway_id: new Headers(init.headers).get('X-BoxTeam-Target-Gateway-Id'),
+    if (url.pathname.includes('/secrets')) return ok({ gateway_id: new Headers(init.headers).get('X-Backyard-Target-Gateway-Id'),
       items: [{ id, revision, name: 'Key', created_at: 'before', updated_at: 'after' }] });
     return ok(fixture.document);
   });

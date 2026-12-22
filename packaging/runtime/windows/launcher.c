@@ -13,10 +13,14 @@
 #include <shlguid.h>
 #include <servprov.h>
 #include <shellapi.h>
-#include <aclapi.h>
+#include <winternl.h>
 
 // COM 的 IShellDispatch2 方法名不带 Win32 API 的 A/W 后缀。
 #undef ShellExecute
+
+#ifndef BACKYARD_PRODUCT_NAME
+#define BACKYARD_PRODUCT_NAME L"Backyard"
+#endif
 
 static BOOL append_text(
     wchar_t *buffer,
@@ -109,7 +113,7 @@ static BOOL join_path(
 }
 
 static void pause_after_error(void) {
-    if (GetConsoleWindow() != NULL && _wgetenv(L"BOXTEAM_NO_PAUSE") == NULL) {
+    if (GetConsoleWindow() != NULL && _wgetenv(L"BACKYARD_NO_PAUSE") == NULL) {
         fputws(L"Press Enter to exit...", stderr);
         fflush(stderr);
         _getwch();
@@ -118,13 +122,13 @@ static void pause_after_error(void) {
 }
 
 static int fail_with_message(const wchar_t *message) {
-    fwprintf(stderr, L"BoxTeam launcher failed: %ls\n", message);
+    fwprintf(stderr, L"Backyard launcher failed: %ls\n", message);
     pause_after_error();
     return 1;
 }
 
 static int show_update_error(const wchar_t *message) {
-    MessageBoxW(NULL, message, L"BoxTeam 更新失败", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+    MessageBoxW(NULL, message, L"Backyard 更新失败", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     return 1;
 }
 
@@ -194,38 +198,16 @@ static BOOL same_user_installation(const wchar_t *root) {
     wchar_t path[32768];
     DWORD bytes = sizeof(path);
     /* x64 启动器默认读取安装器登记的 64 位注册表视图。 */
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\BoxTeam",
+    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\" BACKYARD_PRODUCT_NAME,
         L"InstallLocation", RRF_RT_REG_SZ, NULL, path, &bytes) == ERROR_SUCCESS &&
         !_wcsicmp(root, path);
-}
-
-static int request_component_update(const wchar_t *executable, const wchar_t *descriptor, BOOL machine, BOOL when_idle) {
-    if (machine && when_idle) return fail_with_message(L"system installations require explicit approval");
-    wchar_t parameters[32768];
-    wcscpy_s(parameters, _countof(parameters), machine ? L"--apply-component-update " : L"--apply-user-component-update ");
-    size_t used = wcslen(parameters);
-    if (!append_quoted_argument(parameters, _countof(parameters), &used, descriptor) ||
-        (when_idle && !append_text(parameters, _countof(parameters), &used, L" --when-idle"))) {
-        return fail_with_message(L"update plan path is too long");
-    }
-    SHELLEXECUTEINFOW request = {0};
-    request.cbSize = sizeof(request);
-    request.fMask = SEE_MASK_NOASYNC;
-    request.lpVerb = machine ? L"runas" : L"open";
-    request.lpFile = executable;
-    request.lpParameters = parameters;
-    request.nShow = SW_HIDE;
-    if (ShellExecuteExW(&request)) return 0;
-    const DWORD error = GetLastError();
-    if (error == ERROR_CANCELLED) return ERROR_CANCELLED;
-    return fail_with_message(L"cannot start the protected update executor");
 }
 
 static BOOL direct_program_path(const wchar_t *file) {
     wchar_t name[32768];
     if (wcslen(file) >= _countof(name)) return FALSE;
     wcscpy_s(name, _countof(name), file);
-    /* 逐层拒绝重解析点；通过系统 Program Files 的正常 ACL 保护安装执行器。 */
+    /* 在线更新只使用当前安装的真实程序路径。 */
     for (wchar_t *cursor = name + 3; ; ++cursor) {
         if (*cursor != L'\\' && *cursor != L'\0') continue;
         const wchar_t saved = *cursor;
@@ -237,49 +219,11 @@ static BOOL direct_program_path(const wchar_t *file) {
     }
 }
 
-static BOOL protected_program_directory(wchar_t *root) {
-    PACL acl = NULL;
-    PSECURITY_DESCRIPTOR descriptor = NULL;
-    if (GetNamedSecurityInfoW(root, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION,
-        NULL, NULL, &acl, NULL, &descriptor) != ERROR_SUCCESS || !acl) {
-        LocalFree(descriptor);
-        return FALSE;
+static int apply_component_update(const wchar_t *root, const wchar_t *descriptor, const wchar_t *mode) {
+    if (!same_user_installation(root)) {
+        return show_update_error(L"在线更新仅支持当前用户的安装，请使用按用户安装的完整安装包。");
     }
-    const WELL_KNOWN_SID_TYPE groups[] = { WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid };
-    BOOL protected = TRUE;
-    for (size_t index = 0; index < _countof(groups); ++index) {
-        BYTE sid[SECURITY_MAX_SID_SIZE];
-        DWORD size = sizeof(sid);
-        if (!CreateWellKnownSid(groups[index], NULL, sid, &size)) { protected = FALSE; break; }
-        TRUSTEE_W trustee = {0};
-        BuildTrusteeWithSidW(&trustee, sid);
-        ACCESS_MASK mask = 0;
-        if (GetEffectiveRightsFromAclW(acl, &trustee, &mask) != ERROR_SUCCESS ||
-            (mask & (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER))) {
-            protected = FALSE;
-            break;
-        }
-    }
-    LocalFree(descriptor);
-    return protected;
-}
-
-static int apply_component_update(const wchar_t *root, const wchar_t *descriptor, BOOL machine, BOOL when_idle) {
     wchar_t node[32768], script[32768], command[32768] = L"";
-    if (machine) {
-        PWSTR program_files = NULL;
-        wchar_t expected[32768];
-        if (FAILED(SHGetKnownFolderPath(&FOLDERID_ProgramFilesX64, 0, NULL, &program_files))) {
-            return show_update_error(L"无法定位受保护的 Windows 程序目录。");
-        }
-        const BOOL located = join_path(expected, _countof(expected), program_files, L"BoxTeam");
-        CoTaskMemFree(program_files);
-        if (!located || _wcsicmp(root, expected) || !protected_program_directory(expected)) {
-            return show_update_error(L"系统级在线更新需要安装在受保护的系统目录中。");
-        }
-    } else if (!same_user_installation(root)) {
-        return show_update_error(L"更新程序与当前用户登记的 BoxTeam 安装位置不同。");
-    }
     if (!join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
         !join_path(script, _countof(script), root, L"launcher\\windows-apply-update.mjs") ||
         !direct_program_path(node) || !direct_program_path(script)) {
@@ -298,23 +242,67 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
     SetEnvironmentVariableW(L"NODE_V8_COVERAGE", NULL);
     SetEnvironmentVariableW(L"NODE_COMPILE_CACHE", NULL);
     SetEnvironmentVariableW(L"NODE_DEBUG", NULL);
-    SetEnvironmentVariableW(L"BOXTEAM_HOME", NULL);
+    SetEnvironmentVariableW(L"BACKYARD_HOME", NULL);
     size_t used = 0;
     if (!append_quoted_argument(command, _countof(command), &used, node) ||
         !append_text(command, _countof(command), &used, L" ") ||
         !append_quoted_argument(command, _countof(command), &used, script) ||
         !append_text(command, _countof(command), &used, L" ") ||
         !append_quoted_argument(command, _countof(command), &used, descriptor) ||
-        !append_text(command, _countof(command), &used, machine ? L" machine" : L" user") ||
-        (when_idle && !append_text(command, _countof(command), &used, L" --when-idle"))) return 1;
+        !append_text(command, _countof(command), &used, L" ") ||
+        !append_text(command, _countof(command), &used, mode)) return 1;
+    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Global\\" BACKYARD_PRODUCT_NAME L"-UpdatePreparation");
+    if (!mutex) return show_update_error(L"无法取得更新准备互斥。");
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(mutex);
+        return show_update_error(L"此安装正在准备或切换更新。");
+    }
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION spawned;
     if (!CreateProcessW(node, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, root, &startup, &spawned)) {
+        CloseHandle(mutex);
         return show_update_error(L"无法启动更新签名与组件校验。");
     }
     CloseHandle(spawned.hThread);
+    DWORD status = 1;
+    if (WaitForSingleObject(spawned.hProcess, INFINITE) == WAIT_OBJECT_0) GetExitCodeProcess(spawned.hProcess, &status);
     CloseHandle(spawned.hProcess);
-    return 0;
+    CloseHandle(mutex);
+    return (int)status;
+}
+
+static int watch_desktop_exit(const wchar_t *root) {
+    typedef NTSTATUS (NTAPI *query_process_t)(HANDLE, PROCESSINFOCLASS, PVOID, ULONG, PULONG);
+    query_process_t query_process = (query_process_t)GetProcAddress(
+        GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess");
+    PROCESS_BASIC_INFORMATION identity;
+    if (!query_process ||
+        query_process(GetCurrentProcess(), ProcessBasicInformation, &identity, sizeof(identity), NULL) < 0) return 1;
+
+    HANDLE desktop = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+        FALSE, (DWORD)identity.InheritedFromUniqueProcessId);
+    if (!desktop) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : 1;
+
+    wchar_t expected[32768], actual[32768];
+    DWORD actual_length = _countof(actual);
+    FILETIME desktop_start, watcher_start, exited, kernel, user;
+    int result = 1;
+    // 只接受启动本进程的本安装桌面。通过创建时间排除父 PID 已被重用。
+    if (GetProcessTimes(desktop, &desktop_start, &exited, &kernel, &user) &&
+        GetProcessTimes(GetCurrentProcess(), &watcher_start, &exited, &kernel, &user) &&
+        CompareFileTime(&desktop_start, &watcher_start) < 0 &&
+        join_path(expected, _countof(expected), root, L"runtime\\desktop\\backyard.exe") &&
+        QueryFullProcessImageNameW(desktop, 0, actual, &actual_length) && !_wcsicmp(actual, expected)) {
+        DWORD stopped = WaitForSingleObject(desktop, 15000);
+        if (stopped == WAIT_TIMEOUT) {
+            // Electron 已完成应用退出，只有 Chromium 的原生清理仍可能阻塞。
+            TerminateProcess(desktop, ERROR_TIMEOUT);
+            stopped = WaitForSingleObject(desktop, 5000);
+        }
+        result = stopped == WAIT_OBJECT_0 ? 0 : 1;
+    }
+    CloseHandle(desktop);
+    return result;
 }
 
 int wmain(int argument_count, wchar_t **arguments) {
@@ -327,8 +315,7 @@ int wmain(int argument_count, wchar_t **arguments) {
         return launch_from_desktop_shell(arguments[2], arguments[3]);
     }
     if (argument_count == 3 && wcscmp(arguments[1], L"--update-error") == 0) {
-        show_update_error(arguments[2]);
-        return 0;
+        return show_update_error(arguments[2]);
     }
     wchar_t *last_separator = wcsrchr(module_path, L'\\');
     if (last_separator == NULL) {
@@ -336,30 +323,25 @@ int wmain(int argument_count, wchar_t **arguments) {
     }
     wchar_t executable_name[256];
     wcsncpy_s(executable_name, _countof(executable_name), last_separator + 1, _TRUNCATE);
-    const BOOL when_idle = argument_count == 4 && !wcscmp(arguments[3], L"--when-idle");
-    if ((argument_count == 3 || when_idle) && !wcscmp(arguments[1], L"--request-component-update")) {
-        wchar_t root[32768];
-        wcscpy_s(root, _countof(root), module_path);
-        root[last_separator - module_path] = L'\0';
-        return request_component_update(module_path, arguments[2], !same_user_installation(root), when_idle);
-    }
+    const wchar_t *mode = argument_count == 4 ? arguments[3] : L"";
+    const BOOL update = !wcscmp(mode, L"--prepare") || !wcscmp(mode, L"--restart") || !wcscmp(mode, L"--when-idle");
     *last_separator = L'\0';
-    if (argument_count == 3 && wcscmp(arguments[1], L"--apply-component-update") == 0) {
-        return apply_component_update(module_path, arguments[2], TRUE, FALSE);
+    if (argument_count == 2 && !wcscmp(arguments[1], L"--watch-desktop-exit")) {
+        return watch_desktop_exit(module_path);
     }
-    if ((argument_count == 3 || when_idle) && !wcscmp(arguments[1], L"--apply-user-component-update")) {
-        return apply_component_update(module_path, arguments[2], FALSE, when_idle);
+    if (update && !wcscmp(arguments[1], L"--request-component-update")) {
+        return apply_component_update(module_path, arguments[2], mode);
     }
     wchar_t manifest_path[32768];
     wchar_t node_path[32768];
     wchar_t launcher_path[32768];
     if (!join_path(manifest_path, _countof(manifest_path), module_path, L"runtime\\runtime-manifest.json") ||
         !join_path(node_path, _countof(node_path), module_path, L"runtime\\node\\node.exe") ||
-        !join_path(launcher_path, _countof(launcher_path), module_path, L"launcher\\bin\\boxteam.mjs")) {
+        !join_path(launcher_path, _countof(launcher_path), module_path, L"launcher\\bin\\bkyd.mjs")) {
         return fail_with_message(L"the installed path is too long");
     }
-    if (!SetEnvironmentVariableW(L"BOXTEAM_RUNTIME_MANIFEST", manifest_path)) {
-        return fail_with_message(L"cannot set BOXTEAM_RUNTIME_MANIFEST");
+    if (!SetEnvironmentVariableW(L"BACKYARD_RUNTIME_MANIFEST", manifest_path)) {
+        return fail_with_message(L"cannot set BACKYARD_RUNTIME_MANIFEST");
     }
     if (!SetCurrentDirectoryW(module_path)) {
         return fail_with_message(L"cannot set the installed directory as the working directory");
@@ -426,7 +408,7 @@ int wmain(int argument_count, wchar_t **arguments) {
             error_message,
             _countof(error_message),
             _TRUNCATE,
-            L"BoxTeam exited with code %lu",
+            L"Backyard exited with code %lu",
             exit_code
         );
         return fail_with_message(error_message);

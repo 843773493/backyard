@@ -51,7 +51,7 @@ def test_session_and_child_keep_explicit_owner_without_reading_resources(
     assert data["session_id"] == SESSION
     assert data["thread_id"] == (THREAD if child else None)
     assert data["file_root_uri"] is None
-    expected = uri.replace(f"boxteam://{GATEWAY}/", "boxteam://")
+    expected = uri.replace(f"backyard://{GATEWAY}/", "backyard://")
     assert data["uri"] == expected
     assert data["reference_uri"] == resource_display_uri(
         scope="workspace", scope_id=WORKSPACE, kind="session",
@@ -85,7 +85,7 @@ def test_thread_identity_creates_reference_without_registry_or_history(
 @pytest.mark.parametrize("field,value", [
     ("workspace_id", "../workspace"), ("session_id", "missing-session"),
     ("thread_id", "missing-thread"), ("resource_gateway_id", "gateway-invalid"),
-    ("uri", "boxteam://unregistered"),
+    ("uri", "backyard://unregistered"),
 ])
 def test_thread_identity_rejects_invalid_or_extra_fields(
     address_client: TestClient, field: str, value: str,
@@ -113,7 +113,7 @@ def test_file_root_comes_from_same_uri_owner(address_client: TestClient) -> None
     assert response.status_code == 200
     data = response.json()["data"]
     assert data["uri"] == uri
-    assert data["reference_uri"] == uri.replace("boxteam://", f"boxteam://{GATEWAY}/", 1)
+    assert data["reference_uri"] == uri.replace("backyard://", f"backyard://{GATEWAY}/", 1)
     assert data["file_root_uri"] == root
     assert data["session_id"] is data["thread_id"] is None
 

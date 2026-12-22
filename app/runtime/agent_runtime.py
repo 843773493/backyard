@@ -7,8 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, cast
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -21,7 +21,6 @@ from app.abstractions.session_context import (
     SessionContextQueryProtocol,
     WorkspaceSessionContextClientProtocol,
 )
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 from app.abstractions.session_subagent import SessionSubagentProtocol
 from app.abstractions.team import TeamCoordinationProtocol
 from app.abstractions.tool_selection import ToolSelectionReader
@@ -59,12 +58,14 @@ from app.services.infrastructure.workspace_files.text_owner import (
 )
 from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.background_work.registry import BackgroundTaskRegistry
+from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 if TYPE_CHECKING:
     from langchain_core.language_models.chat_models import BaseChatModel
 
     from app.agents.graph_binding import GraphBinding
     from app.agents.instruction_producers import InstructionProducerSpec
+    from app.agents.llm_logging_middleware import LLMLoggingMiddleware
     from app.agents.model_capability_routing import (
         CapabilityRoutingMiddleware,
         ProviderModelCandidate,
@@ -311,6 +312,7 @@ def assemble_agent(
     dependency_provider: AgentRuntimeDependencyProvider,
     resource_registry: ResourceRegistry,
     resource_activation: ResourceActivationCoordinator | None,
+    contribution_tool_specs: tuple[ParsedCustomToolSpec, ...],
     name: str | None = None,
     override_model: BaseChatModel | None = None,
     model_routing_enabled: bool = True,
@@ -324,6 +326,7 @@ def assemble_agent(
     skill_catalog: PublishedSkillCatalog | None = None,
     graph_binding: GraphBinding,
     workspace_root: Path,
+    model_logs: LLMLoggingMiddleware | None = None,
 ) -> AgentEventSource:
     """注入真实执行依赖，按本次执行的 selector 解析图工厂。"""
     from app.agents.graph_binding import GRAPH_FACTORY_REGISTRY
@@ -359,7 +362,7 @@ def assemble_agent(
     custom_tool_specs = resolve_agent_custom_tool_specs(
         tool_config["custom"],
         context=f"agent {resolved_agent_id} 的 tools.custom",
-        contributions=dependency_provider.get_contribution_tool_specs(),
+        contributions=contribution_tool_specs,
     )
     configured_custom_tool_names = {spec.name for spec in custom_tool_specs}
     custom_tool_confirmation_names = confirmation_tool_names & configured_custom_tool_names
@@ -369,6 +372,7 @@ def assemble_agent(
     builder = cast("Callable[..., AgentEventSource]", GRAPH_FACTORY_REGISTRY.resolve(graph_binding))
     return builder(
         model=override_model,
+        model_logs=model_logs,
         model_plan=model_plan,
         model_routing_enabled=model_routing_enabled,
         response_format=None,

@@ -1,6 +1,6 @@
 # 目录用途
 
-存放 BoxTeam 内置的 Skill 制作指南。
+存放 Backyard 内置的 Skill 制作指南。
 
 # 可修改内容
 

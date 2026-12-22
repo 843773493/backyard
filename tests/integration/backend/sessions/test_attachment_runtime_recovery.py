@@ -23,7 +23,7 @@ from tests.support.e2e_control.harness import control_request
 
 
 def directory_state(case: CommunicationCase) -> tuple[str, str, int, str]:
-    path = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    path = case.workspace / ".bkyd/attachments/catalog.sqlite"
     with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as connection:
         row, = connection.execute(
             "SELECT a.binding_token,a.state,d.release_pending,d.availability "
@@ -92,6 +92,6 @@ async def test_hard_restart_preserves_queued_attachment_and_releases_only_stale_
         control.release(head_call, "model.response_ready")
         control.release(tail_call, "model.response_ready")
         if barrier_armed:
-            control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+            control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
                 "action": "release_match", "barrier_id": barrier,
             })

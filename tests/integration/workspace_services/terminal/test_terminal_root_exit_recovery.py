@@ -65,7 +65,7 @@ os._exit(0)
         assert os.getpgid(root_process.pid) == root_process.pid
         assert all(executing(process) for process in tracked)
         (control / "exit-root").touch()
-        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+        state_file = root / ".bkyd/terminal-manager/terminals.sqlite"
         async with asyncio.timeout(8):
             while True:
                 record, = read_terminal_state(state_file)["terminals"]

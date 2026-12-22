@@ -12,11 +12,11 @@ from app.core.filesystem import _atomic as atomic_fs
 from app.core.filesystem import restrict_private_path_access
 from app.runtime import chatgpt_auth
 from app.runtime.chatgpt_auth import (
-    configure_litellm_chatgpt_auth_directory,
     ensure_chatgpt_oauth_ready,
     ensure_litellm_chatgpt_model_capabilities,
     is_chatgpt_oauth_provider,
     read_ready_chatgpt_account,
+    resolve_chatgpt_auth_files,
 )
 
 
@@ -57,19 +57,19 @@ def _write_codex_auth(path: Path, *, access_token: str = "") -> None:
     )
 
 
-def test_chatgpt_auth_defaults_to_boxteam_user_directory(
+def test_chatgpt_auth_defaults_to_backyard_user_directory(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     _set_test_home(monkeypatch, tmp_path / "home")
 
-    token_dir = configure_litellm_chatgpt_auth_directory()
+    files = resolve_chatgpt_auth_files({})
 
-    assert token_dir == (tmp_path / "boxteam-home" / "auth" / "chatgpt").resolve()
-    assert token_dir == Path(os.environ["CHATGPT_TOKEN_DIR"])
+    assert files.installed == (tmp_path / "backyard-home" / "auth" / "chatgpt" / "auth.json").resolve()
+    assert "CHATGPT_TOKEN_DIR" not in os.environ
 
 
 def test_chatgpt_auth_preserves_explicit_token_directory(
@@ -78,12 +78,12 @@ def test_chatgpt_auth_preserves_explicit_token_directory(
 ) -> None:
     explicit_dir = tmp_path / "custom-chatgpt-auth"
     monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(explicit_dir))
-    monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
+    monkeypatch.setenv("CHATGPT_AUTH_FILE", "custom.json")
     _set_test_home(monkeypatch, tmp_path / "home")
 
-    token_dir = configure_litellm_chatgpt_auth_directory()
+    files = resolve_chatgpt_auth_files({})
 
-    assert token_dir == explicit_dir.resolve()
+    assert files.installed == explicit_dir.resolve() / "custom.json"
 
 
 @pytest.mark.parametrize("custom_codex_home", [False, True])
@@ -96,13 +96,14 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, cu
     source = codex_home / "auth.json"
     _write_codex_auth(source)
     original = source.read_bytes()
-    boxteam_home = tmp_path / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    backyard_home = tmp_path / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
 
-    token_dir = configure_litellm_chatgpt_auth_directory()
-    target = token_dir / "auth.json"
+    files = resolve_chatgpt_auth_files({})
+    ensure_chatgpt_oauth_ready(files)
+    target = files.installed
     migrated = json.loads(target.read_text(encoding="utf-8"))
     assert source.read_bytes() == original
 
@@ -115,15 +116,14 @@ def test_chatgpt_auth_migrates_codex_tokens_once(monkeypatch, tmp_path: Path, cu
     }
     if os.name != "nt":
         assert target.stat().st_mode & 0o777 == 0o600
-        assert token_dir.stat().st_mode & 0o777 == 0o700
+        assert target.parent.stat().st_mode & 0o777 == 0o700
 
-    target.write_text('{"access_token": "litellm-owned"}\n', encoding="utf-8")
+    installed = {**migrated, "refresh_token": "rotated-by-backyard"}
+    target.write_text(json.dumps(installed), encoding="utf-8")
     _write_codex_auth(source, access_token=_access_token(2_100_000_000))
-    configure_litellm_chatgpt_auth_directory()
+    ensure_chatgpt_oauth_ready(files)
 
-    assert json.loads(target.read_text(encoding="utf-8")) == {
-        "access_token": "litellm-owned"
-    }
+    assert json.loads(target.read_text(encoding="utf-8")) == installed
 
 
 def test_chatgpt_auth_derives_missing_account_id_from_current_codex_jwt(
@@ -149,12 +149,13 @@ def test_chatgpt_auth_derives_missing_account_id_from_current_codex_jwt(
         encoding="utf-8",
     )
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
 
-    token_dir = configure_litellm_chatgpt_auth_directory()
-    migrated = json.loads((token_dir / "auth.json").read_text(encoding="utf-8"))
+    files = resolve_chatgpt_auth_files({})
+    ensure_chatgpt_oauth_ready(files)
+    migrated = json.loads(files.installed.read_text(encoding="utf-8"))
 
     assert migrated["account_id"] == "jwt-account"
 
@@ -172,13 +173,13 @@ def test_expired_chatgpt_auth_is_replaced_by_valid_codex_auth(
 ) -> None:
     now = int(time.time())
     home = tmp_path / "home"
-    boxteam_home = tmp_path / "boxteam-home"
+    backyard_home = tmp_path / "backyard-home"
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
-    token_dir = configure_litellm_chatgpt_auth_directory()
-    target = token_dir / "auth.json"
+    files = resolve_chatgpt_auth_files({})
+    target = files.installed
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(
         json.dumps(
@@ -198,7 +199,7 @@ def test_expired_chatgpt_auth_is_replaced_by_valid_codex_auth(
         access_token=_access_token(now + 3600),
     )
 
-    ensure_chatgpt_oauth_ready(token_dir)
+    ensure_chatgpt_oauth_ready(files)
 
     refreshed = json.loads(target.read_text(encoding="utf-8"))
     assert refreshed["access_token"] == _access_token(now + 3600)
@@ -227,39 +228,38 @@ def test_expired_chatgpt_auth_fails_fast_without_valid_codex_auth(
     )
     restrict_private_path_access(target)
     _set_test_home(monkeypatch, home)
+    monkeypatch.setenv("CHATGPT_TOKEN_DIR", str(token_dir))
+    monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
 
-    try:
-        ensure_chatgpt_oauth_ready(token_dir)
-    except RuntimeError as error:
-        assert "codex login" in str(error)
-    else:
-        raise AssertionError("过期凭据必须快速失败")
+    with pytest.raises(RuntimeError, match="codex login"):
+        ensure_chatgpt_oauth_ready(resolve_chatgpt_auth_files({}))
 
 
 def test_cooldown_account_read_never_imports_or_replaces_codex_credentials(monkeypatch, tmp_path: Path) -> None:
     home = tmp_path / "home"
-    boxteam_home = tmp_path / "boxteam-home"
+    backyard_home = tmp_path / "backyard-home"
     _set_test_home(monkeypatch, home)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.delenv("CHATGPT_TOKEN_DIR", raising=False)
     monkeypatch.delenv("CHATGPT_AUTH_FILE", raising=False)
     _write_codex_auth(home / ".codex" / "auth.json")
-    auth_file = boxteam_home / "auth" / "chatgpt" / "auth.json"
-    assert read_ready_chatgpt_account() is None
+    files = resolve_chatgpt_auth_files({})
+    auth_file = files.installed
+    assert read_ready_chatgpt_account(files) is None
     assert not auth_file.exists()
     assert "CHATGPT_TOKEN_DIR" not in os.environ
 
-    token_dir = configure_litellm_chatgpt_auth_directory()
-    assert read_ready_chatgpt_account() == "account-1"
+    ensure_chatgpt_oauth_ready(files)
+    assert read_ready_chatgpt_account(files) == "account-1"
     original = json.loads(auth_file.read_bytes())
     expired = json.dumps({**original, "expires_at": 0, "account_id": "expired-account"}).encode()
     auth_file.write_bytes(expired)
-    assert read_ready_chatgpt_account() is None
+    assert read_ready_chatgpt_account(files) is None
     assert auth_file.read_bytes() == expired
-    assert ensure_chatgpt_oauth_ready(token_dir) == "account-1"
+    assert ensure_chatgpt_oauth_ready(files) == "account-1"
     auth_file.write_bytes(b"[]")
     with pytest.raises(TypeError, match="JSON 对象"):
-        read_ready_chatgpt_account()
+        read_ready_chatgpt_account(files)
     assert auth_file.read_bytes() == b"[]"
 
 
@@ -300,8 +300,11 @@ def auth_read_case(request, monkeypatch, tmp_path):
         restrict_private_path_access(target)
     if request.param == "target":
         source = target
-    invoke = (configure_litellm_chatgpt_auth_directory if request.param == "migration"
-              else lambda: ensure_chatgpt_oauth_ready(token_dir))
+    files = resolve_chatgpt_auth_files({})
+
+    def invoke():
+        return ensure_chatgpt_oauth_ready(files)
+
     artifact = "chatgpt_auth" if request.param == "target" else "codex_auth"
     return source, target, invoke, artifact
 

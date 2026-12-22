@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import WorkspaceMarkdownRenderer from "./WorkspaceMarkdownRenderer";
 
-const path = "boxteam://workspace/ws/resources/files/root/docs/start.md";
+const path = "backyard://workspace/ws/resources/files/root/docs/start.md";
 
 test("标题沿 GitHub slug 规则，重复标题及跨文件锚点保留定位", async () => {
   const opens: string[][] = [];
@@ -22,7 +22,7 @@ test("标题沿 GitHub slug 规则，重复标题及跨文件锚点保留定位"
   act(() => links[0].props.onClick(event));
   expect(scrolls).toEqual(["duplicate"]);
   await act(async () => links[1].props.onClick(event));
-  expect(opens).toEqual([["boxteam://workspace/ws/resources/files/root/docs/next.md", "#%E5%AE%89%E8%A3%85"]]);
+  expect(opens).toEqual([["backyard://workspace/ws/resources/files/root/docs/next.md", "#%E5%AE%89%E8%A3%85"]]);
   act(() => renderer.unmount());
 });
 
@@ -47,12 +47,12 @@ test("规范资源 URI 保留锚点，危险协议仍由标准清理链拦截", 
   const opens: string[][] = [];
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<WorkspaceMarkdownRenderer apiPort={0} workspaceId="ws" path={path}
-    content={`[规范引用](boxteam://workspace/ws/resources/files/root/next.md#heading)\n\n[危险](javascript:alert)\n\n[外部](https://example.com/)`}
+    content={`[规范引用](backyard://workspace/ws/resources/files/root/next.md#heading)\n\n[危险](javascript:alert)\n\n[外部](https://example.com/)`}
     onOpenWorkspacePath={async (path, fragment) => { opens.push([path, fragment!]); }} />); });
   const links = renderer.root.findAllByType("a");
-  expect(links.map(link => link.props.href)).toEqual(["boxteam://workspace/ws/resources/files/root/next.md#heading", "https://example.com/"]);
+  expect(links.map(link => link.props.href)).toEqual(["backyard://workspace/ws/resources/files/root/next.md#heading", "https://example.com/"]);
   await act(async () => links[0].props.onClick({ preventDefault() {} }));
-  expect(opens).toEqual([["boxteam://workspace/ws/resources/files/root/next.md", "#heading"]]);
+  expect(opens).toEqual([["backyard://workspace/ws/resources/files/root/next.md", "#heading"]]);
   expect(links[1].props.rel).toBe("noopener noreferrer");
   act(() => renderer.unmount());
 });

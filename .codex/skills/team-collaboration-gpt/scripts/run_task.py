@@ -388,7 +388,7 @@ def main() -> int:
             raise ValueError(f"不允许覆盖运行参数：{name}")
         overrides[name] = value
     environment.update(overrides)
-    for name in ("TMPDIR", "TMP", "TEMP", "BOXTEAM_HOME"):
+    for name in ("TMPDIR", "TMP", "TEMP", "BACKYARD_HOME"):
         if name in environment:
             target = Path(environment[name]).resolve(strict=True)
             if not target.is_relative_to(project / "out"):

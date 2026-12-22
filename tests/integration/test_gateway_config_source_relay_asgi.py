@@ -140,7 +140,7 @@ class RelayCase:
 async def relay_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RelayCase]:
     from app.gateway.main import gateway_http_exception_handler
 
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     registry = GatewayWorkspaceRegistry(gateway_id=LOCAL, storage_path=tmp_path / "workspaces.json")
     connection = RemoteGatewayConnection(
         connection_id=CONNECTION, name="B", host="remote.test", port=22, username="tester",
@@ -243,7 +243,7 @@ async def test_relay_preserves_body_key_credentials_target_and_request_id(
 ) -> None:
     case = relay_case
     headers = {TARGET_GATEWAY_ID_HEADER: REMOTE, "X-Request-ID": "same-request", "Content-Type": "application/json",
-               "X-Local-Token": "never-forward", "Cookie": "private=cookie", "X-BoxTeam-Gateway-Id": OTHER}
+               "X-Local-Token": "never-forward", "Cookie": "private=cookie", "X-Backyard-Gateway-Id": OTHER}
     body = case.body if method != "GET" else b""
     response = await case.client.request(method, path, content=body, headers=headers,
                                          params={"idempotency_key": "原键/+% 空格", "gateway_connection_id": CONNECTION})
@@ -254,9 +254,9 @@ async def test_relay_preserves_body_key_credentials_target_and_request_id(
     sent = case.reply.requests[0]
     assert sent.method == method and sent.url.path == path and sent.content == body
     assert list(sent.url.params.multi_items()) == [("idempotency_key", "原键/+% 空格")]
-    assert sent.headers["X-BoxTeam-Federation-Token"] == case.credential.token
+    assert sent.headers["X-Backyard-Federation-Token"] == case.credential.token
     assert sent.headers[TARGET_GATEWAY_ID_HEADER] == REMOTE
-    assert sent.headers["X-BoxTeam-Gateway-Id"] == LOCAL
+    assert sent.headers["X-Backyard-Gateway-Id"] == LOCAL
     assert sent.headers["X-Request-ID"] == "same-request"
     assert "X-Local-Token" not in sent.headers and "Cookie" not in sent.headers
     assert not case.process.closed and case.registry.remote_gateway_connection(CONNECTION) == case.connection
@@ -407,7 +407,7 @@ async def test_management_relay_preserves_candidate_body_query_and_request_ident
     body = json.dumps(payload, ensure_ascii=False, indent=2).encode() if method == "POST" else b""
     response = await case.client.request(method, "/api/gateway/config/" + endpoint, content=body, headers={
         TARGET_GATEWAY_ID_HEADER: REMOTE, "Content-Type": "application/json", "X-Request-ID": "management-request",
-        "X-Local-Token": "never-forward", "Cookie": "never=forward", "X-BoxTeam-Gateway-Id": OTHER,
+        "X-Local-Token": "never-forward", "Cookie": "never=forward", "X-Backyard-Gateway-Id": OTHER,
     }, params=[("candidate_ref", "B原候选/+%"), ("tag", "first"), ("tag", "second"), ("gateway_connection_id", CONNECTION)])
     assert response.status_code == 200, response.text
     assert response.content == case.reply.response_content
@@ -417,8 +417,8 @@ async def test_management_relay_preserves_candidate_body_query_and_request_ident
     assert forwarded.method == method and forwarded.url.path == "/api/gateway/config/" + endpoint
     assert forwarded.content == body
     assert list(forwarded.url.params.multi_items()) == [("candidate_ref", "B原候选/+%"), ("tag", "first"), ("tag", "second")]
-    assert forwarded.headers["X-BoxTeam-Federation-Token"] == case.credential.token
-    assert forwarded.headers["X-BoxTeam-Gateway-Id"] == LOCAL and forwarded.headers[TARGET_GATEWAY_ID_HEADER] == REMOTE
+    assert forwarded.headers["X-Backyard-Federation-Token"] == case.credential.token
+    assert forwarded.headers["X-Backyard-Gateway-Id"] == LOCAL and forwarded.headers[TARGET_GATEWAY_ID_HEADER] == REMOTE
     assert "X-Local-Token" not in forwarded.headers and "Cookie" not in forwarded.headers
     assert case.reply.clients[0].is_closed
     case.registry.remove_remote_gateway(CONNECTION)

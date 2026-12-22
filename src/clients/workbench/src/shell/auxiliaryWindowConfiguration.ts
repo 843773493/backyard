@@ -49,7 +49,7 @@ export function observeAuxiliaryWindowConfiguration(gatewayId: string, signal: A
       invalidated = false;
       try {
         const projection = await gateway.request<PublishedAuxiliaryWindows>('/api/gateway/config/auxiliary-windows', {
-          headers: { 'X-BoxTeam-Target-Gateway-Id': gatewayId }, cache: 'no-store', signal,
+          headers: { 'X-Backyard-Target-Gateway-Id': gatewayId }, cache: 'no-store', signal,
         });
         if (projection.gateway_id !== gatewayId) throw new Error(t('settings.source.schemaOwnerMismatch'));
         if (invalidated || signal.aborted) continue;

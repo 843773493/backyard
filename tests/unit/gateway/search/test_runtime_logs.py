@@ -223,5 +223,5 @@ async def test_named_management_preserves_original_auth_boundary(log_http: httpx
         from app.core.path_utils import get_gateway_root
         credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").issue(
             connection_id="log-peer", peer_gateway_id="gateway_" + "b" * 32)
-        accepted = await log_http.post(path, json=query, headers={"X-BoxTeam-Federation-Token": credential.token})
+        accepted = await log_http.post(path, json=query, headers={"X-Backyard-Federation-Token": credential.token})
         assert accepted.status_code == 200 and accepted.json()["data"]["gateway_id"] == GATEWAY

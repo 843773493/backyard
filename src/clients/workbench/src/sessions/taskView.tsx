@@ -1,7 +1,7 @@
 import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { useSyncExternalStore } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
-import PersistentTasks, { type TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
+import PersistentTaskPanel, { type TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTaskPanel.js';
 import WarmConfirmProvider from '../../../web/src/components/shell/WarmConfirmProvider.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
 import type { TaskThreadTargetDTO } from '../../../web/src/api/persistentTasks.js';
@@ -31,7 +31,7 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
 
   const openThread = async ({ session_id, thread_id, uri }: TaskThreadTargetDTO) => {
     const path = `workspace/${encodeURIComponent(owner.workspaceId)}/resources/session/${encodeURIComponent(session_id)}/threads/${encodeURIComponent(thread_id)}`;
-    if (!target || (uri !== `boxteam://${path}` && uri !== `boxteam://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
+    if (!target || (uri !== `backyard://${path}` && uri !== `backyard://${encodeURIComponent(target.gatewayId)}/${path}`)) throw new Error(t('workbench.persistentTasks.threadUriMismatch'));
     await gateway.assertWorkspace(owner, target.route);
     await editors.openEditor(new ThreadInput({ ...owner, gatewayId: target.gatewayId, sessionId: session_id, threadId: thread_id, title: thread_id, gatewayConnectionId: target.route.gateway_connection_id }), threadOpenOptions(target.route.gateway_connection_id, { pinned: true }));
   };
@@ -43,7 +43,7 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
 
   return <WarmConfirmProvider><div className="task-view" aria-busy={snapshot.loading}>
     {!target && error && <ListFeedback kind="error" message={t('workbench.persistentTasks.loadFailed', error)} />}
-    {target ? <PersistentTasks apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}
+    {target ? <PersistentTaskPanel apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}
       intent={intent} onAction={async (action, source, configuration) => (await commands.executeCommand(taskActionCommand(action),
         { owner: gatewayWorkspaceOwner(source.target), task: source.task, source, configuration })) === true}
       hostError={error ? t('workbench.persistentTasks.loadFailed', error) : undefined} onOpenSession={openSession} onOpenThread={openThread} /> : null}

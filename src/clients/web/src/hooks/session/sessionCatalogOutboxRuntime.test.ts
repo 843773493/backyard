@@ -788,6 +788,126 @@ describe("失败 confirmed owner 的恢复边界", () => {
 });
 
 describe("navigation 事件的真实 runtime 消费", () => {
+  test.each(["暂停工作区", "卸载目录"])("%s时已提交的改名只补读一次快照", async (reason) => {
+    let snapshotReads = 0;
+    const errors: string[] = [];
+    installGatewayFetch(withDefaultGatewayApiResponses(({ path }) => {
+      if (path !== "/api/v1/session-catalog/snapshot") return undefined;
+      snapshotReads += 1;
+      return apiSuccessResponse({ workspace_id: WORKSPACE_ID,
+        catalog_revision: 8, event_seq_watermark: 1, generation: 1 });
+    }));
+    const notifications = navigationNotifications(() => ({ workspace_id: WORKSPACE_ID,
+      catalog_revision: 7, event_seq_watermark: 0, generation: 1 }));
+    const committed = createDeferredResult<void>();
+    let stored: CatalogOutboxStoredOperation | undefined;
+    const runtime = createSessionCatalogOutboxRuntime({
+      apiPort: API_PORT, observeChanges: notifications.observeChanges, onError: message => errors.push(message),
+      openPersistence: async () => ({
+        load: async () => [],
+        async insert(key, operation) {
+          stored = { partition_key: key, client_sequence: 1, operation: { ...operation, client_sequence: 1 } };
+          return stored;
+        },
+        async applyReceipts(_key, receipts) {
+          if (receipts.length === 0) return [];
+          if (!stored) throw new Error("回执到达前应已保存改名命令");
+          for (const receipt of receipts) stored.operation = applyCatalogOutboxOperationReceipt(stored.operation, receipt);
+          return [stored];
+        },
+        delete: async () => {},
+      }),
+      adapter: {
+        async enqueue(_port, _target, intents) {
+          const receipts = intents.map((intent): SessionCatalogOperationReceipt => ({
+            ...rejectedReceipt(), operation_id: intent.client_operation_id, state: "committed",
+            committed_catalog_revision: 8, error_code: null, error_detail: null,
+          }));
+          return { workspace_id: WORKSPACE_ID, accepted_count: receipts.length, receipts, created_node_ids: {} };
+        },
+        async queryStatus() { throw new Error("已提交的改名无需查询操作状态"); },
+      },
+    });
+    const unregister = runtime.registerFailureOwner({ async refresh() {}, async waitForProjection() {} });
+    const unsubscribe = runtime.subscribe(() => {
+      for (const { outbox } of runtime.getSnapshot().values()) {
+        if (outbox.operations.some(operation => operation.state === "committed")) committed.release();
+      }
+    });
+    let resume = () => {};
+    try {
+      await runtime.openWorkspace(WORKSPACE_TARGET);
+      await notifications.send();
+      expect(errors).toEqual([]);
+      expect(runtime.confirmedRevision(WORKSPACE_TARGET)).toBe(7);
+      expect(snapshotReads).toBe(0);
+      const { handle, operationId } = await runtime.submit(WORKSPACE_TARGET,
+        { kind: "rename_node", targetNodeId: "cnode_1", name: "新名字" }, { baseCatalogRevision: 7, expectedRevision: 3 });
+      await committed.promise;
+      expect(snapshotReads).toBe(0);
+      const completion = runtime.waitForTerminal(handle, operationId);
+      void completion.catch(() => {});
+      await flushReactEffects();
+      expect(snapshotReads).toBe(0);
+      if (reason === "暂停工作区") resume = pauseWorkspaceObservations([GATEWAY_WORKSPACE_ID]);
+      else unregister();
+      await expect(completion).resolves.toMatchObject({ state: "committed", committed_catalog_revision: 8 });
+      expect(snapshotReads).toBe(1);
+      expect(errors).toEqual([]);
+    } finally {
+      unsubscribe();
+      runtime.dispose();
+      resume();
+    }
+  });
+
+  test("连续创建只应用增量；漏收创建时重新确认目录", async () => {
+    const reads: string[] = [];
+    const errors: string[] = [];
+    installGatewayFetch(withDefaultGatewayApiResponses(({ path }) => {
+      if (path !== "/api/v1/session-catalog/navigation-events") return undefined;
+      reads.push(path);
+      return apiSuccessResponse({ workspace_id: WORKSPACE_ID, event_seq_watermark: 0,
+        items: [], next_cursor: null, has_more: false, cursor_gone: false });
+    }));
+    let notified: SessionCatalogSnapshot = { workspace_id: WORKSPACE_ID, catalog_revision: 7,
+      event_seq_watermark: 0, generation: 7, projection_revision: "view-7" };
+    const notifications = navigationNotifications(() => notified);
+    const refreshed: number[] = [];
+    const applied: number[] = [];
+    const runtime = createSessionCatalogOutboxRuntime({
+      apiPort: API_PORT, onError: error => errors.push(error), observeChanges: notifications.observeChanges,
+      openPersistence: async () => ({
+        load: async () => [], insert: async () => { throw new Error("通知不得写入 outbox"); },
+        applyReceipts: async () => [], delete: async () => {},
+      }),
+    });
+    runtime.registerFailureOwner({
+      async refresh(_target, _outbox, revision) { refreshed.push(revision); },
+      async applySessionInsertion(_target, snapshot) {
+        applied.push(snapshot.catalog_revision);
+        return true;
+      },
+      async waitForProjection() {},
+    });
+    try {
+      await runtime.openWorkspace(WORKSPACE_TARGET);
+      await notifications.send();
+      for (const revision of [8, 10, 11]) {
+        notified = {
+          ...notified, catalog_revision: revision, generation: revision, projection_revision: `view-${revision}`,
+          session_insertion: { index: 0, node: { node_id: `ses_${revision}`, name: "新会话",
+            kind: "session", has_children: false, node_revision: 1, state: "active" } },
+        };
+        await notifications.send();
+      }
+      expect(applied).toEqual([8, 11]);
+      expect(refreshed).toEqual([7, 10]);
+      expect(reads).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally { runtime.dispose(); }
+  });
+
   test("服务端未受理且没有推送时，未知操作仍查询原ID再重试；受理后停止定时查询", async () => {
     const { record } = persistedOperation();
     let stored = record;
@@ -1007,8 +1127,6 @@ describe("navigation 事件的真实 runtime 消费", () => {
       const initialized = new Promise<void>((resolve) => { ready = resolve; });
       let completed!: () => void;
       const reconciled = new Promise<void>((resolve) => { completed = resolve; });
-      let afterRefresh!: () => void;
-      const resumed = new Promise<void>((resolve) => { afterRefresh = resolve; });
       installGatewayFetch(({ path, url, init }) => {
         if (path === "/api/gateway/health") return apiSuccessResponse({ gateway_id: GATEWAY_ID });
         if (path === "/api/v1/session-catalog/snapshot") return apiSuccessResponse({
@@ -1017,10 +1135,9 @@ describe("navigation 事件的真实 runtime 消费", () => {
         });
         if (path === "/api/v1/session-catalog/navigation-events") {
           expect(init?.signal?.aborted).toBe(false);
-          const query = new URL(url).searchParams;
+          const query = new URL(url, 'http://localhost').searchParams;
           const after = Number(query.get("after"));
           requestedAfter.push(after);
-          if (after === 2) afterRefresh();
           const page: SessionCatalogNavigationEventsPage = {
             workspace_id: WORKSPACE_ID, event_seq_watermark: watermark,
             items: [], next_cursor: null, has_more: false, cursor_gone: false,
@@ -1082,11 +1199,11 @@ describe("navigation 事件的真实 runtime 消费", () => {
         }
         if (interruptedAt !== null) await notifications.send();
         await reconciled;
+        const readsAtConfirmation = requestedAfter.length;
         await notifications.send();
-        await resumed;
         expect(refreshed).toEqual(interruptedAt === null ? [7, 9] : [7, 9, 9]);
         if (interruptedAt !== null) expect(requestedAfter[interruptedAt]).toBe(0);
-        expect(requestedAfter).toContain(2);
+        expect(requestedAfter).toHaveLength(readsAtConfirmation);
         expect(handle.driver.current().operations).toEqual([]);
         if (mode === "真实同文案错误") {
           expect(errors).toHaveLength(1);
@@ -1100,7 +1217,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
 describe("navigation 对账中的已打开会话 owner", () => {
   const owner: Session = {
     session_id: "ses_catalog_owner", workspace_id: WORKSPACE_ID,
-    resource_identity: "catalog-owner", uri: "boxteam://catalog-owner", scope: "workspace",
+    resource_identity: "catalog-owner", uri: "backyard://catalog-owner", scope: "workspace",
     title: "已打开 owner", title_source: "user", parent_session_id: null,
     archived_at: undefined,
     created_at: "2026-10-13T00:00:00Z", updated_at: "2026-10-13T00:00:00Z",

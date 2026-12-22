@@ -1,6 +1,6 @@
 import { t } from '../../../shared/core/i18n/index.js';
 
-export const APPEARANCE_SETTING = "boxteam.appearance";
+export const APPEARANCE_SETTING = "backyard.appearance";
 export const DEFAULT_THEME_BACKGROUND_OVERLAY = "linear-gradient(180deg, rgb(17 19 24 / 0.08) 0%, rgb(17 19 24 / 0.16) 54%, rgb(17 19 24 / 0.44) 100%)";
 
 /** 当前 Workbench profile 的展示配置，不属于 Gateway 业务协议。 */
@@ -68,9 +68,9 @@ export async function preloadThemeImage(
 }
 
 export function applyBackground(background: AppearanceBackground, root: HTMLElement): void {
-  root.style.setProperty("--bt-background-image", background.image ? `url(${JSON.stringify(background.image)})` : "none");
+  root.style.setProperty("--bkyd-background-image", background.image ? `url(${JSON.stringify(background.image)})` : "none");
   for (const key of ["position", "size", "repeat", "overlay"] as const) {
-    if (background.image) root.style.setProperty(`--bt-background-${key}`, background[key]);
-    else root.style.removeProperty(`--bt-background-${key}`);
+    if (background.image) root.style.setProperty(`--bkyd-background-${key}`, background[key]);
+    else root.style.removeProperty(`--bkyd-background-${key}`);
   }
 }

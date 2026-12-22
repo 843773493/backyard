@@ -128,7 +128,7 @@ async def test_powershell_executes_unicode_crlf_and_exit_code(
             client,
             gateway,
             terminal_id,
-            "Write-Output 'BOXTEAM_PS_中文'; Write-Output 'BOXTEAM_PS_CRLF'; exit 7\r\n",
+            "Write-Output 'BACKYARD_PS_中文'; Write-Output 'BACKYARD_PS_CRLF'; exit 7\r\n",
         )
         snapshot = await _wait_snapshot(
             client,
@@ -138,8 +138,8 @@ async def test_powershell_executes_unicode_crlf_and_exit_code(
 
         raw_buffer = str(snapshot.get("buffer", ""))
         display_buffer = str(snapshot.get("display_buffer", ""))
-        assert "BOXTEAM_PS_中文" in display_buffer, repr(raw_buffer)
-        assert "BOXTEAM_PS_CRLF" in display_buffer, repr(raw_buffer)
+        assert "BACKYARD_PS_中文" in display_buffer, repr(raw_buffer)
+        assert "BACKYARD_PS_CRLF" in display_buffer, repr(raw_buffer)
         assert "\r" in raw_buffer, repr(raw_buffer)
         assert snapshot.get("exit_code") == 7, snapshot
 
@@ -189,9 +189,9 @@ async def test_powershell_websocket_input_kill_and_delete(
                     {
                         "type": "input",
                         "data": (
-                            "Write-Output 'BOXTEAM_PS_READY'; "
+                            "Write-Output 'BACKYARD_PS_READY'; "
                             "$value = Read-Host 'value'; "
-                            "Write-Output ('BOXTEAM_PS_INPUT:' + $value); "
+                            "Write-Output ('BACKYARD_PS_INPUT:' + $value); "
                             "Start-Sleep -Seconds 30\r\n"
                         ),
                     }
@@ -203,12 +203,12 @@ async def test_powershell_websocket_input_kill_and_delete(
                 gateway,
                 terminal_id,
                 lambda snapshot: (
-                    "BOXTEAM_PS_READY" in str(snapshot.get("display_buffer", ""))
+                    "BACKYARD_PS_READY" in str(snapshot.get("display_buffer", ""))
                 ),
             )
 
             await websocket.send(
-                json.dumps({"type": "input", "data": "BOXTEAM_INPUT_中文\r\n"})
+                json.dumps({"type": "input", "data": "BACKYARD_INPUT_中文\r\n"})
             )
             await _receive_type(websocket, "input")
             snapshot = await _wait_snapshot(
@@ -216,7 +216,7 @@ async def test_powershell_websocket_input_kill_and_delete(
                 gateway,
                 terminal_id,
                 lambda current: (
-                    "BOXTEAM_PS_INPUT:BOXTEAM_INPUT_中文"
+                    "BACKYARD_PS_INPUT:BACKYARD_INPUT_中文"
                     in str(current.get("display_buffer", ""))
                 ),
             )
@@ -260,19 +260,19 @@ async def test_agent_exec_command_uses_windows_cmd_and_powershell_wrappers(
 
         cmd_result = await tool.ainvoke(
             {
-                "cmd": "echo BOXTEAM_AGENT_CMD_中文 & cmd.exe /c exit 7",
+                "cmd": "echo BACKYARD_AGENT_CMD_中文 & cmd.exe /c exit 7",
                 "workdir": str(root),
             }
         )
         assert cmd_result["exit_code"] == 7
-        assert "BOXTEAM_AGENT_CMD_中文" in cmd_result["output"]
+        assert "BACKYARD_AGENT_CMD_中文" in cmd_result["output"]
 
         powershell_result = await tool.ainvoke(
             {
-                "cmd": 'Write-Output "BOXTEAM_AGENT_PS_中文"; cmd.exe /c exit 9',
+                "cmd": 'Write-Output "BACKYARD_AGENT_PS_中文"; cmd.exe /c exit 9',
                 "workdir": str(root),
                 "shell": "powershell.exe",
             }
         )
         assert powershell_result["exit_code"] == 9
-        assert "BOXTEAM_AGENT_PS_中文" in powershell_result["output"]
+        assert "BACKYARD_AGENT_PS_中文" in powershell_result["output"]

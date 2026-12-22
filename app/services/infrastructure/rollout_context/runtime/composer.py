@@ -92,7 +92,7 @@ class ContextPlanComposer:
                     plan_id=plan_id,
                     source_revision=contribution.source_revision,
                     semantic_kind=SemanticKind.RUNTIME_NOTICE.value
-                    if contribution.contribution_kind == "notice"
+                    if contribution.contribution_kind in {"notice", "csm_protocol_update"}
                     else SemanticKind.EXTENSION.value,
                     payload_kind=PayloadKind.STRUCTURED_CONTENT.value,
                     content_length=contribution.content_length,

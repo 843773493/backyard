@@ -1,7 +1,7 @@
 ## 1. 核对切换边界
 
 - [x] 1.1 以当前 checkout 核对固定上游的启动、窗口打开和项目创建调用方，以及虚拟 Provider 的设置、缓存、文件和搜索消费者。区分可删除的旧入口、应保留的单文件能力和仍使用的产品接线；与并行设置和主题改动核同文件 ownership，不覆盖其实现。
-  - 固定上游 `fc8954c90fe6`。启动、原生 Host 打开窗口及原 Workspace 编辑服务分别负责 URL、项目打开和落盘前变更。Git 工作树新开窗口需保留产品定位参数，不能随原生项目打开删掉。原虚拟 Provider 的设置和缓存转换、Search Editor 保存和工作区符号是剩余消费者；业务 `boxteam-file:` 与 Search Editor 的只读查询范围各有独立入口。
+  - 固定上游 `fc8954c90fe6`。启动、原生 Host 打开窗口及原 Workspace 编辑服务分别负责 URL、项目打开和落盘前变更。Git 工作树新开窗口需保留产品定位参数，不能随原生项目打开删掉。原虚拟 Provider 的设置和缓存转换、Search Editor 保存和工作区符号是剩余消费者；业务 `backyard-file:` 与 Search Editor 的只读查询范围各有独立入口。
 - [x] 1.2 在隔离实例经真实入口核对窗口 ID 对 IndexedDB、WorkingCopy 备份、Profile 关联与配置／密钥在途确认的影响。先证明只含 ID 的空窗口仍可利用现存状态 bucket、各资源 owner 不串用；登记不可恢复的旧虚拟引用和 Profile 关联范围，不以写新格式或清库替代验证。
   - `profile-02.log` 验证原 IndexedDB bucket、具名 Profile 的空窗口关联、两个工作区设置隔离和旧数据保留。`configuration-entities-07.log` 验证原 JSONC 工作副本恢复、配置成功写入后按原提交键查询，以及命名密钥成功创建后按原 ID 确认，均无重复写入。旧虚拟盘引用不自动改投，旧项目 Profile 关联保持原件，由用户在空窗口显式选择现存 Profile。
 

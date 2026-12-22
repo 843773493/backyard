@@ -12,7 +12,7 @@ from typing import Literal
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
 from app.gateway.ssh_command import ssh_path_option
-from configs.boxteam import SSH_KEY_NAME, install_gateway_development_assets
+from configs.backyard import SSH_KEY_NAME, install_gateway_development_assets
 
 READY_TIMEOUT_SECONDS = 60
 TARGET_READY_TIMEOUT_SECONDS = 240
@@ -43,7 +43,7 @@ class GatewayTargetE2EPaths:
     local_workspace: Path
     artifacts: Path
     remote_workspace: str
-    remote_boxteam_home: str
+    remote_backyard_home: str
 
 
 def build_remote_pair_command(target: GatewaySshTarget) -> str:
@@ -140,16 +140,16 @@ def _windows_gateway_start_command(
     *,
     remote_workspace_path: str,
     remote_gateway_port: int,
-    remote_boxteam_home: str,
+    remote_backyard_home: str,
 ) -> str:
     # TODO: 在原生 Windows 上通过 tests/integration/harness/test_windows_gateway_ssh.py 后再依赖此启动器。
     repository = target.repository_path
     python = _remote_python(target)
-    logs_root = _remote_join(target, remote_boxteam_home, "logs")
-    gateway_root = _remote_join(target, remote_boxteam_home, "state", "gateway")
+    logs_root = _remote_join(target, remote_backyard_home, "logs")
+    gateway_root = _remote_join(target, remote_backyard_home, "state", "gateway")
     runtime_manifest = _remote_join(
         target,
-        remote_boxteam_home,
+        remote_backyard_home,
         "runtime",
         "runtime-manifest.json",
     )
@@ -161,23 +161,23 @@ def _windows_gateway_start_command(
             f"$RepositoryRoot = {_powershell_quote(repository)}",
             f"$Python = {_powershell_quote(python)}",
             f"$WorkspaceRoot = {_powershell_quote(remote_workspace_path)}",
-            f"$BoxTeamHome = {_powershell_quote(remote_boxteam_home)}",
+            f"$BackyardHome = {_powershell_quote(remote_backyard_home)}",
             f"$LogsRoot = {_powershell_quote(logs_root)}",
             f"$RuntimeManifest = {_powershell_quote(runtime_manifest)}",
-            "foreach ($Path in @($BoxTeamHome, $WorkspaceRoot)) {",
+            "foreach ($Path in @($BackyardHome, $WorkspaceRoot)) {",
             "  if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Recurse -Force }",
             "}",
             "New-Item -ItemType Directory -Force -Path @($LogsRoot, $WorkspaceRoot) | Out-Null",
             "Set-Location -LiteralPath $RepositoryRoot",
-            f"& $Python -c {_powershell_quote(_PREPARE_SOURCE_RUNTIME)} $BoxTeamHome $RuntimeManifest",
+            f"& $Python -c {_powershell_quote(_PREPARE_SOURCE_RUNTIME)} $BackyardHome $RuntimeManifest",
             "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
             "$NodeExecutable = (Get-Command node.exe -ErrorAction Stop).Source",
-            "$env:BOXTEAM_HOME = $BoxTeamHome",
-            f"$env:BOXTEAM_GATEWAY_ROOT = {_powershell_quote(gateway_root)}",
-            "$env:BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT = $WorkspaceRoot",
-            "$env:BOXTEAM_RUNTIME_MANIFEST = $RuntimeManifest",
-            "$env:BOXTEAM_PYTHON_BIN = $Python",
-            "$env:BOXTEAM_NODE_BIN = $NodeExecutable",
+            "$env:BACKYARD_HOME = $BackyardHome",
+            f"$env:BACKYARD_GATEWAY_ROOT = {_powershell_quote(gateway_root)}",
+            "$env:BACKYARD_DEFAULT_USER_WORKSPACE_ROOT = $WorkspaceRoot",
+            "$env:BACKYARD_RUNTIME_MANIFEST = $RuntimeManifest",
+            "$env:BACKYARD_PYTHON_BIN = $Python",
+            "$env:BACKYARD_NODE_BIN = $NodeExecutable",
             "$env:PYTHONUNBUFFERED = '1'",
             (
                 "$GatewayArguments = @('-m', 'app.runtime.http_server', 'app.gateway.main:app', '--host', "
@@ -197,18 +197,18 @@ def _posix_gateway_start_command(
     *,
     remote_workspace_path: str,
     remote_gateway_port: int,
-    remote_boxteam_home: str,
+    remote_backyard_home: str,
 ) -> str:
-    remote_logs_root = _remote_join(target, remote_boxteam_home, "logs")
+    remote_logs_root = _remote_join(target, remote_backyard_home, "logs")
     runtime_manifest_path = _remote_join(
         target,
-        remote_boxteam_home,
+        remote_backyard_home,
         "runtime",
         "runtime-manifest.json",
     )
     gateway_root = _remote_join(
         target,
-        remote_boxteam_home,
+        remote_backyard_home,
         "state",
         "gateway",
     )
@@ -216,16 +216,16 @@ def _posix_gateway_start_command(
     if target.platform == "linux":
         runtime_preparation: tuple[str, ...] = ()
         runtime_paths = (
-            "BOXTEAM_NODE_BIN=/usr/local/bin/node",
+            "BACKYARD_NODE_BIN=/usr/local/bin/node",
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium",
         )
     else:
         # TODO: 用原生 macOS 目标验证 Node 与 Playwright Chromium 的安装位置。
         runtime_preparation = ("node_executable=$(command -v node);",)
-        runtime_paths = ('BOXTEAM_NODE_BIN="$node_executable"',)
+        runtime_paths = ('BACKYARD_NODE_BIN="$node_executable"',)
     commands = [
         "set -e;",
-        f"rm -rf {shlex.quote(remote_boxteam_home)} {shlex.quote(remote_workspace_path)};",
+        f"rm -rf {shlex.quote(remote_backyard_home)} {shlex.quote(remote_workspace_path)};",
         "mkdir -p "
         + " ".join(
             shlex.quote(path)
@@ -233,13 +233,13 @@ def _posix_gateway_start_command(
         )
         + ";",
         f"cd {shlex.quote(target.repository_path)};",
-        shlex.join((python, "-c", _PREPARE_SOURCE_RUNTIME, remote_boxteam_home, runtime_manifest_path)) + ";",
+        shlex.join((python, "-c", _PREPARE_SOURCE_RUNTIME, remote_backyard_home, runtime_manifest_path)) + ";",
         *runtime_preparation,
-        f"BOXTEAM_RUNTIME_MANIFEST={shlex.quote(runtime_manifest_path)}",
-        f"BOXTEAM_HOME={shlex.quote(remote_boxteam_home)}",
-        f"BOXTEAM_GATEWAY_ROOT={shlex.quote(gateway_root)}",
-        f"BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT={shlex.quote(remote_workspace_path)}",
-        f"BOXTEAM_PYTHON_BIN={shlex.quote(python)}",
+        f"BACKYARD_RUNTIME_MANIFEST={shlex.quote(runtime_manifest_path)}",
+        f"BACKYARD_HOME={shlex.quote(remote_backyard_home)}",
+        f"BACKYARD_GATEWAY_ROOT={shlex.quote(gateway_root)}",
+        f"BACKYARD_DEFAULT_USER_WORKSPACE_ROOT={shlex.quote(remote_workspace_path)}",
+        f"BACKYARD_PYTHON_BIN={shlex.quote(python)}",
         *runtime_paths,
         "PYTHONUNBUFFERED=1",
         "nohup",
@@ -271,7 +271,7 @@ def start_remote_gateway_via_ssh(
     target: GatewaySshTarget,
     remote_workspace_path: str,
     remote_gateway_port: int,
-    remote_boxteam_home: str,
+    remote_backyard_home: str,
 ) -> str:
     """在远端启动 Gateway，并让它拥有默认工作区后端。"""
     if not 1 <= remote_gateway_port <= 65535:
@@ -285,14 +285,14 @@ def start_remote_gateway_via_ssh(
             target,
             remote_workspace_path=remote_workspace_path,
             remote_gateway_port=remote_gateway_port,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
     else:
         command = _posix_gateway_start_command(
             target,
             remote_workspace_path=remote_workspace_path,
             remote_gateway_port=remote_gateway_port,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
     process_id = run_ssh_command(target, command, timeout=20).stdout.strip()
     if not process_id.isdecimal():
@@ -301,7 +301,7 @@ def start_remote_gateway_via_ssh(
         target=target,
         remote_gateway_port=remote_gateway_port,
         process_id=process_id,
-        remote_boxteam_home=remote_boxteam_home,
+        remote_backyard_home=remote_backyard_home,
     )
     return process_id
 
@@ -311,7 +311,7 @@ def wait_for_remote_gateway_ready(
     target: GatewaySshTarget,
     remote_gateway_port: int,
     process_id: str,
-    remote_boxteam_home: str,
+    remote_backyard_home: str,
 ) -> None:
     if not process_id.isdecimal():
         raise ValueError(f"远端 Gateway PID 无效: {process_id!r}")
@@ -323,13 +323,13 @@ def wait_for_remote_gateway_ready(
         if target.platform == "windows":
             stdout_path = _remote_join(
                 target,
-                remote_boxteam_home,
+                remote_backyard_home,
                 "logs",
                 "gateway.stdout.log",
             )
             stderr_path = _remote_join(
                 target,
-                remote_boxteam_home,
+                remote_backyard_home,
                 "logs",
                 "gateway.stderr.log",
             )
@@ -352,8 +352,8 @@ def wait_for_remote_gateway_ready(
             remote_command = (
                 f"process_state=$(ps -o stat= -p {shlex.quote(process_id)} 2>/dev/null); "
                 'case "$process_state" in ""|Z*) '
-                f"cat {shlex.quote(remote_boxteam_home + '/logs/gateway.stdout.log')} "
-                f"{shlex.quote(remote_boxteam_home + '/logs/gateway.stderr.log')}; "
+                f"cat {shlex.quote(remote_backyard_home + '/logs/gateway.stdout.log')} "
+                f"{shlex.quote(remote_backyard_home + '/logs/gateway.stderr.log')}; "
                 "exit 73;; esac; "
                 f"curl -fsS --max-time 5 http://127.0.0.1:{remote_gateway_port}"
                 "/api/gateway/health"
@@ -441,7 +441,7 @@ def read_remote_workspace_owner(
     target: GatewaySshTarget,
     *,
     remote_workspace_path: str,
-    remote_boxteam_home: str,
+    remote_backyard_home: str,
 ) -> tuple[str, str]:
     """在目标机器只读产品已生成的身份，不在中继解释远端路径。"""
     script = """import json, sys
@@ -453,7 +453,7 @@ print(json.dumps([
     read_workspace_id(Path(sys.argv[1])),
 ]))
 """
-    arguments = (_remote_python(target), "-c", script, remote_workspace_path, remote_boxteam_home)
+    arguments = (_remote_python(target), "-c", script, remote_workspace_path, remote_backyard_home)
     if target.platform == "windows":
         command = _powershell_command(
             "$ErrorActionPreference = 'Stop'; "

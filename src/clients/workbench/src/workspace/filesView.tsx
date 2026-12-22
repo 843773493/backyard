@@ -27,14 +27,15 @@ import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import { IWorkspaceBrowser } from './browseWorkspace.js';
 import { gitFileTreeDecorations } from './gitDecorations.js';
 import { withWorkspaceFileConnection, workspaceFileUri, workspaceFileEditorInput, workspaceFileSource } from './workspaceFiles.js';
-import workspaceStyles from '../../../web/src/styles/workspace/workspace.css?text';
+import workspaceStyles from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
+import fileTreeStyles from '../../../web/src/styles/workspace/fileTree.css?text';
 import layoutStyles from '../../../web/src/styles/foundation/workbenchLayout.css?text';
 import surfaceStyles from '../../../web/src/styles/foundation/panelShared.css?text';
 import menuStyles from '../../../web/src/styles/session/agentSessionsPanel.css?text';
 import filesStyles from './filesView.css?text';
-import actionButtonStyles from '@boxteam/ui/action-button.css?text';
+import actionButtonStyles from '@backyard/ui/action-button.css?text';
 
-export const filesViewId = 'boxteam.workspace.files';
+export const filesViewId = 'backyard.workspace.files';
 
 const registerDrop = (element: HTMLElement) => {
   const drop = registerInputDropTarget(element);
@@ -121,7 +122,7 @@ export class WorkspaceFilesView extends ViewPane {
 
   protected override renderBody(container: HTMLElement): void {
     super.renderBody(container);
-    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, surfaceStyles, menuStyles, filesStyles]));
+    this.surface = this._register(new ReactSurface(container, [actionButtonStyles, workspaceStyles, layoutStyles, fileTreeStyles, surfaceStyles, menuStyles, filesStyles]));
     this.observe(this.isBodyVisible());
   }
 
@@ -136,7 +137,7 @@ export class WorkspaceFilesView extends ViewPane {
     if (this.reveal?.ownerKey !== this.browser.state.selectedKey) this.reveal = undefined;
     const owner = target && { ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.browser.state.gatewayConnectionId };
     const editor = this.editors.activeEditor?.resource;
-    const current = editor?.scheme === 'boxteam-file' && workspaceFileSource(editor);
+    const current = editor?.scheme === 'backyard-file' && workspaceFileSource(editor);
     this.surface?.render(createElement(BrowseFiles, {
       reportStatus: this.reportStatus,
       browser: this.browser, visible: this.isBodyVisible(),

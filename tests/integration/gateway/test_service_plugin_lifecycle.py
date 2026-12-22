@@ -34,8 +34,8 @@ import asyncio, json, os
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
 
 configure_application_logging(service='lifecycle-probe')
 async def shutdown(): server.should_exit = True
@@ -55,9 +55,9 @@ async def apply_logging(request: Request, call_next):
     return await call_next(request)
 @app.get('/services/probe/value')
 async def value(request: Request):
-    return {**json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE']),
+    return {**json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE']),
         'pid': os.getpid(), 'request_id': request.headers.get('X-Request-ID')}
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']),
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']),
     log_config=None))
 asyncio.run(server.serve())
 '''
@@ -232,7 +232,7 @@ def _stop_launcher(
     environment: dict[str, str],
 ) -> subprocess.CompletedProcess[str]:
     stopper = subprocess.Popen(
-        [node, "packages/launcher/bin/boxteam.mjs", "stop"],
+        [node, "packages/launcher/bin/bkyd.mjs", "stop"],
         cwd=project_root,
         env=environment,
         stdout=subprocess.PIPE,
@@ -254,13 +254,13 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
 ) -> None:
     project_root = Path.cwd().resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     artifacts = context.artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
     workspace = Path(integration_workspace_root_path).resolve()
     # 生命周期验收不调用模型，隔离配置不能依赖开发机的 Provider 凭据。
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     workspace_config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     clear_test_provider_api_keys(workspace_config)
     workspace_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = (
@@ -285,17 +285,17 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
     _package_archive(archive)
     environment = {
         **os.environ,
-        "BOXTEAM_HOME": str(home),
-        "BOXTEAM_PROJECT_ROOT": str(project_root),
-        "BOXTEAM_RUNTIME_MANIFEST": str(runtime_manifest),
-        "BOXTEAM_PYTHON_BIN": str(python),
-        "BOXTEAM_NODE_BIN": node,
-        "BOXTEAM_GATEWAY_PORT": str(unused_tcp_port),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
+        "BACKYARD_HOME": str(home),
+        "BACKYARD_PROJECT_ROOT": str(project_root),
+        "BACKYARD_RUNTIME_MANIFEST": str(runtime_manifest),
+        "BACKYARD_PYTHON_BIN": str(python),
+        "BACKYARD_NODE_BIN": node,
+        "BACKYARD_GATEWAY_PORT": str(unused_tcp_port),
+        "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace),
         "WORKSPACE_ROOT": str(workspace),
-        "BOXTEAM_DEVELOPMENT_RESTART_RUNNER": bun,
-        "BOXTEAM_DEVELOPMENT_RESTART_SCRIPT": str(project_root / "scripts/launch/dev.mjs"),
-        "BOXTEAM_DEVELOPMENT_RESTART_CWD": str(project_root),
+        "BACKYARD_DEVELOPMENT_RESTART_RUNNER": bun,
+        "BACKYARD_DEVELOPMENT_RESTART_SCRIPT": str(project_root / "scripts/launch/dev.mjs"),
+        "BACKYARD_DEVELOPMENT_RESTART_CWD": str(project_root),
     }
     stdout_path, stderr_path = artifacts / "launcher.stdout.log", artifacts / "launcher.stderr.log"
     launcher = None
@@ -304,7 +304,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
     plugin_process: psutil.Process | None = None
     try:
         launcher = subprocess.Popen(
-            [node, "packages/launcher/bin/boxteam.mjs", "start", "--no-open"],
+            [node, "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
             cwd=project_root,
             env=environment,
             stdout=launcher_stdout,
@@ -567,7 +567,7 @@ def test_launcher_handoff_preserves_plugin_instance_and_full_stop_exits_it(
 
             # 完整停机后的恢复沿已保存配置，不复用旧进程或手工补建运行状态。
             launcher = subprocess.Popen(
-                [node, "packages/launcher/bin/boxteam.mjs", "start", "--no-open"],
+                [node, "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
                 cwd=project_root, env=environment, stdout=launcher_stdout, stderr=launcher_stderr, text=True,
             )
             register_test_process(launcher, launcher.terminate)

@@ -33,7 +33,6 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
     HistorySnapshotBounds,
     InternalExecutionHistoryPage,
     RolloutCheckpointIndex,
-    RolloutNotMaterializedError,
     RolloutReadSnapshot,
     RolloutTurnAnchor,
 )
@@ -85,14 +84,9 @@ class RolloutContextReader:
         allow_unmaterialized: bool = False,
     ) -> AsyncIterator[None]:
         """异步等待统一准入，内部同步 snapshot 在同一 Task 内重入。"""
-        try:
-            lock = self._storage.storage.read_lock(session_id, thread_id, checkpoint_ns)
-        except RolloutNotMaterializedError:
-            if not allow_unmaterialized:
-                raise
-            yield
-            return
-        async with lock:
+        async with self._storage.storage.read_lease(
+            session_id, thread_id, checkpoint_ns, allow_unmaterialized=allow_unmaterialized,
+        ):
             yield
 
     def open_snapshot(

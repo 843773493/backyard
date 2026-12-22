@@ -259,7 +259,7 @@ Debug 插件 SHALL 发布 `plugins/developer-tools/skills/debugging/SKILL.md`，
 
 #### Scenario: External model verification is explicit
 
-- **WHEN** 设置 `BOXTEAM_RUN_LIVE_DEBUG_E2E=1` 运行 live E2E
+- **WHEN** 设置 `BACKYARD_RUN_LIVE_DEBUG_E2E=1` 运行 live E2E
 - **THEN** 测试使用当前 Workspace provider 发送同一调试 prompt，并断言真实模型生成了读取 Skill、设置断点、调试控制和完成顺序；未设置时不得隐式调用外部模型
 
 ### Requirement: Human and Agent share one debug session without ownership transfer
@@ -289,7 +289,7 @@ Debugging Skill SHALL 明确说明：人类可能在 Agent 两次工具调用之
 
 ### Requirement: Conversation-driven debugging explains and mutates each stop
 
-系统 SHALL 支持用户仅给出自然语言目标后，由 Agent 从工作区源码中定位 JavaScript 入口和相关模块。Agent SHALL 先列举当前 Thread 方案；没有匹配方案时，用 `create_debug_configuration` 保存具名的 BoxTeam 原生 Thread 方案，不写 `.vscode/launch.json` 或私有业务文件。仅保存配置时不得启动运行；已附加时须先明确解除附加再创建、激活或启动 Thread 方案。创建回执 SHALL 给出新配置的 Thread 归属、ID 和名称。
+系统 SHALL 支持用户仅给出自然语言目标后，由 Agent 从工作区源码中定位 JavaScript 入口和相关模块。Agent SHALL 先列举当前 Thread 方案；没有匹配方案时，用 `create_debug_configuration` 保存具名的 Backyard 原生 Thread 方案，不写 `.vscode/launch.json` 或私有业务文件。仅保存配置时不得启动运行；已附加时须先明确解除附加再创建、激活或启动 Thread 方案。创建回执 SHALL 给出新配置的 Thread 归属、ID 和名称。
 
 执行调试时，Agent 按需设置断点并启动。每次真实暂停后，Agent SHALL 根据最新顶层 frame 说明该处代码的作用，再按用户要求通过 `evaluate_expression` 修改暂停帧中的计数变量，然后才继续到下一断点。此类计数变量操作不改写源码；一般表达式会在目标进程执行，可能有其它副作用，未知结果不得重放。
 

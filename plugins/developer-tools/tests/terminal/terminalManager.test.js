@@ -35,8 +35,8 @@ function createManager(options) {
 function createTerminalTestWorkspace() {
   const root = path.join(workspaceRunRoot, randomUUID());
   cpSync(path.join(import.meta.dirname, "../fixtures/terminal_cwd_workspace"), root, { recursive: true });
-  mkdirSync(path.join(root, ".boxteam"), { recursive: true });
-  writeFileSync(path.join(root, ".boxteam", "workspace-identity.json"), JSON.stringify({
+  mkdirSync(path.join(root, ".bkyd"), { recursive: true });
+  writeFileSync(path.join(root, ".bkyd", "workspace-identity.json"), JSON.stringify({
     workspace_id: "00000000-0000-4000-8000-000000000001",
   }));
   return root;
@@ -263,7 +263,7 @@ test("无效工作目录公开拒绝不含原生路径，原始原因留在诊�
 test("Terminal owner 拒绝旧记录格式且不迁移或覆盖原始数据", async () => {
   const root = createTerminalTestWorkspace();
   const workspaceId = "00000000-0000-4000-8000-000000000001";
-  const stateFile = path.join(root, ".boxteam", "terminal-manager", "terminals.json");
+  const stateFile = path.join(root, ".bkyd", "terminal-manager", "terminals.json");
   mkdirSync(path.dirname(stateFile), { recursive: true });
   const original = `${JSON.stringify({
     workspace_id: workspaceId,
@@ -284,7 +284,7 @@ test("终端落盘只保存一份原始输出，重启重建完整展示快照",
   const root = createTerminalTestWorkspace();
   const workspaceId = "00000000-0000-4000-8000-000000000001";
   const manager = createManager({ workspaceRoot: root, workspaceId });
-  const rawOutput = "__BOXTEAM_CMD_START_ab12__\r\n中文输出\r\n__BOXTEAM_CMD_DONE_ab12__:0\r\n";
+  const rawOutput = "__BACKYARD_CMD_START_ab12__\r\n中文输出\r\n__BACKYARD_CMD_DONE_ab12__:0\r\n";
   const session = new TerminalSession({
     manager,
     record: {
@@ -300,8 +300,8 @@ test("终端落盘只保存一份原始输出，重启重建完整展示快照",
       last_command: "printf 中文输出",
       last_command_status: "completed",
       last_command_exit_code: 0,
-      last_command_start_marker: "__BOXTEAM_CMD_START_ab12__",
-      last_command_done_marker: "__BOXTEAM_CMD_DONE_ab12__",
+      last_command_start_marker: "__BACKYARD_CMD_START_ab12__",
+      last_command_done_marker: "__BACKYARD_CMD_DONE_ab12__",
       completion_event_id: "terminal_completed:term_durable_output:9",
     },
   });

@@ -30,7 +30,7 @@ export async function observeImageCache(page, allReads) {
   await session.send('Network.enable');
   return async (owner, label, expectedStatus) => {
     phase = label;
-    const uri = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
+    const uri = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'backyard-file',
       authority: owner.gatewayId, path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/native-cache.png` }).toString(), owner);
     await page.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri, [undefined, { pinned: true }]), uri);
     const image = page.locator('.image-preview-editor').filter({ visible: true }).locator('img');

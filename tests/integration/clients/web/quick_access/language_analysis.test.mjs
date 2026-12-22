@@ -30,7 +30,7 @@ async function fixture(callback) {
   const registry = new m.LanguageFeatureRegistry(), removed = new m.Emitter(), calls = [], pending = [];
   const service = new m.OutlineModelService({ documentSymbolProvider: registry },
     { for: () => ({ get: () => 0, update: () => 0 }) }, { onModelRemoved: removed.event });
-  const registration = registry.register({ language: 'json', scheme: 'boxteam-file' }, {
+  const registration = registry.register({ language: 'json', scheme: 'backyard-file' }, {
     displayName: '受控异步符号源', provideDocumentSymbols(model, token) {
       const gate = Promise.withResolvers();
       calls.push({ gate, token, modelId: model.id, version: model.getVersionId(), uri: model.uri.toString() });
@@ -39,7 +39,7 @@ async function fixture(callback) {
     },
   });
   const model = (id, gateway) => ({ id, version: 1, language: 'json',
-    uri: m.URI.parse(`boxteam-file://${gateway}/workspace/root/same.json`),
+    uri: m.URI.parse(`backyard-file://${gateway}/workspace/root/same.json`),
     getVersionId() { return this.version; }, getLanguageId() { return this.language; }, isTooLargeForSyncing: () => false });
   const get = (model, token = m.CancellationToken.None) => {
     const promise = service.getOrCreate(model, token); pending.push(promise); return promise;

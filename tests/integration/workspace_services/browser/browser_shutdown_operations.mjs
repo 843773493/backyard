@@ -34,8 +34,8 @@ async function scenario(phase) {
   const workspaceId = randomUUID();
   const workspaceRoot = path.join(run.workspaceRoot, `${phase}-${randomUUID()}`);
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
-  await mkdir(path.join(workspaceRoot, ".boxteam"), { recursive: true });
-  await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
+  await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
+  await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
   const manager = new BrowserManager({ workspaceRoot, workspaceId });
   const browserId = `browser_${randomUUID().replaceAll("-", "")}`;
   const navigation = { entered: barrier(), response: barrier() };
@@ -196,8 +196,8 @@ async function creationDuringShutdown(phase) {
   const workspaceId = randomUUID();
   const workspaceRoot = path.join(run.workspaceRoot, `${phase}-${randomUUID()}`);
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
-  await mkdir(path.join(workspaceRoot, ".boxteam"), { recursive: true });
-  await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
+  await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
+  await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
   const manager = new BrowserManager({ workspaceRoot, workspaceId });
   const browserId = `browser_${randomUUID().replaceAll("-", "")}`;
   const navigation = { entered: barrier(), response: barrier() };
@@ -324,8 +324,8 @@ async function checkpointCleanupFailure() {
   const workspaceId = randomUUID();
   const workspaceRoot = path.join(run.workspaceRoot, `cleanup-failure-${randomUUID()}`);
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
-  await mkdir(path.join(workspaceRoot, ".boxteam"), { recursive: true });
-  await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
+  await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
+  await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
   const manager = new BrowserManager({ workspaceRoot, workspaceId });
   const firstId = `browser_${randomUUID().replaceAll("-", "")}`;
   const secondId = `browser_${randomUUID().replaceAll("-", "")}`;
@@ -397,8 +397,8 @@ async function shutdownOwnerObservation() {
   const workspaceId = randomUUID();
   const workspaceRoot = path.join(run.workspaceRoot, `shutdown-owner-${randomUUID()}`);
   await cp(path.join(run.projectRoot, "tests/fixtures/workspaces/default_test_workspace"), workspaceRoot, { recursive: true });
-  await mkdir(path.join(workspaceRoot, ".boxteam"), { recursive: true });
-  await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
+  await mkdir(path.join(workspaceRoot, ".bkyd"), { recursive: true });
+  await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: workspaceId }));
   const manager = new BrowserManager({ workspaceRoot, workspaceId });
   const entered = barrier(), release = barrier(), peerDone = barrier();
   let closing, restored;

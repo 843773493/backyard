@@ -4,7 +4,7 @@ import { pathToFileURL } from "node:url";
 
 import { loadRuntimeManifest, resolveNodeExecutable } from "../../../packages/launcher/src/configuration/runtime-manifest.mjs";
 
-const marker = "BOXTEAM_INSTALLED_PROCESS_RUNTIME";
+const marker = "BACKYARD_INSTALLED_PROCESS_RUNTIME";
 const pipeCommand = `print("${marker}"); raise SystemExit(37)`;
 const ptyProbe = `
 import assert from "node:assert/strict";
@@ -35,7 +35,7 @@ export function verifyInstalledProcessRuntime(manifestPath, environment) {
   // Windows 的 PATH 键不区分大小写，保留系统目录等环境，移除所有 PATH 来源。
   const env = Object.fromEntries(Object.entries(environment).filter(([key]) => key.toUpperCase() !== "PATH"));
   const options = { cwd: runtime.runtimeRoot, env: { ...env, PATH: "" }, encoding: "utf8", timeout: 15000, windowsHide: true };
-  const pipe = spawnSync(python, ["-I", path.join(root, "boxteam_process_runtime.py"),
+  const pipe = spawnSync(python, ["-I", path.join(root, "backyard_process_runtime.py"),
     "--runtime-root", root, "--timeout-seconds", "5", "--", python, "-I", "-c", pipeCommand], options);
   if (pipe.error) throw pipe.error;
   if (pipe.status !== 37 || pipe.stdout.trim() !== marker) {

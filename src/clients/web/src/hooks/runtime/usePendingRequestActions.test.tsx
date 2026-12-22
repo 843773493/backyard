@@ -64,7 +64,7 @@ function session(): Session {
     thread_id: "thr_018f0000000070008000000000000001",
     workspace_id: "ws_local",
     resource_identity: `fixture-${SESSION_ID}`,
-    uri: `boxteam://workspace/ws_local/resources/session/${SESSION_ID}`,
+    uri: `backyard://workspace/ws_local/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "待处理队列错误语义",
     title_source: "user",

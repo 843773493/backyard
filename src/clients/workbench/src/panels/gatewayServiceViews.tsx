@@ -120,7 +120,7 @@ class GatewayServiceView extends ViewPane {
           workspaces={snapshot.workspaces} workspaceKey={gatewayWorkspaceKey(workspace)} gatewayConnectionId={target.gateway_connection_id}
           onLoadWorkspace={key => runBackendCommand('loadWorkspace', key)} onUnloadWorkspace={key => runBackendCommand('unloadWorkspace', key)}
           onSafeRestartBackend={key => runBackendCommand('safeRestart', key)} onForceRestartBackend={key => runBackendCommand('forceRestart', key)}
-          onViewLogs={() => void this.commands.executeCommand('boxteam.gateway.diagnostics', target, workspace.workspace_id)
+          onViewLogs={() => void this.commands.executeCommand('backyard.gateway.diagnostics', target, workspace.workspace_id)
             .catch(error => this.notifications.error(error))}
           onShowForceRestart={(anchor, run) => this.menus.showContextMenu({
             getAnchor: () => anchor,
@@ -140,10 +140,10 @@ class GatewayServiceView extends ViewPane {
         body = workspaceDiagnostics && !workspace ? <>{scopeControl}{workspaceUnavailable}</>
             : <GatewayDiagnosticsPanel scopeControl={scopeControl} key={JSON.stringify([scopeKey, workspaceDiagnostics ? workspace?.workspace_id : undefined])}
               apiPort={0} target={{ ...target, workspace_id: workspaceDiagnostics ? workspace?.workspace_id : undefined }}
-              onOpenRetention={owner => void this.commands.executeCommand('boxteam.settings.openTarget', { ...target, ...owner },
+              onOpenRetention={owner => void this.commands.executeCommand('backyard.settings.openTarget', { ...target, ...owner },
                 { source_scope: 'gateway' }, { settingsCategory: 'observability' })
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openRetentionFailed', errorSummary(error))))}
-              onOpenLog={owner => void this.commands.executeCommand('boxteam.output.openLog', owner)
+              onOpenLog={owner => void this.commands.executeCommand('backyard.output.openLog', owner)
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openOutputFailed', errorSummary(error))))} />;
       }
     }
@@ -165,7 +165,7 @@ for (const [kind, key, icon, order] of [
   }, ViewContainerLocation.Panel);
   views.registerViews([{ id: viewId, name: title, ctorDescriptor: new SyncDescriptor(GatewayServiceView) }], container);
   registerAction2(class extends Action2 {
-    constructor() { super({ id: 'boxteam.gateway.' + kind, title, f1: true }); }
+    constructor() { super({ id: 'backyard.gateway.' + kind, title, f1: true }); }
     async run(accessor: ServicesAccessor, explicit?: ManagementTarget | string, workspaceId?: string): Promise<void> {
       const views = accessor.get(IViewsService), quick = accessor.get(IQuickInputService);
       const requested = typeof explicit === 'object' ? { ...explicit } : explicit;

@@ -10,9 +10,9 @@ async function launchChromium({ run, usePage }) {
   run.addCleanup('已删历史 Chromium', () => browser.close());
   const page = await browser.newPage({ viewport: { width: 1700, height: 1000 } });
   usePage(page);
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   return { async reload() {
-    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.reload({ waitUntil: 'domcontentloaded' });
   } };
 }

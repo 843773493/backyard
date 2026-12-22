@@ -129,7 +129,7 @@ async def test_llm_request_log_round_trip(
     assert "llm_request_prompt_replay_trace" not in agent_state_jsonl
 
     session_dir = get_session_path_resolver(
-        Path(e2e_workspace_root_path).resolve() / ".boxteam" / "sessions"
+        Path(e2e_workspace_root_path).resolve() / ".bkyd" / "sessions"
     ).resolve_session_node(session_id)
     expected_log_dir = (
         session_dir / "logs" / "llm_requests"

@@ -13,8 +13,8 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import overload
 from uuid import uuid4
 
-from boxteam_plugin_sdk.failures import redact_failure_text
-from boxteam_process_runtime import (
+from backyard_plugin_sdk.failures import redact_failure_text
+from backyard_process_runtime import (
     ProcessExitUnconfirmedError,
     process_supervisor_path,
     spawn_owned_process,
@@ -421,7 +421,7 @@ class WorkspaceGitRepository:
             return _text(_git(self.root, *diff, limit=_TEXT_BYTES)[1])
 
         # 模拟 Git 将工作树写入 index，新增对象和 index 均只落在本次预览的临时目录。
-        with TemporaryDirectory(prefix="boxteam-git-commit-preview-") as directory:
+        with TemporaryDirectory(prefix="backyard-git-commit-preview-") as directory:
             scratch = Path(directory)
             index = scratch / "index"
             source_index = native_io_path(self.git_dir / "index")
@@ -641,7 +641,7 @@ class WorkspaceGitRepository:
 
         errors = []
         try:
-            with TemporaryDirectory(prefix="boxteam-git-worktree-") as temp:
+            with TemporaryDirectory(prefix="backyard-git-worktree-") as temp:
                 patterns = Path(temp) / "patterns"
                 ignored = list_paths("--exclude-standard")
                 linked = set()
@@ -863,7 +863,7 @@ class WorkspaceGitRepository:
 
     def merge_preview(self, relative: str, *, diff3: bool) -> str:
         merge = self._merge(relative)
-        with TemporaryDirectory(prefix="boxteam-git-merge-") as directory:
+        with TemporaryDirectory(prefix="backyard-git-merge-") as directory:
             inputs = [Path(directory) / label for label in ("Current", "Base", "Incoming")]
             for path, contents in zip(inputs, (merge.current, merge.base or "", merge.incoming), strict=True):
                 path.write_bytes(contents.encode("utf-8"))
@@ -952,7 +952,7 @@ def _pathspec(paths: tuple[str, ...]) -> bytes:
         if any(part.casefold() == ".git" for part in parts):
             raise ValueError("Git 管理目录不是可操作文件")
         # 复用原工作区路径段的约束，不接受绝对路径、父级跳转或 Git 通配表达式。
-        file_uri_child("boxteam://workspace/workspace/resources/files/root", *parts)
+        file_uri_child("backyard://workspace/workspace/resources/files/root", *parts)
     return ("\0".join(paths) + "\0").encode("utf-8")
 
 

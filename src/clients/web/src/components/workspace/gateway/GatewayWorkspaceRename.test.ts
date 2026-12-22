@@ -49,7 +49,7 @@ try {
     throw new Error(`重命名接口路径错误: ${requestUrl}`);
   }
   const headers = new Headers(requestInit?.headers);
-  if (headers.get("X-BoxTeam-Workspace-Id") !== WORKSPACE_ID || headers.get("X-BoxTeam-Target-Gateway-Id") !== "gateway_dev") {
+  if (headers.get("X-Backyard-Workspace-Id") !== WORKSPACE_ID || headers.get("X-Backyard-Target-Gateway-Id") !== "gateway_dev") {
     throw new Error("工作区重命名没有发送原生 Gateway／UUID 归属");
   }
   if (requestInit?.method !== "PATCH") {

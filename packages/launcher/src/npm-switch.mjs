@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { initializeUserConfiguration } from "./config-bootstrap.mjs";
 import { loadRuntimeManifest, assertRuntimeResources, resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
@@ -16,67 +16,109 @@ import { acceptNpmUpdate, enableNpmRelease, generationLocation, prepareRuntimeGe
 import { npmRegistry } from "./configuration/npm-registry.mjs";
 import { scheduleComponentUpdate } from "./configuration/component-update-schedule.mjs";
 
-export function scheduleNpmUpdate({ boxteamHome, environment, runtime, logger }) {
-  const launcher = path.join(path.dirname(environment.BOXTEAM_NPM_ENTRY), "bin/boxteam.mjs");
-  const logPath = path.join(boxteamHome, "installations", "last-npm-update.log");
-  const workerEnvironment = { ...environment };
-  // 更新命令须从固定 npm 入口读取最新 descriptor，结束后独立于原 Launcher 存活。
-  delete workerEnvironment.BOXTEAM_RUNTIME_MANIFEST;
-  delete workerEnvironment.BOXTEAM_NPM_SWITCH_TOKEN;
-  delete workerEnvironment.BOXTEAM_RUNTIME_LOG_SINK;
-  delete workerEnvironment.BOXTEAM_SERVICE_LOG_CAPTURED;
-  return scheduleComponentUpdate(async () => {
-    const log = await open(logPath, "w", 0o600);
-    let child;
-    try {
-      child = spawn(runtime.nodeExecutable, [launcher, "update"], {
-        env: workerEnvironment, detached: true, stdio: ["ignore", log.fd, log.fd],
-      });
-      child.unref();
-      const [code, signal] = await once(child, "exit");
-      if (code !== 0) throw new Error(`更新进程退出: ${signal ?? code}，见 ${logPath}`);
-    } finally {
-      await log.close();
-    }
-  }, { onError: error => logger.error(`Linux 后台检查更新失败：${String(error)}`) });
+const receiptPath = backyardHome => path.join(backyardHome, "installations", "last-workbench-update.json");
+
+export async function readWorkbenchUpdate(backyardHome) {
+  const receipt = await readFile(receiptPath(backyardHome), "utf8").then(JSON.parse, error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!receipt) return null;
+  const { pid, ...status } = receipt;
+  return status.status === "running" && !processIsAlive(pid) ? { ...status, status: "failed" } : status;
 }
 
-export async function updateNpmRuntime({ boxteamHome, entry, release, current, environment, onComponent }) {
+export async function reportWorkbenchUpdate(backyardHome, operation, run) {
+  const file = receiptPath(backyardHome);
+  async function report(status) {
+    const temporary = `${file}.${operation}`;
+    await writeFile(temporary, JSON.stringify({ operation, pid: process.pid, ...status }), { mode: 0o600 });
+    await rename(temporary, file);
+  }
+  await report({ status: "running" });
+  try {
+    const result = await run();
+    await report({ status: result.status, version: result.prepared ?? result.running });
+    return result;
+  } catch (error) {
+    await report({ status: "failed" });
+    throw error;
+  }
+}
+
+export async function startNpmUpdate({ backyardHome, environment, runtime }, operation) {
+  const launcher = path.join(runtime.runtimeRoot, "launcher/bin/bkyd.mjs");
+  const logPath = path.join(backyardHome, "installations", operation ? "last-workbench-update.log" : "last-npm-update.log");
+  const workerEnvironment = { ...environment };
+  // 执行当前运行时代的更新代码，选择与试启动仍绑定到固定 npm 入口。
+  delete workerEnvironment.BACKYARD_RUNTIME_MANIFEST;
+  delete workerEnvironment.BACKYARD_NPM_SWITCH_TOKEN;
+  delete workerEnvironment.BACKYARD_RUNTIME_LOG_SINK;
+  delete workerEnvironment.BACKYARD_SERVICE_LOG_CAPTURED;
+  delete workerEnvironment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+  if (operation) workerEnvironment.BACKYARD_WORKBENCH_UPDATE_OPERATION = operation;
+  const log = await open(logPath, "w", 0o600);
+  try {
+    const child = spawn(runtime.nodeExecutable, [launcher, "update"], {
+      env: workerEnvironment, detached: true, stdio: ["ignore", log.fd, log.fd],
+    });
+    const done = once(child, "exit").then(([code, signal]) => {
+      if (code !== 0) throw new Error(`更新进程退出: ${signal ?? code}，见 ${logPath}`);
+    });
+    // 先交付实际启动结果，旧 Launcher 退出时无需等待负责换代的进程。
+    void done.catch(() => {});
+    await once(child, "spawn");
+    child.unref();
+    return { done };
+  } finally {
+    await log.close();
+  }
+}
+
+export function scheduleNpmUpdate(options) {
+  return scheduleComponentUpdate(async () => {
+    await (await startNpmUpdate(options)).done;
+  }, { onError: error => options.logger.error(`Linux 后台检查更新失败：${String(error)}`) });
+}
+
+export async function updateNpmRuntime({ backyardHome, entry, release, current, environment, onComponent }) {
   const { Lock, openLock } = await import("@lickle/lock");
-  const guard = await openLock(path.join(boxteamHome, "installations", "npm-update.lock"), Lock.Exclusive, { timeout: 5_000 });
+  const guard = await openLock(path.join(backyardHome, "installations", "npm-update.lock"), Lock.Exclusive, { timeout: 5_000 });
   let directory;
   try {
-    const running = readLauncherLock(boxteamHome)?.value;
+    const running = readLauncherLock(backyardHome)?.value;
     if (!running || !processIsAlive(running.pid) || running.npm_entry !== entry ||
-        running.manifest_path !== path.join(generationLocation(boxteamHome, current), "runtime-manifest.json")) {
+        running.manifest_path !== path.join(generationLocation(backyardHome, current), "runtime-manifest.json")) {
       throw new Error("当前实例与此 npm 入口的启用版本不一致，请先从该入口启动或显式重启");
     }
     // 同一更新锁内复用暂存位置，下次检查会清理异常退出留下的包。
-    directory = path.join(boxteamHome, "installations", ".npm-update");
+    directory = path.join(backyardHome, "installations", ".npm-update");
     await rm(directory, { recursive: true, force: true });
     await mkdir(directory, { mode: 0o700 });
     const node = resolveNodeExecutable(loadRuntimeManifest(running.manifest_path));
     const registry = npmRegistry({ node, directory, environment });
     const candidate = await registry.candidate(release, current);
     if (!candidate) return { status: "current", target: release.target, running: running.version };
-    const update = await acceptNpmUpdate({ boxteamHome, entry, release, current, candidate: candidate.release, indexBytes: candidate.indexBytes });
+    const update = await acceptNpmUpdate({ backyardHome, entry, release, current, candidate: candidate.release, indexBytes: candidate.indexBytes });
     if (!update) return { status: "current", target: release.target, running: running.version };
     const root = await prepareRuntimeGeneration({
-      boxteamHome, release: candidate.release, pin: true, onComponent,
-      readArchive: (component) => registry.component(release.target, component),
+      backyardHome, release: candidate.release, pin: true, onComponent,
+      readArchive: (component) => registry.component(release.target, component, release.edition),
     });
-    const targetEnvironment = { ...environment, BOXTEAM_NPM_ENTRY: entry, BOXTEAM_RUNTIME_MANIFEST: path.join(root, "runtime-manifest.json") };
+    const targetEnvironment = { ...environment, BACKYARD_NPM_ENTRY: entry, BACKYARD_RUNTIME_MANIFEST: path.join(root, "runtime-manifest.json") };
     const runtime = discoverRuntime({ environment: targetEnvironment });
-    if (runtime.version !== candidate.release.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与渠道目标不一致");
-    const url = await switchNpmRuntime(runtime, boxteamHome, targetEnvironment, {
+    if (runtime.version !== candidate.release.version || runtime.distribution !== "npm" || runtime.edition !== (release.edition ?? "stable")) {
+      throw new Error("发布的运行时代与渠道目标不一致");
+    }
+    const url = await switchNpmRuntime(runtime, backyardHome, targetEnvironment, {
       expectedToken: running.token,
       async assertCandidate() {
-        if (discoverNpmComponentRelease(release.version).manifest_sha256 !== release.manifest_sha256) {
+        if (discoverNpmComponentRelease(release.version, release.edition, entry).manifest_sha256 !== release.manifest_sha256) {
           throw new Error("准备渠道候选期间 npm 安装已变化，请重新检查");
         }
         await update.assertCurrent();
       },
-      commitEnabled: () => enableNpmRelease(boxteamHome, entry, release, candidate.release),
+      commitEnabled: () => enableNpmRelease(backyardHome, entry, release, candidate.release),
     });
     return url ? { status: "updated", target: release.target, running: runtime.version, url }
       : { status: "blocked", target: release.target, running: running.version, prepared: runtime.version };
@@ -94,10 +136,10 @@ async function assertRuntimeCanSwitch(runtime, environment, processRuntimeRoot) 
 }
 
 function startGeneration(runtime, environment, token) {
-  const launcher = path.join(runtime.runtimeRoot, "launcher/bin/boxteam.mjs");
+  const launcher = path.join(runtime.runtimeRoot, "launcher/bin/bkyd.mjs");
   const child = spawn(resolveNodeExecutable(runtime), [
     launcher, "start", "--no-open",
-  ], { env: { ...environment, BOXTEAM_NPM_SWITCH_TOKEN: token, BOXTEAM_RUNTIME_MANIFEST: runtime.manifestPath },
+  ], { env: { ...environment, BACKYARD_NPM_SWITCH_TOKEN: token, BACKYARD_RUNTIME_MANIFEST: runtime.manifestPath },
     // 常驻进程写入 Launcher 日志，通过 IPC 回传本次启动结果。
     stdio: ["ignore", "ignore", "ignore", "ipc"], detached: true });
   let timer;
@@ -110,29 +152,29 @@ function startGeneration(runtime, environment, token) {
   return { child, ready };
 }
 
-async function confirmGeneration(startup, runtime, boxteamHome) {
+async function confirmGeneration(startup, runtime, backyardHome) {
   const url = await startup.ready;
-  const instance = readLauncherLock(boxteamHome)?.value;
+  const instance = readLauncherLock(backyardHome)?.value;
   if (instance?.pid !== startup.child.pid || instance.manifest_path !== runtime.manifestPath) {
     throw new Error("Launcher 就绪回执与目标运行时代不匹配");
   }
   await verifyInstalledWorkspace(url);
-  if (!processIsAlive(instance.pid) || readLauncherLock(boxteamHome)?.value.token !== instance.token) {
+  if (!processIsAlive(instance.pid) || readLauncherLock(backyardHome)?.value.token !== instance.token) {
     throw new Error("工作台初始化期间目标 Launcher 已退出或被替换");
   }
   startup.child.unref();
   return url;
 }
 
-export async function switchNpmRuntime(runtime, boxteamHome, environment, {
+export async function switchNpmRuntime(runtime, backyardHome, environment, {
   expectedToken, assertCandidate, commitEnabled,
 } = {}) {
-  const file = npmSwitchPath(boxteamHome);
-  const owner = environment.BOXTEAM_NPM_ENTRY;
+  const file = npmSwitchPath(backyardHome);
+  const owner = environment.BACKYARD_NPM_ENTRY;
   const token = randomUUID();
-  const current = await withLauncherAdmission(boxteamHome, async () => {
-    if (readNpmSwitch(boxteamHome)) throw new Error(`已有未结清的 npm 切换：${file}`);
-    const old = readLauncherLock(boxteamHome)?.value;
+  const current = await withLauncherAdmission(backyardHome, async () => {
+    if (readNpmSwitch(backyardHome)) throw new Error(`已有未结清的 npm 切换：${file}`);
+    const old = readLauncherLock(backyardHome)?.value;
     const running = old && processIsAlive(old.pid);
     if (expectedToken !== undefined && (!running || old.token !== expectedToken)) {
       throw new Error("准备渠道候选期间运行实例已变化，请重新检查");
@@ -154,7 +196,7 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment, {
   if (!current) return null;
   try {
     const stopped = await stopLauncher({
-      boxteamHome, expectedToken: current.old.token, requireIdle: expectedToken !== undefined,
+      backyardHome, expectedToken: current.old.token, requireIdle: expectedToken !== undefined,
     });
     if (stopped.status === "blocked") {
       await rm(file);
@@ -162,7 +204,7 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment, {
     }
   } catch (error) {
     if (error instanceof LauncherStopRejected ||
-        (expectedToken === undefined && readLauncherLock(boxteamHome)?.value.token === current.old.token &&
+        (expectedToken === undefined && readLauncherLock(backyardHome)?.value.token === current.old.token &&
           processIsAlive(current.old.pid))) {
       await rm(file);
     }
@@ -172,13 +214,13 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment, {
   let url;
   try {
     target = startGeneration(runtime, environment, token);
-    url = await confirmGeneration(target, runtime, boxteamHome);
+    url = await confirmGeneration(target, runtime, backyardHome);
     await commitEnabled?.();
   } catch (error) {
     try {
-      const active = readLauncherLock(boxteamHome)?.value;
+      const active = readLauncherLock(backyardHome)?.value;
       if (active && active.pid === target?.child.pid && active.manifest_path === runtime.manifestPath) {
-        await stopLauncher({ boxteamHome, expectedToken: active.token });
+        await stopLauncher({ backyardHome, expectedToken: active.token });
       }
       if (target?.child.pid && target.child.exitCode === null && target.child.signalCode === null) {
         await once(target.child, "exit", { signal: AbortSignal.timeout(5_000) });
@@ -186,7 +228,7 @@ export async function switchNpmRuntime(runtime, boxteamHome, environment, {
       // 恢复预检使用当前 Launcher 的监督器，目标 Python 和配置源码仍来自原代。
       await assertRuntimeCanSwitch(current.oldRuntime, environment, runtime.applicationRoot);
       const recovery = startGeneration(current.oldRuntime, environment, token);
-      await confirmGeneration(recovery, current.oldRuntime, boxteamHome);
+      await confirmGeneration(recovery, current.oldRuntime, backyardHome);
       await rm(file);
     } catch (recoveryError) {
       throw new AggregateError([error, recoveryError], `切换和恢复未结清，保留两代与记录 ${file}`);

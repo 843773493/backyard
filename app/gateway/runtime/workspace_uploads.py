@@ -75,7 +75,7 @@ class WorkspaceUploadProcesses:
         restrict_private_path_access(state, is_directory=True)
         password = secrets.token_urlsafe(36)
         config = state / "service.conf"
-        atomic_write_private(config, f"[accounts]\n  boxteam: {password}\n", inherit=True, sync_file=False, sync_directory=False)
+        atomic_write_private(config, f"[accounts]\n  backyard: {password}\n", inherit=True, sync_file=False, sync_directory=False)
         port = allocate_local_port()
         command = [
             sys.executable, "-B", "-u", "-m", "copyparty", "-c", str(config),
@@ -84,7 +84,7 @@ class WorkspaceUploadProcesses:
             "--snap-wri", "1", "--snap-drop", "720", "--no-dav", "--no-zip",
             "--no-thumb", "--no-robots", "--no-logues", "--no-readme", "--no-mv",
             "--hist", str(state / "history"),
-            "-v", f"{root}:/stage:rw,boxteam",
+            "-v", f"{root}:/stage:rw,backyard",
         ]
         def spawn() -> None:
             log = ProcessLogStore(get_runtime_log_root()).open("workspace-up2k", port, inherited_stream=True)

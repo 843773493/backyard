@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
+from contextlib import ExitStack
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
@@ -41,7 +42,6 @@ from app.services.infrastructure.rollout_context.assembly.validation import (
     required_text,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
-    ContextPlanDetailStore,
     PreparedDetail,
 )
 from app.services.infrastructure.rollout_context.storage.transaction import (
@@ -58,7 +58,7 @@ def _assert_one_row(cursor, *, context: str) -> None:
 class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
     def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
         """尚未登记实际模型调用的封存请求只结算 assembly，不伪造 Provider 事实。"""
-        with self._storage.write_connection(snapshot.session_id, snapshot.thread_id, checkpoint_ns) as connection:
+        with self._storage.write_connection(snapshot.session_id, snapshot.thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
             updated = connection.execute(
                 "UPDATE context_assemblies SET status='terminal',outcome='interrupted',terminal_at=? "
@@ -84,7 +84,6 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         checkpoint_ns: str = "",
         activation_binding: Callable[[sqlite3.Connection], None] | None = None,
         prepared_details: tuple[PreparedDetail, ...] = (),
-        detail_store: ContextPlanDetailStore | None = None,
         validated_predecessors: _ValidatedPredecessors | None = None,
         provider_preflight: bool = False,
         composer_supplements: tuple[CanonicalItemRecord, ...] = (),
@@ -97,8 +96,6 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         activation 的调用方）不写 activation 行，行为与接入前一致。
         """
         detail_key = optional_detail_ref_key(detail_ref)
-        if prepared_details and detail_store is None:
-            raise ValueError("detail-unavailable: prepared detail 缺少发布 owner")
         if (snapshot.session_id, snapshot.thread_id) != (session_id, thread_id):
             raise ValueError("source-mismatch: assembly seal owner 不一致")
         if detail_ref is not None:
@@ -109,7 +106,10 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             raise TypeError("assembly.checkpoint_ns 必须是字符串")
         if not snapshot.sealed:
             raise ValueError("ContextAssemblySnapshot 必须先 seal 再持久化")
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
+        with (
+            self._storage.write_connection(session_id, thread_id, checkpoint_ns, history_prune=True) as connection,
+            ExitStack() as background_admission,
+        ):
             # 同一个写事务覆盖注册核验、快照/selection 和最终 plan 绑定。
             # 未注册的快照不能绕过 draft 生命周期进入 dispatch。
             connection.execute("BEGIN IMMEDIATE")
@@ -206,7 +206,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     "assembly execution 不存在或不属于 snapshot session/thread/Turn"
                 )
             self._context.executions.require_first_background_result_seal(
-                connection, snapshot, checkpoint_ns=checkpoint_ns,
+                connection, snapshot, checkpoint_ns=checkpoint_ns, admission=background_admission,
             )
             prepared_refs = set()
             for prepared in prepared_details:
@@ -219,7 +219,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                     raise ValueError("source-mismatch: prepared detail identity 重复")
                 prepared_refs.add(prepared.record.detail_ref)
                 self._register_context_plan_detail(
-                    connection, prepared.record, session_id=session_id,
+                    connection, prepared, session_id=session_id,
                     thread_id=thread_id, checkpoint_ns=checkpoint_ns,
                 )
             validate_assembly_details(connection, snapshot, checkpoint_ns, detail_key)
@@ -248,7 +248,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             # 同一事务先写 Canonical Item，再封存与其关联的请求。
             # 队列引用的 assembly 外键在同一提交末尾检查。
             self._context.executions.apply_composer_supplements(
-                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns,
+                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns, admission=background_admission,
             )
             snapshot_blob = store_snapshot(connection, json.loads(seal.snapshot_json))
             cursor = connection.execute(
@@ -300,21 +300,5 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 connection, snapshot, registration=registration,
                 header_detail_ref=detail_key, checkpoint_ns=checkpoint_ns,
             )
-            published = []
-            try:
-                for prepared in prepared_details:
-                    published.extend(detail_store.publish(prepared))
-                self._storage._commit_connection(connection)
-            except BaseException:
-                if connection.in_transaction:
-                    connection.rollback()
-                # commit 成功后返回路径抛错也必须保留已提交的正文。
-                committed = connection.execute(
-                    "SELECT 1 FROM context_assemblies WHERE assembly_id = ? "
-                    "AND session_id = ? AND thread_id = ?",
-                    (snapshot.assembly_id, session_id, thread_id),
-                ).fetchone()
-                if committed is None and published:
-                    detail_store.discard_published(published)
-                raise
+            self._storage._commit_connection(connection)
             return ContextAssemblySealReceipt(commit_id, seal.snapshot)

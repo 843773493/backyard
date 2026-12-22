@@ -6,7 +6,7 @@ import pytest
 from app.core.exceptions import ForbiddenError
 from app.core.identifier import create_prefixed_id, create_uuid_hex
 from app.core.path_utils import (
-    get_boxteam_home,
+    get_backyard_home,
     get_gateway_root,
     get_session_path,
     get_sessions_dir,
@@ -152,7 +152,7 @@ class TestPathUtils:
         # canonical ID 由 v7 唯一工厂生成（uuidv7 迁移后不再是 v4 形态常量）。
         session_id = f"ses_{create_uuid_hex()}"
         session_dir = seed_catalog_session_bundle(
-            workspace_root / ".boxteam" / "sessions",
+            workspace_root / ".bkyd" / "sessions",
             session_id,
             title=session_title,
             parent_node_id=folder.node_id,
@@ -162,7 +162,7 @@ class TestPathUtils:
 
         assert path == session_dir
         assert path.name == session_id
-        assert path != workspace_root / ".boxteam" / "sessions" / session_id
+        assert path != workspace_root / ".bkyd" / "sessions" / session_id
         # catalog 节点的文件夹不占用物理目录，会话目录使用日期桶布局。
         node = resolver.get_node(session_id)
         assert node.parent_node_id == folder.node_id
@@ -190,7 +190,7 @@ class TestPathUtils:
         # canonical ID 由 v7 唯一工厂生成（uuidv7 迁移后不再是 v4 形态常量）。
         session_id = f"ses_{create_uuid_hex()}"
         source = seed_catalog_session_bundle(
-            workspace_root / ".boxteam" / "sessions",
+            workspace_root / ".bkyd" / "sessions",
             session_id,
             title="手工移动",
             parent_node_id=source_folder.node_id,
@@ -233,35 +233,35 @@ class TestPathUtils:
         monkeypatch: pytest.MonkeyPatch,
     ):
         """测试用户级持久工作区根目录命名"""
-        monkeypatch.delenv("BOXTEAM_HOME")
-        monkeypatch.delenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
-        monkeypatch.delenv("BOXTEAM_USER_WORKSPACE_ROOT", raising=False)
-        root = resolve_default_workspace_root(get_boxteam_home())
-        assert root.name == "boxteam_workspace"
-        assert root.parent == Path.home().resolve() / ".boxteams"
+        monkeypatch.delenv("BACKYARD_HOME")
+        monkeypatch.delenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
+        monkeypatch.delenv("BACKYARD_USER_WORKSPACE_ROOT", raising=False)
+        root = resolve_default_workspace_root(get_backyard_home())
+        assert root.name == "backyard_workspace"
+        assert root.parent == Path.home().resolve() / ".backyard"
 
-    def test_global_paths_share_boxteam_home(self, tmp_path, monkeypatch):
-        boxteam_home = tmp_path / "boxteam-home"
-        monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
-        monkeypatch.delenv("BOXTEAM_USER_WORKSPACE_ROOT", raising=False)
-        monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    def test_global_paths_share_backyard_home(self, tmp_path, monkeypatch):
+        backyard_home = tmp_path / "backyard-home"
+        monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
+        monkeypatch.delenv("BACKYARD_USER_WORKSPACE_ROOT", raising=False)
+        monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
 
-        assert get_boxteam_home() == boxteam_home.resolve()
-        assert get_user_config_root() == boxteam_home.resolve() / "config"
-        assert get_user_gateway_config_path() == boxteam_home / "config/gateway.jsonc"
+        assert get_backyard_home() == backyard_home.resolve()
+        assert get_user_config_root() == backyard_home.resolve() / "config"
+        assert get_user_gateway_config_path() == backyard_home / "config/gateway.jsonc"
         assert get_user_gateway_local_config_path() == (
-            boxteam_home / "config/gateway_local.jsonc"
+            backyard_home / "config/gateway_local.jsonc"
         )
         assert get_user_gateway_schema_path() == (
-            boxteam_home / "config/gateway_schema.jsonc"
+            backyard_home / "config/gateway_schema.jsonc"
         )
         assert get_user_workspace_config_path() == (
-            boxteam_home / "config/workspace.jsonc"
+            backyard_home / "config/workspace.jsonc"
         )
         assert get_user_workspace_local_config_path() == (
-            boxteam_home / "config/workspace_local.jsonc"
+            backyard_home / "config/workspace_local.jsonc"
         )
         assert get_user_workspace_schema_path() == (
-            boxteam_home / "config/workspace_schema.jsonc"
+            backyard_home / "config/workspace_schema.jsonc"
         )
-        assert get_gateway_root() == boxteam_home.resolve() / "state" / "gateway"
+        assert get_gateway_root() == backyard_home.resolve() / "state" / "gateway"

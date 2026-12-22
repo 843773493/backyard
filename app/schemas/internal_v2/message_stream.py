@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
+from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 
 from app.schemas.event import ModelTokenUsagePayload

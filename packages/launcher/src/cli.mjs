@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { productEdition } from "./configuration/product-edition.mjs";
 
 const SUPPORTED_COMMANDS = new Set([
   "start",
@@ -14,18 +15,23 @@ const SUPPORTED_COMMANDS = new Set([
   "installations",
 ]);
 
-function resolvePackageVersion() {
-  const launcherPackageMetadata = JSON.parse(
+let launcherPackageMetadata;
+
+function packageMetadata() {
+  return launcherPackageMetadata ??= JSON.parse(
     readFileSync(new URL("../package.json", import.meta.url), "utf8"),
   );
-  const packageVersion = launcherPackageMetadata.version?.trim();
+}
+
+function resolvePackageVersion() {
+  const packageVersion = packageMetadata().version?.trim();
   if (packageVersion) return packageVersion;
   const projectRoot = path.resolve(
-    process.env.BOXTEAM_PROJECT_ROOT?.trim() || process.cwd(),
+    process.env.BACKYARD_PROJECT_ROOT?.trim() || process.cwd(),
   );
   const projectPackagePath = path.join(projectRoot, "package.json");
   if (!existsSync(projectPackagePath)) {
-    throw new Error(`无法解析 BoxTeam 版本，根 package.json 不存在: ${projectPackagePath}`);
+    throw new Error(`无法解析 Backyard 版本，根 package.json 不存在: ${projectPackagePath}`);
   }
   const projectPackage = JSON.parse(
     readFileSync(projectPackagePath, "utf8"),
@@ -59,7 +65,7 @@ export async function main(args, { onReady } = {}) {
     if (!manifestPath || manifestPath.startsWith("-")) {
       throw new Error("--runtime-manifest 必须提供路径");
     }
-    environment.BOXTEAM_RUNTIME_MANIFEST = manifestPath;
+    environment.BACKYARD_RUNTIME_MANIFEST = manifestPath;
   }
   const effectiveArgs =
     manifestIndex === -1
@@ -71,28 +77,30 @@ export async function main(args, { onReady } = {}) {
     const unknownArgs = effectiveArgs.filter(arg => arg !== "--no-open");
     if (unknownArgs.length) throw new Error(`未知 ${command} 参数: ${unknownArgs.join(", ")}`);
   }
-  const { defaultBoxteamHome, initializeUserConfiguration } = await import(
+  const { defaultBackyardHome, initializeUserConfiguration } = await import(
     "./config-bootstrap.mjs"
   );
-  const explicitManifest = environment.BOXTEAM_RUNTIME_MANIFEST?.trim();
+  const explicitManifest = environment.BACKYARD_RUNTIME_MANIFEST?.trim();
   const { discoverRuntime, discoverNpmComponentRelease } = await import("./configuration/runtime-discovery.mjs");
   const explicitRuntime = explicitManifest ? discoverRuntime({ environment }) : null;
   const installedNpm = !explicitManifest;
+  const edition = explicitRuntime?.edition ?? productEdition(packageMetadata().backyardEdition).id;
+  const { cliName } = productEdition(edition);
   let installedHome = null;
   if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
     const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
     installedHome = readWindowsInstalledHome(path.dirname(explicitRuntime.runtimeRoot));
   }
-  const boxteamHome = path.resolve(
-    installedHome || environment.BOXTEAM_HOME?.trim() || defaultBoxteamHome(explicitRuntime?.distribution ?? "npm"),
+  const backyardHome = path.resolve(
+    installedHome || environment.BACKYARD_HOME?.trim() || defaultBackyardHome(explicitRuntime?.distribution ?? "npm", undefined, edition),
   );
-  environment.BOXTEAM_HOME = boxteamHome;
+  environment.BACKYARD_HOME = backyardHome;
   if (command === "installations") {
     if (effectiveArgs.length !== 1 || effectiveArgs[0] !== "clean") {
-      throw new Error("用法：boxteam installations clean");
+      throw new Error(`用法：${cliName} installations clean`);
     }
     const { cleanRuntimeInstallations } = await import("./configuration/component-installation.mjs");
-    await cleanRuntimeInstallations(boxteamHome);
+    await cleanRuntimeInstallations(backyardHome);
     process.stdout.write("已清理未使用的 npm 运行时安装资源。\n");
     return;
   }
@@ -102,65 +110,74 @@ export async function main(args, { onReady } = {}) {
       throw new Error(`未知 stop 参数: ${effectiveArgs.join(", ")}`);
     }
     const { processIsAlive, readNpmSwitch } = await import("./instance-lock.mjs");
-    const switching = readNpmSwitch(boxteamHome);
+    const switching = readNpmSwitch(backyardHome);
     if (switching && processIsAlive(switching.pid)) throw new Error("本 Home 正在切换运行时代，请等待切换完成");
-    const result = await stopLauncher({ boxteamHome });
+    const result = await stopLauncher({ backyardHome });
     if (result.status === "not-running") {
-      process.stdout.write("BoxTeam 未运行\n");
+      process.stdout.write("Backyard 未运行\n");
       return;
     }
     process.stdout.write(
-      `BoxTeam 已停止: pid=${String(result.pid)} status=${result.status}\n`,
+      `Backyard 已停止: pid=${String(result.pid)} status=${result.status}\n`,
     );
     return;
   }
   let npmSelection;
-  if (command === "update" && !installedNpm) throw new Error("boxteam update 仅适用于 Linux npm 渠道安装");
+  if (command === "update" && !installedNpm) throw new Error(`${cliName} update 仅适用于 Linux npm 渠道安装`);
   if (installedNpm) {
-    const release = discoverNpmComponentRelease(packageVersion());
+    const managedUpdate = command === "update" ? environment.BACKYARD_NPM_ENTRY : undefined;
+    const entry = managedUpdate ?? fileURLToPath(new URL("../package.json", import.meta.url));
+    const release = discoverNpmComponentRelease(managedUpdate ? JSON.parse(readFileSync(entry, "utf8")).version : packageVersion(), edition, entry);
     const { enabledNpmRelease, preparedGeneration, prepareRuntimeGeneration } =
       await import("./configuration/component-installation.mjs");
-    const entry = fileURLToPath(new URL("../package.json", import.meta.url));
-    const enabled = release.channel ? await enabledNpmRelease(boxteamHome, entry, release) : null;
+    const enabled = release.channel ? await enabledNpmRelease(backyardHome, entry, release) : null;
     const selectedRelease = enabled ?? release;
     function onComponent(event) {
-      process.stderr.write(`BoxTeam 组件 ${event.id}: ${event.reused ? "复用" : event.transferred ? `准备 npm 组件归档 ${event.transferred} 字节` : "使用已安装的 npm 组件"}\n`);
+      process.stderr.write(`Backyard 组件 ${event.id}: ${event.reused ? "复用" : event.transferred ? `准备 npm 组件归档 ${event.transferred} 字节` : "使用已安装的 npm 组件"}\n`);
     }
-    delete environment.BOXTEAM_NPM_CHANNEL_FOLLOW;
-    if (release.channel && environment.BOXTEAM_AUTO_UPDATE !== "0") {
-      environment.BOXTEAM_NPM_CHANNEL_FOLLOW = "1";
+    delete environment.BACKYARD_NPM_CHANNEL_FOLLOW;
+    delete environment.BACKYARD_LINUX_NPM_UPDATE;
+    if (release.channel && release.target === "linux-x64") {
+      environment.BACKYARD_LINUX_NPM_UPDATE = "1";
+      if (environment.BACKYARD_AUTO_UPDATE !== "0") environment.BACKYARD_NPM_CHANNEL_FOLLOW = "1";
     }
     if (command === "update") {
       if (effectiveArgs.length || release.target !== "linux-x64" || !release.channel) {
-        throw new Error("用法：boxteam update（Linux npm 签名渠道安装）");
+        throw new Error(`用法：${cliName} update（Linux npm 签名渠道安装）`);
       }
-      const { updateNpmRuntime } = await import("./npm-switch.mjs");
-      const result = await updateNpmRuntime({ boxteamHome, entry, release, current: selectedRelease, environment, onComponent });
+      const { reportWorkbenchUpdate, updateNpmRuntime } = await import("./npm-switch.mjs");
+      const operation = environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+      delete environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+      const run = () => updateNpmRuntime({ backyardHome, entry, release, current: selectedRelease, environment, onComponent });
+      const result = operation && /^[a-f\d-]{36}$/.test(operation)
+        ? await reportWorkbenchUpdate(backyardHome, operation, run) : await run();
       process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
-    const selected = command === "doctor" ? await preparedGeneration(boxteamHome, selectedRelease) :
-      await prepareRuntimeGeneration({ boxteamHome, release: selectedRelease, pin: true, onComponent });
+    const selected = command === "doctor" ? await preparedGeneration(backyardHome, selectedRelease) :
+      await prepareRuntimeGeneration({ backyardHome, release: selectedRelease, pin: true, onComponent });
     const { readLauncherLock, processIsAlive } = await import("./instance-lock.mjs");
-    const running = readLauncherLock(boxteamHome)?.value;
+    const running = readLauncherLock(backyardHome)?.value;
     npmSelection = { selected: release.version, prepared: selected ? selectedRelease.version : null,
       enabled: enabled?.version ?? null, running: running && processIsAlive(running.pid) ? running.version : null };
     if (selected === null) {
       if (effectiveArgs.some((arg) => arg !== "--json")) throw new Error("未知 doctor 参数");
-      const detail = { ok: false, distribution: "npm", boxteam_home: boxteamHome, npm: npmSelection };
+      const detail = { ok: false, distribution: "npm", backyard_home: backyardHome, npm: npmSelection };
       process.stdout.write(effectiveArgs.includes("--json") ? JSON.stringify(detail, null, 2) + "\n" :
-        `BoxTeam ${release.version} 尚未准备。当前运行版本：${npmSelection.running ?? "无"}。\n`);
+        `Backyard ${release.version} 尚未准备。当前运行版本：${npmSelection.running ?? "无"}。\n`);
       return;
     }
-    environment.BOXTEAM_RUNTIME_MANIFEST = path.join(selected, "runtime-manifest.json");
-    environment.BOXTEAM_NPM_ENTRY = entry;
+    environment.BACKYARD_RUNTIME_MANIFEST = path.join(selected, "runtime-manifest.json");
+    environment.BACKYARD_NPM_ENTRY = entry;
     const runtime = discoverRuntime({ environment });
-    if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm") throw new Error("发布的运行时代与 npm 选择不一致");
+    if (runtime.version !== selectedRelease.version || runtime.distribution !== "npm" || runtime.edition !== edition) {
+      throw new Error("发布的运行时代与 npm 选择不一致");
+    }
     if (command === "restart" && process.platform !== "win32") {
       const { switchNpmRuntime } = await import("./npm-switch.mjs");
-      const url = await switchNpmRuntime(runtime, boxteamHome, environment);
+      const url = await switchNpmRuntime(runtime, backyardHome, environment);
       if (url) {
-        process.stdout.write(`BoxTeam ${runtime.version} 已启用: ${url}\n`);
+        process.stdout.write(`Backyard ${runtime.version} 已启用: ${url}\n`);
         onReady?.(url);
         if (!effectiveArgs.includes("--no-open")) {
           const { openGatewayClient } = await import("./gateway/client.mjs");
@@ -170,10 +187,10 @@ export async function main(args, { onReady } = {}) {
       }
     }
     if (command !== "doctor" && process.platform !== "win32") {
-      if (typeof process.execve !== "function") throw new Error("BoxTeam npm 入口需要支持 execve 的 Node.js 22.17 或以上");
-      process.execve(runtime.nodeExecutable, [runtime.nodeExecutable, path.join(selected, "launcher/bin/boxteam.mjs"),
+      if (typeof process.execve !== "function") throw new Error("Backyard npm 入口需要支持 execve 的 Node.js 22.17 或以上");
+      process.execve(runtime.nodeExecutable, [runtime.nodeExecutable, path.join(selected, "launcher/bin/bkyd.mjs"),
         command === "restart" ? "start" : command, ...effectiveArgs], environment);
-      throw new Error("未能进入已经准备的 BoxTeam 运行时代");
+      throw new Error("未能进入已经准备的 Backyard 运行时代");
     }
   }
   const runtime = explicitRuntime ?? discoverRuntime({ environment });
@@ -181,10 +198,10 @@ export async function main(args, { onReady } = {}) {
       (command === "start" || command === "restart" || command === "config")) {
     const { readWindowsTrial, windowsTrialPath } = await import("./configuration/windows-trial.mjs");
     const root = path.dirname(runtime.runtimeRoot);
-    const trial = readWindowsTrial(root, command === "config" ? undefined : environment.BOXTEAM_WINDOWS_TRIAL_TOKEN);
+    const trial = readWindowsTrial(root, command === "config" ? undefined : environment.BACKYARD_WINDOWS_TRIAL_TOKEN);
     if (trial) {
-      if (trial.boxteamHome !== boxteamHome || trial.to !== runtime.version) throw new Error("试启动 Home 或目标版本不匹配");
-      environment.BOXTEAM_WINDOWS_INSTALLATION_TRIAL = windowsTrialPath(root);
+      if (trial.backyardHome !== backyardHome || trial.to !== runtime.version) throw new Error("试启动 Home 或目标版本不匹配");
+      environment.BACKYARD_WINDOWS_INSTALLATION_TRIAL = windowsTrialPath(root);
     }
   }
   if (command === "doctor") {
@@ -193,7 +210,7 @@ export async function main(args, { onReady } = {}) {
     if (invalidDoctorArgs.length > 0) {
       throw new Error(`未知 doctor 参数: ${invalidDoctorArgs.join(", ")}`);
     }
-    const report = await buildDoctorReport({ runtime, boxteamHome });
+    const report = await buildDoctorReport({ runtime, backyardHome });
     printDoctorReport(npmSelection ? { ...report, npm: npmSelection } : report, {
       json: effectiveArgs.includes("--json"),
     });
@@ -201,10 +218,10 @@ export async function main(args, { onReady } = {}) {
   }
   if (command === "restart") {
     const { stopLauncher } = await import("./stop.mjs");
-    const result = await stopLauncher({ boxteamHome });
+    const result = await stopLauncher({ backyardHome });
     if (result.status !== "not-running") {
       process.stdout.write(
-        `BoxTeam 旧实例已停止: pid=${String(result.pid)} status=${result.status}\n`,
+        `Backyard 旧实例已停止: pid=${String(result.pid)} status=${result.status}\n`,
       );
     }
   }
@@ -217,7 +234,7 @@ export async function main(args, { onReady } = {}) {
       runtime,
       environment: {
         ...environment,
-        BOXTEAM_HOME: boxteamHome,
+        BACKYARD_HOME: backyardHome,
       },
       args: effectiveArgs.slice(1),
     });
@@ -234,11 +251,11 @@ export async function main(args, { onReady } = {}) {
       throw new Error("未知 config 参数；当前支持 init [--force]");
     }
     const { acquireLauncherInstance } = await import("./instance-lock.mjs");
-    const instance = await acquireLauncherInstance({ boxteamHome, runtime });
+    const instance = await acquireLauncherInstance({ backyardHome, runtime });
     if (!instance.owned) throw new Error("本地服务正在启动或运行；请停止服务后再执行 config init");
     try {
       const bootstrap = await initializeUserConfiguration({
-        runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome },
+        runtime, environment: { ...environment, BACKYARD_HOME: backyardHome },
         args: effectiveArgs.includes("--force") ? ["--force"] : [],
       });
       if (bootstrap.output) process.stdout.write(`${bootstrap.output}\n`);
@@ -246,16 +263,16 @@ export async function main(args, { onReady } = {}) {
     return;
   }
   const { acquireLauncherInstance } = await import("./instance-lock.mjs");
-  const lock = await acquireLauncherInstance({ boxteamHome, runtime,
-    npmEntry: environment.BOXTEAM_NPM_ENTRY, npmSwitchToken: environment.BOXTEAM_NPM_SWITCH_TOKEN });
+  const lock = await acquireLauncherInstance({ backyardHome, runtime,
+    npmEntry: environment.BACKYARD_NPM_ENTRY, npmSwitchToken: environment.BACKYARD_NPM_SWITCH_TOKEN });
   if (!lock.owned) {
     const { connectLauncher, openGatewayClient } = await import("./gateway/client.mjs");
     process.stdout.write(`正在连接已有本地服务: pid=${lock.value.pid} 来源=${lock.value.distribution}\n`);
-    const connection = await connectLauncher({ boxteamHome, instance: lock.value });
-    process.stdout.write(`BoxTeam 已连接: ${connection.url}\n`);
+    const connection = await connectLauncher({ backyardHome, instance: lock.value });
+    process.stdout.write(`Backyard 已连接: ${connection.url}\n`);
     onReady?.(connection.url);
     if (!effectiveArgs.includes("--no-open")) {
-      await openGatewayClient({ runtime, environment: { ...environment, BOXTEAM_HOME: boxteamHome },
+      await openGatewayClient({ runtime, environment: { ...environment, BACKYARD_HOME: backyardHome },
         url: connection.url, logger: { warning: message => process.stderr.write(`${message}\n`) } });
     }
     return;
@@ -273,19 +290,19 @@ export async function main(args, { onReady } = {}) {
     ] = await Promise.all([
       import("./logging/service-log.mjs"),
       import("./gateway/supervisor.mjs"),
-      import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/logging")).href),
-      import(pathToFileURL(applicationRequire.resolve("@boxteam/plugin-sdk/control")).href),
+      import(pathToFileURL(applicationRequire.resolve("@backyard/plugin-sdk/logging")).href),
+      import(pathToFileURL(applicationRequire.resolve("@backyard/plugin-sdk/control")).href),
     ]);
     const logContract = loadRuntimeLogContract();
-    const logEnvironment = { ...environment, BOXTEAM_PROJECT_ROOT: runtime.applicationRoot };
-    if (resolveServiceLogPath(boxteamHome, logEnvironment, logContract) === resolveServiceLogPath(boxteamHome, logEnvironment, logContract, "gateway")) {
+    const logEnvironment = { ...environment, BACKYARD_PROJECT_ROOT: runtime.applicationRoot };
+    if (resolveServiceLogPath(backyardHome, logEnvironment, logContract) === resolveServiceLogPath(backyardHome, logEnvironment, logContract, "gateway")) {
       throw new Error("Launcher 显式日志路径不能占用 Gateway 日志文件");
     }
-    serviceLog = await openServiceLog({ boxteamHome, contract: logContract, environment: logEnvironment });
+    serviceLog = await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment });
     registerRuntimeLogSink(serviceLog);
     const launcherLogger = createRuntimeLogger("launcher", "launcher", serviceLog.stderr, logContract);
-    if (environment.BOXTEAM_SERVICE_LOG_PATH?.trim()) {
-      environment.BOXTEAM_SERVICE_LOG_PATH = serviceLog.path;
+    if (environment.BACKYARD_SERVICE_LOG_PATH?.trim()) {
+      environment.BACKYARD_SERVICE_LOG_PATH = serviceLog.path;
     }
     launcherLogger.info(`日志: ${serviceLog.path}`);
     const bootstrap = await initializeUserConfiguration({
@@ -293,16 +310,39 @@ export async function main(args, { onReady } = {}) {
       args: ["--gateway-startup"],
       environment: {
         ...environment,
-        BOXTEAM_HOME: boxteamHome,
+        BACKYARD_HOME: backyardHome,
       },
     });
     if (bootstrap.output) {
       launcherLogger.info(`配置: ${bootstrap.output}`);
     }
-    gatewayLog = await openServiceLog({ boxteamHome, contract: logContract, environment: logEnvironment, role: "gateway" });
-    if (lock.value.npm_entry && environment.BOXTEAM_NPM_CHANNEL_FOLLOW === "1") {
-      const { scheduleNpmUpdate } = await import("./npm-switch.mjs");
-      cancelUpdateCheck = scheduleNpmUpdate({ boxteamHome, environment, runtime, logger: launcherLogger });
+    gatewayLog = await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment, role: "gateway" });
+    let onNpmUpdate;
+    if (process.platform === "linux" && lock.value.npm_entry && environment.BACKYARD_LINUX_NPM_UPDATE === "1") {
+      const { readWorkbenchUpdate, scheduleNpmUpdate, startNpmUpdate } = await import("./npm-switch.mjs");
+      const { randomUUID } = await import("node:crypto");
+      const updateOptions = { backyardHome, environment, runtime, logger: launcherLogger };
+      if (environment.BACKYARD_NPM_CHANNEL_FOLLOW === "1") cancelUpdateCheck = scheduleNpmUpdate(updateOptions);
+      let updating = false;
+      onNpmUpdate = async payload => {
+        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
+        verifyRuntimeControlToken(payload.token, token);
+        const last = await readWorkbenchUpdate(backyardHome);
+        if (payload.action === "status") return last ?? { status: "idle" };
+        if (payload.action !== "start") throw new Error("未知 Linux 更新操作");
+        if (last?.status === "running") return last;
+        if (updating) throw new Error("Linux 更新正在启动，请稍候再试");
+        updating = true;
+        const operation = randomUUID();
+        try {
+          const { done } = await startNpmUpdate(updateOptions, operation);
+          void done.catch(error => launcherLogger.error(String(error))).finally(() => { updating = false; });
+          return { operation, status: "running" };
+        } catch (error) {
+          updating = false;
+          throw error;
+        }
+      };
     }
     const exitCode = await superviseGateway({
       runtime,
@@ -313,15 +353,16 @@ export async function main(args, { onReady } = {}) {
       gatewayStdout: gatewayLog.stdout,
       gatewayStderr: gatewayLog.stderr,
       logger: launcherLogger,
+      onNpmUpdate,
       authorizeStop(payload) {
-        const token = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
+        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
         verifyRuntimeControlToken(payload.token, token);
         if (payload.pid !== lock.value.pid || payload.launcher_token !== lock.value.token) {
           throw new Error("停止请求的 Launcher 实例已变化");
         }
       },
       onRuntimeLogging(payload) {
-        const token = readFileSync(path.join(boxteamHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
+        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
         return runtimeLoggingControl(payload, { service: "launcher", token, contract: logContract, logger: launcherLogger });
       },
     });

@@ -47,9 +47,9 @@ async def test_web_bootstrap_and_resource_refresh_recover_gateway_auth(
         workspace_root=Path(integration_workspace_root_path),
         default_backend_url=None,
         port=port_block.port(20),
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=artifacts / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     result_path = artifacts / "gateway-auth-resource-recovery-result.json"
     screenshot_path = artifacts / "gateway-auth-resource-recovery-failure.png"
@@ -67,11 +67,11 @@ async def test_web_bootstrap_and_resource_refresh_recover_gateway_auth(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                "BOXTEAM_BROWSER_OWNER": json.dumps({"sessionId": session["session_id"],
+                "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                "BACKYARD_BROWSER_OWNER": json.dumps({"sessionId": session["session_id"],
                     "workspaceId": session["workspace_id"], "threadId": main.json()["data"]["thread_id"]}),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )

@@ -6,15 +6,19 @@ import { sessionActionCommands } from '../search/sessionActions.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { useThreadDeletion } from '../../../web/src/hooks/session/useThreadDeletion.js';
 import WarmActionDialog from '../../../web/src/components/overlays/WarmActionDialog.js';
-import type { ThreadDeleteTargetDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ThreadDeleteTargetDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { registerInputDropTarget } from '../../upstream/src/vs/workbench/browser/dnd.js';
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactElement } from 'react';
 import SessionResourceTabs, { orderedResourceTabs } from '../../../web/src/components/workspace/SessionResourceTabs.js';
 import SessionResourcePanel, { type SessionResourceTab } from '../../../web/src/components/workspace/SessionResourcePanel.js';
 import ResourcePanel from '../../../web/src/components/panels/resourceTree/ResourcePanel.js';
 import WorkspaceAttachmentPreview from '../../../web/src/components/workspace/preview/WorkspaceAttachmentPreview.js';
 import WorkspaceRuntimePreviewArea, { type WorkspaceRuntimePreviewTab } from '../../../web/src/components/workspace/WorkspaceRuntimePreviewArea.js';
-import { useThreadSessionRuntime } from '../../../web/src/hooks/session/useThreadSessionRuntime.js';
+import type { useThreadActionAvailability } from '../../../web/src/hooks/session/useThreadActionAvailability.js';
+import type { useSessionResourceLoader } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
+import type { AppState } from '../../../web/src/types/frontend.js';
+import type { SessionTeamDirectoryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { SessionDirectorySnapshot } from '../../../web/src/hooks/session/useSessionDirectory.js';
 import { useSessionResourceObservation } from '../../../web/src/hooks/session/useSessionResourceLoader.js';
 import { resourceThreadAssociations } from '../../../web/src/state/display/workspaceResourceDisplay.js';
 import { createSessionConnection } from '../../../web/src/api/gateway/sessionConnections.js';
@@ -25,27 +29,26 @@ import { transcriptNodePosition } from '../../../web/src/components/chat/useTran
 import { nodeKey } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { ThreadInput, threadOpenOptions } from './threadInput.js';
 import type { AttachmentRef } from '../../../web/src/types/backend.js';
-import type { ChildThreadForkPoint } from '../../../web/src/components/panels/sessionPanels/ChildThreadConversation.js';
+import type { SessionForkSourceSelection } from '../../../web/src/types/frontend.js';
 import { SIDE_GROUP, type IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { INotificationService, IStatusHandle } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { resourceActionCommand } from '../resources/runtimeActions.js';
 import { TaskView } from './taskView.js';
-import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTasks.js';
+import type { TaskViewIntent } from '../../../web/src/components/workspace/persistentTasks/PersistentTaskPanel.js';
 import { ThreadDebugSummary } from '../debug/threadSummary.js';
 import { useArchiveFilter, useArchivePage } from './navigation/useArchivePage.js';
-import ChildThreadPanel, { ThreadDirectory } from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
-import type { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
-import type { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
+import ChildThreadPanel from '../../../web/src/components/panels/sessionPanels/ChildThreadPanel.js';
+import { ArchivedThreadDirectory } from '../../../web/src/components/panels/sessionPanels/ArchivedThreadDirectory.js';
 import SessionTeamPanel from '../../../web/src/components/panels/sessionPanels/SessionTeamPanel.js';
 import { listThreadDirectory } from '../../../web/src/api/session/sessions.js';
 import { useInlineThreadConversation } from '../../../web/src/hooks/session/useInlineThreadConversation.js';
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
 import type { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import type { WorkspaceFileTreeReveal } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
 import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 
-type Runtime = ReturnType<typeof useThreadSessionRuntime>;
 export function useResourceStatus(notifications: INotificationService) {
   return useCallback((message: string) => {
     notifications.status(message, { hideAfter: 2400 });
@@ -74,26 +77,32 @@ function ThreadDeleteTree({ targets }: { targets: readonly ThreadDeleteTargetDTO
 }
 
 /** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
-export function ResourceView({ input, runtime, editors, groupId, commands, notifications, active, attachment, filePreview, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
+export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, attachment, filePreview, fileTreeReveal, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teams, teamId, onSelectTeam, onBrowserViewChange }: {
-  input: ThreadInput; runtime: Runtime; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
+  state: Pick<AppState, 'gatewayWorkspaces' | 'threadSelection' | 'currentSession' | 'sessionResources'
+    | 'sessionResourcesLoading' | 'sessionResourcesError' | 'sessionResourcesLoadedAt'>;
+  availability: Pick<ReturnType<typeof useThreadActionAvailability>, 'archived' | 'connection' | 'requireAction' | 'childArchive' | 'delete'>;
+  setArchived: (threadId: string, archived: boolean) => Promise<void>;
+  refreshSessionResources: ReturnType<typeof useSessionResourceLoader>['refreshSessionResources'];
+  controlSessionResource: ReturnType<typeof useSessionResourceLoader>['controlSessionResource'];
+  input: ThreadInput; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   notifications: INotificationService;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
+  fileTreeReveal?: WorkspaceFileTreeReveal;
   showFileTreeMenu: ShowFileTreeMenu;
   taskIntent?: TaskViewIntent;
-  onForkThread: (threadId: string, point: ChildThreadForkPoint) => void;
+  onForkThread: (threadId: string, point: SessionForkSourceSelection) => void;
   onError: (message: string) => void;
-  childrenSnapshot: ReturnType<typeof useChildThreadLoader>;
+  childrenSnapshot: Pick<ComponentProps<typeof ChildThreadPanel>, 'threads' | 'loaded' | 'error' | 'loading'> & { refresh(): void };
   archiveScope: boolean;
   onToggleArchiveScope: () => void;
-  teams: ReturnType<typeof useSessionTeams>;
+  teams: SessionDirectorySnapshot<SessionTeamDirectoryDTO>;
   teamId?: string;
   onSelectTeam: (id: string) => void;
   onBrowserViewChange: (view: "closed" | "shown" | "maximized") => void;
 }) {
   const owner = input.owner;
   const requestKey = workspaceRequestKey(owner);
-  const { state, content } = runtime;
   const workspaceName = state.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === owner.workspaceKey)?.name ?? '';
   const reportResourceStatus = useResourceStatus(notifications);
   const tab = input.resourceTab;
@@ -130,19 +139,18 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
   const filePreviewVisible = tab === 'files' && filePreview.visible;
   const threadsVisible = visible && tab === 'threads';
   const selection = state.threadSelection;
-  const sessionArchived = runtime.availability.archived === "session";
+  const sessionArchived = availability.archived === "session";
   const showDirectory = archiveScope || sessionArchived;
   const { filter, setFilter, query } = useArchiveFilter();
   const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
     listThreadDirectory(0, requestKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
     [requestKey, owner.sessionId, archiveScope, query]);
-  const archive = useArchivePage(threadsVisible && showDirectory && runtime.availability.connection === null,
+  const archive = useArchivePage(threadsVisible && showDirectory && availability.connection === null,
     `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
-  const { setArchived } = runtime;
   const { deletion, submit, retry, dismissPreview } = useThreadDeletion(requestKey, owner.sessionId);
   const removeThread = async (threadId: string, title: string, previewOperationId?: string) => {
     try {
-      const { session_node_revision, thread_catalog_revision } = runtime.availability.requireAction('delete');
+      const { session_node_revision, thread_catalog_revision } = availability.requireAction('delete');
       let parentProgress: IStatusHandle | undefined;
       await submit({ threadId, title, request: {
         operation_id: `op_${crypto.randomUUID().replaceAll('-', '')}`,
@@ -193,7 +201,7 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
   const childConversation = useInlineThreadConversation({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
     threads: children.threads, enabled: threadsVisible });
   useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'connections', workspaceRequestKey: requestKey,
-    sessionId: owner.sessionId, refresh: content.refreshSessionResources, onStatusChange: reportResourceStatus });
+    sessionId: owner.sessionId, refresh: refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
     setBrowserMaximized(false);
     setPreview({ kind, id, followWindow: kind === 'browser' && created });
@@ -209,12 +217,15 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
       if (typeof revision !== 'number') throw new Error(t('thread.resources.revisionMissing'));
       await commands.executeCommand(resourceActionCommand(action), { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
         resource: { resource_id: id, owner_revision: revision }, thread: target });
-    } finally { await content.refreshSessionResources(owner.sessionId, { force: true }); }
+    } catch (error) {
+      await refreshSessionResources(owner.sessionId, { force: true });
+      throw error;
+    }
   };
   const openThread = (threadId: string, title: string, turnId?: string) => {
     void editors.openEditor(new ThreadInput({ ...owner, threadId, title }), threadOpenOptions(owner.gatewayConnectionId, {
       pinned: true,
-      boxteamViewport: turnId ? transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header')) : undefined,
+      backyardViewport: turnId ? transcriptNodePosition(nodeKey({ kind: 'turn', id: turnId }, 'header')) : undefined,
     }), groupId).catch((cause: unknown) => onError(String(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
@@ -271,7 +282,8 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
     <SessionResourcePanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={requestKey}
       workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={workspaceName}
-      sessionId={owner.sessionId} activeFilePath={filePreview.activePath}
+      sessionId={owner.sessionId} activeFilePath={filePreviewVisible ? filePreview.activePath : fileTreeReveal?.path ?? filePreview.activePath}
+      fileTreeReveal={fileTreeReveal}
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
       expandedFileTreePaths={expanded} onExpandedFileTreePathsChange={persistExpanded}
       onToggleSearch={() => setSearch(value => !value)} onCollapseAll={() => setCollapse(value => value + 1)}
@@ -284,15 +296,15 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
         key={JSON.stringify([owner.workspaceKey, owner.sessionId, owner.threadId])} owner={owner} commands={commands} /> : null}
       teamPanel={visible && tab === 'teams' ? <SessionTeamPanel {...teams} workspaceId={requestKey} sessionId={owner.sessionId}
         teamId={teamId} onSelect={onSelectTeam} onOpenThread={openThread} /> : null}
-      threadPanel={showDirectory ? <ThreadDirectory archive={archive} archiveButton={archiveButton}
+      threadPanel={showDirectory ? <ArchivedThreadDirectory archive={archive} archiveButton={archiveButton}
         filter={filter} setFilter={setFilter} emptyArchive={archiveScope && !query} committedThreads={committedThreads}
         sessionArchived={sessionArchived} activeThreadId={owner.threadId} openThread={openThread}
-        forkThread={id => onForkThread(id, {})} restoreThread={runtime.availability.childArchive === null ? id => setArchived(id, false) : undefined}
-        canDelete={runtime.availability.delete === null} removeSession={removeSession} removeThread={removeThread} /> : <ChildThreadPanel {...children} threads={children.threads.filter(row => !committedThreads.has(row.thread_id))}
+        forkThread={id => onForkThread(id, {})} restoreThread={availability.childArchive === null ? id => setArchived(id, false) : undefined}
+        canDelete={availability.delete === null} removeSession={removeSession} removeThread={removeThread} /> : <ChildThreadPanel {...children} threads={children.threads.filter(row => !committedThreads.has(row.thread_id))}
         archiveButton={archiveButton}
-        onDeleteThread={runtime.availability.delete === null ? removeThread : undefined}
-        onDeleteSession={runtime.availability.delete === null ? removeSession : undefined}
-        onArchiveThread={runtime.availability.childArchive === null ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
+        onDeleteThread={availability.delete === null ? removeThread : undefined}
+        onDeleteSession={availability.delete === null ? removeSession : undefined}
+        onArchiveThread={availability.childArchive === null ? threadId => setArchived(threadId, true) : undefined} sessionId={owner.sessionId}
         mainThreadId={state.currentSession?.thread_id ?? null} activeThreadId={owner.threadId}
         conversation={childConversation} onRefresh={() => { void children.refresh(); }}
         onOpenMainThread={() => { if (state.currentSession?.thread_id) openThread(state.currentSession.thread_id, state.currentSession.title); }}
@@ -300,16 +312,16 @@ export function ResourceView({ input, runtime, editors, groupId, commands, notif
         onForkFromThread={onForkThread} />}
       resourcePanel={<ResourcePanel inlinePreview resources={resourceItems} loading={state.sessionResourcesLoading} error={state.sessionResourcesError}
         loadedAt={state.sessionResourcesLoadedAt} sessionId={owner.sessionId} workspaceKey={owner.workspaceKey} currentThread={thread}
-        activePreviewPath={preview?.path ?? null} onRefresh={() => void content.refreshSessionResources(owner.sessionId)}
+        activePreviewPath={preview?.path ?? null} onRefresh={() => void refreshSessionResources(owner.sessionId)}
         onControl={(kind, id, action) => (kind === 'terminal' || kind === 'browser') && action === 'cancel'
-          ? controlOwnerResource(id, 'stop') : content.controlSessionResource(kind, id, action)}
+          ? controlOwnerResource(id, 'stop') : controlSessionResource(kind, id, action)}
         onOpenTerminalPreview={id => openRuntime('terminal', id)} onOpenBrowserPreview={id => openRuntime('browser', id)}
         onCloseResourcePreview={async () => setPreview(null)}
         onOwnerControl={controlOwnerResource}
         onCreateConnection={async (kind, target) => {
           if (target.session_id !== owner.sessionId || target.thread_id !== owner.threadId) throw new Error(t('thread.resources.connectionOwnerMismatch'));
           const created = await createSessionConnection(0, requestKey, target, kind, { width: 1120, height: 900 });
-          const result = await content.refreshSessionResources(owner.sessionId, { force: true });
+          const result = await refreshSessionResources(owner.sessionId, { force: true });
           if (result !== 'loaded') throw new Error(t('thread.resources.connectionRefreshIncomplete'));
           openRuntime(created.kind, created.resourceId, true);
         }} />} />

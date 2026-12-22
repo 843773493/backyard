@@ -61,7 +61,7 @@ async def navigation_case(
         app.dependency_overrides[get_resource_navigation] = lambda: owner
         app.dependency_overrides[verify_local_token] = lambda: "test-local"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://navigation.test",
-            headers={"X-Request-ID": REQUEST_ID, "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+            headers={"X-Request-ID": REQUEST_ID, "X-Backyard-Gateway-Id": GATEWAY}) as client:
             yield NavigationCase(owner, client, paths.workspace_uri + "/navigation-publication.txt", file, run)
 
 

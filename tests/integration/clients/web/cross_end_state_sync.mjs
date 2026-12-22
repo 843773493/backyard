@@ -14,15 +14,15 @@ import { observeThreadAvailabilityWire, verifyThreadActionAvailability } from ".
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
 
 const required = name => { assert(process.env[name], `缺少 ${name}`); return process.env[name]; };
-const base = required("BOXTEAM_SYNC_BASE_URL");
-const secondary = required("BOXTEAM_SYNC_SECONDARY_URL");
-const artifacts = required("BOXTEAM_SYNC_ARTIFACTS");
-const owner = { gatewayId: required("BOXTEAM_SYNC_TARGET_GATEWAY"), workspaceId: required("BOXTEAM_SYNC_WORKSPACE") };
-const headers = { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId, "Content-Type": "application/json" };
+const base = required("BACKYARD_SYNC_BASE_URL");
+const secondary = required("BACKYARD_SYNC_SECONDARY_URL");
+const artifacts = required("BACKYARD_SYNC_ARTIFACTS");
+const owner = { gatewayId: required("BACKYARD_SYNC_TARGET_GATEWAY"), workspaceId: required("BACKYARD_SYNC_WORKSPACE") };
+const headers = { "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId, "Content-Type": "application/json" };
 const context = await TestRunContext.fromTestFile(fileURLToPath(import.meta.url)).prepare();
 const perf = new Perf(context, { mode: "core" });
-const scope = required("BOXTEAM_SYNC_SCOPE");
-const contrastPort = process.env.BOXTEAM_SYNC_CHROMIUM_CDP_PORT;
+const scope = required("BACKYARD_SYNC_SCOPE");
+const contrastPort = process.env.BACKYARD_SYNC_CHROMIUM_CDP_PORT;
 const result = { status: "running", phase: "launch", owner, scope,
   fault: scope === "thread_availability" ? "真正停止目标 Backend，并仅延迟精确 Thread 的真实选择帧"
     : scope === "messages" ? "真实 POST 已提交后丢弃响应，并暂时阻断原身份 GET；不伪造业务响应" : "第二观察者真实断网后重连；不伪造业务响应" };
@@ -99,8 +99,8 @@ async function thread(page) {
   await page.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === "function", undefined, { timeout: 30_000 });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`)).toBeVisible({ timeout: 30_000 });
   await page.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
-    `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${owner.sessionId}/threads/${owner.threadId}`);
-  const pane = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+    `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${owner.sessionId}/threads/${owner.threadId}`);
+  const pane = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(pane).toBeVisible();
   await expect(pane.getByTestId("composer-input")).toBeEditable();
   return pane;
@@ -199,7 +199,7 @@ try {
         },
         data(request, frame) {
           if (isTranscript(request) && frame.type === "event") transcriptFrames[index].push(frame);
-          if (frame.event === "thread_selection" && request.headers["x-boxteam-workspace-id"] === owner.workspaceId
+          if (frame.event === "thread_selection" && request.headers["x-backyard-workspace-id"] === owner.workspaceId
             && frame.data.session_id === owner.sessionId && frame.data.thread_id === owner.threadId
             && frame.data.session_node_revision != null && frame.data.thread_catalog_revision != null) {
             selectionFrames[index].push(frame);
@@ -212,7 +212,7 @@ try {
       const report = { ready: [], closed: [], subscriptions: [] };
       const isFileRoot = request => new URL(request.url).pathname === "/api/v1/workspace/files/events"
         && !JSON.parse(request.body ?? "{}").operation_ids?.length
-        && request.headers["x-boxteam-workspace-id"] === owner.workspaceId;
+        && request.headers["x-backyard-workspace-id"] === owner.workspaceId;
       const monitor = observeRealtime(page, {
         subscribe(request) { report.subscriptions.push(new URL(request.url).pathname); },
         data(request, frame) {
@@ -259,7 +259,7 @@ try {
     }
     await expect.poll(() => rootStreams.every(report => report.ready.length > 0)).toBe(true);
     const ready = rootStreams.map(report => report.ready.length);
-    const ownerPath = required("BOXTEAM_SYNC_WORKSPACE_PATH");
+    const ownerPath = required("BACKYARD_SYNC_WORKSPACE_PATH");
     const before = "before-ssh-reconnect.txt";
     await writeFile(path.join(ownerPath, before), "替换 SSH 连接前的外部变化\n", { flag: "wx" });
     for (const tree of fileTrees) await expect(tree.getByText(before, { exact: true })).toBeVisible();
@@ -403,8 +403,8 @@ try {
             .getByRole("button", { name: "查看会话 两端确认后的名称", exact: true }).click());
           // 按浏览器绘制帧采样可见且可编辑的准确 Thread，避免把 Locator 的退避计入界面耗时。
           const ready = await perf.stage("sync.navigation.editable", {}, () => pages[0].waitForFunction(owner => {
-            const thread = document.querySelector(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
-            const input = thread?.querySelector(".boxteam-react-surface")?.shadowRoot
+            const thread = document.querySelector(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+            const input = thread?.querySelector(".backyard-react-surface")?.shadowRoot
               ?.querySelector('textarea[data-testid="composer-input"]:enabled:not([readonly])');
             return input?.checkVisibility({ visibilityProperty: true }) && input.getBoundingClientRect().height > 0;
           }, owner, { polling: "raf" }));
@@ -419,7 +419,7 @@ try {
   if (scope === "messages") {
     result.phase = "message-response-loss";
     await testControl({ action: "plan_model", session_id: owner.sessionId, thread_id: owner.threadId,
-      interactions: JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS")) });
+      interactions: JSON.parse(required("BACKYARD_SYNC_MODEL_INTERACTIONS")) });
     const messagePath = `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`;
     let acceptance;
     let posts = 0;
@@ -467,7 +467,7 @@ try {
     transcriptPhase = "activity";
 
     const plan = async (tag, reply, usage) => (await planChatCalls(owner.sessionId, owner.threadId, [{ label: tag, text: reply, usage }],
-      "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions"))[0];
+      "e2e-stub-model", required("BACKYARD_SYNC_MODEL_ENDPOINT") + "/chat/completions"))[0];
     const send = async tag => {
       const input = first.getByTestId("composer-input");
       await input.fill(tag);
@@ -491,7 +491,7 @@ try {
     const firstReply = "原订阅送达首轮正文";
     await planChatCalls(owner.sessionId, owner.threadId, [{
       label: "正文观察首轮", reasoning: "首轮的中间过程", text: firstReply,
-    }], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+    }], "e2e-stub-model", required("BACKYARD_SYNC_MODEL_ENDPOINT") + "/chat/completions");
     for (const pane of [first, second]) await pane.locator(".native-thread-conversation").evaluate((element, reply) => {
       const observation = {};
       const root = element.getRootNode();
@@ -567,7 +567,7 @@ try {
     const [lostCall, nextCall] = await planChatCalls(owner.sessionId, owner.threadId, [
       { label: "transcript-before-restart", text: "重启前未交付" },
       { label: "transcript-after-restart", text: "继续原轮次完成" },
-    ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+    ], "e2e-stub-model", required("BACKYARD_SYNC_MODEL_ENDPOINT") + "/chat/completions");
     await testControl({ action: "arm", operation_id: lostCall, phase });
     await testControl({ action: "arm", operation_id: nextCall, phase });
     const composer = first.getByTestId("composer-input");
@@ -717,8 +717,8 @@ try {
     result.phase = "thread-action-availability";
     result.availability = await verifyThreadActionAvailability({
       page: pages[0], first, owner, api, openThread: thread, wire: availabilityWire,
-      interactions: JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS")),
-      local: { gatewayId: required("BOXTEAM_SYNC_LOCAL_GATEWAY"), workspaceId: required("BOXTEAM_SYNC_LOCAL_WORKSPACE") },
+      interactions: JSON.parse(required("BACKYARD_SYNC_MODEL_INTERACTIONS")),
+      local: { gatewayId: required("BACKYARD_SYNC_LOCAL_GATEWAY"), workspaceId: required("BACKYARD_SYNC_LOCAL_WORKSPACE") },
     });
   }
   if (scope === "composer_notices") {
@@ -731,7 +731,7 @@ try {
       await planChatCalls(owner.sessionId, owner.threadId, [
         { label, calls: [{ id: label, name: "task", arguments: { description: "验证跨 Gateway 失败提示", agent_id: "missing-test-agent" } }] },
         { label: `${label}-completed`, text: reply },
-      ], "e2e-stub-model", required("BOXTEAM_SYNC_MODEL_ENDPOINT") + "/chat/completions");
+      ], "e2e-stub-model", required("BACKYARD_SYNC_MODEL_ENDPOINT") + "/chat/completions");
       const accepted = pages[0].waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === root + "/messages");
       await slash(first, label);
@@ -780,7 +780,7 @@ try {
     if (await summary(first).getAttribute("aria-expanded") !== "true") await summary(first).click();
     await expect(failure(first)).toBeVisible();
     const path = "/api/gateway/config/sources/gateway_mutable_override";
-    const native = required("BOXTEAM_SYNC_NATIVE_URL");
+    const native = required("BACKYARD_SYNC_NATIVE_URL");
     const credential = await fetch(native + "/api/gateway/auth/local-credential");
     assert(credential.ok);
     const nativeHeaders = { "X-Local-Token": (await credential.json()).data.token };
@@ -801,7 +801,7 @@ try {
     };
     const source = await readSource();
     const jsonc = applyEdits(source.jsonc, modify(source.jsonc, ["settings", "gateway", "permissions", "federation"], {
-      default_effect: "allow", rules: [{ capability: "read", effect: "deny", principal_ref: required("BOXTEAM_SYNC_ENTRY_PRINCIPAL") }],
+      default_effect: "allow", rules: [{ capability: "read", effect: "deny", principal_ref: required("BACKYARD_SYNC_ENTRY_PRINCIPAL") }],
     }, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
     const activeNoticeRequests = [...noticeWire.active[0].keys()].filter(request => request.path === root + "/status-notices/events");
     assert(activeNoticeRequests.length, "撤权前必须已建立真实提醒订阅");
@@ -843,7 +843,7 @@ try {
     const pageSize = 24;
     const root = `/api/v1/sessions/${owner.sessionId}`;
     const main = owner.threadId;
-    const interactions = JSON.parse(required("BOXTEAM_SYNC_MODEL_INTERACTIONS"));
+    const interactions = JSON.parse(required("BACKYARD_SYNC_MODEL_INTERACTIONS"));
     const expectReply = async (pane, content) => {
       const turn = pane.locator(".chat-turn").filter({ hasText: content });
       await expect(turn.getByText("原身份消息只执行一次。", { exact: true })).toBeVisible({ timeout: 35_000 });
@@ -887,7 +887,7 @@ try {
     assert.notEqual(quickResult.session.session_id, owner.sessionId);
     assert.equal(quickResult.creation_kind, "new_session_main");
     assert.equal(quickResult.goal_id, null);
-    const quickPane = pages[0].locator(`section.boxteam-thread[data-thread-id="${quickResult.thread_id}"]`);
+    const quickPane = pages[0].locator(`section.backyard-thread[data-thread-id="${quickResult.thread_id}"]`);
     await expect(quickPane.getByTestId("composer-input")).toBeEditable();
     await expect(quickPane).toContainText("待归档的原消息");
     await expect(quickPane).not.toContainText("原身份消息只执行一次。");
@@ -934,7 +934,7 @@ try {
     assert(saved);
     result.phase = "archive-thread-picker";
     await pages[0].setViewportSize({ width: 760, height: 850 });
-    const menu = pages[0].locator(".boxteam-search-dropdown");
+    const menu = pages[0].locator(".backyard-search-dropdown");
     const filter = menu.getByRole("combobox");
     const firstMenu = await timed(async () => {
       await first.locator(".native-thread-picker").click();
@@ -958,7 +958,7 @@ try {
       }
       await expect(filter).toHaveAttribute("aria-activedescendant", candidateId);
       await filter.press("Enter");
-      const pane = pages[0].locator(`section.boxteam-thread[data-thread-id="${child}"]`);
+      const pane = pages[0].locator(`section.backyard-thread[data-thread-id="${child}"]`);
       await expect(pane.getByTestId("composer-input")).toBeEditable();
       return pane;
     });
@@ -976,7 +976,7 @@ try {
     await pages[0].evaluate(query => globalThis.workbench.commands.executeCommand("workbench.action.quickOpen", "content " + query), childMessage);
     await quick.locator('[data-quick-input-id="content-category-message"]').click();
     await confirmContentCategories(quick, ["message"]);
-    const threadUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${child}`;
+    const threadUri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${child}`;
     const oldHit = quick.locator(`[data-quick-input-id^="${threadUri}#"]`).filter({ hasText: childMessage });
     await expect(oldHit).toHaveCount(1);
     await remote.getByRole("button", { name: "切换会话资源", exact: true }).click();
@@ -1121,7 +1121,7 @@ try {
     result.phase = "archive-connection-selection";
     const page = pages[0];
     const workspaceKey = JSON.stringify([owner.gatewayId, owner.workspaceId]);
-    const localKey = JSON.stringify([required("BOXTEAM_SYNC_LOCAL_GATEWAY"), required("BOXTEAM_SYNC_LOCAL_WORKSPACE")]);
+    const localKey = JSON.stringify([required("BACKYARD_SYNC_LOCAL_GATEWAY"), required("BACKYARD_SYNC_LOCAL_WORKSPACE")]);
     const workspace = page.getByTestId(`workspace-node-${workspaceKey}`);
     const archive = page.locator(".archive-session-list");
     const archiveHeader = page.locator(".pane-header").filter({ hasText: "已归档会话" });
@@ -1137,7 +1137,7 @@ try {
     const alternate = projection.remote_gateways.find(item => item.gateway_connection_id !== originalConnection.gateway_connection_id);
     assert(alternate);
     const connectionId = alternate.gateway_connection_id;
-    const routeHeader = "x-boxteam-gateway-connection-id";
+    const routeHeader = "x-backyard-gateway-connection-id";
     const explicitCatalog = await api(page, catalogRoots, { headers: { [routeHeader]: connectionId } });
     assert.equal(explicitCatalog.body.data.sync.workspace_id, owner.workspaceId);
     result.explicitCatalogRequestId = explicitCatalog.requestId;
@@ -1335,7 +1335,7 @@ try {
     const sourceKey = "workspace_root_mutable_override";
     const sourcePath = `/api/v1/config/sources/${sourceKey}`;
     const before = (await api(pages[0], sourcePath)).body.data;
-    for (const page of pages) await page.evaluate(location => globalThis.workbench.commands.executeCommand("boxteam.settings.openSource", { location }),
+    for (const page of pages) await page.evaluate(location => globalThis.workbench.commands.executeCommand("backyard.settings.openSource", { location }),
       { version: 2, gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, source_key: sourceKey, name: "跨端配置" });
     const changed = applyEdits(before.jsonc, modify(before.jsonc, ["settings", "workspace", "ui", "auto_summarize"], !before.effective.ui.auto_summarize,
       { formattingOptions: { insertSpaces: true, tabSize: 2 } })) + "\n// 跨端配置同步标记\n";

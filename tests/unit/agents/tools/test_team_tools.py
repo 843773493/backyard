@@ -9,9 +9,9 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
 from app.agents.policy import DIRECT_AGENT_COLLABORATION_TOOL_NAMES
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.agents.tools.collaboration import build_agent_collaboration_tools
+from plugins.team.tools import TEAM_TOOL_SPECS
 
 
 @pytest.fixture

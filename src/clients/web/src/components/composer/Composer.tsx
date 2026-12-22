@@ -1,18 +1,20 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import React, { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
 import type { ChatTurnHandlers } from "../chat/turn/types";
-import { MessageSubmissionRejectedError, MessageSubmissionUnknownError } from "../../api/session/sessionMessages";
+import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, queryMessageSubmission } from "../../api/session/sessionMessages";
 import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
 import { useComposerState } from "../../hooks/app/appContext";
 import { useComposerSlashCommands } from "../../hooks/composer/useComposerSlashCommands";
-import { useComposerAttachments, useComposerDraft, useComposerSkills, writeComposerAttachments, writeComposerSkills, type ComposerDraftController } from "../../hooks/composer/useComposerDraft";
+import { useComposerDraft } from "../../hooks/composer/useComposerDraft";
+import { useComposerInputHistory, type ComposerEditorController } from "../../hooks/composer/useComposerInputHistory";
 import { useSkillUntrackCommand } from "../../hooks/composer/useSkillUntrackCommand";
 import { useExecutionControls } from "../../hooks/composer/useExecutionControls";
 import {
   composerDraftScopeKey,
   composerDraftExceedsLimit,
-  writeComposerDraft,
+  EMPTY_COMPOSER_DRAFT, updateComposerDraft, upsertComposerInput,
+  type ComposerInputEntry,
 } from "../../state/composerDrafts/storage";
 import { VIEW_OPTIONS } from "../../state/contentViews";
 import { sessionScopeKey } from "../../state/session/sessionScope";
@@ -23,14 +25,14 @@ import {
 } from "../../state/slashCommands";
 import type { ConversationContentView } from "../../types/frontend";
 import type { Message, QueueDispatchPolicy } from "../../types/backend";
-import type { SelectedAttachment } from "../../utils/media/mediaAttachments";
-import { messageMediaKind } from "../../utils/media/messageMedia";
+import { attachmentsFromMessage, composerAttachmentInput, type ComposerAttachment } from "../../state/composerDrafts/attachments";
 import ComposerActionButtons from "./ComposerActionButtons";
 import { useComposerSelection } from "./ComposerSelectionControls";
 import ComposerInput from "./ComposerInput";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSuggestionMenu from "./ComposerSuggestionMenu";
-import { ComposerSkillChips, messageSkills, useComposerReferences } from "./ComposerReferences";
+import { messageSkills, type ComposerSkill } from "../../api/composerReferences";
+import { ComposerSkillChips, useComposerReferences } from "./ComposerReferences";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
 import { TooltipText } from "../overlays/TooltipButton";
@@ -60,7 +62,7 @@ interface ComposerUserPreferences {
 export const ComposerUserPreferencesContext = React.createContext<ComposerUserPreferences | undefined>(undefined);
 
 function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, historyReadBlocked }: Pick<ChatTurnHandlers, "onReplayTurn"> & {
-  accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerDraftController | undefined) => void;
+  accessDenied?: boolean; threadId?: string; onDraftReady?: (controller: ComposerEditorController | undefined) => void;
   historyReadBlocked?: boolean;
   status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
   const readOnly = status?.availability?.kind === "archived";
@@ -102,11 +104,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   // 同一份输入内容的重入闸门。产品明确支持「生成中继续排队下一条消息」
   // （运行状态显示在输入区上方），因此不能
   // 禁用发送或整个会话级加锁——那会一并挡掉合法的排队。这里只挡「同一次提交
-  // 被瞬时重复触发」：Enter 提交会同步 setInput("")，但同一事件循环内的
-  // 重复触发仍可能读到尚未刷新的旧 input，导致同一 payload 被提交两次。
-  // 该身份在每次提交同步建立、按 payload 去重，成功的同内容再提交不会被误挡，
-  // 失败回填后也会被清空以允许重试。
-  const inFlightSubmissionRef = useRef<{ content: string; skillKey: string; delivery: QueueDispatchPolicy | "supplement" } | null>(null);
+  const sending = useRef(new Set<string>());
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -123,27 +121,50 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     setComposerFailure(message ? { scope: currentThreadScopeKey, message } : undefined);
   }, [currentThreadScopeKey]);
   const currentComposerFailure = composerFailure?.scope === currentThreadScopeKey ? composerFailure : undefined;
-  const [input, setInput, draftController] = useComposerDraft(
-    currentWorkspaceId,
-    currentSessionId,
-    state.browserViewScope,
-    threadId,
-    setComposerError,
-  );
   const draftScopeKey = composerDraftScopeKey(currentWorkspaceId, currentSessionId, state.browserViewScope, threadId);
-  const [queuedEditScope, setQueuedEditScope] = useState<string | null>(null);
-  const editingQueuedDraft = queuedEditScope !== null && queuedEditScope === draftScopeKey;
-  const mountedDraftScope = useRef<string | null>(null);
-  useLayoutEffect(() => {
-    mountedDraftScope.current = draftScopeKey;
-    return () => { mountedDraftScope.current = null; };
-  }, [draftScopeKey]);
-  useEffect(() => {
-    onDraftReady?.(readOnly || editingQueuedDraft ? undefined : draftController);
-    return () => onDraftReady?.(undefined);
-  }, [onDraftReady, draftController, Boolean(readOnly), editingQueuedDraft]);
-  const [attachments, setAttachments, attachmentsReady] = useComposerAttachments(draftScopeKey, setComposerError);
-  const [skills, setSkills, skillsReady] = useComposerSkills(draftScopeKey, setComposerError);
+  const draft = useComposerDraft(draftScopeKey, setComposerError);
+  const onInputOpen = useRef<(text: string) => void>(() => {});
+  const inputHistory = useComposerInputHistory({ port: state.apiPort ?? DEFAULT_BACKEND_PORT,
+    workspaceId: currentWorkspaceId, sessionId: currentSessionId, threadId: selectedThreadId, scope: draftScopeKey,
+    enabled: Boolean(draft.ready && selectedThreadId && !readOnly && !accessDenied && !historyReadBlocked
+      && (status?.active ?? true)),
+    draftText: draft.value.content, draftCaret: draft.value.caret, onSaveCaret: draft.setCaret, textarea: textareaRef, onOpen: text => onInputOpen.current(text), onError: setComposerError });
+  const entry = inputHistory.selected;
+  const selectionLocked = entry?.state === "queued" || entry?.state === "submitting"
+    || Boolean(entry && sending.current.has(JSON.stringify([draftScopeKey, entry.id])));
+  const input = entry?.content ?? draft.value.content;
+  const attachments = entry?.attachments ?? draft.value.attachments;
+  const skills = entry?.skills ?? draft.value.skills;
+  const setInput: Dispatch<SetStateAction<string>> = action => {
+    if (entry) {
+      inputHistory.edit(entry.id, current => ({ ...current, state: current.state === "recent" ? "editing" : current.state,
+        content: typeof action === "function" ? action(current.content) : action }));
+    } else {
+      const revision = crypto.randomUUID();
+      void draft.edit(current => ({ ...current, revision,
+        content: typeof action === "function" ? action(current.content) : action })).catch(() => {});
+    }
+  };
+  const setAttachments: Dispatch<SetStateAction<ComposerAttachment[]>> = action => {
+    if (entry) {
+      inputHistory.edit(entry.id, current => ({ ...current, state: current.state === "recent" ? "editing" : current.state,
+        attachments: typeof action === "function" ? action(current.attachments) : action }));
+    } else {
+      const revision = crypto.randomUUID();
+      void draft.edit(current => ({ ...current, revision,
+        attachments: typeof action === "function" ? action(current.attachments) : action })).catch(() => {});
+    }
+  };
+  const setSkills: Dispatch<SetStateAction<ComposerSkill[]>> = action => {
+    if (entry) {
+      inputHistory.edit(entry.id, current => ({ ...current, state: current.state === "recent" ? "editing" : current.state,
+        skills: typeof action === "function" ? action(current.skills) : action }));
+    } else {
+      const revision = crypto.randomUUID();
+      void draft.edit(current => ({ ...current, revision,
+        skills: typeof action === "function" ? action(current.skills) : action })).catch(() => {});
+    }
+  };
   const setComposerNotice = useCallback((message: string, kind: "feedback" | "compaction" = "feedback") => {
     if (currentScopeKeyRef.current !== currentThreadScopeKey) return;
     setComposerFeedback(message ? { scope: currentThreadScopeKey,
@@ -152,11 +173,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const attachmentUpload = useAttachmentUpload({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
     sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
-    attachments, setAttachments, setError: setComposerError, requireWrite: threadWrite?.require,
+    attachments, setAttachments, inputId: entry?.id, setError: setComposerError, reportDiagnostic, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
     setComposerNotice("");
-    void attachmentUpload.addFiles(files);
+    if (!draft.ready) { setComposerError(t("composer.draft.restoring")); return; }
+    attachmentUpload.addFiles(files);
   };
   const previousSessionIdRef = useRef<string | null>(currentThreadScopeKey);
   const visibleGoal = state.currentGoalSessionId === currentSessionId
@@ -166,13 +188,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
 
   const hasContent = input.trim().length > 0
     || attachments.length > 0;
-  const queueEditUnavailable = queuedEditScope !== null
-    ? t("chat.pending.editInProgress")
-    : !draftController || !attachmentsReady || !skillsReady
-      ? t("composer.draft.restoring")
-      : hasContent || input.length > 0 || skills.length > 0
-        ? t("chat.pending.editDraftOccupied")
-        : undefined;
+  const queueEditUnavailable = !draft.ready || !inputHistory.ready
+    ? t("composer.draft.restoring") : undefined;
   const selection = useComposerSelection({
     workspaceId: currentWorkspaceId, sessionId: currentSessionId,
     threadId: selectedThreadId, setError: setComposerError, backendBlocked,
@@ -431,10 +448,25 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     runSkillUntrackCommand,
   });
 
-  const slashMenuQuery = backendBlocked || dismissedSlashDraft === input ? null : slashQuery;
+  const slashMenuQuery = backendBlocked || selectionLocked || dismissedSlashDraft === input ? null : slashQuery;
   const references = useComposerReferences({ port: state.apiPort ?? DEFAULT_BACKEND_PORT, workspace: currentWorkspaceId,
     scope: draftScopeKey, text: input, setText: setInput, skills, setSkills, anchorRef: textareaRef,
-    disabled: backendBlocked || Boolean(slashInput) });
+    disabled: backendBlocked || selectionLocked || Boolean(slashInput) });
+  onInputOpen.current = text => {
+    references.reset();
+    setDismissedSlashDraft(text);
+    setComposerError("");
+  };
+  const appendDraft = draft.append;
+  const appendInput = inputHistory.append;
+  const selectedInputId = entry?.id;
+  useEffect(() => {
+    onDraftReady?.(readOnly || !appendDraft ? undefined : {
+      append: selectedInputId ? text => appendInput(selectedInputId, text) : appendDraft,
+      recallRecent: inputHistory.recallRecent,
+    });
+    return () => onDraftReady?.(undefined);
+  }, [onDraftReady, appendDraft, appendInput, selectedInputId, Boolean(readOnly), inputHistory.recallRecent]);
   const highlightedSlashCommand = slashMenuQuery === null ? undefined : matchingSlashCommands[slashCommandIndex];
   const slashMenuSelection = highlightedSlashCommand?.disabled ? undefined : highlightedSlashCommand;
   const hintedSlashCommand = slashMenuSelection ?? slashInput?.command;
@@ -459,134 +491,79 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     setSlashCommandIndex(firstEnabledSlashCommandIndex(matchingSlashCommands));
   }, [matchingSlashCommands]);
 
-  const withdrawQueuedMessage = status?.queueActions?.onRemove;
-  const editQueuedMessage = async (message: Message) => {
-    if (!draftScopeKey || !withdrawQueuedMessage || queueEditUnavailable) return;
-    if (inFlightSubmissionRef.current) throw new Error(t("chat.pending.editInProgress"));
-    const restoredAttachments = (message.attachments ?? []).map((attachment): SelectedAttachment => {
-      const kind = messageMediaKind(attachment);
-      return { ...attachment, mediaKind: kind === "audio" ? "file" : kind, previewUrl: "" };
+  const { changeEntries } = inputHistory;
+  const queuedOperation = entry?.state === "queued" ? entry.operationId : undefined;
+  useEffect(() => {
+    if (!queuedOperation || !currentWorkspaceId || !currentSessionId || !selectedThreadId || accessDenied
+      || historyReadBlocked) return;
+    const controller = new AbortController();
+    void queryMessageSubmission(state.apiPort ?? DEFAULT_BACKEND_PORT, {
+      workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: selectedThreadId,
+    }, queuedOperation, controller.signal).then(({ accepted }) => {
+      if (!accepted || accepted.disposition === "queued" || controller.signal.aborted) return;
+      return changeEntries(entries => entries.map(item => item.operationId === queuedOperation && item.state === "queued"
+        ? { ...item, state: "recent" } : item));
+    }).catch(error => { if (!controller.signal.aborted) setComposerError(errorMessage(error)); });
+    return () => controller.abort();
+  }, [queuedOperation, currentWorkspaceId, currentSessionId, selectedThreadId, state.apiPort, accessDenied,
+    historyReadBlocked, changeEntries, setComposerError, state.currentActiveJobId]);
+
+  const withdrawQueuedMessage = status?.queueActions?.onWithdraw;
+  const editQueuedMessage = (message: Message, operationId?: string) => {
+    if (!withdrawQueuedMessage || queueEditUnavailable) return Promise.resolve();
+    return inputHistory.takeInOrder(async () => {
+      if (composerDraftExceedsLimit(message.content)) throw new Error(t("composer.draft.tooLong"));
+      const outcomes = await withdrawQueuedMessage([{ messageId: message.message_id, operationId }], true);
+      if (outcomes[message.message_id] !== "withdrawn") throw new Error(t("chat.pending.editUnavailable"));
+      return {
+        id: crypto.randomUUID(), content: message.content, attachments: attachmentsFromMessage(message.attachments ?? []),
+        skills: messageSkills(message.metadata), state: "editing", operationId, messageId: message.message_id,
+        createdAt: new Date().toISOString(),
+      };
     });
-    const restoredText = message.content;
-    const restoredSkills = messageSkills(message.metadata);
-    if (composerDraftExceedsLimit(restoredText)) throw new Error(t("composer.draft.tooLong"));
-    setQueuedEditScope(draftScopeKey);
-    try {
-      await withdrawQueuedMessage(message.message_id);
-      // 只有后端确认仍在队列中且已撤回，才能恢复；切走时写回原 Thread。
-      if (mountedDraftScope.current !== draftScopeKey) {
-        try {
-          await Promise.all([
-            writeComposerDraft(draftScopeKey, restoredText),
-            writeComposerAttachments(draftScopeKey, restoredAttachments),
-            writeComposerSkills(draftScopeKey, restoredSkills),
-          ]);
-        } catch (cause) {
-          const failure = t("composer.draftRestoreFailed", errorMessage(cause));
-          reportDiagnostic(failure);
-          setStatus(failure);
-        }
-        return;
-      }
-      setInput(restoredText);
-      setAttachments(restoredAttachments);
-      setSkills(restoredSkills);
-      references.reset();
-      setDismissedSlashDraft(restoredText);
-      setComposerError("");
-      textareaRef.current?.focus({ preventScroll: true });
-    } finally {
-      setQueuedEditScope(null);
-    }
   };
 
   const handleSend = (delivery: QueueDispatchPolicy | "supplement" = ordinaryDelivery) => {
-    if (backendBlocked || editingQueuedDraft) return;
+    if (backendBlocked || selectionLocked) return;
     if (delivery === "supplement" ? Boolean(slashInput) : submitSlashInput()) return;
     if (submitBlocked || selection.blocksSubmit()) return;
-    if (attachmentUpload.blocksSubmit()) {
-      setComposerError(t("composer.attachments.waitForUpload"));
-      return;
-    }
+    if (!draft.ready || !inputHistory.ready) { setComposerError(t("composer.draft.restoring")); return; }
+    if (attachmentUpload.blocksSubmit()) { setComposerError(t("composer.attachments.waitForUpload")); return; }
 
     const content = input.trim();
-    if (!content && attachments.length === 0) {
-      return;
-    }
+    if (!content && attachments.length === 0) return;
+    const revision = entry ? undefined : draft.value.revision;
+    if (revision && inputHistory.hasPendingDraft(revision)) return;
+    const key = JSON.stringify([draftScopeKey, entry?.id ?? revision]);
+    if (sending.current.has(key)) return;
+    sending.current.add(key);
 
-    // 同步重入守卫：同一 payload 的提交尚在进行时，重复触发直接返回，不重复
-    // 清空/发送/反馈。仅按 payload 身份去重，排队下一条不同内容不受影响。
-    const inFlight = inFlightSubmissionRef.current;
-    const skillRefs = skills.map(skill => skill.id);
-    const skillKey = JSON.stringify(skillRefs);
-    if (inFlight && inFlight.content === content && inFlight.skillKey === skillKey && inFlight.delivery === delivery) {
-      return;
-    }
-    const submission = {
-      content,
-      skillKey,
-      delivery,
-      scopeKey: currentThreadScopeKey,
-      draftScopeKey: composerDraftScopeKey(
-        currentWorkspaceId,
-        currentSessionId,
-        state.browserViewScope,
-        threadId,
-      ),
+    const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
+    const submitted: ComposerInputEntry = {
+      id: entry?.id ?? crypto.randomUUID(), content, attachments, skills, operationId, draftRevision: revision,
+      state: "editing", createdAt: new Date().toISOString(),
+      previousMessageIds: entry?.messageId
+        ? [...entry.previousMessageIds ?? [], entry.messageId].slice(-20) : entry?.previousMessageIds,
     };
-    inFlightSubmissionRef.current = submission;
-    const sentAttachments = attachments;
-    setInput("");
-    references.reset();
-    setAttachments([]);
-    if (skills.length) setSkills([]);
     setComposerError("");
     setComposerNotice("");
     setSendFailure(undefined);
-    void sendMessage(
-      content,
-      sentAttachments.map((attachment) => ({
-        file_id: attachment.file_id,
-        directory_uri: attachment.directory_uri,
-        name: attachment.name,
-        content_type: attachment.content_type,
-        data_url: attachment.data_url,
-      })),
-      delivery,
-      skillRefs,
-    ).catch((error: unknown) => {
-      const latestSubmission = inFlightSubmissionRef.current === submission;
-      if (latestSubmission) {
-        inFlightSubmissionRef.current = null;
+
+    void draft.flush().then(async () => {
+      if (currentSessionId) await changeEntries(entries => upsertComposerInput(entries, submitted));
+      return sendMessage(content, attachments.map(composerAttachmentInput), delivery, skills.map(skill => skill.id),
+        operationId, currentSessionId ? draftScopeKey ?? undefined : undefined);
+    }).then(async () => {
+      if (currentSessionId) {
+        if (entry) inputHistory.leave(entry.id);
+      } else if (revision) {
+        await updateComposerDraft(draftScopeKey, current => current.revision === revision ? EMPTY_COMPOSER_DRAFT : current);
       }
-      if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) {
-        return;
-      }
-      if (currentScopeKeyRef.current === submission.scopeKey) {
-        // 只填空输入：发送在途期间用户可能已经写下下一条内容，失败回填绝不能
-        // 覆盖它。空输入时才把未发出的内容恢复回来，避免用户的草稿凭空消失。
-        setInput((current) => (current ? current : content));
-        setAttachments((current) => (current.length > 0 ? current : sentAttachments));
-        if (skills.length && !textareaRef.current?.value) setSkills(current => current.length ? current : skills);
-        if (latestSubmission) setSendFailure({ scope: submission.scopeKey,
-          notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
-        return;
-      }
-      // 用户已切走会话：把未发出的输入写回发起会话自己的持久草稿，避免把它
-      // 污染成当前会话的输入，同时用户切回该会话时内容仍在。失败原因已由
-      // AppProvider 写入 AppState.status，不会静默消失。
-      if (!composerDraftExceedsLimit(content)) {
-        void Promise.all([
-          writeComposerDraft(submission.draftScopeKey, content),
-          writeComposerAttachments(submission.draftScopeKey, sentAttachments),
-          ...(skills.length ? [writeComposerSkills(submission.draftScopeKey, skills)] : []),
-        ]).catch(cause => setStatus(t("composer.draftRestoreFailed", errorMessage(cause))));
-      }
-    }).then(() => {
-      if (inFlightSubmissionRef.current === submission) {
-        inFlightSubmissionRef.current = null;
-      }
-    });
+    }).catch((error: unknown) => {
+      if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) return;
+      if (currentScopeKeyRef.current === currentThreadScopeKey) setSendFailure({ scope: currentThreadScopeKey,
+        notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
+    }).finally(() => { sending.current.delete(key); });
   };
 
   const handleViewSelect = (view: ConversationContentView) => {
@@ -631,6 +608,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       }
     }
 
+    if (inputHistory.navigate(e)) {
+      e.preventDefault();
+      return;
+    }
     if (e.key !== "Enter") {
       return;
     }
@@ -644,7 +625,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     }
 
     e.preventDefault();
-    if (e.repeat || (!hasContent && !attachmentUpload.isPreparing())) return;
+    if (e.repeat || !hasContent) return;
     handleSend(hasActiveJob && !slashInput && defaultEnterAction === "steer" ? "supplement" : ordinaryDelivery);
   };
 
@@ -715,7 +696,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
           agentButtonId="agentSelectButton" selection={currentSessionId ? selection : undefined}
           input={{
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
-            readOnly: editingQueuedDraft,
+            readOnly: selectionLocked,
             onChange: event => {
               setInput(event.target.value);
               references.capture(true);
@@ -724,11 +705,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               setComposerError("");
             },
             onKeyDown: handleKeyDown,
-            onSelect: () => references.capture(),
+            onSelect: event => { inputHistory.saveCaret(event.currentTarget); references.capture(); },
           }}
           onAttachFiles={attachFiles}
-          attachments={{ attachments, progress: attachmentUpload.progress,
-            onRemove: fileId => { attachmentUpload.remove(fileId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
+          attachments={{ attachments, apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
+            sessionId: readOnly || accessDenied || historyReadBlocked ? null : currentSessionId, progress: attachmentUpload.progress,
+            onRemove: slotId => { attachmentUpload.remove(slotId); setComposerNotice(""); }, onRetry: attachmentUpload.retry }}
           beforeInput={slashMenuQuery !== null ? <ComposerSuggestionMenu
             label={t("composer.slash.label")}
             options={matchingSlashCommands}
@@ -765,7 +747,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             key={currentThreadScopeKey}
             hasContent={hasContent}
             backendBlocked={backendBlocked}
-            sendBlocked={editingQueuedDraft || (!slashInput && (submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
+            sendBlocked={selectionLocked || !entry && inputHistory.hasPendingDraft(draft.value.revision) || (!slashInput && (!draft.ready || submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             hasActiveJob={hasActiveJob}

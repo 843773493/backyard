@@ -1,5 +1,5 @@
 /* 复用原生 IconLabel 的省略号与悬停；工作区名不挤占主要路径。 */
-.monaco-breadcrumbs .monaco-breadcrumb-item.boxteam-workspace-root {
+.monaco-breadcrumbs .monaco-breadcrumb-item.backyard-workspace-root {
   min-inline-size: 0;
   max-inline-size: min(18rem, 35%);
 }

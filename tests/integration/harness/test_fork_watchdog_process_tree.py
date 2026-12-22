@@ -14,7 +14,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from boxteam_process_runtime import process_supervisor_path
+from backyard_process_runtime import process_supervisor_path
 
 from app.core.filesystem import native_io_path
 from tests.harness.python.run_context import TestRunContext
@@ -112,7 +112,7 @@ def test_watchdog_exit_preserves_unrelated_process_and_reports_real_failure(
         command = ['bun', str(root / 'tests/runner/run-tests.mjs'), '--suite=fork-watchdog-probe']
         runner = subprocess.Popen(
             command, cwd=workspace,
-            env=os.environ | {'BOXTEAM_PROJECT_ROOT': str(workspace), 'PYTHONPATH': str(root)},
+            env=os.environ | {'BACKYARD_PROJECT_ROOT': str(workspace), 'PYTHONPATH': str(root)},
             stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
             start_new_session=sys.platform != 'win32',
         )

@@ -4,7 +4,7 @@ import asyncio
 from contextlib import aclosing, suppress
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.http import (
     get_request_id,
     verify_local_control_request,
     verify_runtime_control_token,
@@ -247,7 +247,7 @@ async def write_plugin_private_input(
         values = plugin_parameters(document.source_effective).get(payload.package_id, {}).get(payload.plugin_id, {})
         validate_private_input(declarations.plugins[0].configuration_schema, values,
             payload.parameter_pointer, payload.value.get_secret_value())
-        store = PluginPrivateInputStore(directory=container.workspace_root / ".boxteam/credentials/plugins",
+        store = PluginPrivateInputStore(directory=container.workspace_root / ".bkyd/credentials/plugins",
             gateway_id=gateway_id, workspace_id=container.workspace_id)
         reference = store.write(package_id=payload.package_id, plugin_id=payload.plugin_id,
             parameter_pointer=payload.parameter_pointer, value=payload.value)
@@ -258,7 +258,7 @@ async def write_plugin_private_input(
 
 
 def _service_plugin_runtime_manage(request: Request) -> bool:
-    value = request.headers.get("x-boxteam-service-plugin-runtime-manage")
+    value = request.headers.get("x-backyard-service-plugin-runtime-manage")
     if value is None:
         return True
     if value == "true":

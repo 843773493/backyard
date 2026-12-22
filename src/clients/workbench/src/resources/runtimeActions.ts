@@ -26,8 +26,8 @@ import { TerminalEditorInput, TerminalEditorPane, inputTerminalName, pickTermina
 import { createManagementTargetLifecycle } from '../workspace/managementTarget.js';
 import type { WorkspacePanel } from '../panels/workspacePanel.js';
 
-export const resourceActionCommand = (action: ResourceAction) => `boxteam.resource.${action}`;
-export const resourceFocusCommand = 'boxteam.resource.focus';
+export const resourceActionCommand = (action: ResourceAction) => `backyard.resource.${action}`;
+export const resourceFocusCommand = 'backyard.resource.focus';
 export interface RuntimeResourceCommandTarget {
   owner: WorkspaceRouteOwner;
   resource: WorkspaceResourceDTO | Pick<WorkspaceResourceDTO, 'resource_id' | 'owner_revision'>;
@@ -98,7 +98,7 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
       assertAccess();
       if (!selected?.length) return;
       const selectedResource = (selected[0] as ResourcePick).resource;
-      if (!selectedResource || selectedResource.scheme !== 'boxteam-thread') throw new Error(t('workbench.resource.ownerMismatch'));
+      if (!selectedResource || selectedResource.scheme !== 'backyard-thread') throw new Error(t('workbench.resource.ownerMismatch'));
       const selectedOwner = ThreadInput.fromResource(selectedResource).owner;
       if (selectedOwner.gatewayId !== owner.gatewayId || selectedOwner.workspaceId !== owner.workspaceId) throw new Error(t('workbench.resource.ownerMismatch'));
       thread = { session_id: selectedOwner.sessionId, thread_id: selectedOwner.threadId };
@@ -174,7 +174,7 @@ registerAction2(class extends Action2 {
           return;
         }
       }
-      const view = await views.openView<WorkspacePanel>(resource.kind === 'terminal' ? workspaceTerminalViewId : 'boxteam.browser.view', true);
+      const view = await views.openView<WorkspacePanel>(resource.kind === 'terminal' ? workspaceTerminalViewId : 'backyard.browser.view', true);
       assertAccess();
       if (!view) throw new Error(t('workbench.resource.panelUnavailable'));
       view.revealResource(owner, resource.resource_id, resource.kind === 'terminal' && resource.retention_scope === 'thread');
@@ -184,7 +184,7 @@ registerAction2(class extends Action2 {
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.terminal.newInActiveWorkspace', title: { value: t('bottom.terminal.create'), original: 'New Interactive Terminal' } });
+    super({ id: 'backyard.terminal.newInActiveWorkspace', title: { value: t('bottom.terminal.create'), original: 'New Interactive Terminal' } });
   }
 
   async run(accessor: ServicesAccessor): Promise<void> {
@@ -206,8 +206,8 @@ registerAction2(class extends Action2 {
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.terminal.editorActions', title: { value: t('bottom.terminal.editorActions'), original: 'Terminal Actions…' },
-      menu: { id: MenuId.EditorTitleContext, group: '2_boxteam_terminal', when: ContextKeyExpr.equals('resourceScheme', terminalScheme) } });
+    super({ id: 'backyard.terminal.editorActions', title: { value: t('bottom.terminal.editorActions'), original: 'Terminal Actions…' },
+      menu: { id: MenuId.EditorTitleContext, group: '2_backyard_terminal', when: ContextKeyExpr.equals('resourceScheme', terminalScheme) } });
   }
 
   async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {

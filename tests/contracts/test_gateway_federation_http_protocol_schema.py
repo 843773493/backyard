@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam.gateway.v2 import public_pb2
+from backyard.gateway.v2 import public_pb2
 from fastapi import FastAPI
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from google.protobuf.json_format import ParseDict

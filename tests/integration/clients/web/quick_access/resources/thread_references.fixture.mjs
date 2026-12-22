@@ -17,8 +17,8 @@ const workspaceId = '019a0000-0000-7000-8000-000000000001';
 const sessionId = `ses_${'c'.repeat(32)}`, mainThreadId = `thr_${'d'.repeat(32)}`, childThreadId = `thr_${'e'.repeat(32)}`;
 const endpoint = '/api/gateway/resource-addresses/thread';
 const threadUri = ({ gatewayId, workspaceId, sessionId, threadId }) =>
-  `boxteam://${gatewayId}/workspace/${workspaceId}/resources/session/${sessionId}/threads/${threadId}`;
-const responseAddress = body => ({ uri: `boxteam://workspace/${body.workspace_id}/resources/session/${body.session_id}/threads/${body.thread_id}`,
+  `backyard://${gatewayId}/workspace/${workspaceId}/resources/session/${sessionId}/threads/${threadId}`;
+const responseAddress = body => ({ uri: `backyard://workspace/${body.workspace_id}/resources/session/${body.session_id}/threads/${body.thread_id}`,
   reference_uri: threadUri({ gatewayId: body.resource_gateway_id, workspaceId: body.workspace_id,
     sessionId: body.session_id, threadId: body.thread_id }), gateway_id: body.resource_gateway_id,
   scope: 'workspace', scope_id: body.workspace_id, kind: 'session', session_id: body.session_id,
@@ -37,7 +37,7 @@ export async function threadReferenceContract(mode) {
     if (mode === 'quick-access-copy' && path === `/api/v1/sessions/${sessionId}/thread-directory`) {
       const query = new URL(url, location.origin).searchParams, headers = new Headers(init?.headers);
       requests.push({ path, method, scope: query.get('scope'), recent: query.getAll('recent'),
-        gatewayId: headers.get('X-BoxTeam-Target-Gateway-Id'), workspaceId: headers.get('X-BoxTeam-Workspace-Id') });
+        gatewayId: headers.get('X-Backyard-Target-Gateway-Id'), workspaceId: headers.get('X-Backyard-Workspace-Id') });
       return ok({ session_node_revision: 1, thread_catalog_revision: 2, items: [], recent: [{
         workspace_id: workspaceId, session_id: sessionId, thread_id: childThreadId,
         thread_uri: threadUri(owner(gatewayA, childThreadId)), kind: 'child', title: '原 child', session_title: '来源会话',

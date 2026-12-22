@@ -48,8 +48,8 @@ def operation_boundary(request: pytest.FixtureRequest) -> Iterator[tuple[TestCli
     application.dependency_overrides[verify_local_token] = lambda: "local"
     with TestClient(application, raise_server_exceptions=False, headers={
         "X-Request-ID": REQUEST_ID,
-        "X-BoxTeam-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
-        "X-BoxTeam-Navigation-Actor": "user:operation-id-test",
+        "X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+        "X-Backyard-Navigation-Actor": "user:operation-id-test",
     }) as client:
         yield client, operation, path
 

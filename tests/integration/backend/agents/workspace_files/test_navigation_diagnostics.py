@@ -38,7 +38,7 @@ async def test_file_read_failure_keeps_paired_history_and_same_thread_retry(
     case = source_case
     session = await create_session(case.client, "文件读取失败与原会话恢复")
     thread = await case.container.session_service.resolve_main_thread(session)
-    source = case.workspace / "指南 .boxteam-notes read_file_path %40.txt"
+    source = case.workspace / "指南 .backyard-notes read_file_path %40.txt"
     source.write_bytes("只由真实文件读取返回的原正文 Ω\r\n".encode())
     original = source.read_bytes()
     uri = resource_display_uri(scope="workspace", scope_id=case.container.workspace_id,
@@ -184,7 +184,7 @@ async def test_generated_tool_output_native_permission_failure_keeps_error_owner
     messages = case.request(ready)["messages"]
     assert isinstance(messages, list)
     seed_tool, = [message for message in messages if message["role"] == "tool" and message["tool_call_id"] == "produce-owned-output"]
-    uri, = [token for token in seed_tool["content"].split() if token.startswith("boxteam://")]
+    uri, = [token for token in seed_tool["content"].split() if token.startswith("backyard://")]
     parsed = parse_session_artifact_uri(uri)
     assert parsed.scope_id == case.container.workspace_id
     assert parsed.tail_segments[:2] == (session, "tool-results")

@@ -21,7 +21,7 @@ from tests.support.model_stream.config import ModelStreamReplay
 
 async def test_hot_policy_preserves_running_turn_and_frozen_ui_after_restart(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
     integration_workspace_config_path: str,
 ) -> None:

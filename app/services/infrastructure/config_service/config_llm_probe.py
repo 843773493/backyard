@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
-from boxteam_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.failures import failure_message
 
 from app.core.workspace_identity import read_workspace_id
 from app.runtime.provider_model import (
@@ -36,13 +36,13 @@ from app.services.infrastructure.config.llm_catalog import (
 from app.services.infrastructure.config.state import ConfigConflictError
 
 if TYPE_CHECKING:
-    from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+    from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
     from app.services.infrastructure.config_service import ConfigService
 
 
 @dataclass(frozen=True)
 class LlmTestInvocation:
-    model: BoxteamLiteLLMChatModel = field(repr=False)
+    model: BackyardLiteLLMChatModel = field(repr=False)
     observation: LlmProbeObservationDTO
     model_ref: ModelReferenceDTO
     streaming: bool
@@ -168,7 +168,7 @@ class ConfigLlmProbeMixin:
             request, gateway_id=gateway_id, deadline=deadline, model_id=request.model_id, streaming=request.streaming,
         )
 
-        def prepare_model() -> tuple[BoxteamLiteLLMChatModel, str]:
+        def prepare_model() -> tuple[BackyardLiteLLMChatModel, str]:
             from app.runtime.litellm_runtime import model_request_url
 
             request_url = public_endpoint(model_request_url(connection))

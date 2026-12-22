@@ -13,10 +13,9 @@ from typing import NoReturn
 import httpx
 import jsonschema
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from watchfiles import Change
 
-import app.services.infrastructure.config_service.config_source_layers as config_source_layers_module
 import app.services.infrastructure.config_service.config_workspace_plugins as workspace_plugins_module
 from app.agents.policy import ToolMetadata
 from app.core.config_sources import read_stable_config_file
@@ -128,9 +127,9 @@ async def test_plugin_refresh_uses_bound_gateway_address(
 ) -> None:
     monkeypatch.setenv("TEST_API_KEY", "test-key")
     if launched_url is None:
-        monkeypatch.delenv("BOXTEAM_GATEWAY_URL", raising=False)
+        monkeypatch.delenv("BACKYARD_GATEWAY_URL", raising=False)
     else:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", launched_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", launched_url)
     config = _base_config()
     configured_url = "http://127.0.0.1:18014"
     config["settings"]["workspace"]["runtime"] = {"gateway": {"connection": {"url": configured_url}}}
@@ -148,12 +147,12 @@ async def test_plugin_refresh_uses_bound_gateway_address(
         AsyncClient=lambda **kwargs: httpx.AsyncClient(transport=transport, **kwargs),
     ))
     monkeypatch.setattr(workspace_plugins_module, "get_gateway_local_token", lambda: "test-token")
-    await service._notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", candidate_id="candidate-test")
+    await service.notify_gateway_workspace_plugins(workspace_id="12345678-1234-5678-1234-567812345678", change_id="candidate-test")
     assert len(requests) == 1
     assert str(requests[0].url) == (
         f"{launched_url or configured_url}/api/internal/service-plugins/workspaces/12345678-1234-5678-1234-567812345678/refresh"
     )
-    assert requests[0].headers["X-Request-ID"] == "config-candidate-test"
+    assert requests[0].headers["X-Request-ID"] == "workspace-plugins-candidate-test"
 
 
 @pytest.mark.parametrize("legacy_logger", [{"level": "info"}, {"level": "verbose"}, {"pretty": False}])
@@ -166,7 +165,7 @@ def test_workspace_logger_is_rejected_by_workspace_schema(tmp_path: Path, legacy
 
 
 def test_legacy_workspace_layout_is_not_used_as_config_entry(tmp_path: Path) -> None:
-    legacy_path = tmp_path / ".boxteam" / "boxteam.jsonc"
+    legacy_path = tmp_path / ".bkyd" / "backyard.jsonc"
     legacy_path.parent.mkdir()
     legacy_path.write_text('{"config_version": 1}\n', encoding="utf-8")
     service = ConfigService(
@@ -440,20 +439,23 @@ def test_gateway_skill_update_policy_defaults_to_events_and_reports_current_scop
     assert not decision.policy_missing and decision.policy == "immediate_read" and decision.activation_scope == "current"
 
 
-def test_team_contribution_defaults_to_enabled_and_changes_require_restart(tmp_path: Path) -> None:
-    from app.services.infrastructure.config.policy import workspace_config_policy
+@pytest.mark.usefixtures("bundled_workspace_team")
+def test_team_binding_preserves_explicit_disable_and_rejects_fixed_version():
+    from app.services.infrastructure.config.workspace_plugins import (
+        workspace_plugin_bindings,
+    )
 
-    config = _base_config()
-    config_path = _write_workspace_config(tmp_path, config)
-    assert ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
-
-    config["settings"]["workspace"]["runtime"] = {"team": {"enabled": False}}
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    assert not ConfigService(config_dir=Path.cwd() / "configs", config_path=config_path).is_team_contribution_enabled()
-
-    decision, = workspace_config_policy().classify(("/runtime/team/enabled",))
-    assert not decision.policy_missing
-    assert decision.policy == decision.activation_scope == "restart_workspace"
+    workspace_id = "12345678-1234-5678-1234-567812345678"
+    default, = workspace_plugin_bindings({}, workspace_id=workspace_id)
+    assert default.enabled and default.package_id == "backyard.team"
+    entry = {"package_id": default.package_id, "plugin_id": default.plugin_id,
+             "package_version": "@bundled", "enabled": False}
+    config = {"plugins": {"runtime": {"entries": [entry]}}}
+    explicit, = workspace_plugin_bindings(config, workspace_id=workspace_id)
+    assert not explicit.enabled and explicit.package_version == default.package_version
+    entry["package_version"] = default.package_version
+    with pytest.raises(ValueError, match="@bundled"):
+        workspace_plugin_bindings(config, workspace_id=workspace_id)
 
 
 def test_private_http_sources_load_through_effective_workspace_config(tmp_path: Path) -> None:
@@ -635,8 +637,8 @@ async def test_get_public_config_resolves_default_model_from_agent_provider(
     assert "config_path" not in result.metadata
     assert "source_paths" not in result.metadata
     source_details = result.metadata["source_details"]
-    assert source_details[0]["uri"].startswith("boxteam://inline/")
-    assert all(detail["uri"].startswith("boxteam://") for detail in source_details[1:])
+    assert source_details[0]["uri"].startswith("backyard://inline/")
+    assert all(detail["uri"].startswith("backyard://") for detail in source_details[1:])
     assert str(config_path) not in result.model_dump_json()
 
 
@@ -730,7 +732,7 @@ def test_workspace_parent_chain_applies_local_then_workspace_values(
         }},
     }), encoding="utf-8")
     workspace_root = tmp_path / "workspace"
-    workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    workspace_path = workspace_root / ".bkyd" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
@@ -774,7 +776,7 @@ def test_workspace_config_syncs_reachable_sources_to_sqlite(
         "settings": {"workspace": {"mcp": {"supervision": {"sealed_call_timeout_seconds": 2000}}}},
     }), encoding="utf-8")
     workspace_root = tmp_path / "workspace"
-    workspace_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    workspace_path = workspace_root / ".bkyd" / "workspace.jsonc"
     _initialize_workspace_config(workspace_root)
     workspace_path.write_text(json.dumps({
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
@@ -795,9 +797,9 @@ def test_workspace_config_syncs_reachable_sources_to_sqlite(
             "inline", "user", "user_local", "workspace",
         ]
         details = service.get_source_details()
-        assert details[0].uri.startswith("boxteam://inline/")
+        assert details[0].uri.startswith("backyard://inline/")
         for source in details[1:]:
-            assert source.uri.startswith("boxteam://")
+            assert source.uri.startswith("backyard://")
             assert store.get_source_layer(source.source_key) is not None
         assert not list(tmp_path.rglob("*.migrated.bak"))
 
@@ -872,7 +874,7 @@ def test_workspace_config_restarts_from_active_snapshot_after_source_json_change
         assert first.get_snapshot().to_dict()["mcp"]["supervision"]["sealed_call_timeout_seconds"] == 1800
         next_manifest = tmp_path / "next-runtime-manifest.json"
         next_manifest.write_text('{"distribution":"npm","version":"0.0.23"}', encoding="utf-8")
-        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(next_manifest))
+        monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(next_manifest))
         config_path.write_text("{ this is not valid jsonc", encoding="utf-8")
         second = ConfigService(
             config_dir=Path.cwd() / "configs",
@@ -1282,7 +1284,7 @@ def test_workspace_config_overrides_user_global_config(
 
     workspace_root = tmp_path / "workspace"
     _initialize_workspace_config(workspace_root)
-    workspace_config = workspace_root / ".boxteam" / "workspace.jsonc"
+    workspace_config = workspace_root / ".bkyd" / "workspace.jsonc"
     workspace_config.write_text(json.dumps({
         "config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local",
         "settings": {"workspace": {
@@ -1502,11 +1504,7 @@ def test_model_catalog_warm_reads_do_not_read_sources_or_copy_workspace(
             "model_options": config["profiles"]["primary"]["settings"]["model_options"],
         }} for provider_id in provider_ids
     }
-    inline = config_source_layers_module.read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
-    inline["settings"]["workspace"]["llm"]["providers"] = {}
-    inline_path = tmp_path / "workspace_inline.jsonc"
-    inline_path.write_text(json.dumps(inline), encoding="utf-8")
-    service = ConfigService(config_dir=Path.cwd() / "configs", inline_config_path=inline_path,
+    service = ConfigService(config_dir=Path.cwd() / "configs",
                             config_path=_write_workspace_config(tmp_path, config))
     initial = service.list_llm_models()
     assert len(initial) == 200
@@ -1638,7 +1636,7 @@ def test_workspace_session_defaults_file_guards_reject_corrupt_and_stale_files(
     config_path = _write_workspace_config(tmp_path, _base_config())
     workspace_root = tmp_path / "workspace"
     _initialize_workspace_config(workspace_root)
-    settings_dir = workspace_root / ".boxteam" / "settings"
+    settings_dir = workspace_root / ".bkyd" / "settings"
     settings_dir.mkdir(parents=True)
     defaults_path = settings_dir / "session_defaults.json"
 
@@ -1737,7 +1735,7 @@ def test_workspace_session_defaults_are_persisted_without_changing_static_config
     assert restored.get_default_agent_id() == "default"
     assert restored.resolve_agent_model_plan_id("coder") == "default"
     persisted = json.loads(
-        (workspace_root / ".boxteam" / "settings" / "session_defaults.json").read_text(
+        (workspace_root / ".bkyd" / "settings" / "session_defaults.json").read_text(
             encoding="utf-8"
         )
     )
@@ -1774,7 +1772,7 @@ def test_workspace_schema_rejects_gateway_section(tmp_path: Path):
                 "host": "127.0.0.1",
                 "port": 22222,
                 "username": "root",
-                "private_key_path": "~/.ssh/boxteam_gateway_e2e_ed25519",
+                "private_key_path": "~/.ssh/backyard_gateway_e2e_ed25519",
                 "remote_gateway_port": 8014,
                 "activate": False,
             }
@@ -2573,7 +2571,7 @@ async def test_config_watcher_does_not_recurse_into_runtime_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    directory = tmp_path / ".boxteam"
+    directory = tmp_path / ".bkyd"
     directory.mkdir()
     observed: dict[str, object] = {}
 
@@ -2604,7 +2602,7 @@ async def test_config_watcher_does_not_recurse_into_runtime_state(
 
 
 def test_config_watcher_only_accepts_exact_candidate_paths(tmp_path: Path) -> None:
-    directory = tmp_path / ".boxteam"
+    directory = tmp_path / ".bkyd"
     directory.mkdir()
     candidate = directory / "workspace.jsonc"
     watcher = ConfigFileWatcher(

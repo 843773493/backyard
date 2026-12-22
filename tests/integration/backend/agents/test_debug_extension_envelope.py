@@ -216,7 +216,7 @@ async def test_fixed_extension_envelope_seals_binding_and_preserves_toolset_pref
     )
 
     saver = RolloutCheckpointSaver(
-        sessions_dir=workspace_root / ".boxteam" / "sessions"
+        sessions_dir=workspace_root / ".bkyd" / "sessions"
     )
     assemblies = read_retained_request_snapshots(saver._storage, session_id, main_thread_id)
     assert assemblies

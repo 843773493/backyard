@@ -6,9 +6,9 @@ import { TriggerAction } from '../../../upstream/src/vs/platform/quickinput/brow
 import type { WorkspaceOwner, WorkspaceRouteOwner } from '../../../../web/src/api/workspaceIdentity.js';
 import { DEFAULT_API_REQUEST_TIMEOUT_MS, HttpRequestError } from '../../../../web/src/api/http.js';
 import { IncompleteSearchStreamError, SearchStreamReadError, streamFederatedSearch, searchBranchKey } from '../../../../web/src/api/stream/federatedSearch.js';
-import type { FederatedDiagnosticLogTargetDTO, FederatedSearchBranchDTO, FederatedSearchBranchKeyDTO, FederatedSearchQueryDTO } from '../../../../web/src/types/protocol_generated/boxteam/search/v1/public.js';
-import type { GatewaySearchScopeDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
-import type { WorkspaceSearchResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { FederatedDiagnosticLogTargetDTO, FederatedSearchBranchDTO, FederatedSearchBranchKeyDTO, FederatedSearchQueryDTO } from '../../../../web/src/types/protocol_generated/backyard/search/v1/public.js';
+import type { GatewaySearchScopeDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
+import type { WorkspaceSearchResultDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { ThreadInput } from '../../sessions/threadInput.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
@@ -22,7 +22,7 @@ import type { IInstantiationService } from '../../../upstream/src/vs/platform/in
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import { errorDiagnostic, errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { failureSummary } from '../../../../shared/core/failurePresentation.js';
-import { boundedFailureText } from '@boxteam/plugin-sdk/failures';
+import { boundedFailureText } from '@backyard/plugin-sdk/failures';
 import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 import { beginSearchPage, completeSearchPage, failSearchPage, mergeSearchPage, searchPageFailure, type SearchPageState } from './quickAccessPage.js';
 

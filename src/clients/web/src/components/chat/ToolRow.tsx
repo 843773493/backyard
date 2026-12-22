@@ -181,7 +181,7 @@ function ToolRow({
         <div className="chat-tool-details">
           {locatedItemId ? <MessageSearchLocation itemId={locatedItemId} /> : null}
           {error ? (
-            <div className="chat-inline-error failure-summary bt-error-notice" role="alert">{failureSummary(error)}</div>
+            <div className="chat-inline-error failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</div>
           ) : null}
           {detailsContent && (inputSource || detailsContent.input) ? <div {...inputMenu} {...nodeAttributes(inputSource ? responseNode(inputSource,"tool_input") : nodeKey({kind: "stream", id: item.id}, "tool_input"), key)}
             data-transcript-pending={inputSource?.projection === "summary" ? loading ? "loading" : "true" : undefined}>

@@ -540,6 +540,7 @@ class ToolSetRef(ToolSetIdentityRef):
 
     tool_policy: Mapping[str, object] = field(default_factory=dict)
     tools: tuple[Mapping[str, object], ...] = ()
+    _manifest_verified: bool = field(default=False, init=False, repr=False, compare=False)
 
     def __getattribute__(self, name: str) -> object:
         value = object.__getattribute__(self, name)
@@ -664,12 +665,17 @@ class ToolSetRef(ToolSetIdentityRef):
 
     def validate_manifest(self) -> None:
         # 内部 manifest 始终保留完整正文；protection 仅由访问与展示 owner 消费。
+        # 正文在构造时隔离，所有普通 getter 返回独立容器。
+        # 同一对象只需验正文一次；重新解码和 dataclasses.replace 都会重新验证。
+        if self._manifest_verified:
+            return
         encoded = canonical_json_bytes(self._manifest_preimage())
         if len(encoded) != self.content_length:
             raise ItemSchemaError("ToolSetRef manifest content_length 不匹配")
         digest = "sha256:jcs:v1:" + hashlib.sha256(encoded).hexdigest()
         if self.content_hash is not None and self.content_hash != digest:
             raise ItemSchemaError("ToolSetRef manifest content_hash 不匹配")
+        object.__setattr__(self, "_manifest_verified", True)
 
     def to_dict(self) -> dict[str, object]:
         return {

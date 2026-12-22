@@ -77,7 +77,7 @@ def browser_backend(
             asgi_app="tests.support.e2e_control.backend_app:app",
             env_overrides={
                 **replay.environment,
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
             },
         )
         try:
@@ -96,7 +96,7 @@ async def browser_backend_client(
         base_url=browser_backend[0],
         headers={
             "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": read_workspace_id(browser_backend[1]),
+            "X-Backyard-Workspace-Id": read_workspace_id(browser_backend[1]),
         },
         timeout=60,
     ) as client:
@@ -121,7 +121,7 @@ async def test_partial_text_cancelled_turn_is_explicit_in_real_web_chain(
     if chromium_path is None:
         pytest.fail("partial text 浏览器集成需要 Chromium")
 
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_dir)
     rollout_path = (
         resolver.resolve_thread_node(
@@ -174,7 +174,7 @@ async def test_partial_text_cancelled_turn_is_explicit_in_real_web_chain(
         default_backend_url=browser_backend[0],
         port=port_block.port(20),
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
+            "BACKYARD_WEB_ASSETS": str(web_workbench_assets),
         },
     )
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -200,13 +200,13 @@ async def test_partial_text_cancelled_turn_is_explicit_in_real_web_chain(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                "BOXTEAM_BROWSER_WORKSPACE_ID": owner["workspace_id"],
-                "BOXTEAM_BROWSER_GATEWAY_ID": owner["gateway_id"],
-                "BOXTEAM_BROWSER_SESSION_ID": PARTIAL_TEXT_SESSION_ID,
-                "BOXTEAM_BROWSER_TURN_ID": PARTIAL_TEXT_TURN_ID,
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                "BACKYARD_BROWSER_WORKSPACE_ID": owner["workspace_id"],
+                "BACKYARD_BROWSER_GATEWAY_ID": owner["gateway_id"],
+                "BACKYARD_BROWSER_SESSION_ID": PARTIAL_TEXT_SESSION_ID,
+                "BACKYARD_BROWSER_TURN_ID": PARTIAL_TEXT_TURN_ID,
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )

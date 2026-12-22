@@ -177,7 +177,7 @@ async def test_enqueue_rejects_forward_dependency_in_same_batch(
     dependency_kind: str,
 ) -> None:
     """同批依赖若排在后面，必须拒绝而不能让严格 FIFO 队首永久停滞。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     later = stack.create_folder_intent(seed="forward_dependency", sequence=2, name="后置")
     dependent_fields: dict[str, object] = {
         "client_operation_id": operation_id(f"forward_dependent_{dependency_kind}"),
@@ -237,7 +237,7 @@ def navigation_workspace(request: pytest.FixtureRequest) -> Path:
     return prepare_test_workspace(
         workspace_root=context.runtime_root_for_node(request.node.nodeid) / "workspace",
         template_root=template_root,
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
 
 
@@ -245,7 +245,7 @@ def navigation_workspace(request: pytest.FixtureRequest) -> Path:
 async def test_running_queue_head_blocks_later_candidate(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     first = stack.create_folder_intent(seed="running_head", sequence=1, name="队首")
     second = stack.create_folder_intent(seed="running_next", sequence=2, name="后继")
     _enqueue_without_worker(stack, [first, second])
@@ -277,7 +277,7 @@ async def test_running_queue_head_blocks_later_candidate(
 async def test_claim_rechecks_queue_head_after_candidate_selection(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     first = stack.create_folder_intent(seed="stale_head_first", sequence=1, name="先")
     second = stack.create_folder_intent(seed="stale_head_second", sequence=2, name="后")
     _enqueue_without_worker(stack, [first, second])
@@ -315,7 +315,7 @@ async def test_claim_rechecks_queue_head_after_candidate_selection(
 async def test_second_worker_cannot_recover_or_skip_a_live_running_owner(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(seed="owner_delete", sequence=1, name="待删")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[created]), stack.scope
@@ -415,7 +415,7 @@ async def test_enqueue_returns_durable_receipt_without_touching_catalog(
     navigation_workspace: Path,
 ) -> None:
     """202 只表示 durable acceptance：入队后目录事实必须保持不变。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="accept_only", sequence=1, name="新目录")
 
     result = await stack.enqueue(
@@ -438,7 +438,7 @@ async def test_same_key_same_preimage_is_idempotent_and_reuses_queue_seq(
     navigation_workspace: Path,
 ) -> None:
     """同 key 同 preimage 重试返回原 receipt：不重复分配 queue_seq。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="idem", sequence=1, name="幂等目录")
     request = NavigationMutationEnqueueRequest(intents=[intent])
 
@@ -454,7 +454,7 @@ async def test_same_key_different_preimage_conflicts(
     navigation_workspace: Path,
 ) -> None:
     """同 key 异 preimage 必须明确冲突，不得覆盖已接受命令。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(
             intents=[
@@ -480,7 +480,7 @@ async def test_batch_is_atomic_and_dependency_chain_resolves_parent(
     navigation_workspace: Path,
 ) -> None:
     """一批原子入队，跨 intent 依赖按 committed 结果解析父节点。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     parent_intent = stack.create_folder_intent(
         seed="chain_parent", sequence=1, name="父目录"
     )
@@ -509,7 +509,7 @@ async def test_terminal_tombstone_blocks_late_replay(
     navigation_workspace: Path,
 ) -> None:
     """terminal 后重放同 key 同 preimage 返回原 terminal，不重复应用。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="tombstone", sequence=1, name="一次性")
     request = NavigationMutationEnqueueRequest(intents=[intent])
     await stack.enqueue(request, stack.scope)
@@ -534,7 +534,7 @@ async def test_dependency_failed_successor_has_no_business_effect(
     navigation_workspace: Path,
 ) -> None:
     """前置失败的后继从 queued 直接进入 dependency_failed，零副作用。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     failing = NavigationMutationIntentDTO(
         client_operation_id=operation_id("fail_parent"),
         client_sequence=1,
@@ -578,7 +578,7 @@ async def test_worker_restart_resumes_same_operation_without_duplication(
     navigation_workspace: Path,
 ) -> None:
     """取得 OS owner lock 的新 generation 才能恢复遗留 running 并继续原操作。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="restart", sequence=1, name="恢复目录")
     with stack.store.write_transaction() as connection:
         stack.queue.enqueue_batch(
@@ -617,7 +617,7 @@ async def test_sequential_edits_on_same_node_do_not_false_conflict(
     navigation_workspace: Path,
 ) -> None:
     """同 node 连续编辑以前序结果 revision 为前置，不因自身推进而误判冲突。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(seed="seq_base", sequence=1, name="初始名")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[created]), stack.scope
@@ -670,7 +670,7 @@ async def test_other_client_modification_conflicts_explicitly(
     navigation_workspace: Path,
 ) -> None:
     """其它客户端已修改同 node 时，陈旧 expected_revision 的编辑明确拒绝。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(seed="other_base", sequence=1, name="初始名")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[created]), stack.scope
@@ -714,7 +714,7 @@ async def test_events_cursor_is_incremental_and_duplicate_free(
     navigation_workspace: Path,
 ) -> None:
     """事件按单调 event_seq 增量推送：cursor 不丢不重。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intents = [
         stack.create_folder_intent(seed=f"evt_{index}", sequence=index + 1, name=f"目录{index}")
         for index in range(3)
@@ -749,7 +749,7 @@ async def test_snapshot_reports_same_revision_as_committed_receipt(
     navigation_workspace: Path,
 ) -> None:
     """snapshot 的 revision 与事件水位来自同一只读快照，且与已提交 receipt 一致。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="snap", sequence=1, name="快照目录")
     result = await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[intent]), stack.scope
@@ -774,7 +774,7 @@ async def test_status_query_reports_unknown_ids_explicitly(
     navigation_workspace: Path,
 ) -> None:
     """未知 operation ID 显式列出（不是失败），客户端据此保留 pending 重试。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="status", sequence=1, name="状态目录")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[intent]), stack.scope
@@ -793,7 +793,7 @@ async def test_catalog_folder_intent_uses_same_single_write_path(
     navigation_workspace: Path,
 ) -> None:
     """目录服务消费同一队列的已提交回执，不保留同步写入 façade。"""
-    sessions_root = navigation_workspace / ".boxteam" / "sessions"
+    sessions_root = navigation_workspace / ".bkyd" / "sessions"
     session_service = _SessionService(sessions_root)
     catalog = SessionCatalogService(session_service=session_service)
     intent = create_catalog_intent(catalog, "create_folder", name="同步目录")
@@ -816,7 +816,7 @@ async def test_catalog_folder_intent_uses_same_single_write_path(
 async def test_nonrecursive_folder_delete_uses_queue_and_preserves_nonempty_tree(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     catalog = SessionCatalogService(
         session_service=stack.session_service,
         operations_service=stack.service,
@@ -900,7 +900,7 @@ async def test_stale_base_catalog_revision_does_not_global_cas(
     base revision（此处恒为 0）提交一次无关 node 上的新建，仍必须 committed。
     若有人把它实现成全局 revision CAS，本用例立刻变红。
     """
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     # 先推进 catalog revision 若干次，制造「客户端 base revision 明显陈旧」的局面。
     for index in range(3):
         seeded = stack.create_folder_intent(
@@ -945,7 +945,7 @@ async def test_intent_carries_base_catalog_revision_for_snapshot_reconciliation(
     两个可选收敛方向各自会失败在读哪一端：删掉该字段会让本用例读不到持久值；
     把它纳入 preimage 会让「同 key 仅 base revision 变化的重试」误判为冲突。
     """
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="carry_base", sequence=1, name="留存目录")
     base_revision = intent.base_catalog_revision
     await stack.enqueue(
@@ -983,7 +983,7 @@ async def test_recursive_delete_reports_logical_commit_with_pending_settlement(
     这一区分：若有人把删除接进普通 node mutation 的单事务路径，或直接丢掉
     settlement，这里立刻变红。
     """
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(seed="del_root", sequence=1, name="待删目录")
     await stack.enqueue(
         NavigationMutationEnqueueRequest(intents=[created]), stack.scope
@@ -1045,7 +1045,7 @@ async def test_recursive_delete_reports_logical_commit_with_pending_settlement(
 async def test_delete_return_with_running_queue_fails_instead_of_committing(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(
         seed="delete_unhooked_root",
         sequence=1,
@@ -1099,7 +1099,7 @@ async def test_delete_finish_hook_rejects_running_operation_with_completed_catal
     navigation_workspace: Path,
 ) -> None:
     """catalog 先由另一条 key 写入完成时，不把 running queue 伪装成成功。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(
         seed="delete_unhooked_journal_root",
         sequence=1,
@@ -1142,7 +1142,7 @@ async def test_delete_finish_hook_rejects_running_operation_with_completed_catal
 async def test_operations_worker_lifecycle_is_explicit_and_cancellable(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="lifecycle", sequence=1, name="生命周期")
 
     with pytest.raises(NavigationQueueOwnerError, match="尚未取得 owner"):
@@ -1157,7 +1157,7 @@ async def test_operations_worker_lifecycle_is_explicit_and_cancellable(
         assert stack.service.worker_state == "failed"
         assert stack.service._worker_task is None
 
-        cancelled_stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+        cancelled_stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
         starting = asyncio.create_task(
             cancelled_stack.service.start(owner_timeout_seconds=5)
         )
@@ -1172,7 +1172,7 @@ async def test_operations_worker_lifecycle_is_explicit_and_cancellable(
         assert cancelled_stack.service.worker_state == "stopped"
         assert cancelled_stack.service._worker_task is None
 
-    ready_stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    ready_stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     await ready_stack.service.start()
     assert ready_stack.service.worker_state == "running"
     await ready_stack.service.stop()
@@ -1186,7 +1186,7 @@ async def test_worker_failure_is_visible_to_status_snapshot_and_events(
     navigation_workspace: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     fail_worker = asyncio.Event()
 
     async def fail_after_ready() -> list:
@@ -1220,7 +1220,7 @@ async def test_worker_failure_is_visible_to_status_snapshot_and_events(
 async def test_lifespan_owner_recovers_a_persisted_running_operation(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(seed="lifespan_recovery", sequence=1, name="恢复")
     _enqueue_without_worker(stack, [intent])
     with stack.store.write_transaction() as connection:
@@ -1246,7 +1246,7 @@ async def test_delete_mark_commits_before_physical_drain_and_recovers_settlement
     navigation_workspace: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     created = stack.create_folder_intent(
         seed="delete_recovery_root", sequence=1, name="待删"
     )
@@ -1343,7 +1343,7 @@ async def test_delete_mark_commits_before_physical_drain_and_recovers_settlement
 def test_queue_enqueue_changes_backup_generation_not_navigation_revision(
     navigation_workspace: Path,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(
         seed="queue_without_node_change", sequence=1, name="尚未执行"
     )
@@ -1359,7 +1359,7 @@ async def test_create_folder_intent_uses_durable_queue(
     navigation_workspace: Path,
 ) -> None:
     """公开 folder intent 被接受并由 durable worker 提交。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     intent = stack.create_folder_intent(
         seed="public_create_folder", sequence=1, name="队列目录"
     )
@@ -1387,7 +1387,7 @@ async def test_delete_receipt_uses_revision_after_all_node_updates(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """递归删除回执读取同一 mark 事务中多行触发器推进后的实际 revision。"""
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     root_id: str | None = None
     parent_node_id: str | None = None
     for sequence, name in enumerate(("根", "子", "孙"), start=1):

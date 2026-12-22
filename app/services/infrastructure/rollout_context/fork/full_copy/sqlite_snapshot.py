@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from boxteam_process_runtime import (
+from backyard_process_runtime import (
     ProcessExitUnconfirmedError,
     process_supervisor_path,
     spawn_owned_process,

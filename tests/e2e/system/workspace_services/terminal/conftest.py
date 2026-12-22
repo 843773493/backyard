@@ -29,7 +29,7 @@ async def terminal_plugin_gateway(
         Path(e2e_workspace_root_path),
         artifacts,
         e2e_service_ports.port(48),
-        context.boxteam_home,
+        context.backyard_home,
         plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as gateway:

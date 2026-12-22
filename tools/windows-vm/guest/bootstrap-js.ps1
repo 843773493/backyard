@@ -6,7 +6,7 @@ $ErrorActionPreference = "Stop"
 Set-StrictMode -Version Latest
 
 Set-Location -LiteralPath "Z:\"
-$windowsRuntimeRoot = Join-Path $env:LOCALAPPDATA "boxteam-windows"
+$windowsRuntimeRoot = Join-Path $env:LOCALAPPDATA "backyard-windows"
 $localRoot = Join-Path $windowsRuntimeRoot "source"
 New-Item -ItemType Directory -Force -Path $windowsRuntimeRoot, $localRoot | Out-Null
 $partialReferenceRepo = Join-Path $localRoot "reference_repo"

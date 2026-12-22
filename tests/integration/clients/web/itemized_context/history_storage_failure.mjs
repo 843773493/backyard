@@ -15,13 +15,13 @@ function environment(name) {
   return process.env[name];
 }
 
-const baseUrl = environment("BOXTEAM_BROWSER_BASE_URL");
-const artifacts = environment("BOXTEAM_BROWSER_ARTIFACT_ROOT");
-const owner = JSON.parse(environment("BOXTEAM_BROWSER_OWNER"));
-const lockPath = environment("BOXTEAM_BROWSER_LOCK_PATH");
-const canonicalPath = environment("BOXTEAM_BROWSER_CANONICAL_PATH");
-const interactions = JSON.parse(environment("BOXTEAM_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
-const resources = TestRunContext.fromTestFile(environment("BOXTEAM_BROWSER_TEST_OWNER"));
+const baseUrl = environment("BACKYARD_BROWSER_BASE_URL");
+const artifacts = environment("BACKYARD_BROWSER_ARTIFACT_ROOT");
+const owner = JSON.parse(environment("BACKYARD_BROWSER_OWNER"));
+const lockPath = environment("BACKYARD_BROWSER_LOCK_PATH");
+const canonicalPath = environment("BACKYARD_BROWSER_CANONICAL_PATH");
+const interactions = JSON.parse(environment("BACKYARD_BROWSER_MODEL_CASSETTES")).map(cassette => cassette.interactions[0]);
+const resources = TestRunContext.fromTestFile(environment("BACKYARD_BROWSER_TEST_OWNER"));
 const facts = { phase: "setup", owner, modelCalls: [], pageErrors: [], responses: [] };
 let page;
 let token;
@@ -39,7 +39,7 @@ async function api(path, data) {
   const sent = randomUUID();
   const response = await page.request.fetch(new URL(path, baseUrl).href, {
     method: data === undefined ? "GET" : "POST", timeout: 30_000,
-    headers: { "X-Local-Token": token, "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId, "X-Request-ID": sent },
+    headers: { "X-Local-Token": token, "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId, "X-Request-ID": sent },
     ...(data === undefined ? {} : { data }),
   });
   try {
@@ -68,7 +68,7 @@ async function send(thread, prompt, reply, planned) {
     thread_id: owner.threadId, interactions: planned }));
   const accepted = page.waitForResponse(response => response.request().method() === "POST"
     && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`
-    && response.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId);
+    && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId);
   await thread.locator(webSelectors.composer).fill(prompt);
   await thread.locator(webSelectors.sendButton).click();
   const response = await accepted;
@@ -146,7 +146,7 @@ try {
     const url = new URL(response.url());
     return url.pathname === `/api/v1/sessions/${owner.sessionId}/bootstrap`
       && url.searchParams.get("thread_id") === owner.threadId
-      && response.request().headers()["x-boxteam-workspace-id"] === owner.workspaceId;
+      && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId;
   };
   const failedResponse = page.waitForResponse(isBootstrap);
   const failedThread = await selectThread(page, owner, 0);

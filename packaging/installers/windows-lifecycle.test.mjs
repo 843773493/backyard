@@ -35,7 +35,7 @@ export async function stopLauncher(input) {
     writeFileSync(path.join(home, 'keep.txt'), '用户数据');
     const installLog = path.join(artifacts, 'installer.log');
     const command = [process.execPath, helper, root, scenario === 'busy' ? '--stop-when-idle' : '--stop', installLog];
-    const result = spawnSync(command[0], command.slice(1), { env: { ...process.env, BOXTEAM_HOME: home }, encoding: 'utf8', timeout: 10_000 });
+    const result = spawnSync(command[0], command.slice(1), { env: { ...process.env, BACKYARD_HOME: home }, encoding: 'utf8', timeout: 10_000 });
     writeFileSync(path.join(artifacts, 'stdout.raw'), result.stdout ?? '');
     writeFileSync(path.join(artifacts, 'stderr.raw'), result.stderr ?? '');
     writeFileSync(path.join(artifacts, 'result.json'), JSON.stringify({ command, status: result.status, signal: result.signal, error: result.error?.message }));
@@ -47,7 +47,7 @@ export async function stopLauncher(input) {
       expect(readFileSync(installLog, 'utf16le')).toContain(failures[scenario]);
     } else expect(result.status).toBe(scenario === 'busy' ? 25 : 0);
     expect(existsSync(record)).toBe(scenario === 'owned' || scenario === 'busy');
-    if (existsSync(record)) expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ boxteamHome: home,
+    if (existsSync(record)) expect(JSON.parse(readFileSync(record, 'utf8'))).toEqual({ backyardHome: home,
       expectedToken: 'original-token', allowForce: false, ...(scenario === 'busy' && { requireIdle: true }) });
     expect(readFileSync(path.join(home, 'keep.txt'), 'utf8')).toBe('用户数据');
   });
@@ -57,35 +57,36 @@ test('Home 位于待替换目录时，在加载停止 owner 前拒绝', async ()
   const installationRoot = path.resolve(output, 'workspace', runId, 'unsafe');
   for (const entry of ['launcher', 'runtime']) {
     await expect(stopInstalledWindowsLauncher({ installationRoot,
-      environment: { BOXTEAM_HOME: path.join(installationRoot, entry, 'user-home') },
+      environment: { BACKYARD_HOME: path.join(installationRoot, entry, 'user-home') },
       loadOwner() { throw new Error('不得加载'); },
     })).rejects.toThrow('保留用户数据');
   }
 });
 
 // 使用真实维护入口和回执连接；本机替身只提供 Explorer 投递和 Windows 进程句柄的结果。
-for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered', 'vetoed', 'save-failed', 'accepted-but-running']) {
+for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered', 'vetoed', 'save-failed', 'accepted-but-running',
+  'online-vetoed', 'online-accepted-but-running']) {
   test.skipIf(process.platform === 'win32')(`退出回执/${scenario}不冒充桌面进程退出`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
-    const root = path.join(workspace, 'BoxTeam');
+    const root = path.join(workspace, 'Backyard');
     const system = path.join(workspace, 'system');
     const powerShell = path.join(system, 'System32/WindowsPowerShell/v1.0');
-    const active = path.join(root, '.boxteam-updates/active.json');
+    const active = path.join(root, '.backyard-updates/active.json');
     for (const directory of [root, powerShell, artifacts]) mkdirSync(directory, { recursive: true });
     writeFileSync(path.join(workspace, 'System.dll'), 'NSIS 原生插件');
-    const environment = { ...process.env, SystemRoot: system, BOXTEAM_HOME: path.join(workspace, 'home') };
-    let expectedHome = environment.BOXTEAM_HOME;
+    const environment = { ...process.env, SystemRoot: system, BACKYARD_HOME: path.join(workspace, 'home') };
+    let expectedHome = environment.BACKYARD_HOME;
     if (scenario === 'closed') {
       const userProfile = path.join(workspace, 'user-profile');
       mkdirSync(userProfile);
       environment.HOME = path.join(workspace, 'profile-alias');
-      delete environment.BOXTEAM_HOME;
+      delete environment.BACKYARD_HOME;
       symlinkSync(userProfile, environment.HOME, 'dir');
-      expectedHome = path.join(realpathSync(userProfile), '.boxteams');
+      expectedHome = path.join(realpathSync(userProfile), '.backyard');
     }
-    const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed',
-      'save-failed': 'save-failed', 'accepted-but-running': 'accepted' }[scenario];
+    const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed', 'online-vetoed': 'close-vetoed',
+      'save-failed': 'save-failed', 'accepted-but-running': 'accepted', 'online-accepted-but-running': 'accepted' }[scenario];
     writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
     writeFileSync(path.join(powerShell, 'powershell.exe.mjs'), `
 import { readFileSync } from 'node:fs';
@@ -96,13 +97,24 @@ if (process.cwd() !== ${JSON.stringify(path.join(system, 'System32'))}) {
 // POSIX 用相对 Unix socket 模拟 Windows 全局命名管道，两端须在同一目录解析。
 process.chdir(${JSON.stringify(workspace)});
 const transaction = JSON.parse(readFileSync(${JSON.stringify(active)}, 'utf8'));
-if (transaction.id !== process.env.BOXTEAM_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
-if (transaction.boxteamHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
+if (transaction.id !== process.env.BACKYARD_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
+if (transaction.backyardHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
 ${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}
-${['no-receipt', 'accepted-but-running'].includes(scenario) ? `console.error('BOXTEAM_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
-${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
+${['no-receipt', 'accepted-but-running', 'online-accepted-but-running'].includes(scenario) ? `console.error('BACKYARD_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
+${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
 `);
-    const command = [Bun.which('node'), helper, root, '--close-desktop'];
+    const online = scenario.startsWith('online-');
+    const installLog = path.join(artifacts, 'installer.log');
+    const transaction = { id: randomUUID(), backyardHome: expectedHome, desktopQuitReceipt: true };
+    const runRoot = path.join(path.dirname(active), transaction.id);
+    if (online) {
+      mkdirSync(runRoot, { recursive: true });
+      writeFileSync(active, JSON.stringify(transaction));
+      writeFileSync(path.join(runRoot, 'receipt-plan.json'), JSON.stringify(transaction));
+    }
+    const command = online
+      ? [Bun.which('node'), path.resolve('packaging/installers/windows-apply-update.mjs'), '--worker', 'close-desktop', root, runRoot, installLog]
+      : [Bun.which('node'), helper, root, '--close-desktop'];
     const result = spawnSync(command[0], command.slice(1), { cwd: workspace,
       env: environment,
       encoding: 'utf8', timeout: 5_000 });
@@ -110,12 +122,15 @@ ${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(()
       stdout: result.stdout, stderr: result.stderr, signal: result.signal, error: result.error?.message }));
     expect(result.error).toBeUndefined();
     expect(result.signal).toBeNull();
-    const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭',
-      'save-failed': '保存工作台状态失败', 'accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭' };
+    const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭', 'online-vetoed': '没有同意关闭',
+      'save-failed': '保存工作台状态失败', 'accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭',
+      'online-accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭' };
     const failure = failures[scenario];
-    const exitCodes = { 'not-delivered': 20, vetoed: 21, 'save-failed': 22, 'accepted-but-running': 23, 'no-receipt': 24 };
+    const exitCodes = { 'not-delivered': 20, vetoed: 21, 'online-vetoed': 21, 'save-failed': 22,
+      'accepted-but-running': 23, 'online-accepted-but-running': 23, 'no-receipt': 24 };
     expect(result.status).toBe(exitCodes[scenario] ?? 0);
-    if (failure) expect(result.stderr).toContain(failure);
-    expect(existsSync(active)).toBe(false);
+    if (failure) expect(online ? readFileSync(installLog, 'utf16le') : result.stderr).toContain(failure);
+    if (online) expect(readFileSync(active, 'utf8')).toBe(JSON.stringify(transaction));
+    else expect(existsSync(active)).toBe(false);
   });
 }

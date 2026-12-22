@@ -19,9 +19,9 @@ from app.runtime.network_proxy import DirectProxy, ProxyRoutes
 from app.runtime.provider_model import build_model_from_provider
 
 pytestmark = pytest.mark.skipif(
-    os.environ.get("BOXTEAM_RUN_LIVE_MODEL_TESTS") != "1"
+    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
     or os.environ.get("CCTQ_API_KEY") is None,
-    reason="需要 BOXTEAM_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
+    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
 )
 
 ENDPOINT = "https://newapi.hyf2333.top/v1"

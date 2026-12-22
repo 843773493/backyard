@@ -210,13 +210,13 @@ describe("构建输入指纹的文件读取", () => {
   for (const targetPlatform of targets) {
     test(`${targetPlatform}SDK安装元数据不触发重建，真实源码变化仍失效`, () => {
       const projectRoot = sourceFixture(targetPlatform, "sdk-editable-metadata");
-      const source = path.join(projectRoot, "sdk/python/src/boxteam_plugin_sdk/lifecycle.py");
+      const source = path.join(projectRoot, "sdk/python/src/backyard_plugin_sdk/lifecycle.py");
       mkdirSync(path.dirname(source), { recursive: true });
       writeFileSync(source, "# 原 SDK 实现\n");
       const fingerprint = () => computeBuildInputFingerprint({ projectRoot, targetPlatform });
       const original = fingerprint();
-      for (const relative of ["sdk/python/src/boxteam_plugin_sdk.egg-info/PKG-INFO", "sdk/python/build/lib/cached.py",
-        "packages/process-runtime/bindings/python/boxteam_process_runtime.egg-info/PKG-INFO",
+      for (const relative of ["sdk/python/src/backyard_plugin_sdk.egg-info/PKG-INFO", "sdk/python/build/lib/cached.py",
+        "packages/process-runtime/bindings/python/backyard_process_runtime.egg-info/PKG-INFO",
         "packages/process-runtime/bindings/python/build/lib/cached.py"]) {
         const file = path.join(projectRoot, relative);
         mkdirSync(path.dirname(file), { recursive: true });

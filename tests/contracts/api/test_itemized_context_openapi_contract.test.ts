@@ -6,7 +6,7 @@ import {
   SessionContextReadRequest,
   SessionContextItemDTO,
   SessionContextReadResultDTO,
-} from "../../../src/clients/web/src/types/protocol_generated/boxteam/workspace/v2/public";
+} from "../../../src/clients/web/src/types/protocol_generated/backyard/workspace/v2/public";
 
 const webSnapshot = readFileSync(path.resolve("src/clients/web/openapi.json"), "utf8");
 const tsSnapshot = readFileSync(path.resolve("src/clients/web/src/types/openapi/index.json"), "utf8");
@@ -31,7 +31,7 @@ for (const model of ["SessionContextReadRequest", "SessionContextReadResultDTO"]
       // OpenAPI 负责枚举约束；公开 TS DTO 继续唯一来自 Proto string 字段。
       const reference = {
         resource_identity: "11111111-1111-5111-8111-111111111111",
-        uri: "boxteam://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_contract",
+        uri: "backyard://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_contract",
         scope: "workspace",
         ...(view === "assembly" ? { assembly_ref: "22222222-2222-5222-8222-222222222222" } : {}),
       };
@@ -53,7 +53,7 @@ for (const model of ["SessionContextReadRequest", "SessionContextReadResultDTO"]
 
 
 test("Proto JSON绑定保留typed封存来源与nullable URI", () => {
-  const refs = [null, "boxteam://workspace/test/resources/skills/demo/SKILL.md"].map((uri, index) => ({
+  const refs = [null, "backyard://workspace/test/resources/skills/demo/SKILL.md"].map((uri, index) => ({
     ...(uri === null ? {} : { display_uri: uri }),
     resource_kind: "skills", owner_scope: "session", facet: "activation",
     revision: `sha256:jcs:v1:${"a".repeat(64)}`, availability: "available",

@@ -6,7 +6,7 @@ scope_id 由 manifest 的 distribution 与 version 定稿推导」：只依赖�
 runtime manifest 的 ``distribution`` 与 ``version`` 两个字段，因此同一发行包
 在任意机器、任意安装路径下都算出同一个值（跨 gateway 寻址的前提）。
 
-manifest 的定位方式与 Launcher 一致：显式 ``BOXTEAM_RUNTIME_MANIFEST`` 环境变量
+manifest 的定位方式与 Launcher 一致：显式 ``BACKYARD_RUNTIME_MANIFEST`` 环境变量
 指向 manifest 文件本身（Launcher 与 Gateway 在启动工作区后端时注入）。
 """
 
@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
-MANIFEST_ENV = "BOXTEAM_RUNTIME_MANIFEST"
+MANIFEST_ENV = "BACKYARD_RUNTIME_MANIFEST"
 
 # URI 动段的闭合 charset 是 ``[A-Za-z0-9_-]``（grammar 的 _NAME_CHARSET 单点
 # 定义）；点号不在内，故 version 必须编码。distribution 只接受 Launcher schema 的
@@ -140,3 +140,18 @@ def load_bundled_plugin_versions(manifest_path: Path | str | None = None) -> dic
     path = _resolve_manifest_path(manifest_path)
     return {entry["package_id"]: entry["package_version"]
             for entry in _load_manifest(path).get("bundled_plugins", ())}
+
+
+def bundled_plugin_source(package_id: str, package_version: str) -> tuple[Path, bool]:
+    """按当前发行清单选择确切源制品，返回路径与是否为归档。"""
+    manifest = _resolve_manifest_path(None)
+    matches = [entry for entry in _load_manifest(manifest).get("bundled_plugins", ())
+               if entry["package_id"] == package_id]
+    if len(matches) != 1 or matches[0]["package_version"] != package_version:
+        raise ValueError(f"当前发行清单未选中该随附制品: {package_id}@{package_version}")
+    entry = matches[0]
+    sources = [key for key in ("archive", "directory") if key in entry]
+    if len(sources) != 1:
+        raise ValueError(f"随附制品必须有唯一归档或目录来源: {package_id}@{package_version}")
+    source, = sources
+    return manifest.parent / entry[source], source == "archive"

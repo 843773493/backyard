@@ -11,7 +11,7 @@ if ($LASTEXITCODE -ne 0) {
 $userProfile = [Environment]::GetFolderPath("UserProfile")
 $uvBin = Join-Path $userProfile ".local\bin"
 $bunBin = Join-Path $userProfile ".bun\bin"
-$tempRoot = Join-Path $env:TEMP "boxteam-windows-runtime"
+$tempRoot = Join-Path $env:TEMP "backyard-windows-runtime"
 New-Item -ItemType Directory -Force -Path $tempRoot, $uvBin, $bunBin | Out-Null
 
 function Install-OfficialScript([string]$Name, [string]$Uri, [string]$Destination) {

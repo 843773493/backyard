@@ -5,11 +5,12 @@
 ## What Changes
 
 - 提供可选的内置记忆 Agent 配置、记忆读写工具及使用 Skill。用户可在任意工作区创建该 Agent，并按需通过现有持久任务入口安排定时运行。普通 Agent 和记忆 Agent 共用历史读取工具。
-- 将可长期复用的记忆保存在同一 BoxTeam Home 下共享的后端 SQLite。日常提取每个 Thread 保留一份当前结果及其成功输入回执，用于避免重复提取。普通 Thread 默认通过现有 CSM 接收其有权消费的本 Home 记忆视图。
+- 将可长期复用的记忆保存在同一 Backyard Home 下共享的后端 SQLite。日常提取每个 Thread 保留一份当前结果及其成功输入回执，用于避免重复提取。普通 Thread 默认通过现有 CSM 接收其有权消费的本 Home 记忆视图。
+- Agent 可以在当前 Thread 发现已登记的本地及远端工作区，按会话标题、Thread 或消息正文搜索，再用命中的稳定引用打开历史。复用现有工作区发现、资源搜索和历史读取工具，用户无需预先提供 Thread ID 或切换工作区。
+- 现有记忆工具可指定任一可路由的工作区查询、创建、修改或撤回记忆。跨端经入口 Gateway 交给目标 Gateway，由目标 Workspace 查询或提交、生成可恢复的回执。写入范围可以是目标工作区，或其所属 Home 内共享。复用现有连接认证、路由、Agent 工具策略和写入确认，不新增记忆权限。跨 Gateway 读取会话历史继续检查现有 `read`。
 - 支持按来源工作区、时间窗口和各 Thread 已提交上界完整遍历对话。历史 owner 提供原文页和不透明续点。仅任务 owner 保存覆盖进度、已接受结果及未覆盖原因。
-- 记忆来源撤回后，CSM 沿原封存 owner 重建仍要发送的上下文，保留历史 sealed assembly。跨端取材复用 Gateway 现有的历史读取检查。用户可将长期记忆显式选为任务输出，并指定写入范围。
+- 用户可将长期记忆显式选为任务输出，指定独立于取材来源的目标工作区及受众。来源失效由发起 Workspace 沿原取材连接核实，目标 Workspace 沿发布路径接收并结算撤回。目标端 CSM 沿原封存 owner 更新仍要发送的上下文。
 - 按需选读和完整遍历供现有 Agent 与任务入口复用。产物内容、形式和位置由任务指令及输出设置决定。
-- **BREAKING（规范）** 将禁止任何生产记忆能力的约束替换为有明确 owner、授权及 CSM 来源的合同。已退役的 `agent.memory` 配置和旧 middleware 继续按现有未知配置／恢复错误处理。
 
 ## Capabilities
 
@@ -19,9 +20,7 @@
 
 ### Modified Capabilities
 
-- `agent-memory` 定义记忆 Agent、记忆读写及 CSM 发布、按 Thread 提取和有覆盖证明的历史任务。
-- `session-turn-history` 增加按时间查询已提交原始对话的索引和历史 owner 分页合同。
-- `context-injection-lifecycle` 定义撤回已封存记忆后下一次真实模型请求的重建边界。
+- `agent-memory` 补充会话发现、跨工作区与跨端记忆读写、派生记忆目的地及来源撤回。按时间遍历和记忆撤回后的 CSM 重建继续复用 `session-turn-history` 与 `context-injection-lifecycle` 主规范。
 
 ## Impact
 

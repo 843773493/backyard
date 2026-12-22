@@ -1,6 +1,6 @@
 import { t } from "../../../../../shared/core/i18n/index.js";
 import type { TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
-import { messageSkills } from "../../composer/ComposerReferences";
+import { messageSkills } from "../../../api/composerReferences";
 import type { ChatItemTarget } from "../itemContextMenu";
 import TranscriptSourceDisclosure from "../TranscriptSourceDisclosure";
 

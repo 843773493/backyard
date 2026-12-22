@@ -1,6 +1,6 @@
 # Node 插件 SDK
 
-插件通过 `@boxteam/plugin-sdk` 的公开子模块接入受管运行时。通道运行管理使用 `@boxteam/plugin-sdk/runtime`，通道接口和错误类型使用 `@boxteam/plugin-sdk/channels`。
+插件通过 `@backyard/plugin-sdk` 的公开子模块接入受管运行时。通道运行管理使用 `@backyard/plugin-sdk/runtime`，通道接口和错误类型使用 `@backyard/plugin-sdk/channels`。
 
 ## Gateway 通道插件接入
 
@@ -10,8 +10,8 @@
 
 | 需要查什么 | 入口 |
 | --- | --- |
-| 公开请求、响应及事件字段的唯一结构源 | [channels.proto](../../proto/boxteam/gateway/v2/channels.proto) |
-| 贡献声明结构 | [service_plugin.proto](../../proto/boxteam/gateway/v2/service_plugin.proto) |
+| 公开请求、响应及事件字段的唯一结构源 | [channels.proto](../../proto/backyard/gateway/v2/channels.proto) |
+| 贡献声明结构 | [service_plugin.proto](../../proto/backyard/gateway/v2/service_plugin.proto) |
 | 插件接口、Context 和错误类型 | [channels.ts](src/channels.ts) |
 | 受管运行时与关闭接线 | [runtime.ts](src/runtime.ts) |
 | 完整插件清单与配置 schema | [QQ／飞书清单](../../plugins/gateway-channels/plugin.jsonc) |
@@ -20,7 +20,7 @@
 | 独立插件接入参考 | [测试插件清单](../../tests/fixtures/plugins/channel-provider/plugin.jsonc)、[运行入口](../../tests/fixtures/plugins/channel-provider/entry.mjs) |
 | Gateway 完整业务验收 | [通道集成测试](../../tests/integration/gateway/test_gateway_channels.py) |
 
-JSON 形态的公开类型由 proto 生成，可从 `@boxteam/plugin-sdk/generated-json/boxteam/gateway/v2/channels.js` 导入；不要另写一份公开 DTO。测试插件的 `/test/*` 控制接口仅用于测试，不是通道 SDK 合同。
+JSON 形态的公开类型由 proto 生成，可从 `@backyard/plugin-sdk/generated-json/backyard/gateway/v2/channels.js` 导入；不要另写一份公开 DTO。测试插件的 `/test/*` 控制接口仅用于测试，不是通道 SDK 合同。
 
 ### 1. 声明并注册 provider
 
@@ -73,4 +73,4 @@ JSON 形态的公开类型由 proto 生成，可从 `@boxteam/plugin-sdk/generat
 | Gateway 通道 owner | 统一管理界面数据、原配置和私有输入交接、聊天发现、绑定、精确 Thread 转发、工具发送准入、绑定冻结、分段及近期投递事实 |
 | Workspace 原 owner | 消息权限、幂等、队列、Job／Agent、审批、canonical item、附件和会话历史 |
 
-Gateway 通过原 Workspace API 交接，不直接访问工作区 `.boxteam/`。平台身份不取得安装、配置或审批权限，普通消息 metadata 不充当回复路由。QQ／飞书包的 `ChannelProviderOwner` 仅供该包内部复用，其他插件直接实现 SDK 接口，不依赖它的内部类。
+Gateway 通过原 Workspace API 交接，不直接访问工作区 `.bkyd/`。平台身份不取得安装、配置或审批权限，普通消息 metadata 不充当回复路由。QQ／飞书包的 `ChannelProviderOwner` 仅供该包内部复用，其他插件直接实现 SDK 接口，不依赖它的内部类。

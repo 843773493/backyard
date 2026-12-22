@@ -17,9 +17,9 @@ from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 @pytest.fixture
 def selection_case(empty_workspace_scope: tuple[str, Path]):
     _, root = empty_workspace_scope
-    store = ToolSelectionStore(boxteam_root=root / ".boxteam")
+    store = ToolSelectionStore(backyard_root=root / ".bkyd")
     store.apply_changes(agent_id="default", changes={"read_file": (True, True)})
-    path = root / ".boxteam/settings/tool_selection.json"
+    path = root / ".bkyd/settings/tool_selection.json"
     return SimpleNamespace(root=root, store=store, path=path, original=path.read_bytes())
 
 

@@ -1,11 +1,10 @@
-import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
+import { gatewayWorkspaceKey, workspaceRequestKey } from "../../api/workspaceIdentity";
 import { listSessions } from "../../api";
 import type { Session } from "../../types/backend";
-import { trackInFlightRequest } from "../runtime/inFlightRequests";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
 
 const generations = new Map<string, number>();
-const inFlightRequests = new Map<string, Promise<WorkspaceSessionListSnapshot>>();
+const inFlightRequests = new Map<string, { route: string; request: Promise<WorkspaceSessionListSnapshot> }>();
 
 function workspaceSessionScopeKey(apiPort: number, workspaceId: string): string {
   return `${apiPort}:${workspaceId}`;
@@ -33,30 +32,32 @@ export async function fetchWorkspaceSessionListSnapshot(
 ): Promise<WorkspaceSessionListSnapshot> {
   const workspaceId = gatewayWorkspaceKey(workspaceTarget);
   const scopeKey = workspaceSessionScopeKey(apiPort, workspaceId);
-  const inFlight = inFlightRequests.get(scopeKey);
-  if (inFlight) {
+  const routeKey = workspaceRequestKey(workspaceTarget);
+  const current = inFlightRequests.get(scopeKey);
+  if (current?.route === routeKey) {
     if (!options.force) {
-      return await inFlight;
+      return await current.request;
     }
-    // 显式刷新必须读取突变后的快照，但不能和已经在路上的普通刷新并发。
-    // 等待它结束后再启动一次；多个 force 调用也会共享这次后续刷新。
-    await inFlight;
+    // 显式刷新等已在路上的同路由读取结束；并发显式刷新复用后续请求。
+    await current.request;
     const replacement = inFlightRequests.get(scopeKey);
-    if (replacement) {
-      return await replacement;
+    if (replacement?.route === routeKey && replacement !== current) {
+      return await replacement.request;
     }
   }
   const generation = (generations.get(scopeKey) ?? 0) + 1;
   generations.set(scopeKey, generation);
   const request = (async (): Promise<WorkspaceSessionListSnapshot> => {
-    const page = await listSessions(apiPort, workspaceId);
+    const page = await listSessions(apiPort, routeKey);
     if (typeof page.has_more !== "boolean") {
       throw new Error("会话列表响应缺少 has_more，无法判断本页是否完整");
     }
     return { apiPort, workspaceId, generation, sessions: page.items, complete: !page.has_more };
   })();
-  trackInFlightRequest(inFlightRequests, scopeKey, request);
-  return await request;
+  const entry = { route: routeKey, request };
+  inFlightRequests.set(scopeKey, entry);
+  try { return await request; }
+  finally { if (inFlightRequests.get(scopeKey) === entry) inFlightRequests.delete(scopeKey); }
 }
 
 export function isCurrentWorkspaceSessionListSnapshot(

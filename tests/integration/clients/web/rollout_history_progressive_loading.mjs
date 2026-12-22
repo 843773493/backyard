@@ -11,14 +11,14 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const workspaceId = requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const sessionId = requiredEnvironment("BOXTEAM_BROWSER_SESSION_ID");
-const owner = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_OWNER"));
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const workspaceId = requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const sessionId = requiredEnvironment("BACKYARD_BROWSER_SESSION_ID");
+const owner = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_OWNER"));
 const historyPath = `/api/v1/sessions/${sessionId}/threads/${owner.threadId}/history`;
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_rollout_history_progressive_loading.py");
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const expectedFinalText = "工具调用完成";
 const executablePath =
   process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
@@ -42,8 +42,8 @@ async function api(page, pathname, init = {}, preparedToken) {
       const headers = new Headers(requestInit.headers ?? {});
       headers.set("X-Local-Token", localTokenValue);
       if (path.startsWith("/api/v1/")) {
-        headers.set("X-BoxTeam-Workspace-Id", workspaceId);
-        headers.set("X-BoxTeam-Target-Gateway-Id", gatewayId);
+        headers.set("X-Backyard-Workspace-Id", workspaceId);
+        headers.set("X-Backyard-Target-Gateway-Id", gatewayId);
       }
       const response = await fetch(path, {
         ...requestInit,
@@ -117,7 +117,7 @@ async function storedView(page, viewOwner=owner) {
   return page.evaluate(async owner => {
     const key=JSON.stringify([owner.gatewayId,'session',JSON.stringify([owner.gatewayId,owner.workspaceId]),owner.sessionId,owner.threadId]);
     return new Promise((resolve,reject)=>{
-      const opening=indexedDB.open('boxteam-browser-views');
+      const opening=indexedDB.open('backyard-browser-views');
       opening.onerror=()=>reject(opening.error);
       opening.onsuccess=()=>{
         const database=opening.result,transaction=database.transaction('views','readonly');
@@ -366,7 +366,7 @@ try {
   await expect(sessionButton).toBeVisible({ timeout: 30_000 });
   const firstReadStarted = performance.now();
   await sessionButton.click();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(thread.locator('textarea')).toBeEditable();
   const composerOpenings = [performance.now() - firstReadStarted];
   expect(composerOpenings[0]).toBeLessThanOrEqual(2000);
@@ -398,7 +398,7 @@ try {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-BoxTeam-Workspace-Id": workspaceId,
+      "X-Backyard-Workspace-Id": workspaceId,
     },
     body: JSON.stringify({ direction: "tail" }),
   });
@@ -429,7 +429,7 @@ try {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-BoxTeam-Workspace-Id": workspaceId,
+      "X-Backyard-Workspace-Id": workspaceId,
     },
     body: JSON.stringify({
       turn_ids: ["job-0128"],
@@ -473,7 +473,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({
         turn_ids: ["job-0121"],
@@ -501,7 +501,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({
         turn_ids: ["job-0121"],
@@ -536,7 +536,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({
         direction: "around",
@@ -562,7 +562,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({
         direction: "before",
@@ -577,7 +577,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({
         direction: "after",
@@ -646,7 +646,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({ direction: "tail" }),
     });
@@ -687,7 +687,7 @@ try {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-BoxTeam-Workspace-Id": workspaceId,
+        "X-Backyard-Workspace-Id": workspaceId,
       },
       body: JSON.stringify({ direction: "tail" }),
     }, historyToken);
@@ -705,7 +705,7 @@ try {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-BoxTeam-Workspace-Id": workspaceId,
+      "X-Backyard-Workspace-Id": workspaceId,
     },
     body: JSON.stringify({
       direction: "tail",
@@ -848,10 +848,10 @@ try {
   // 同一真实 Thread 的六个原版编辑器检验运行态隔离，不直接改 React 或存储。
   result.stage = 'split-editors';
   // 原版 split 命令不等待 copyEditor 的异步加载；逐组等真实正文和输入挂载后再拆。
-  await page.locator('section.boxteam-thread:visible').last().locator('textarea').first().focus();
+  await page.locator('section.backyard-thread:visible').last().locator('textarea').first().focus();
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.splitEditorRight'));
-  await expect(page.locator('section.boxteam-thread:visible')).toHaveCount(2);
-  await expect(page.locator('section.boxteam-thread:visible').last().locator('textarea').first()).toBeEditable();
+  await expect(page.locator('section.backyard-thread:visible')).toHaveCount(2);
+  await expect(page.locator('section.backyard-thread:visible').last().locator('textarea').first()).toBeEditable();
   await page.evaluate(async () => {
     await globalThis.workbench.commands.executeCommand('vscode.setEditorLayout', {
       orientation: 0, groups: [{groups:[{},{}]}, {groups:[{},{}]}, {groups:[{},{}]}],
@@ -860,9 +860,9 @@ try {
   // 先建二维网格再打开余下四组，避免先创建六列触及原版最小宽度后的冻结尺寸规则。
   for (let index = 2; index < 6; index++) {
     await page.evaluate(({uri,index}) => globalThis.workbench.commands.executeCommand('_workbench.open',uri,[index,{pinned:true}]),
-      {uri:`boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`,index});
+      {uri:`backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`,index});
   }
-  const editors = page.locator('section.boxteam-thread:visible');
+  const editors = page.locator('section.backyard-thread:visible');
   result.editorLayout = await page.evaluate(() => globalThis.workbench.commands.executeCommand('vscode.getEditorLayout'));
   result.editorPositions = await page.locator('.editor-group-container').evaluateAll(groups => groups.map(group => ({
     width:group.clientWidth,height:group.clientHeight,style:group.getAttribute('style'),
@@ -920,15 +920,15 @@ try {
   await expect.poll(async()=>Math.abs((await readingPoint(firstStream,saved.reading_anchor))?.offset-pointBefore.offset)).toBeLessThan(2);
   await firstStream.locator('[data-layout-probe="card"]').evaluate(card=>card.remove());
   await expect.poll(async()=>Math.abs((await readingPoint(firstStream,saved.reading_anchor))?.offset-pointBefore.offset)).toBeLessThan(2);
-  await page.evaluate(()=>globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(()=>globalThis.backyardWorkbenchLifecycle.prepareToClose());
   anchorPhase = 'cold-reopen';
   const coldRestoreStarted = performance.now();
   await page.reload({waitUntil:'domcontentloaded'});
-  const restored=page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]:visible`).first();
+  const restored=page.locator(`section.backyard-thread[data-session-id="${sessionId}"]:visible`).first();
   await expect(restored.locator('textarea')).toBeEditable({timeout:30000});
   await expect.poll(async()=>{
     const point=await readingPoint(restored.locator('[data-virtuoso-scroller]'),saved.reading_anchor);
-    result.restoreObservation={point,saved:await storedView(page),panes:await page.locator('section.boxteam-thread:visible [data-virtuoso-scroller]').evaluateAll(elements=>elements.map(element=>({
+    result.restoreObservation={point,saved:await storedView(page),panes:await page.locator('section.backyard-thread:visible [data-virtuoso-scroller]').evaluateAll(elements=>elements.map(element=>({
       scrollTop:element.scrollTop,height:element.clientHeight,scrollHeight:element.scrollHeight,
       nodes:[...element.querySelectorAll('[data-transcript-node]')].map(node=>({key:node.dataset.transcriptNode,top:node.getBoundingClientRect().top-element.getBoundingClientRect().top})),
     })))};
@@ -950,7 +950,7 @@ try {
   const disclosure = JSON.stringify([toolAncestor,null]);
   await expect.poll(async()=> (await storedView(page)).disclosures?.[disclosure] ?? false).toBe(false);
   expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
-  await page.evaluate(()=>globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(()=>globalThis.backyardWorkbenchLifecycle.prepareToClose());
   anchorPhase = 'collapsed-reopen';
   await page.reload({waitUntil:'domcontentloaded'});
   await expect(toolHeading).toHaveAttribute('aria-expanded','false',{timeout:30000});
@@ -961,10 +961,10 @@ try {
   anchorPhase = undefined;
 
   result.stage='six-independent-sessions';
-  const forkOwner={...owner,...JSON.parse(requiredEnvironment('BOXTEAM_BROWSER_FORK_OWNER'))};
+  const forkOwner={...owner,...JSON.parse(requiredEnvironment('BACKYARD_BROWSER_FORK_OWNER'))};
   await page.evaluate(uri=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,[0,{pinned:true}]),
-    `boxteam-thread://${forkOwner.gatewayId}/${forkOwner.workspaceId}/${forkOwner.sessionId}/${forkOwner.threadId}`);
-  const forkPane=page.locator(`section.boxteam-thread[data-session-id="${forkOwner.sessionId}"]:visible`);
+    `backyard-thread://${forkOwner.gatewayId}/${forkOwner.workspaceId}/${forkOwner.sessionId}/${forkOwner.threadId}`);
+  const forkPane=page.locator(`section.backyard-thread[data-session-id="${forkOwner.sessionId}"]:visible`);
   const sourceHeader=forkPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await measureDisclosure(sourceHeader);
   await expect.poll(async()=>Object.keys((await storedView(page,forkOwner))?.disclosures??{}).length).toBeGreaterThan(0);
@@ -977,18 +977,18 @@ try {
     independent.push({sessionId:fork.session.session_id,threadId:fork.thread_id});
     const composerStarted = performance.now();
     await page.evaluate(({uri,index})=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,[index,{pinned:true}]),
-      {uri:`boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${fork.session.session_id}/${fork.thread_id}`,index});
-    const pane=page.locator(`section.boxteam-thread[data-session-id="${fork.session.session_id}"]:visible`);
+      {uri:`backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${fork.session.session_id}/${fork.thread_id}`,index});
+    const pane=page.locator(`section.backyard-thread[data-session-id="${fork.session.session_id}"]:visible`);
     await expect(pane.locator('textarea')).toBeEditable();
     composerOpenings.push(performance.now() - composerStarted);
     expect(composerOpenings.at(-1)).toBeLessThanOrEqual(2000);
     await expect(pane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle')).toHaveAttribute('aria-expanded','false');
   }
   expect(new Set(independent.map(item=>item.sessionId)).size).toBe(6);
-  await expect(page.locator('section.boxteam-thread:visible')).toHaveCount(6);
+  await expect(page.locator('section.backyard-thread:visible')).toHaveCount(6);
   const independentScreenshot=screenshotPath.replace('-failure.png','-six-sessions.png');
   await page.screenshot({path:independentScreenshot,fullPage:true});
-  const narrowPane=page.locator(`section.boxteam-thread[data-session-id="${independent[0].sessionId}"]:visible`);
+  const narrowPane=page.locator(`section.backyard-thread[data-session-id="${independent[0].sessionId}"]:visible`);
   const beforeDrag=await narrowPane.boundingBox();
   const sashes=await page.locator('.part.editor .monaco-sash.vertical:visible').evaluateAll(elements=>elements.map(element=>{
     const box=element.getBoundingClientRect();return {x:box.x,y:box.y,width:box.width,height:box.height};
@@ -1015,7 +1015,7 @@ try {
   result.extremeLayout=extremeLayout;
   await expect(narrowPane.locator('textarea')).toBeEditable();
   await page.setViewportSize({width:1100,height:1000});
-  for(const item of independent)await expect(page.locator(`section.boxteam-thread[data-session-id="${item.sessionId}"]:visible`).locator('textarea')).toBeEditable();
+  for(const item of independent)await expect(page.locator(`section.backyard-thread[data-session-id="${item.sessionId}"]:visible`).locator('textarea')).toBeEditable();
   await page.setViewportSize({width:1920,height:1100});
   result.independentSessions=independent;result.independentScreenshot=independentScreenshot;
 
@@ -1024,18 +1024,18 @@ try {
     idempotency_key:'process-child',source_uri:source.source_uri,source_view_id:source.source_view_id,source_view_revision:source.source_view_revision,
     anchor_item_id:source.anchor_item_id,mode:'view_prefix_fork',creation_kind:'new_child_thread',target_container_uri:source.child_container_uri})})).data;
   await page.evaluate(uri=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,[0,{pinned:true}]),
-    `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${forkOwner.sessionId}/${child.thread_id}`);
-  const childPane=page.locator(`section.boxteam-thread[data-thread-id="${child.thread_id}"]:visible`);
+    `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${forkOwner.sessionId}/${child.thread_id}`);
+  const childPane=page.locator(`section.backyard-thread[data-thread-id="${child.thread_id}"]:visible`);
   await expect(childPane.locator('textarea')).toBeEditable();
   const childHeader=childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await expect(childHeader).toHaveAttribute('aria-expanded','false');
   await measureDisclosure(childHeader);
   await childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-activity-group > button').first().click();
   await expect(childPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-tool-summary').first()).toBeVisible();
-  const internalOwner=JSON.parse(requiredEnvironment('BOXTEAM_BROWSER_INTERNAL_OWNER'));
+  const internalOwner=JSON.parse(requiredEnvironment('BACKYARD_BROWSER_INTERNAL_OWNER'));
   await page.evaluate(uri=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true}]),
-    `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`);
-  const internalPane=page.locator(`section.boxteam-thread[data-session-id="${internalOwner.sessionId}"]:visible`);
+    `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`);
+  const internalPane=page.locator(`section.backyard-thread[data-session-id="${internalOwner.sessionId}"]:visible`);
   await expect(internalPane.locator('textarea')).toBeEditable();
   await expect(internalPane.locator('[data-turn-id]')).toHaveCount(0);
   const internal=internalPane.locator('[data-execution-id="internal-browser-execution"]').last();
@@ -1063,9 +1063,9 @@ try {
   result.crossPageGroupIdentity = true;
   const targetLocation = (await api(page,internalPath,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({direction:'around',anchor_item_id:targetItem})})).data.located_item;
-  const internalUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`;
+  const internalUri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`;
   const locate = (location = targetLocation) => page.evaluate(({uri,location})=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,
-    [1,{pinned:true,boxteamMessage:location}]),{uri:internalUri,location});
+    [1,{pinned:true,backyardMessage:location}]),{uri:internalUri,location});
   const targetHeader = internal.locator('.chat-activity-item > button').first();
   const bodyKey = JSON.stringify({source_ref:{kind:'item',id:targetItem},slot:'body'});
   const internalText = internal.locator(`[data-transcript-node=${JSON.stringify(bodyKey)}]`);
@@ -1075,7 +1075,7 @@ try {
   const warmLocationMs = await internalScroller.evaluate(async (scroller,{uri,location,bodyKey})=>{
     // 从浏览器触发原导航命令，到目标正文第一次进入视口；不把 Playwright 的轮询间隔计入渲染预算。
     const started = performance.now();
-    const opening = globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true,boxteamMessage:location}]);
+    const opening = globalThis.workbench.commands.executeCommand('_workbench.open',uri,[1,{pinned:true,backyardMessage:location}]);
     const measuring = new Promise((resolve,reject)=>{
       const sample = () => {
         const nodes = [...scroller.querySelectorAll('[data-transcript-node]')];
@@ -1138,7 +1138,7 @@ try {
   await quick.locator('[data-quick-input-id="content-category-tool"]').click();
   await confirmContentCategories(quick, ['tool']);
   await expect(quick).toContainText('工具结果 · 本次查询完成');
-  const sourceUri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${sessionId}/${owner.threadId}`;
+  const sourceUri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${sessionId}/${owner.threadId}`;
   const originalPick = quick.locator(`[data-quick-input-id^="${sourceUri}#"]`);
   await expect(originalPick).toHaveCount(1);
   anchorPhase = 'tool-original-search';
@@ -1150,7 +1150,7 @@ try {
   result.toolSearchReceipt = {status: receipt.status(), requestId: receipt.headers()['x-request-id'],
     reference: original?.located_message?.reference, role: original?.located_message?.role,
     turn: original?.items.find(turn=>turn.turn_id==='job-0128')?.response_items?.map(part=>[part.kind,part.source.item_id,part.projection])};
-  const sourcePane = page.locator(`section.boxteam-thread[data-session-id="${sessionId}"]:visible`);
+  const sourcePane = page.locator(`section.backyard-thread[data-session-id="${sessionId}"]:visible`);
   const mark = sourcePane.locator('.chat-tool-details mark[data-message-item-id]');
   try {
     await expect(mark).toHaveText(query);

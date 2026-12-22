@@ -97,7 +97,7 @@ async def test_checkpoint_save_reload_and_survive_restart(
     assert first_job_data["status"] in {"completed", "succeeded"}
 
     resolver = get_session_path_resolver(
-        Path(e2e_workspace_root_path) / ".boxteam" / "sessions"
+        Path(e2e_workspace_root_path) / ".bkyd" / "sessions"
     )
     session_dir = resolver.resolve_thread_node(session_id, resolver.main_thread_id(session_id))
     rollout_root = session_dir / "rollout"
@@ -183,7 +183,7 @@ async def test_checkpoint_save_reload_and_survive_restart(
         port=e2e_backend_port,
         log_name="e2e-backend-restart",
         env_overrides={
-            "BOXTEAM_TEST_MODEL_STREAM_CONFIG": e2e_model_stream_runtime_config_path,
+            "BACKYARD_TEST_MODEL_STREAM_CONFIG": e2e_model_stream_runtime_config_path,
         },
     )
     try:

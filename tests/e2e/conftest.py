@@ -43,7 +43,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--model-stream-mode",
         choices=("off", "record", "replay"),
-        default=os.getenv("BOXTEAM_E2E_MODEL_STREAM_MODE"),
+        default=os.getenv("BACKYARD_E2E_MODEL_STREAM_MODE"),
         help=(
             "覆盖显式 model stream E2E 的运行模式；off 走真实模型且不录制，"
             "record 走真实模型并录制，replay 使用现有 fixture"
@@ -53,7 +53,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 @pytest.fixture(scope="session", autouse=True)
 def is_debug() -> bool:
-    return os.getenv("BOXTEAM_E2E_BACKEND_DEBUGPY") == "1"
+    return os.getenv("BACKYARD_E2E_BACKEND_DEBUGPY") == "1"
 
 
 @pytest.fixture(scope="module")
@@ -64,7 +64,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
         test_layer="e2e",
         project_root=project_root,
     )
-    # Gateway 控制面状态位于工作区旁的 boxteam-home，与工作区一样跨运行持久；
+    # Gateway 控制面状态位于工作区旁的 backyard-home，与工作区一样跨运行持久；
     # 重建工作区前一并清掉，避免上一次运行遗留的工作区注册项或用户配置残留被
     # 本次 Gateway 重新加载。
     reset_gateway_persistent_state(workspace_root=output_root / "workspace")
@@ -175,10 +175,10 @@ def e2e_backend_process(
     if not Path(e2e_workspace_config_path).is_file():
         raise FileNotFoundError(f"E2E 工作区配置不存在: {e2e_workspace_config_path}")
     debugpy_port = (
-        int(os.getenv("BOXTEAM_E2E_BACKEND_DEBUGPY_PORT")) if is_debug else None
+        int(os.getenv("BACKYARD_E2E_BACKEND_DEBUGPY_PORT")) if is_debug else None
     )
     env_overrides = (
-        {"BOXTEAM_TEST_MODEL_STREAM_CONFIG": e2e_model_stream_runtime_config_path}
+        {"BACKYARD_TEST_MODEL_STREAM_CONFIG": e2e_model_stream_runtime_config_path}
         if e2e_model_stream_runtime_config_path is not None
         else {}
     )
@@ -191,7 +191,7 @@ def e2e_backend_process(
         log_name="e2e-backend",
         debugpy_port=debugpy_port,
         env_overrides=env_overrides,
-        env_unset=("BOXTEAM_TEST_MODEL_STREAM_CONFIG",),
+        env_unset=("BACKYARD_TEST_MODEL_STREAM_CONFIG",),
         asgi_app=asgi_app,
     )
     if debugpy_port is not None:
@@ -229,7 +229,7 @@ async def client(
         timeout=30 if not is_debug else None,
         headers={
             "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": backend_workspace_id,
+            "X-Backyard-Workspace-Id": backend_workspace_id,
         },
     ) as client:
         yield client

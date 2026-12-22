@@ -54,7 +54,7 @@ def search_api():
     application.dependency_overrides[get_workspace_search_service] = lambda: service
     application.dependency_overrides[get_session_context_query_service] = lambda: Mock(search_context=query)
     with TestClient(application, raise_server_exceptions=False,
-                    headers={"X-BoxTeam-Gateway-Id": "gateway_" + "a" * 32, "X-Request-ID": "req-search-failure"}) as client:
+                    headers={"X-Backyard-Gateway-Id": "gateway_" + "a" * 32, "X-Request-ID": "req-search-failure"}) as client:
         yield client, query
 
 

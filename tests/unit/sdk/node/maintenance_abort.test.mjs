@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { startMaintenance } from "@boxteam/plugin-sdk/maintenance";
+import { startMaintenance } from "@backyard/plugin-sdk/maintenance";
 
 test("关闭期间保留另一个原生操作的取消异常，不按同名 AbortError 吞掉", async () => {
   const other = new AbortController();

@@ -90,6 +90,9 @@
       },
       "default_agent": "default",
       "agents": {
+        "memory": {
+          "model_plan_id": "default"
+        },
         "default": {
           "name": "Workspace Assistant",
           "description": "工作区默认助手，主要用于通用问答、代码解释、开发辅助和文档问答。",

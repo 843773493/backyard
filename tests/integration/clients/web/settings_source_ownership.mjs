@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { selectManagementTargetOption } from '../../../support/workbench/service_plugin_controls.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_SOURCE_OWNERSHIP_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_SOURCE_OWNERSHIP_FIXTURE);
 assert(input.artifacts && input.resultPath, '必须显式设置正式产物目录');
 const result = { phase: 'initialization', pageErrors: [], requests: [], receipts: [], cleanupErrors: [], responseErrors: [] };
 let browser;
@@ -19,8 +19,8 @@ try {
   const api = (page, path, owner) => page.evaluate(async ({ path, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { headers: { 'X-Local-Token': credential,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
-      ...(owner.connectionId ? { 'X-BoxTeam-Gateway-Connection-Id': owner.connectionId } : {}) } });
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
+      ...(owner.connectionId ? { 'X-Backyard-Gateway-Connection-Id': owner.connectionId } : {}) } });
     const body = await response.json();
     if (!response.ok || body.code !== 0 || response.headers.get('X-Request-ID') !== body.request_id) throw new Error(JSON.stringify(body));
     return body.data;
@@ -51,7 +51,7 @@ try {
   };
   const openSource = async (page, sourceKey) => {
     const quick = page.locator('.quick-input-widget');
-    const opening = command(page, 'boxteam.settings.openSource');
+    const opening = command(page, 'backyard.settings.openSource');
     await expect(quick).toBeVisible();
     await quick.locator('.monaco-list-row').filter({ hasText: input.workspaceId }).click();
     await expect(quick.locator('.monaco-list-row').filter({ hasText: sourceKey })).toBeVisible();
@@ -69,8 +69,8 @@ try {
       const url = new URL(request.url());
       if (!url.pathname.includes('/config/sources')) return;
       result.requests.push({ page: label, method: request.method(), path: url.pathname,
-        headers: { gateway_id: request.headers()['x-boxteam-target-gateway-id'], workspace_id: request.headers()['x-boxteam-workspace-id'],
-          connection_id: request.headers()['x-boxteam-gateway-connection-id'] },
+        headers: { gateway_id: request.headers()['x-backyard-target-gateway-id'], workspace_id: request.headers()['x-backyard-workspace-id'],
+          connection_id: request.headers()['x-backyard-gateway-connection-id'] },
         body: request.postData() ? JSON.parse(request.postData()) : null });
     });
     page.on('response', response => {
@@ -104,14 +104,14 @@ try {
   const remoteBefore = await api(pageB, rootPath, ownerB);
   result.phase = 'remote-draft-after-navigation';
   // 先真实激活 B，再编辑绑定 B 的来源；随后导航和设置焦点都回到 A。
-  await command(pageB, 'boxteam.workspace.activate', ownerB);
+  await command(pageB, 'backyard.workspace.activate', ownerB);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayB);
   await openSource(pageB, 'workspace_root_mutable_override');
   const remoteDraft = remoteBefore.jsonc + '\n// 远端 B 草稿切换导航后保存\n';
   await replace(pageB, remoteDraft);
-  await command(pageB, 'boxteam.workspace.activate', ownerA);
+  await command(pageB, 'backyard.workspace.activate', ownerA);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayA);
-  await command(pageB, 'boxteam.settings.agents');
+  await command(pageB, 'backyard.settings.agents');
   await selectTarget(pageB, '本地');
   await expect(pageB.locator('.settings-editor:visible .settings-context-label')).toContainText(input.gatewayA);
   await pageB.locator('.tabs-container .tab:visible').filter({ hasText: 'workspace_root_mutable_override.jsonc' }).click();
@@ -132,7 +132,7 @@ try {
   result.phase = 'two-workspace-shared-source-drafts';
   const pageA = await preparePage('A', false);
   // B 的目标选择刚切回本地；通过原 Settings 选择器重新绑定远端。
-  await command(pageB, 'boxteam.settings.agents');
+  await command(pageB, 'backyard.settings.agents');
   await selectTarget(pageB, input.remoteName);
   await expect(pageB.locator('.settings-editor:visible .settings-context-label')).toContainText(input.gatewayB);
   const directory = await api(pageA, '/api/v1/config/sources', ownerA);
@@ -142,8 +142,8 @@ try {
   const agentLocation = (source_key, owner) => ({version: 2, source_key, name: owner === ownerB ? input.remoteName : '本地',
     gateway_id: owner.gatewayId, workspace_id: owner.workspaceId, gateway_connection_id: owner.connectionId});
   const form = page => page.locator('.configuration-entities[data-definition-kind="agents"]:visible');
-  const choices = page => page.locator('.boxteam-search-dropdown');
-  await command(pageB, 'boxteam.settings.agents', agentLocation('workspace_root_mutable_override', ownerB), 'shared-review');
+  const choices = page => page.locator('.backyard-search-dropdown');
+  await command(pageB, 'backyard.settings.agents', agentLocation('workspace_root_mutable_override', ownerB), 'shared-review');
   await pageB.setViewportSize({width: 800, height: 900});
   await expect(form(pageB).getByRole('heading',{name:'共享审查 Agent'})).toBeVisible();
   await expect(pageB.locator('.settings-editor:visible .settings-context-label')).toContainText(input.gatewayB);
@@ -205,7 +205,7 @@ try {
     provider_id:primary.provider_id, model_id:primary.model_id,
   }}}};
   await replace(pageA, JSON.stringify(sourceDraft, null, 2));
-  await command(pageA, 'boxteam.settings.agents', agentLocation(shared.source_key, ownerA), 'shared-review');
+  await command(pageA, 'backyard.settings.agents', agentLocation(shared.source_key, ownerA), 'shared-review');
   const sourcePlan = form(pageA).getByRole('button', {name:'默认模型方案', exact:true});
   await sourcePlan.click();
   await expect(choices(pageA).getByText('同源未保存方案',{exact:true})).toBeVisible();

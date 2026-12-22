@@ -53,8 +53,8 @@ class ForkDeadlineWatchdog:
     def __init__(self, artifacts_dir: Path) -> None:
         self.artifacts_dir = artifacts_dir.resolve()
         self._validate_artifacts_dir(self.artifacts_dir)
-        suite_id = os.environ.get("BOXTEAM_TEST_SUITE")
-        run_id = os.environ.get("BOXTEAM_TEST_RUN_ID")
+        suite_id = os.environ.get("BACKYARD_TEST_SUITE")
+        run_id = os.environ.get("BACKYARD_TEST_RUN_ID")
         if not suite_id or not run_id:
             raise RuntimeError("fork deadline watchdog 必须由正式 matrix runner 启动")
         protected_process_id = os.getpid()

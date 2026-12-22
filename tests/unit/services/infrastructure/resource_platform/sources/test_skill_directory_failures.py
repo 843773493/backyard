@@ -58,7 +58,7 @@ def test_initial_directory_failure_publishes_and_recovers(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    root = workspace / ".boxteam" / "skills"
+    root = workspace / ".bkyd" / "skills"
     root.parent.mkdir()
     external = tmp_path / "external"
     external.mkdir()
@@ -115,7 +115,7 @@ def test_initial_directory_failure_publishes_and_recovers(
         recovered = registry.skill_directory_snapshot(rejected.directory_id)
         assert recovered.available and recovered.error is None
         assert len(recovered.entries) == 1
-        assert recovered.entries[0].uri == "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+        assert recovered.entries[0].uri == "backyard://workspace/test/resources/skills/demo/SKILL.md"
         assert registry.snapshot(recovered.entries[0].uri).content == "原入口恢复正文\n"
         assert any(item.directory_id == rejected.directory_id and item.available for item in subscription.pending())
         assert list(external.iterdir()) == []
@@ -128,7 +128,7 @@ async def test_upstream_watch_failure_reaches_file_and_directory_snapshots(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, diagnostic_sink,
 ) -> None:
     root = tmp_path / "workspace"
-    skill = root / ".boxteam" / "skills" / "demo" / "SKILL.md"
+    skill = root / ".bkyd" / "skills" / "demo" / "SKILL.md"
     skill.parent.mkdir(parents=True)
     skill.write_text("原已接受正文\n", encoding="utf-8")
     failure = PermissionError(errno.EACCES, "底层监听失败", str(root))
@@ -183,7 +183,7 @@ def test_native_symlink_loop_does_not_publish_filesystem_location(
 ) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    parent = workspace / ".boxteam" if scope == "workspace" else tmp_path / "gateway-home"
+    parent = workspace / ".bkyd" if scope == "workspace" else tmp_path / "gateway-home"
     parent.symlink_to(parent.name, target_is_directory=True)
     root = parent / "skills"
     scope_id = "test" if scope == "workspace" else "gateway_0123456789abcdef0123456789abcdef"
@@ -211,7 +211,7 @@ def test_native_symlink_loop_does_not_publish_filesystem_location(
     recovered = registry.skill_directory_snapshot(rejected.directory_id)
     assert recovered.available and recovered.error is None
     assert len(recovered.entries) == 1
-    assert recovered.entries[0].uri == f"boxteam://{scope}/{scope_id}/resources/skills/demo/SKILL.md"
+    assert recovered.entries[0].uri == f"backyard://{scope}/{scope_id}/resources/skills/demo/SKILL.md"
     assert registry.snapshot(recovered.entries[0].uri).content == "循环修复后的原来源\n"
 
 
@@ -222,7 +222,7 @@ def test_unmarked_failures_keep_original_diagnostics_without_public_text(
     error_type: type[RuntimeError | ValueError], origin: str,
 ) -> None:
     workspace = tmp_path / "workspace"
-    source = workspace / ".boxteam" / "skills" / "demo" / "SKILL.md"
+    source = workspace / ".bkyd" / "skills" / "demo" / "SKILL.md"
     source.parent.mkdir(parents=True)
     source.write_text("应由原入口重新读取\n", encoding="utf-8")
     root = source.parent.parent
@@ -290,9 +290,9 @@ def test_unmarked_failures_keep_original_diagnostics_without_public_text(
     ("skill-symlink", "SKILL.md 不允许 symlink: scope=workspace, scope_id=test, skill=demo", RuntimeError),
     ("root-escape", "Skill 固定根越出已知允许根: scope=workspace, scope_id=test", ValueError),
     ("scope-missing", "gateway scope 的 scope_id 需要真实的 gateway_id，当前来源 owner 尚未绑定", RuntimeError),
-    ("identity-conflict", "Skill 文件来源 owner identity 绑定冲突: uri=boxteam://workspace/test/resources/skills/demo/SKILL.md", ValueError),
+    ("identity-conflict", "Skill 文件来源 owner identity 绑定冲突: uri=backyard://workspace/test/resources/skills/demo/SKILL.md", ValueError),
     ("handle-conflict", "来源 handle 绑定冲突: source_id=skill-source:workspace:demo", ValueError),
-    ("handle-escape", "来源路径越过允许根目录: uri=boxteam://workspace/test/resources/skills/demo/SKILL.md", StableSourceReadError),
+    ("handle-escape", "来源路径越过允许根目录: uri=backyard://workspace/test/resources/skills/demo/SKILL.md", StableSourceReadError),
     ("uri-grammar", "URI 结构或身份段不得使用百分号编码", ValueError),
 ])
 def test_owner_rejections_preserve_rules_and_exception_categories(
@@ -305,7 +305,7 @@ def test_owner_rejections_preserve_rules_and_exception_categories(
     distribution = tmp_path / "distribution"
     inline = case.startswith("inline-")
     scope = "inline" if inline else "workspace"
-    root = distribution / "resources" / "skills" if inline else workspace / ".boxteam" / "skills"
+    root = distribution / "resources" / "skills" if inline else workspace / ".bkyd" / "skills"
     root.mkdir(parents=True)
     entry = root / "demo"
     source = entry / "SKILL.md"
@@ -341,12 +341,12 @@ def test_owner_rejections_preserve_rules_and_exception_categories(
     )
     if case == "identity-conflict":
         registry.register_file(
-            uri="boxteam://workspace/test/resources/skills/demo/SKILL.md", path=source,
+            uri="backyard://workspace/test/resources/skills/demo/SKILL.md", path=source,
             source_id="conflicting-source", entry_identity="conflicting-entry",
         )
     elif case == "handle-conflict":
         registry.register_file(
-            uri="boxteam://workspace/test/resources/files/root/alternate.md", path=source,
+            uri="backyard://workspace/test/resources/files/root/alternate.md", path=source,
             source_id="skill-source:workspace:demo", entry_identity="alternate-entry",
         )
     elif case == "handle-escape":

@@ -328,6 +328,7 @@ INTERNAL_MESSAGE_KIND_SPECS = (
     InternalMessageKindSpec("persistent_task_check", frozenset({"control_context", "untrusted_instructions"})),
     InternalMessageKindSpec("history_evidence", frozenset({"history_evidence"}), frozenset({"history_evidence"})),
     InternalMessageKindSpec("runtime_state_changed", frozenset({"control_context"})),
+    InternalMessageKindSpec("csm_protocol_update", frozenset()),
     InternalMessageKindSpec("debug_user_action", frozenset({"control_context"}), frozenset({"control_context"})),
     InternalMessageKindSpec("execution_resume", frozenset({"control_context"}), frozenset({"control_context"})),
     InternalMessageKindSpec("persistent_task", frozenset({"control_context", "untrusted_instructions"}),

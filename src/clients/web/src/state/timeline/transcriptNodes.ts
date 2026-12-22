@@ -1,5 +1,5 @@
 import type { TurnResponseItem } from "../../types/backend";
-import type { ContextNoticeAnchorDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ContextNoticeAnchorDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { RenderGroup } from "./chatResponseGroups";
 import type { TimelineItem } from "./timelineTypes";
 

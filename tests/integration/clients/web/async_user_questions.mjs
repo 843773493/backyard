@@ -1,22 +1,25 @@
+import { execFileSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../support/e2e_control/browser_client.mjs';
 
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
+const stopSessionCdpPort = process.env.BACKYARD_BROWSER_STOP_SESSION_CDP_PORT;
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], boundary: '真实 Workbench/Gateway/Backend；仅上游模型使用精确回放与响应 barrier' };
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
-  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
+  headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
+    ...(stopSessionCdpPort ? [`--remote-debugging-port=${stopSessionCdpPort}`] : [])] });
 const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 page.on('pageerror', error => result.pageErrors.push(String(error)));
 page.on('request', request => { if (request.method() === 'GET' && /\/questions$/.test(new URL(request.url()).pathname)) result.reads.push(request.url()); });
 let gate;
-try {
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+async function runScenario() {
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
-  const apiRoot = process.env.BOXTEAM_BROWSER_BASE_URL;
+  const apiRoot = process.env.BACKYARD_BROWSER_BASE_URL;
   const credential = await page.request.get(apiRoot + '/api/gateway/auth/local-credential');
   expect(credential.ok()).toBe(true);
   const { data: { token } } = await credential.json();
@@ -35,15 +38,16 @@ try {
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const owner = workspaces.active_workspace;
   expect(owner.gateway_id).toBe(health.gateway_id);
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   expect((await api('/api/v1/workspace', { headers })).workspace_id).toBe(owner.workspace_id);
   const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '异步留言与用户消息顺序' }) });
   const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers });
   const base = `/api/v1/sessions/${session.session_id}`, questions = `${base}/threads/${thread.thread_id}/questions`;
   result.owner = { ...owner, session_id: session.session_id, thread_id: thread.thread_id };
   await page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`).click({ timeout: 30_000 });
-  const surface = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
+  const surface = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread.thread_id}"]`);
   const composer = surface.locator('[data-testid="composer-input"]');
+  await expect(composer).toBeEnabled({ timeout: 30_000 });
   const send = async (text, queued = false) => {
     await expect(composer).toBeEnabled({ timeout: 30_000 });
     await composer.fill(text);
@@ -72,12 +76,76 @@ try {
     result.receipts.push({ path: new URL(response.url()).pathname, body });
     return body.data;
   };
+  if (stopSessionCdpPort) {
+    result.phase = 'idle-session-stop';
+    const stop = page.getByRole('menuitem', { name: '停止会话', exact: true });
+    const primaryAction = surface.getByTestId('composer-send');
+    const showExecutionMenu = async () => {
+      await page.bringToFront();
+      await expect(primaryAction).toHaveAttribute('aria-haspopup', 'menu');
+      // 文本为空时主发送动作禁用，右键菜单仍能发起会话停止。
+      await primaryAction.click({ button: 'right', force: true });
+      await expect(stop).toBeEnabled();
+    };
+    const stopSession = async () => {
+      await showExecutionMenu();
+      const [response] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === 'POST'
+          && new URL(response.url()).pathname === '/api/v1/jobs/control'),
+        stop.click(),
+      ]);
+      expect(response.ok(), await response.text()).toBe(true);
+      return response;
+    };
+    const initialTheme = await page.locator('.monaco-workbench.vs-dark').isVisible() ? 'vs-dark' : 'vs';
+    for (const theme of [initialTheme, initialTheme === 'vs-dark' ? 'vs' : 'vs-dark']) {
+      if (theme !== initialTheme) {
+        await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.toggleLightDarkThemes'));
+      }
+      await expect(page.locator(`.monaco-workbench.${theme}`)).toBeVisible();
+      await showExecutionMenu();
+      await stop.hover();
+      const tooltip = page.locator('.monaco-hover').filter({ hasText: '释放对共享资源的使用' });
+      await expect(tooltip).toBeVisible();
+      await expect(tooltip).toContainText('保留已排队的用户消息');
+      const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
+        `http://127.0.0.1:${stopSessionCdpPort}`, '--selector', '.monaco-hover'], {
+        encoding: 'utf8', timeout: 25000,
+      });
+      await writeFile(join(artifacts, `stop-session-contrast-${theme}.log`), scan);
+      expect(scan).toMatch(/已判定 [1-9]\d* 项，警告 0 项/);
+      await page.keyboard.press('Escape');
+      if (await stop.isVisible()) await page.keyboard.press('Escape');
+      await expect(stop).toBeHidden();
+    }
+    const stopResponse = await stopSession();
+    expect(stopResponse.request().postDataJSON()).toEqual({ action: 'stop', expected_execution_id: null });
+    result.idleSessionStop = { requestId: stopResponse.headers()['x-request-id'] };
+
+    result.phase = 'stop-with-queued-input';
+    const [heldStop] = await planChatCalls(session.session_id, thread.thread_id, [
+      { label: 'stop-with-queued-input', text: '该执行应被停止。' },
+    ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
+    gate = heldStop;
+    await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
+    await send('停止会话时应结束此执行');
+    await testControl({ action: 'acknowledged', operation_id: gate, phase: 'model.response_ready' });
+    const queued = await send('停止后保留这条排队消息', true);
+    expect(queued.disposition).toBe('queued');
+    const stoppedWithQueue = await stopSession();
+    expect(stoppedWithQueue.request().postDataJSON()).toMatchObject({ action: 'stop', expected_execution_id: expect.any(String) });
+    const pending = await api(`${base}/pending-requests?thread_id=${thread.thread_id}`, { headers });
+    expect(pending.requests).toMatchObject([{ message_id: queued.message_id, content: '停止后保留这条排队消息' }]);
+    result.preservedPendingStop = { requestId: stoppedWithQueue.headers()['x-request-id'], messageId: queued.message_id };
+    result.phase = 'complete';
+    return;
+  }
   await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'questions', calls: [{ id: 'q1', name: 'ask_user_async', arguments: { markdown: '**部署环境**\n\n请确认测试或生产环境。' } },
       { id: 'q2', name: 'ask_user_async', arguments: { markdown: '**日志保留**\n\n请确认保留周期。' } },
       { id: 'q3', name: 'ask_user_async', arguments: { markdown: '**维护窗口**\n\n请确认开始时间。' } }] },
     { label: 'continue', text: '我已留下问题，继续独立工作。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   result.phase = 'ask';
   await send('继续工作，有问题请留言');
   const trigger = surface.locator('[data-status-section="questions"]');
@@ -102,7 +170,7 @@ try {
   const planned = await planChatCalls(session.session_id, thread.thread_id, [
     { label: 'holding', text: '当前执行完成。' }, { label: 'b', text: 'B处理完成。' }, { label: 'a', text: 'A处理完成。' },
     { label: 'claimed', text: '已领取的消息处理完成。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   gate = planned[0];
   await testControl({ action: 'arm', operation_id: gate, phase: 'model.response_ready' });
   await send('先完成当前执行');
@@ -245,6 +313,14 @@ try {
       await expect(delivery).toHaveAccessibleName('投递时机：执行结束后');
     }
   }
+  // 先让前序消息完成领取，只在最后一条即将被领取时发起竞争。
+  const predecessor = planned[2];
+  await testControl({ action: 'arm', operation_id: predecessor, phase: 'model.response_ready' });
+  await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' });
+  gate = predecessor;
+  await testControl({ action: 'acknowledged', operation_id: gate, phase: 'model.response_ready' });
+  await expect.poll(order).toEqual(['执行领取与撤回竞争']);
+  await page.setViewportSize({ width: 1280, height: 900 });
   const claimedPath = `${base}/pending-requests/${acceptedClaimed.message_id}`;
   const enteredWithdraw = Promise.withResolvers();
   const releaseWithdraw = Promise.withResolvers();
@@ -260,15 +336,14 @@ try {
   try {
     await pendingRow(acceptedClaimed.message_id).getByRole('button', { name: '撤回排队消息', exact: true }).click();
     await Promise.race([enteredWithdraw.promise, withdrawalResponse]);
-    await expect(rows).toHaveCount(2);
-    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(rows).toHaveCount(0);
     await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' }); gate = undefined;
-    await expect(surface.locator('.chat-stream-shell')).toContainText('已领取的消息处理完成。', { timeout: 40_000 });
+    await expect.poll(order).toEqual([]);
   } finally { releaseWithdraw.resolve(); }
   const rejectedWithdrawal = await withdrawalResponse;
   expect([404, 409]).toContain(rejectedWithdrawal.status());
   result.claimedWithdrawal = { status: rejectedWithdrawal.status(), requestId: rejectedWithdrawal.headers()['x-request-id'] };
-  await expect.poll(order, { timeout: 30_000 }).toEqual([]);
+  await expect(surface.locator('.chat-stream-shell')).toContainText('已领取的消息处理完成。', { timeout: 40_000 });
   expect([acceptedA, acceptedB, acceptedClaimed].map(accepted => accepted.disposition)).toEqual(['queued', 'queued', 'queued']);
   const history = await api(`${base}/threads/${thread.thread_id}/history`, {
     method: 'POST', headers, body: JSON.stringify({ direction: 'tail', turns: 8, include: ['user'] }),
@@ -280,7 +355,11 @@ try {
   await expect(rows).toHaveCount(0);
   await expect(queueTrigger).toHaveText('队列');
   if (await queueTrigger.getAttribute('aria-expanded') === 'false') await queueTrigger.click();
-  await expect(surface.locator('[data-status-panel="queue"]').getByRole('alert')).toContainText('撤回队列失败');
+  const queueFeedback = status.getByRole('button', { name: '1 项异常', exact: true });
+  await queueFeedback.click();
+  const failureDetails = page.getByRole('dialog', { name: '1 项异常', exact: true });
+  await expect(failureDetails).toContainText('撤回队列失败');
+  await failureDetails.getByRole('button', { name: '关闭', exact: true }).click();
   expect((await api(questions, { headers })).count).toBe(2);
   await queueTrigger.click();
   await page.setViewportSize({ width: 300, height: 700 });
@@ -312,12 +391,16 @@ try {
   await expect(queueTrigger).toBeFocused();
   result.questionsAfterClear = (await api(questions, { headers })).count;
   result.phase = 'complete';
+}
+
+try {
+  await runScenario();
 } catch (error) {
   result.error = String(error.stack ?? error);
   await page.screenshot({ path: join(artifacts, 'failure.png') }).catch(() => {});
   throw error;
 } finally {
   if (gate) await testControl({ action: 'release', operation_id: gate, phase: 'model.response_ready' });
-  await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
+  await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await browser.close();
 }

@@ -35,8 +35,8 @@ def vault(tmp_path: Path) -> SecretVault:
 
 @pytest.fixture
 def gateway_app(vault: SecretVault, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     app = FastAPI()
     app.add_middleware(TraceMiddleware, component="gateway")
     app.include_router(router)
@@ -203,7 +203,7 @@ async def test_remote_management_routes_original_secret_without_writing_local_va
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as outgoing:
         gateway_app.state.http_client = outgoing
         created = await client.post("/api/gateway/secrets?gateway_connection_id=rgw_secrets",
-            headers={"X-BoxTeam-Target-Gateway-Id": remote_id}, json={"id": item["id"], "name": "远端共享", "value": "remote-value"})
+            headers={"X-Backyard-Target-Gateway-Id": remote_id}, json={"id": item["id"], "name": "远端共享", "value": "remote-value"})
     assert created.status_code == (502 if fault else 200), created.text
     if fault is None:
         assert created.json()["data"] == {"gateway_id": remote_id, "item": item}
@@ -211,8 +211,8 @@ async def test_remote_management_routes_original_secret_without_writing_local_va
     request, = requests
     assert str(request.url) == "http://remote.test/api/gateway/secrets"
     assert json.loads(request.content) == {"id": item["id"], "name": "远端共享", "value": "remote-value"}
-    assert request.headers["X-BoxTeam-Federation-Token"] == credential.token
-    assert request.headers["X-BoxTeam-Target-Gateway-Id"] == remote_id
+    assert request.headers["X-Backyard-Federation-Token"] == credential.token
+    assert request.headers["X-Backyard-Target-Gateway-Id"] == remote_id
     assert request.headers["X-Request-ID"] == created.json()["request_id"]
     assert vault.list() == [] and not vault.directory.exists()
 

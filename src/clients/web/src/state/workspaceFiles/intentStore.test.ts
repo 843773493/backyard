@@ -17,7 +17,7 @@ test("文件意图依赖前沿保留未被后继覆盖的最近操作", () => {
 
 test("文件意图按 Gateway 与原生 UUID 查询，相同 UUID 的序号和依赖互相隔离", async () => {
   const workspaceId = "00000000-0000-0000-0000-000000000001";
-  const workspaceRoot = `boxteam://workspace/${workspaceId}/fs/root`;
+  const workspaceRoot = `backyard://workspace/${workspaceId}/fs/root`;
   const local: FileIntentScope = { gatewayId: "gateway-file-local", workspaceId, workspaceRoot, actor: "local" };
   const remote: FileIntentScope = { ...local, gatewayId: "gateway-file-remote" };
   const store = await openWorkspaceFileIntentStore();

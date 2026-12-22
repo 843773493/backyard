@@ -5,11 +5,10 @@ import {
   useWorkspaceObservationState,
 } from "./workspaceObservationLifecycle";
 import {
-  listSessionActivity,
   SessionActivityCursorGoneError,
   streamSessionActivity,
 } from "../../api/session/sessionActivity";
-import type { SessionActivity } from "../../types/backend";
+import type { Session } from "../../types/backend";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import { refreshWorkspaceSessionList } from "../sessionEventStream/sessionRefresh";
 import {
@@ -19,6 +18,7 @@ import {
 import { waitForReconnect } from "../sessionEventStream/waitForReconnect";
 import { errorMessage } from "../../utils/errorMessage";
 import type { GatewayWorkspaceRequestTarget } from "../../api/workspaceIdentity";
+import { compareSessionMetadata } from "../../state/session/sessions";
 
 export function useWorkspaceSessionActivity({
   apiPort,
@@ -30,74 +30,67 @@ export function useWorkspaceSessionActivity({
   setState: SetAppState;
 }): void {
   const observationState = useWorkspaceObservationState(nullableGatewayWorkspaceKey(workspaceTarget));
+  const gatewayId = workspaceTarget?.gateway_id;
+  const workspaceUuid = workspaceTarget?.workspace_id;
+  const connectionId = workspaceTarget?.gateway_connection_id;
 
   useEffect(() => {
-    if (apiPort === null || !workspaceTarget || observationState.paused) return;
-    const workspaceId = gatewayWorkspaceKey(workspaceTarget);
+    if (apiPort === null || !gatewayId || !workspaceUuid || observationState.paused) return;
+    const target = { gateway_id: gatewayId, workspace_id: workspaceUuid, gateway_connection_id: connectionId };
+    const workspaceId = gatewayWorkspaceKey(target);
     const controller = new AbortController();
     const unregisterObservation = registerWorkspaceObservation(workspaceId, controller);
-    let cursor = 0;
+    let cursor: number | undefined;
     let cursorRecoveryAttempt = 0;
-    let refreshPending = false;
-    let refreshTimer: number | null = null;
-
-    const scheduleSessionRefresh = () => {
-      refreshPending = true;
-      if (refreshTimer !== null) return;
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = null;
-        if (!refreshPending || controller.signal.aborted) return;
-        refreshPending = false;
-        void refreshWorkspaceSessionList(apiPort, workspaceTarget, setState).catch(
-          (error: unknown) => {
-            // 卸载/中止后不得再写状态：定时器回调只在仍存活时才会走到这里，
-            // 但刷新请求本身可能在卸载之后才失败。
-            if (controller.signal.aborted) return;
-            const message = errorMessage(error);
-            setState((previous) => ({
-              ...previous,
-              status: `刷新会话摘要失败: ${message}`,
-            }));
-          },
-        );
-      }, 120);
-    };
-
-    const receive = (_event: SessionActivity, nextCursor: number) => {
-      if (nextCursor <= cursor) return;
-      cursor = nextCursor;
-      cursorRecoveryAttempt = 0;
-      scheduleSessionRefresh();
-    };
-
-    const readActivityCursor = async () => {
-      const page = await listSessionActivity(apiPort, workspaceTarget, {
-        limit: 1000,
+    let recovering: Map<string, Session> | undefined;
+    const apply = (updates: ReadonlyMap<string, Session>) => {
+      if (!updates.size || controller.signal.aborted) return;
+      setState(previous => {
+        if (controller.signal.aborted) return previous;
+        const update = (session: Session) => {
+          const next = updates.get(session.session_id);
+          return next && compareSessionMetadata(next, session) > 0 ? next : session;
+        };
+        const items = previous.sessionsByWorkspace.get(workspaceId) ?? [];
+        const sessions = items.map(update).filter(session => !session.archived_at);
+        const currentSession = previous.currentSession && previous.currentSessionWorkspaceId === workspaceId
+          ? update(previous.currentSession) : previous.currentSession;
+        if (currentSession === previous.currentSession && sessions.length === items.length
+          && sessions.every((session, index) => session === items[index])) return previous;
+        return { ...previous, currentSession, sessionsByWorkspace: new Map(previous.sessionsByWorkspace).set(workspaceId, sessions),
+          sessions: previous.activeGatewayWorkspaceId === workspaceId ? sessions : previous.sessions };
       });
-      const lastEvent = page.items[page.items.length - 1];
-      return Number(page.next_cursor ?? lastEvent?.event_seq ?? 0);
     };
 
     const connect = async () => {
-      try {
-        cursor = await readActivityCursor();
-        if (controller.signal.aborted) return;
-      } catch (error: unknown) {
-        if (!controller.signal.aborted) {
-          setState((previous) => ({
-            ...previous,
-            status: `初始化会话活动游标失败: ${errorMessage(error)}`,
-          }));
-        }
-        return;
-      }
-
       while (!controller.signal.aborted) {
         try {
-          await streamSessionActivity(apiPort, workspaceTarget, {
+          await streamSessionActivity(apiPort, target, {
             after: cursor,
             signal: controller.signal,
-            onEvent: receive,
+            onReady: (head) => {
+              cursor = head;
+              if (!cursorRecoveryAttempt || recovering) return;
+              // 先接上新水位，再补快照，补读期间到达的更新在快照之后合并。
+              const updates = recovering = new Map();
+              void refreshWorkspaceSessionList(apiPort, target, setState, { force: true, signal: controller.signal })
+                .then(() => { if (recovering === updates) apply(updates); })
+                .catch((error: unknown) => {
+                  if (controller.signal.aborted || recovering !== updates) return;
+                  apply(updates);
+                  setState(previous => ({ ...previous, status: `活动游标失效且权威补读失败: ${errorMessage(error)}` }));
+                })
+                .finally(() => { if (recovering === updates) recovering = undefined; });
+            },
+            onEvent: (event, nextCursor) => {
+              if (cursor !== undefined && nextCursor <= cursor) return;
+              cursor = nextCursor;
+              cursorRecoveryAttempt = 0;
+              const session = event.session;
+              if (!session || session.session_id !== event.session_id || session.workspace_id !== workspaceUuid) return;
+              if (recovering) recovering.set(session.session_id, session);
+              else apply(new Map([[session.session_id, session]]));
+            },
             onDisconnected: (error) => {
               if (controller.signal.aborted) return;
               setState((previous) => ({
@@ -129,17 +122,7 @@ export function useWorkspaceSessionActivity({
             }));
             return;
           }
-          try {
-            await refreshWorkspaceSessionList(apiPort, workspaceTarget, setState);
-            cursor = await readActivityCursor();
-          } catch (refreshError: unknown) {
-            if (controller.signal.aborted) return;
-            setState((previous) => ({
-              ...previous,
-              status: `活动游标失效且权威补读失败: ${errorMessage(refreshError)}`,
-            }));
-            return;
-          }
+          cursor = undefined;
           await waitForReconnect(
             controller.signal,
             sessionStreamReconnectDelay(cursorRecoveryAttempt),
@@ -154,7 +137,6 @@ export function useWorkspaceSessionActivity({
     return () => {
       unregisterObservation();
       controller.abort();
-      if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     };
-  }, [apiPort, workspaceTarget, observationState, setState]);
+  }, [apiPort, gatewayId, workspaceUuid, connectionId, observationState, setState]);
 }

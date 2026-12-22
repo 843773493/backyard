@@ -1,9 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { watchPluginInventory } from '../../../../web/src/api/pluginInventory.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { AppearanceSettings, BackgroundOverride, PluginThemeSelection } from '../../../../web/src/theme/appearance.js';
-import { BackgroundSettings } from './backgroundSettings.js';
+import { BackgroundSourceSettings } from './backgroundSourceSettings.js';
 import { PluginThemeSetting } from './pluginThemeSetting.js';
 import { restoreAppearanceReadingState, type AppearanceReadingState } from './appearanceReadingState.js';
 import type { SettingsCategoryOptions } from '../categories.js';
@@ -59,7 +59,7 @@ export function AppearanceSettingsPage({ gatewayId, settings, readingState, reve
     </section>
     <section className="appearance-settings-group" aria-label={t('appearance.backgroundSection')}>
       <h3>{t('appearance.backgroundSection')}</h3>
-      <BackgroundSettings gatewayId={gatewayId} settings={settings} inventory={inventory}
+      <BackgroundSourceSettings gatewayId={gatewayId} settings={settings} inventory={inventory}
         inventoryError={inventoryError} initialExpanded={readingState?.expanded} update={updateBackground} openJson={openJson} />
     </section>
     <details className="appearance-section appearance-advanced" data-appearance-anchor="advanced"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -46,6 +47,9 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 from app.services.infrastructure.rollout_context.checkpoint.owner.context_owner import (
     ContextOwnerMixin,
 )
+from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
+)
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
 )
@@ -59,6 +63,7 @@ from app.services.orchestration.resource_activation.contracts import (
 )
 from tests.harness.python.run_context import TestRunContext
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.rollout.detail_payloads import DetailPayload, register_detail
 from tests.support.workspaces import prepare_test_workspace
 
 SESSION_ID = "ses_019c0fd1773c7b198a60f53aeeee17eb"
@@ -80,7 +85,7 @@ def body_workspace(request: pytest.FixtureRequest) -> Path:
 
 @pytest.fixture
 def activation_body_store(body_workspace: Path):
-    sessions_root = body_workspace / ".boxteam" / "sessions"
+    sessions_root = body_workspace / ".bkyd" / "sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION_ID)
     storage = RolloutContextStore(sessions_root, message_codec=LangChainMessageCodec())
     storage.storage.initialize(SESSION_ID, validate_jsonl_items=False)
@@ -102,7 +107,7 @@ def _snapshot_with_detail(detail_ref: DetailRef, payload: object, thread_id: str
     )
     binding = ResourceProvenanceRef(
         resource_id="skill:body-owner",
-        display_uri="boxteam://workspace/test/resources/skills/body-owner/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/body-owner/SKILL.md",
         resource_kind="skills",
         owner_scope="session",
         facet="activation",
@@ -143,7 +148,6 @@ def test_payload_is_required_protected_and_uses_canonical_hash_and_length(
     detail_ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
-        activation_snapshot_id=SNAPSHOT_ID,
         checkpoint_ns='',
         payloads=(payload,),
     )[0][0]
@@ -156,7 +160,7 @@ def test_payload_is_required_protected_and_uses_canonical_hash_and_length(
     assert record.protection == "protected"
     assert record.source_revision == sha256_jcs(payload)
     assert record.length == len(canonical_json_bytes(payload))
-    record.detail_ref.require_owner(SESSION_ID, thread_id, SNAPSHOT_ID)
+    record.detail_ref.require_owner(SESSION_ID, thread_id, RESOURCE_BODY_OWNER)
 
     manifest = storage.assemblies.get_context_plan_detail(
         SESSION_ID,
@@ -179,7 +183,6 @@ def test_payload_read_rejects_resource_ordinal_and_hash_conflicts(
     detail_ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
-        activation_snapshot_id=SNAPSHOT_ID,
         checkpoint_ns='',
         payloads=(payload,),
     )[0][0]
@@ -199,6 +202,27 @@ def test_payload_read_rejects_resource_ordinal_and_hash_conflicts(
         assert error.value.code == HASH_MISMATCH_CODE
 
 
+def test_resource_body_reuses_identical_payload_and_reclaims_unbound_versions(
+    activation_body_store,
+) -> None:
+    storage, body_store, thread_id = activation_body_store
+    owner = {"owner_session_id": SESSION_ID, "owner_thread_id": thread_id, "checkpoint_ns": ""}
+    stable, original, changed = ({"skill": value} for value in ("stable", "original", "changed"))
+    first = body_store.write_resource_bodies(**owner, payloads=(stable, original))
+    second = body_store.write_resource_bodies(**owner, payloads=(stable, changed, stable))
+    assert second[0] == first[0] == second[2]
+    assert second[1] != first[1]
+    refs = {first[0][0], first[1][0], second[1][0]}
+    assemblies = storage.assemblies
+    candidates = assemblies.context_detail_gc_candidates(SESSION_ID, thread_id, expired_before=datetime.now(UTC))
+    assert refs <= candidates.keys()
+    assemblies.mark_context_plan_details_unavailable(SESSION_ID, thread_id, detail_refs=refs)
+    for ref in refs:
+        with pytest.raises(KeyError, match="detail-unavailable"):
+            assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=ref)
+    assert body_store.write_resource_bodies(**owner, payloads=(stable,))[0] == first[0]
+
+
 def test_payload_read_rejects_wrong_owner_and_retention_tombstone(
     activation_body_store,
 ) -> None:
@@ -207,7 +231,6 @@ def test_payload_read_rejects_wrong_owner_and_retention_tombstone(
     detail_ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=thread_id,
-        activation_snapshot_id=SNAPSHOT_ID,
         checkpoint_ns='',
         payloads=(payload,),
     )[0][0]
@@ -251,13 +274,12 @@ def test_payload_binding_still_checks_the_verified_body_digest(activation_body_s
     assert len(canonical_json_bytes(expected)) == len(canonical_json_bytes(changed))
     # 通用 detail 允许业务 revision 不同于正文摘要；构造有效 envelope 和 SQL
     # manifest，证明 activation 仍拒绝与自身 binding hash 不符的实际正文。
-    record = body_store._detail_store.write(
+    record = register_detail(body_store._detail_store,
         session_id=SESSION_ID, thread_id=thread_id, assembly_id=SNAPSHOT_ID,
         detail_kind=PAYLOAD_DETAIL_KIND, retention_class=PAYLOAD_RETENTION_CLASS,
         visibility="internal", detail=changed, required=True, sensitive=True,
         source_revision=sha256_jcs(expected),
     )
-    storage.assemblies.register_context_plan_details((record,))
     snapshot, binding = _snapshot_with_detail(record.detail_ref, expected, thread_id)
     before = storage.assemblies.get_context_plan_detail(SESSION_ID, thread_id, detail_ref=record.detail_ref)
     with pytest.raises(ResourceActivationStoreError, match="activation payload hash/length 与 catalog binding 不一致") as error:
@@ -267,7 +289,7 @@ def test_payload_binding_still_checks_the_verified_body_digest(activation_body_s
 
 
 def test_exact_sensitive_payload_persists_without_key_dependencies(body_workspace: Path) -> None:
-    sessions_root = body_workspace / ".boxteam" / "sessions"
+    sessions_root = body_workspace / ".bkyd" / "sessions"
     bundle = seed_catalog_session_bundle(sessions_root, SESSION_ID)
     storage = RolloutContextStore(sessions_root, message_codec=LangChainMessageCodec())
     storage.storage.initialize(SESSION_ID, validate_jsonl_items=False)
@@ -276,7 +298,6 @@ def test_exact_sensitive_payload_persists_without_key_dependencies(body_workspac
     ref = body_store.write_resource_bodies(
         owner_session_id=SESSION_ID,
         owner_thread_id=bundle.main_thread_id,
-        activation_snapshot_id=SNAPSHOT_ID,
         checkpoint_ns='',
         payloads=(payload,),
     )[0][0]
@@ -304,7 +325,7 @@ async def test_coordinator_freezes_through_protected_body_port(
             resource_id=f"skill:body-owner-{index}",
             resource_kind="skills",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/body-owner/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/body-owner/SKILL.md",
             revision=sha256_jcs(payload),
             payload=payload,
             source_lineage=(("source-1", "source-revision-1"),),
@@ -362,62 +383,49 @@ async def test_coordinator_freezes_through_protected_body_port(
         ) == payload
 
 
-@pytest.mark.parametrize("failure_stage", ["publish", "register", "after_commit"])
-def test_batch_failure_keeps_existing_data_and_preserves_bodies_after_registration_starts(
+@pytest.mark.parametrize("failure_stage", ["register", "after_commit"])
+def test_batch_failure_keeps_manifest_and_payload_in_same_transaction(
     activation_body_store, monkeypatch: pytest.MonkeyPatch, failure_stage: str,
 ) -> None:
     storage, body_store, thread_id = activation_body_store
-    published = []
     detail_store = body_store._detail_store
-    publish = detail_store.publish
     register = storage.assemblies._register_context_plan_detail
     register_batch = storage.assemblies.register_context_plan_details
     registered = []
-    original = detail_store.write(
+    original = register_detail(detail_store,
         session_id=SESSION_ID, thread_id=thread_id, assembly_id=SNAPSHOT_ID,
         detail_kind=PAYLOAD_DETAIL_KIND, retention_class=PAYLOAD_RETENTION_CLASS,
         visibility="internal", detail={"original": "keep"}, required=True, sensitive=True,
     )
-    storage.assemblies.register_context_plan_details((original,))
-    original_path = detail_store._files.path(original.detail_ref)
+    original_path = DetailPayload.for_owner(detail_store, original.detail_ref)
     assert original_path is not None
-    original_bytes = original_path.read_bytes()
+    original_bytes = original_path.read()
     index_path = storage.storage.index_path(SESSION_ID, thread_id=thread_id)
     with sqlite3.connect(index_path) as connection:
         original_manifests = connection.execute(
             "SELECT * FROM context_plan_details ORDER BY detail_ref"
         ).fetchall()
 
-    def track_publish(prepared):
-        if failure_stage == "publish" and published:
-            raise RuntimeError("batch publish failed")
-        paths = publish(prepared)
-        published.extend(paths)
-        return paths
-
     def track_register(connection, record, **owner):
         if failure_stage == "register" and registered:
             raise RuntimeError("batch register failed")
-        registered.append(record)
+        registered.append(record.record)
         return register(connection, record, **owner)
 
     def fail_after_commit(records):
         register_batch(records)
         raise RuntimeError("batch after_commit failed")
 
-    monkeypatch.setattr(detail_store, "publish", track_publish)
     monkeypatch.setattr(storage.assemblies, "_register_context_plan_detail", track_register)
     if failure_stage == "after_commit":
         monkeypatch.setattr(storage.assemblies, "register_context_plan_details", fail_after_commit)
     with pytest.raises(RuntimeError, match=f"batch {failure_stage} failed"):
         body_store.write_resource_bodies(
             owner_session_id=SESSION_ID, owner_thread_id=thread_id,
-            activation_snapshot_id=SNAPSHOT_ID, checkpoint_ns="",
+            checkpoint_ns="",
             payloads=({"new": 1}, {"new": 2}),
         )
-    assert len(published) == (1 if failure_stage == "publish" else 2)
-    assert all(path.exists() == (failure_stage != "publish") for path in published)
-    assert original_path.read_bytes() == original_bytes
+    assert original_path.read() == original_bytes
     with sqlite3.connect(index_path) as connection:
         current = connection.execute(
             "SELECT * FROM context_plan_details ORDER BY detail_ref"
@@ -453,13 +461,12 @@ def test_same_turn_resume_payload_reuse_verifies_complete_protected_members(
     )
     payload = {"members": [member.to_dict()], "guidance": "catalog guidance"}
     source_id = "execution-members-source"
-    detail_ref = body_store.write_resource_bodies(
-        owner_session_id=SESSION_ID,
-        owner_thread_id=thread_id,
-        activation_snapshot_id=source_id,
-        payloads=(payload,),
-        checkpoint_ns='',
-    )[0][0]
+    # 发行版的旧 retry 正文仍归属初始执行，需要读取其完整成员清单。
+    detail_ref = register_detail(
+        body_store._detail_store, session_id=SESSION_ID, thread_id=thread_id, assembly_id=source_id,
+        detail_kind=PAYLOAD_DETAIL_KIND, retention_class=PAYLOAD_RETENTION_CLASS,
+        visibility="internal", detail=payload, required=True, sensitive=True,
+    ).detail_ref
     base, binding = _snapshot_with_detail(detail_ref, payload, thread_id)
     binding = replace(binding, members=(member,))
     first = replace(

@@ -16,7 +16,7 @@ def registered_producer_factory(tmp_path):
 
     def create(tool_names=("read_file", "write_file"), *, include_structured_output=False):
         nonlocal store_index
-        store = ToolSelectionStore(boxteam_root=tmp_path / f".boxteam-{store_index}")
+        store = ToolSelectionStore(backyard_root=tmp_path / f".backyard-{store_index}")
         store_index += 1
         tools = [
             StructuredTool.from_function(
@@ -201,7 +201,7 @@ def test_registered_parameters_keep_public_schema_extra_policy(tmp_path, extra):
 
     tool = StructuredTool(name="query", description="查询", args_schema=Input)
     producer = RegisteredToolSetProducer(
-        agent_id="default", selection_reader=ToolSelectionStore(boxteam_root=tmp_path / ".boxteam"),
+        agent_id="default", selection_reader=ToolSelectionStore(backyard_root=tmp_path / ".bkyd"),
         policy_resolver=ToolPolicyResolver(policy_defaults={}, policy_rules={}, restrictions={}),
         tools=[tool], metadata={tool.name: ToolMetadata(tool.name, "builtin", "default", "default")},
     )

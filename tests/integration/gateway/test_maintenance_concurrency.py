@@ -42,11 +42,11 @@ def test_gateway_reads_activity_while_periodic_worker_is_in_flight(
     port = integration_ports_for_file(Path(request.node.path)).port(1)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=f"http://127.0.0.1:{integration_backend_port}",
-        port=port, boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
+        port=port, backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
     )
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=3, trust_env=False, headers={
-            "X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_backend_id_for_root(workspace),
+            "X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_backend_id_for_root(workspace),
         }) as client:
             session = client.post("/api/v1/sessions", json={"title": "维护在途读取"})
             session.raise_for_status()
@@ -72,7 +72,7 @@ def test_gateway_reads_activity_while_periodic_worker_is_in_flight(
                 assert not blocked["finished"]
                 assert blocked["worker_thread"] != blocked["event_loop_thread"]
                 # 查询/清理对照可以直接准备；Session 身份仍由正式入口创建。
-                with sqlite3.connect(workspace / ".boxteam/state/workspace.sqlite") as connection:
+                with sqlite3.connect(workspace / ".bkyd/state/workspace.sqlite") as connection:
                     cursor = connection.execute("SELECT COALESCE(MAX(event_seq),0) FROM workspace_activity").fetchone()[0]
                     connection.executemany(
                         "INSERT INTO workspace_activity(event_id,session_id,status,summary,occurred_at) VALUES (?,?,?,?,?)",

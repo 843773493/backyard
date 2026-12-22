@@ -24,8 +24,8 @@ async def test_two_roots_resume_subset_with_new_page_budget(federated_search_net
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{federated_search_network.gateway_port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=25, trust_env=False) as client:
             workspace_id = workspace_backend_id_for_root(federated_search_network.workspace)
-            client.headers.update({"X-BoxTeam-Target-Gateway-Id": federated_search_network.gateway_id,
-                                   "X-BoxTeam-Workspace-Id": workspace_id})
+            client.headers.update({"X-Backyard-Target-Gateway-Id": federated_search_network.gateway_id,
+                                   "X-Backyard-Workspace-Id": workspace_id})
             roots = await client.get("/api/v1/workspace/files/roots")
             roots.raise_for_status()
             root = roots.json()["data"]["workspace_uri"]
@@ -46,6 +46,22 @@ async def test_two_roots_resume_subset_with_new_page_budget(federated_search_net
                                      "output_bytes": response.num_bytes_downloaded})
                 return events
 
+            workspace = federated_search_network.workspace
+            (workspace / "root-search.txt").write_text("root-search-runtime-boundary", encoding="utf-8")
+            runtime = workspace / ".bkyd/root-search"
+            runtime.mkdir()
+            (runtime / "session-control.sqlite-wal").write_text("root-search-runtime-boundary", encoding="utf-8")
+            events = await search({"scope": {"mode": "origin", "origin": owner}, "queries": [{
+                "category": "file", "operation": "content", "query": "root-search-runtime-boundary", "match_mode": "literal",
+                "file_targets": [{"owner": owner, "target": {"search_options": {
+                    "include_globs": ["root-search.txt", "root-search/session-control.sqlite-wal"],
+                }}}],
+            }]}, "req_root_search_runtime_boundary")
+            page, = [event.page for event in events if event.type == "page"]
+            assert page is not None and page.files is not None
+            assert [hit.uri for hit in page.files.matches] == [root + "/root-search.txt"]
+            assert events[-1].summary is not None and events[-1].summary.state == "complete"
+
             # Gateway 所在 A 和目标 B 有同名文件、相反规则；查询必须由 B 原 owner 解释。
             for workspace, excluded in ((federated_search_network.workspace, "hidden.txt"), (federated_search_network.secondary, "keep.txt")):
                 selected = workspace / "ignore-owner"
@@ -55,7 +71,7 @@ async def test_two_roots_resume_subset_with_new_page_budget(federated_search_net
                     (selected / name).write_text("ignore-proof " + ("relay-a" if workspace == federated_search_network.workspace else "target-b"), encoding="utf-8")
             remote_id = workspace_backend_id_for_root(federated_search_network.secondary)
             remote_owner = {"gateway_id": federated_search_network.gateway_id, "workspace_id": remote_id}
-            remote_roots = await client.get("/api/v1/workspace/files/roots", headers={"X-BoxTeam-Workspace-Id": remote_id})
+            remote_roots = await client.get("/api/v1/workspace/files/roots", headers={"X-Backyard-Workspace-Id": remote_id})
             remote_roots.raise_for_status()
             remote_root = remote_roots.json()["data"]["workspace_uri"] + "/ignore-owner"
             for selected_owner, selected_root, ignore_mode, expected in (

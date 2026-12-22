@@ -43,7 +43,7 @@ describe("useSessionTurnHistory pending bootstrap", () => {
       const turnId = "turn_active_metadata";
       const threadId = "thr_018f0000000070008000000000000001";
       const userMessages = [{ message_id: "msg_active_metadata", content: "权威用户消息",
-        attachments: [{ file_id: "boxteam://workspace/ws/resources/attachments/att_original/original/content", content_type: "text/plain" }],
+        attachments: [{ file_id: "backyard://workspace/ws/resources/attachments/att_original/original/content", content_type: "text/plain" }],
         created_at: "2026-10-09T00:00:00Z", metadata: {} }];
       installWindow(apiPort);
       let resolveMetadata!: (response: Response) => void;

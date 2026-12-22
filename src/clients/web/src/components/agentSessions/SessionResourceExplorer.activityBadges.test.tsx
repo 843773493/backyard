@@ -139,7 +139,8 @@ function row(tree: ReactTestRenderer, testId: string): ReactTestInstance {
 }
 
 function badgeCount(instance: ReactTestInstance, kind: "unread" | "running"): number {
-  return instance.findAllByProps({ className: `session-activity-indicator ${kind}` }).length;
+  return instance.findAll(node => node.type === "span"
+    && node.props.className?.split(" ").includes(`session-status-${kind}`)).length;
 }
 
 function toggle(instance: ReactTestInstance, label: string): ReactTestInstance {
@@ -152,13 +153,13 @@ function expectActivityTooltip(instance: ReactTestInstance, unread: number, runn
     .toBeGreaterThan(0);
 }
 
-test("会话状态在行尾共用一格，待看优先并沿导航树逐层下移", async () => {
+test("未读与运行状态共用节点图标并沿导航树逐层下移", async () => {
   const tree = await mountExplorer();
   try {
     const folderRow = () => row(tree, `workspace-folder-node-${FOLDER_NODE_ID}`);
-    // 外层折叠时朗读两种聚合状态，视觉上只显示待看。
+    // 外层折叠时图标同时标记两种聚合状态。
     expect(badgeCount(folderRow(), "unread")).toBe(1);
-    expect(badgeCount(folderRow(), "running")).toBe(0);
+    expect(badgeCount(folderRow(), "running")).toBe(1);
     expectActivityTooltip(folderRow(), 1, 2);
     expect(toggle(folderRow(), "展开工作区分组 项目").props["aria-description"])
       .toBe("包含运行中的会话 · 包含待看会话");
@@ -168,14 +169,14 @@ test("会话状态在行尾共用一格，待看优先并沿导航树逐层下�
     expect(badgeCount(folderRow(), "unread")).toBe(0);
     expectActivityTooltip(folderRow(), 1, 2);
     expect(badgeCount(workspaceRow(), "unread")).toBe(1);
-    expect(badgeCount(workspaceRow(), "running")).toBe(0);
+    expect(badgeCount(workspaceRow(), "running")).toBe(1);
     expectActivityTooltip(workspaceRow(), 1, 2);
 
     await act(async () => { toggle(workspaceRow(), "展开工作区 目标工作区").props.onClick(); await flushReactEffects(); });
     // 目录分支尚未加载：待看状态只能留在工作区上，运行中的会话已经带着转圈出现。
     const runningRow = () => row(tree, `catalog-node-${WORKSPACE_KEY}-${RUNNING_SESSION_ID}`);
     expect(badgeCount(workspaceRow(), "unread")).toBe(1);
-    expect(badgeCount(workspaceRow(), "running")).toBe(0);
+    expect(badgeCount(workspaceRow(), "running")).toBe(1);
     expect(badgeCount(runningRow(), "running")).toBe(1);
 
     await act(async () => {
@@ -190,13 +191,11 @@ test("会话状态在行尾共用一格，待看优先并沿导航树逐层下�
     expectActivityTooltip(sessionFolder, 1, 1);
     const unreadRow = row(tree, `catalog-node-${WORKSPACE_KEY}-${UNREAD_SESSION_ID}`);
     expect(badgeCount(unreadRow, "unread")).toBe(1);
-    expect(badgeCount(unreadRow, "running")).toBe(0);
+    expect(badgeCount(unreadRow, "running")).toBe(1);
     expectActivityTooltip(unreadRow, 1, 1);
-    const status = unreadRow.findByProps({ className: "session-activity-indicator unread" });
-    const view = unreadRow.findByProps({ "aria-label": "查看会话 待看会话" });
-    const siblings = unreadRow.children.flatMap((child) => typeof child === "string" ? []
-      : child.type === "span" || child.type === "button" ? [child] : child.children);
-    expect(siblings[siblings.indexOf(view) - 1]).toBe(status);
+    const icon = toggle(unreadRow, "待看会话")
+      .findByProps({ className: "session-status-icon session-status-unread session-status-running" });
+    expect(icon.findByProps({ className: "codicon codicon-comment" })).toBeDefined();
     expect(unreadRow.findByProps({ "aria-label": "待看会话" }).props["aria-description"])
       .toBe("会话正在运行 · 会话有未读结果");
 

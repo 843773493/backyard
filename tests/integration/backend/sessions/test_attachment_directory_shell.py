@@ -22,6 +22,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.schemas.internal_v2.message import MessageCreateRequest
 from app.services.business.workspace_resources.records import ThreadRef
@@ -357,7 +358,7 @@ async def test_failed_directory_lease_settlement_blocks_release_until_original_s
         assert process_running(pid)
         original, = leases.leases_for_resource(attachment_id)
         store.release_thread_references(session_id, message.thread_id)
-        path = container.workspace_root / ".boxteam/resources.sqlite"
+        path = container.workspace_root / ".bkyd/resources.sqlite"
         failure = OSError(5, "目录占用结清写盘失败")
         stop = owner._transport.stop_resource
         calls: list[str] = []
@@ -415,18 +416,18 @@ async def test_pending_cold_revision_keeps_original_pty_and_allows_other_pty_and
     root = Path(terminal_workspace_root_path)
     port = integration_ports_for_file(Path(request.node.path)).port(40)
     run = TestRunContext.from_test_file(Path(request.node.path))
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = run.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     terminals: list[str] = []
     directories: list[Path] = []
     attachments: list[str] = []
     pids: list[int] = []
     async with developer_tools_gateway_for_workspace(
-        workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, boxteam_home=home,
+        workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, backyard_home=home,
         plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
         # 第一代由真实上传/Shell创建目录和进程，提升后由原Session清理解除关联。
         async with workspace_tool_runtime(root) as (container, session_id, context):
             owner, store = container.terminal_resource_owner, container.attachment_blob_store
@@ -552,7 +553,7 @@ async def test_owner_terminal_commit_failure_keeps_real_workdir_until_durable_re
     failures: list[OSError] = []
 
     def fail_terminal_commit(path: Path, target: Path):
-        if target == owner._store.path and not failures:
+        if target == native_io_path(owner._store.path) and not failures:
             record, = json.loads(path.read_bytes())["records"]
             if record["status"] == "terminated" and record["reconciliation_status"] == "verified":
                 error = OSError("受控的 owner 终态发布失败")

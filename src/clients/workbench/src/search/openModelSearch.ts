@@ -22,7 +22,7 @@ export class OpenModelSearch extends Disposable {
     this.source = new CancellationTokenSource(token);
     this._register(toDisposable(() => this.source.dispose(true)));
     this.worker = this._register(workers.createWorkerClient<OpenModelSearchWorker>(new WebWorkerDescriptor({
-      esmModuleLocation: () => FileAccess.asBrowserUri('boxteam/openModelSearchWorker.js'), label: 'open-model-search',
+      esmModuleLocation: () => FileAccess.asBrowserUri('backyard/openModelSearchWorker.js'), label: 'open-model-search',
     })));
     this._register(this.source.token.onCancellationRequested(() => this.worker.dispose()));
     if (deadlineAt !== undefined) {

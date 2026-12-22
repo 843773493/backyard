@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 from collections.abc import Callable, Iterator, KeysView
 from contextlib import contextmanager
 from copy import deepcopy
@@ -18,6 +17,7 @@ from pydantic_core import to_json
 
 from app.abstractions.workspace_resources import ResourceKind, RetentionScope
 from app.core.failures import failure_detail
+from app.core.filesystem import atomic_write
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded
@@ -140,7 +140,7 @@ class ResourceRecordStore:
                  on_changed: Callable[[frozenset[str]], None] | None = None) -> None:
         self.kind = kind
         self.workspace_id = validate_workspace_id(workspace_id)
-        self.path = workspace_root / ".boxteam" / f"{kind}-resources.json"
+        self.path = workspace_root / ".bkyd" / f"{kind}-resources.json"
         self._records: dict[str, OwnedResourceRecord] = {}
         self._write_lock = asyncio.Lock()
         self._on_changed = on_changed
@@ -173,6 +173,7 @@ class ResourceRecordStore:
         error.add_note(f"资源 owner 记录位置: {self.path}")
         detail = failure_detail(error, stage=stage,
             label=f"资源 owner 记录失败: workspace_id={self.workspace_id}, kind={self.kind}",
+            include_reason=False,
         )
         if isinstance(error, OSError):
             if (winerror := getattr(error, "winerror", None)) is not None:
@@ -219,17 +220,15 @@ class ResourceRecordStore:
                 for record in candidate.values():
                     record.validate(self.workspace_id, self.kind)
                 with self._io("write"):
-                    self.path.parent.mkdir(parents=True, exist_ok=True)
-                    pending = self.path.with_suffix(".tmp")
-                    with pending.open("wb") as stream:
-                        stream.write(to_json({
+                    atomic_write(
+                        self.path, to_json({
                             "schema_version": 1,
                             "workspace_id": self.workspace_id,
                             "records": list(candidate.values()),
-                        }))
-                        stream.flush()
-                        os.fsync(stream.fileno())
-                    pending.replace(self.path)
+                        }),
+                        sync_directory=False,
+                        retry_windows_replace=True,
+                    )
                 self._records = candidate
                 if self._on_changed is not None:
                     # 在提交点排回原事件循环；调用方取消也不能漏掉已提交的变更通知。

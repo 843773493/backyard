@@ -35,7 +35,7 @@ from tests.support.resource_owners.lease_storage import read_lease_snapshot
 
 def resource_leases(case: CommunicationCase, resource_id: str) -> list[dict[str, object]]:
     """只读唯一持久账本，不通过构造 owner 帮产品结算。"""
-    ledger = read_lease_snapshot(case.workspace / ".boxteam/resources.sqlite")
+    ledger = read_lease_snapshot(case.workspace / ".bkyd/resources.sqlite")
     return [item for item in ledger["leases"] if item["resource_id"] == resource_id]
 
 
@@ -63,7 +63,7 @@ async def test_process_retention_across_hard_restarts(
     original, = history.json()["data"]["items"][0]["user_messages"][0]["attachments"]
     attachment_id = parse_resource_uri(original["directory_uri"]).tail_segments[0]
     initial = directory_snapshot(case)
-    directory = native_io_path((case.workspace / ".boxteam/attachments").joinpath(
+    directory = native_io_path((case.workspace / ".bkyd/attachments").joinpath(
         *PurePosixPath(str(initial["relative_locator"])).parts,
     ))
     baseline_entries = sorted(path.relative_to(directory).as_posix() for path in directory.rglob("*"))
@@ -187,7 +187,7 @@ async def test_process_retention_across_hard_restarts(
             interrupted = await pending
             assert interrupted.status_code == 502, interrupted.text
         finally:
-            control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+            control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
                 "action": "release_match", "barrier_id": barrier,
             })
             if not pending.done():

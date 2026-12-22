@@ -15,11 +15,11 @@ import httpx
 
 
 async def collect(url: str, workspace: Path, workspace_id: str, session_id: str, output: Path) -> None:
-    db = workspace / ".boxteam/state/workspace.sqlite"
+    db = workspace / ".bkyd/state/workspace.sqlite"
     samples: list[dict[str, object]] = []
     cleanups: list[dict[str, object]] = []
     cold: dict[str, object] = {}
-    headers = {"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": workspace_id}
     async with httpx.AsyncClient(base_url=url, headers=headers, trust_env=False, timeout=10) as client:
         for batch in range(3):
             now = datetime.now(UTC)

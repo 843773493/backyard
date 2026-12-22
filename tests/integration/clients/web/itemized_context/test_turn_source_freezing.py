@@ -14,8 +14,8 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import (
-    SourceVersionRef,
     parse_source_blocks,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
@@ -47,7 +47,6 @@ from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
 
@@ -75,7 +74,7 @@ def agents_source(integration_workspace_root_path: str) -> Path:
 
 async def test_tool_loop_freezes_agents_until_next_turn_and_cold_inspection(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
 ) -> None:
     await verify_agents_source_boundary(request, prefix_runtime, agents_source, boundary="turn")
@@ -83,23 +82,24 @@ async def test_tool_loop_freezes_agents_until_next_turn_and_cold_inspection(
 
 async def verify_agents_source_boundary(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
     *, boundary: Literal["turn", "model_call"],
     skill_source: Path | None = None,
     policy_update: Path | None = None,
 ) -> None:
-    base_url, workspace, replay, _ = prefix_runtime
+    base_url, workspace, replay, _, token_file = prefix_runtime
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "Turn 来源冻结验收需要真实 Chromium"
-    async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60) as client:
+    headers = {"X-Local-Token": token_file.read_text(encoding="utf-8").strip()}
+    async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
         registry = await client.get("/api/gateway/workspaces")
         assert registry.status_code == 200, registry.text
         active_owner = registry.json()["data"]["active_workspace"]
-        client.headers["X-BoxTeam-Target-Gateway-Id"] = active_owner["gateway_id"]
-        client.headers["X-BoxTeam-Workspace-Id"] = active_owner["workspace_id"]
+        client.headers["X-Backyard-Target-Gateway-Id"] = active_owner["gateway_id"]
+        client.headers["X-Backyard-Workspace-Id"] = active_owner["workspace_id"]
         created = await client.post("/api/v1/sessions", json={"title": "工具循环中更新来源", "agent_id": "default"})
         assert created.status_code == 200, created.text
         session = created.json()["data"]
@@ -140,22 +140,22 @@ async def verify_agents_source_boundary(
         policy["default_boundary"] = "model_call"
         policy_change = {"path": str(policy_update), "content": json.dumps(config, ensure_ascii=False, indent=2) + "\n"}
     environment = os.environ | replay.environment | {
-        "BOXTEAM_BROWSER_BASE_URL": base_url,
-        "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts),
-        "BOXTEAM_BROWSER_TEST_OWNER": str(request.node.path),
-        "BOXTEAM_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
+        "BACKYARD_BROWSER_BASE_URL": base_url,
+        "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts),
+        "BACKYARD_BROWSER_TEST_OWNER": str(request.node.path),
+        "BACKYARD_BROWSER_OWNER": json.dumps({"gatewayId": active_owner["gateway_id"], "workspaceId": session["workspace_id"],
             "sessionId": session_id, "threadId": thread_id}),
-        "BOXTEAM_BROWSER_CONTEXT_RESOURCE": json.dumps({key: session[key] for key in ("resource_identity", "uri", "scope")}),
-        "BOXTEAM_BROWSER_AGENTS_FILE": str(agents_source),
-        "BOXTEAM_BROWSER_AGENTS_VERSIONS": json.dumps(AGENTS_VERSIONS),
-        "BOXTEAM_BROWSER_AGENTS_BOUNDARY": boundary,
-        "BOXTEAM_BROWSER_FIRST_REPLY": first_reply,
-        "BOXTEAM_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
-        **({"BOXTEAM_BROWSER_MIXED_SKILL": json.dumps({"path": str(skill_source),
-            "uri": f"boxteam://workspace/{session['workspace_id']}/resources/skills/{SKILL_NAME}/SKILL.md",
+        "BACKYARD_BROWSER_CONTEXT_RESOURCE": json.dumps({key: session[key] for key in ("resource_identity", "uri", "scope")}),
+        "BACKYARD_BROWSER_AGENTS_FILE": str(agents_source),
+        "BACKYARD_BROWSER_AGENTS_VERSIONS": json.dumps(AGENTS_VERSIONS),
+        "BACKYARD_BROWSER_AGENTS_BOUNDARY": boundary,
+        "BACKYARD_BROWSER_FIRST_REPLY": first_reply,
+        "BACKYARD_BROWSER_MODEL_CASSETTES": json.dumps(cassettes),
+        **({"BACKYARD_BROWSER_MIXED_SKILL": json.dumps({"path": str(skill_source),
+            "uri": f"backyard://workspace/{session['workspace_id']}/resources/skills/{SKILL_NAME}/SKILL.md",
             "currentAgents": MIXED_CURRENT_AGENTS,
             "versions": [skill_file_content(body) for body in SKILL_BODIES]})} if skill_source is not None else {}),
-        **({"BOXTEAM_BROWSER_POLICY_UPDATE": json.dumps(policy_change)} if policy_change is not None else {}),
+        **({"BACKYARD_BROWSER_POLICY_UPDATE": json.dumps(policy_change)} if policy_change is not None else {}),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     command = ["node", "tests/integration/clients/web/itemized_context/turn_source_freezing.mjs"]
@@ -164,8 +164,10 @@ async def verify_agents_source_boundary(
         (artifacts / "browser.log").open("x", encoding="utf-8") as output,
         capture_test_processes(),
     ):
-        process = subprocess.Popen(command, env=environment | temporary,
-            stdout=output, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        process = await asyncio.to_thread(
+            subprocess.Popen, command, env=environment | temporary,
+            stdout=output, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
         managed = ManagedProcess(process=process, log_file=output)
         register_test_process(managed, managed.close)
         # 三调用场景原预算不变；五调用与五份完整UI检查按相同单位工作量计预算。
@@ -203,7 +205,7 @@ async def verify_agents_source_boundary(
         assert all("WEB_TURN_SOURCE_C_CURRENT_IS_NOT_HISTORY" not in json.dumps(record["request"], ensure_ascii=False)
                    for record in captures.values())
 
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     node = resolver.resolve_thread_node(session_id, thread_id)
     audit = audit_sealed_requests(node / "rollout/index.sqlite",
         (resolver.resolve_session_node(session_id) / "logs/llm_requests").glob("*.json"), captures)
@@ -218,7 +220,7 @@ async def verify_agents_source_boundary(
     catalogs = []
     agent_bindings = []
     policies = []
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         for ordinal, call in enumerate(calls):
             assembly_id = by_call[call]["assembly_id"]
             snapshot = cold.get_context_assembly(session_id, thread_id, assembly_id=assembly_id)
@@ -238,7 +240,7 @@ async def verify_agents_source_boundary(
             chain = next(item for item in agents if item.facet == "chain")
             raw = next(item for item in agents if item.facet == "raw-file")
             assert chain.resource_id == WORKSPACE_AGENTS_RESOURCE_ID and chain.display_uri is None
-            assert raw.display_uri == f"boxteam://workspace/{session['workspace_id']}/resources/agent-spec/root/AGENTS.md"
+            assert raw.display_uri == f"backyard://workspace/{session['workspace_id']}/resources/agent-spec/root/AGENTS.md"
             assert chain.source_lineage_ref.sources == ((raw.resource_id, raw.revision),)
             for binding in agents:
                 expected_version = version_indexes[ordinal]
@@ -252,15 +254,26 @@ async def verify_agents_source_boundary(
             assert seal is not None and seal.root is not None
             root, = [block for block in parse_source_blocks(seal.root.content, expected_version=seal.root.source_protocol)
                      if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-            assert (root.body, root.revision, root.operation, root.representation) == (AGENTS_VERSIONS[0], revisions[0], "activate", "full")
-            updates = [block for frame in seal.prefix.state.frames if frame.role == "user" and frame.source_protocol is not None
-                       for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+            assert (root.body, root.revision, root.operation, root.representation) == (
+                AGENTS_VERSIONS[0], None, "activate", "full",
+            )
+            assert next(source.revision for source in seal.root.sources
+                        if source.source_identity == WORKSPACE_AGENTS_SOURCE_ID) == revisions[0]
+            updates = [(ref, block) for frame in seal.prefix.state.frames
+                       if frame.role == "user" and frame.source_protocol is not None
+                       for ref, block in zip(frame.item_refs, parse_source_blocks(
+                           frame.content, expected_version=frame.source_protocol,
+                       ), strict=True)
                        if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-            assert len(updates) == int(version_indexes[ordinal] > 0)
+            expected_version = version_indexes[ordinal]
+            assert len(updates) == int(expected_version > 0)
             if updates:
-                update, = updates
+                (ref, update), = updates
+                assert ref.source_revision == revisions[expected_version]
                 assert (update.revision, update.base_revision, update.operation, update.representation, update.replaces) == (
-                    revisions[version_indexes[ordinal]], revisions[0], "update", "unified_diff", (SourceVersionRef(WORKSPACE_AGENTS_SOURCE_ID, revisions[0]),))
+                    None, None, "update", "unified_diff", (),
+                )
+                assert apply_source_unified_diff(AGENTS_VERSIONS[0], update.body) == AGENTS_VERSIONS[expected_version]
             if skill_source is not None:
                 catalog = skill_catalog_from_activation(activation, lambda snapshot, binding:
                     cold.read_resource_activation_payload(snapshot, binding, storage_owner=(session_id, thread_id)))

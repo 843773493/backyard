@@ -131,7 +131,7 @@ async def test_proxy_routes_serialize_safe_failure_and_allow_explicit_retry(
         app.state.streaming_http_client = transport
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://gateway.test", trust_env=False) as client:
             failed = await client.get("/api/v1/jobs/job_1", headers={
-                "X-Request-ID": "proxy-serialized-failure", "X-BoxTeam-Workspace-Id": WORKSPACE_ID,
+                "X-Request-ID": "proxy-serialized-failure", "X-Backyard-Workspace-Id": WORKSPACE_ID,
             })
             assert failed.status_code == 502, failed.text
             assert failed.headers["X-Request-ID"] == failed.json()["request_id"] == "proxy-serialized-failure"
@@ -145,7 +145,7 @@ async def test_proxy_routes_serialize_safe_failure_and_allow_explicit_retry(
             assert "http://127.0.0.1:4100" not in failed.text
             assert len(calls) == 1 and registry.route_reference_counts((registry.gateway_id, WORKSPACE_ID)) == (0, 0)
             recovered = await client.get("/api/v1/jobs/job_1", headers={
-                "X-Request-ID": "proxy-serialized-retry", "X-BoxTeam-Workspace-Id": WORKSPACE_ID,
+                "X-Request-ID": "proxy-serialized-retry", "X-Backyard-Workspace-Id": WORKSPACE_ID,
             })
             assert recovered.status_code == 200 and recovered.json() == {"ok": True, "request_id": "proxy-serialized-retry"}
             assert HTTP_FAILURE_HEADER not in recovered.headers
@@ -194,7 +194,7 @@ async def test_workspace_identity_header_rejects_before_owner_lookup_and_recover
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream), trust_env=False) as transport:
         app.state.http_client = app.state.streaming_http_client = transport
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://gateway.test", trust_env=False) as client:
-            headers = {"X-Request-ID": "workspace-header-rejected", "X-BoxTeam-Workspace-Id": workspace_identity}
+            headers = {"X-Request-ID": "workspace-header-rejected", "X-Backyard-Workspace-Id": workspace_identity}
             rejected = await client.get(path, headers=headers)
             assert rejected.status_code == 400, rejected.text
             assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == headers["X-Request-ID"]
@@ -209,22 +209,22 @@ async def test_workspace_identity_header_rejects_before_owner_lookup_and_recover
             assert registry.route_reference_counts(key) == (0, 0)
 
             owners_before_conflict = list(validated_owners)
-            headers["X-BoxTeam-Workspace-Id"] = "00000000-0000-4000-8000-000000000002"
+            headers["X-Backyard-Workspace-Id"] = "00000000-0000-4000-8000-000000000002"
             conflict = await client.get(canonical_path, headers=headers)
             assert conflict.status_code == 400
             assert conflict.json()["detail"] == "路径与请求头的工作区 UUID 不一致"
             assert conflict.headers["X-Request-ID"] == conflict.json()["request_id"] == headers["X-Request-ID"]
             assert validated_owners == owners_before_conflict
             assert forwarded == []
-            headers["X-BoxTeam-Workspace-Id"] = WORKSPACE_ID
+            headers["X-Backyard-Workspace-Id"] = WORKSPACE_ID
             headers["X-Request-ID"] = "workspace-header-recovered"
             recovered = await client.get(path, headers=headers)
             assert recovered.status_code == 200 and recovered.json()["data"] == {"ok": True}
             assert recovered.headers["X-Request-ID"] == recovered.json()["request_id"] == headers["X-Request-ID"]
 
     assert len(forwarded) == 1
-    assert forwarded[0].headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert forwarded[0].headers["X-BoxTeam-Gateway-Id"] == registry.gateway_id
+    assert forwarded[0].headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert forwarded[0].headers["X-Backyard-Gateway-Id"] == registry.gateway_id
     assert set(validated_owners) == {key}
     assert registry._capture_registry_state() == original_state
     assert registry.route_reference_counts(key) == (0, 0)
@@ -252,7 +252,7 @@ async def test_retired_backend_identity_header_rejects_even_valid_uuid_before_ad
     async with httpx.AsyncClient(transport=httpx.MockTransport(upstream), trust_env=False) as client:
         app.state.http_client = app.state.streaming_http_client = client
         request = _make_request(app, method="GET", path="/api/v1/workspace", workspace_id=WORKSPACE_ID)
-        request.scope["headers"].append((b"x-boxteam-backend-workspace-id", WORKSPACE_ID.encode()))
+        request.scope["headers"].append((b"x-backyard-backend-workspace-id", WORKSPACE_ID.encode()))
         with pytest.raises(HTTPException) as caught:
             await _proxy_workspace_request("workspace", request, auth=None, include_credentials=True)
     assert caught.value.status_code == 400

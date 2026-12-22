@@ -9,8 +9,8 @@ export function buildProcessRuntime({ projectRoot = process.cwd(), outputRoot = 
   if (!platform) throw new Error(`进程运行时不支持构建平台: ${process.platform}`);
   const filename = windows ? 'supervise.exe' : 'supervise';
   const source = path.join(projectRoot, 'packages/process-runtime/src', platform, 'supervise.c');
-  const compiler = windows ? (process.env.BOXTEAM_WINDOWS_CC ?? 'gcc') : (process.env.CC ?? 'cc');
-  const flags = windows ? ['-municode', '-mconsole', '-s'] : [];
+  const compiler = windows ? (process.env.BACKYARD_WINDOWS_CC ?? 'gcc') : (process.env.CC ?? 'cc');
+  const flags = windows ? ['-municode', '-mconsole', '-s', '-Wl,--no-insert-timestamp'] : [];
   const directory = path.join(outputRoot, 'out/native/process-runtime');
   mkdirSync(directory, { recursive: true });
   const temporary = mkdtempSync(path.join(directory, '.build-'));

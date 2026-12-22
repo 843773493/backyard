@@ -77,7 +77,8 @@ class _StubService:
             unknown_operation_ids=list(operation_ids),
         )
 
-    def navigation_snapshot(self):
+    def navigation_snapshot(self, *, minimum_catalog_revision: int):
+        assert minimum_catalog_revision == 0
         if self.error is not None:
             raise self.error
         raise AssertionError("本用例不应调用 snapshot")

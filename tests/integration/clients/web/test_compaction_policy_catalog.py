@@ -21,7 +21,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -36,7 +36,10 @@ from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 - 未提供固定资产时复用正式构建
 )
-from tests.support.developer_tools import seed_developer_tools_package
+from tests.support.developer_tools import (
+    seed_developer_tools_package,
+    wait_for_workspace_plugin_handoff,
+)
 from tests.support.http_server import running_http_server
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
@@ -61,8 +64,8 @@ STATUS_COLD_MAX_MS = 3_000
 
 @pytest.fixture
 def compaction_catalog_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_COMPACTION_CATALOG_WEB_ASSETS") or os.getenv(
-        "BOXTEAM_RESOURCE_WEB_ASSETS"
+    prepared = os.getenv("BACKYARD_COMPACTION_CATALOG_WEB_ASSETS") or os.getenv(
+        "BACKYARD_RESOURCE_WEB_ASSETS"
     )
     assets = source_workbench_assets(request, prepared)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file()
@@ -152,7 +155,7 @@ def _create_tls_material(artifacts: Path) -> tuple[Path, Path, Path]:
     now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65_537, key_size=2_048)
     ca_name = x509.Name(
-        [x509.NameAttribute(NameOID.COMMON_NAME, "BoxTeam catalog test CA")]
+        [x509.NameAttribute(NameOID.COMMON_NAME, "Backyard catalog test CA")]
     )
     ca = (
         x509.CertificateBuilder()
@@ -248,6 +251,13 @@ def _catalog_server(
         yield f"https://127.0.0.1:{server.server_port}", ca_file, requests
 
 
+async def _wait_for_plugin_defaults(base_url: str, owner: dict[str, str]) -> None:
+    async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, trust_env=False) as client:
+        await wait_for_workspace_plugin_handoff(
+            client, gateway_id=owner["gateway_id"], workspace_id=owner["workspace_id"],
+        )
+
+
 def _wait_for_workspace(base_url: str) -> dict[str, str]:
     deadline = time.monotonic() + 90
     last = "Gateway 尚未返回工作区"
@@ -266,8 +276,8 @@ def _wait_for_workspace(base_url: str) -> dict[str, str]:
                     continue
                 owner = response.json()["data"]["active_workspace"]
                 route = {
-                    "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
-                    "X-BoxTeam-Workspace-Id": owner["workspace_id"],
+                    "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
+                    "X-Backyard-Workspace-Id": owner["workspace_id"],
                 }
                 workspace = client.get("/api/v1/workspace", headers=route)
                 if workspace.status_code == 200:
@@ -300,11 +310,11 @@ def _start_gateway(
         workspace_root=workspace,
         default_backend_url=None,
         port=gateway_port,
-        boxteam_home=home,
+        backyard_home=home,
         artifacts_dir=artifacts,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(assets),
-            "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
+            "BACKYARD_WEB_ASSETS": str(assets),
+            "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
             **(extra_env or {}),
         },
@@ -340,7 +350,7 @@ def _run_browser_phase(
             | temporary
             | {
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_COMPACTION_CATALOG_FIXTURE": json.dumps(
+                "BACKYARD_COMPACTION_CATALOG_FIXTURE": json.dumps(
                     fixture, ensure_ascii=False
                 ),
             },
@@ -437,8 +447,8 @@ def test_compaction_policy_catalog_real_workbench_flow(
     unreachable_port = ports.port("unreachable-catalog")
     base_url = f"http://127.0.0.1:{gateway_port}"
     runtime_root = context.runtime_root_for_node(request.node.nodeid)
-    offline_home = runtime_root / "offline-boxteam-home"
-    configured_home = runtime_root / "configured-boxteam-home"
+    offline_home = runtime_root / "offline-backyard-home"
+    configured_home = runtime_root / "configured-backyard-home"
     seed_developer_tools_package(
         prepared_developer_tools_package,
         offline_home, workspace_defaults=True,
@@ -522,6 +532,7 @@ def test_compaction_policy_catalog_real_workbench_flow(
             )
             assert configured_owner["workspace_id"] != offline_owner["workspace_id"]
             assert configured_owner["gateway_id"] != offline_owner["gateway_id"]
+            asyncio.run(_wait_for_plugin_defaults(base_url, configured_owner))
             configured_source = configured_config_path.read_bytes()
             configured = _run_browser_phase(
                 context=context,

@@ -91,6 +91,8 @@ def release_fork_reference(
             for owner, state, frozen_view in refs
         ):
             raise RuntimeError("fork retention release source ref 缺失或与 target/view 前像冲突")
+        if any(state == "active" for _, _, state in refs):
+            storage.register_history_prune(session_id, thread_id)
         connection.execute(
             "UPDATE retention_refs SET status = 'released' WHERE reference_kind = 'fork' "
             "AND reference_id = ? AND owner_session_id = ? AND status = 'active'",

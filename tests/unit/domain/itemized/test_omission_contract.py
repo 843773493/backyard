@@ -169,7 +169,7 @@ def overlay_chain() -> tuple[ContextRequestPlan, tuple[ContextSelectionEntry, ..
                 overlay_role=role,
                 source_overlay_epoch=1,
             ),
-            extensions={"boxteam.test.annotation": {"extension_version": "1", "protection": "public", "value": {
+            extensions={"backyard.test.annotation": {"extension_version": "1", "protection": "public", "value": {
                 "overlay_id": "overlay-policy",
                 "overlay_ref": f"ref-{role}",
                 "overlay_role": role,

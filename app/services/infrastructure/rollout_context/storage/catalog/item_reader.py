@@ -51,13 +51,13 @@ CATALOG_READ_COLUMNS = (
     + ",execution.session_id,execution.thread_id,turn.session_id,turn.thread_id,"
     "meta.session_id,meta.thread_id,meta.committed_jsonl_offset"
 )
-CATALOG_READ_JOINS = (
-    " FROM item_catalog item "
+CATALOG_READ_CONTEXT_JOINS = (
     "LEFT JOIN storage_commits commit_record ON commit_record.commit_id=item.commit_id "
     "LEFT JOIN executions execution ON execution.execution_id=item.execution_id "
     "LEFT JOIN turn_records turn ON turn.turn_id=item.turn_id "
     "JOIN database_meta meta ON meta.singleton_id=1 "
 )
+CATALOG_READ_JOINS = " FROM item_catalog item " + CATALOG_READ_CONTEXT_JOINS
 
 
 def validate_catalog_read_boundary(

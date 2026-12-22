@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import errno
 import os
 import threading
@@ -91,6 +92,35 @@ async def test_local_timeout_withdraws_waiter_and_keeps_original_holder(
         holder.result(timeout=1)
     await _acquire(lock, asynchronous)
     lock.release()
+
+
+async def test_thread_migration_does_not_consume_sync_or_async_admission_budget(tmp_path: Path) -> None:
+    path = tmp_path / "lock"
+    writer = _RolloutOperationLock(path)
+    timeout = 0.05
+
+    def read_sync() -> None:
+        reader = _RolloutFileLock(path, exclusive=False, timeout_seconds=timeout)
+        reader.acquire()
+        reader.release()
+
+    async def read_async() -> None:
+        async with _RolloutFileLock(path, exclusive=False, timeout_seconds=timeout):
+            pass
+
+    readers = []
+    try:
+        with writer.migration():
+            readers = [asyncio.create_task(asyncio.to_thread(read_sync)), asyncio.create_task(read_async())]
+            admission = writer._admission
+            assert admission is not None
+            async with asyncio.timeout(2):
+                while len(admission._queue) != 2:
+                    await asyncio.sleep(0.001)
+            await asyncio.sleep(timeout * 2)
+            assert all(not reader.done() for reader in readers)
+    finally:
+        await asyncio.gather(*readers)
 
 
 @pytest.mark.parametrize("asynchronous", [False, True])

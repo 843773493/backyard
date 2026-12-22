@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from functools import partial
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_subagent import (

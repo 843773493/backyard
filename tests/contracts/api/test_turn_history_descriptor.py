@@ -9,7 +9,7 @@ from copy import deepcopy
 from pathlib import Path
 
 import pytest
-from boxteam.workspace.v2 import public_pb2
+from backyard.workspace.v2 import public_pb2
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from google.protobuf.json_format import ParseDict
 from pydantic import ValidationError

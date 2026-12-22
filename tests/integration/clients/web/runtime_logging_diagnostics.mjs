@@ -4,8 +4,8 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 if (!baseUrl || !artifacts) throw new Error("日志诊断验收缺少目标或产物目录");
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 const errors = [];

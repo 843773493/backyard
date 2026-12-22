@@ -13,11 +13,11 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 import type { ResourcePick } from './quickAccess/quickAccessPicks.js';
 import { captureSearchOwner, type SearchInvocationOptions } from './target.js';
 import { chooseSearchOwners } from './quickAccess/quickAccessScope.js';
-import type { SessionForkSourceSelection } from '../../../web/src/hooks/shell/useSessionForkDialog.js';
+import type { SessionForkSourceSelection } from '../../../web/src/types/frontend.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 
-export const sessionActionCommands = { rename: 'boxteam.session.rename', suggestName: 'boxteam.session.suggestName', fork: 'boxteam.session.fork', delete: 'boxteam.session.delete' } as const;
+export const sessionActionCommands = { rename: 'backyard.session.rename', suggestName: 'backyard.session.suggestName', fork: 'backyard.session.fork', delete: 'backyard.session.delete' } as const;
 export type SessionAction = keyof typeof sessionActionCommands;
 export interface SessionActionTarget { owner: WorkspaceRouteOwner; sessionId: string; source?: SessionForkSourceSelection }
 type NamedSessionAction = Exclude<SessionAction, 'fork'>;
@@ -75,7 +75,7 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
       request = { ...invocation, action, title: session.title };
     }
     assertAccess();
-    const view = await views.openView<SessionNavigation>('boxteam.sessions', false);
+    const view = await views.openView<SessionNavigation>('backyard.sessions', false);
     assertAccess();
     if (!view) throw new Error(t('workbench.sessionAction.navigationUnavailable'));
     await view.runSessionAction(request);

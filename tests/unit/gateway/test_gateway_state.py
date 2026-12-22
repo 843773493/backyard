@@ -251,7 +251,7 @@ def test_gateway_source_layer_records_uri_and_drops_real_path(tmp_path):
         record = state.sync_config_source(
             config_key="gateway_inline",
             uri=(
-                "boxteam://inline/source-development-0_0_2/resources/config/"
+                "backyard://inline/source-development-0_0_2/resources/config/"
                 "gateway_inline"
             ),
             config_version=1,
@@ -260,7 +260,7 @@ def test_gateway_source_layer_records_uri_and_drops_real_path(tmp_path):
             layer_digest="digest-1",
         )
         assert record.uri == (
-            "boxteam://inline/source-development-0_0_2/resources/config/gateway_inline"
+            "backyard://inline/source-development-0_0_2/resources/config/gateway_inline"
         )
         columns = {
             str(row[1])
@@ -794,7 +794,7 @@ def test_gateway_pending_candidate_persists_secret_binding_without_secret_value(
             config_domain="gateway",
             candidate_id="candidate-secret-binding",
             idempotency_key="reload:secret-binding",
-            payload={"config_version": 1, "workspaces": [], "token": "env:BOXTEAM_TOKEN"},
+            payload={"config_version": 1, "workspaces": [], "token": "env:BACKYARD_TOKEN"},
             source_baseline={},
             candidate_digest="candidate-secret-digest",
             effective_digest="candidate-secret-digest",
@@ -805,15 +805,15 @@ def test_gateway_pending_candidate_persists_secret_binding_without_secret_value(
         )
 
         binding = pending.secret_bindings["/token"]
-        assert binding["secret_ref"] == "env:BOXTEAM_TOKEN"
+        assert binding["secret_ref"] == "env:BACKYARD_TOKEN"
         assert binding["secret_version"]
         assert binding["binding_digest"]
         with state.connection() as connection:
             persisted = connection.execute(
                 "SELECT payload_json, secret_bindings_json FROM config_pending_candidate"
             ).fetchone()
-        assert "BOXTEAM_TOKEN" in persisted[0]
-        assert "BOXTEAM_TOKEN" in persisted[1]
+        assert "BACKYARD_TOKEN" in persisted[0]
+        assert "BACKYARD_TOKEN" in persisted[1]
     finally:
         state.close()
 

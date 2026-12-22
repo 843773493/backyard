@@ -159,7 +159,7 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
       await client.goto(baseUrl, { waitUntil: 'domcontentloaded' });
       // 单击打开后再操作精确的 Thread；双击会并发触发打开与固定预览两个入口。
       await client.getByTestId(sessionsRow).locator(`button[data-session-id="${owner.sessionId}"]`).click();
-      const thread = client.locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"]`);
+      const thread = client.locator(`section.backyard-thread[data-thread-id="${owner.threadId}"]`);
       await thread.getByTestId('composer-input').click();
       if (fromSummary) {
         const resources = thread.getByRole('button', { name: '切换会话资源', exact: true });
@@ -171,8 +171,8 @@ export async function inspectSharedRuns({ api, browser, baseUrl, page, result, o
         const subscription = summaries.find(request => {
           const { searchParams } = new URL(request.url);
           return searchParams.get('session_id') === owner.sessionId && searchParams.get('thread_id') === owner.threadId
-            && request.headers['x-boxteam-workspace-id'] === owner.workspaceId
-            && request.headers['x-boxteam-target-gateway-id'] === owner.gatewayId;
+            && request.headers['x-backyard-workspace-id'] === owner.workspaceId
+            && request.headers['x-backyard-target-gateway-id'] === owner.gatewayId;
         });
         assert(subscription, '会话右栏必须观察当前 Thread，而不是同文件的工作区运行');
         assert.equal(await summary.getByRole('button').count(), 1, '右栏只留原生入口');

@@ -53,13 +53,13 @@ test('跨工作区动态订阅只建一个 WS，独立取消、最后关闭并�
   const a = new AbortController(), b = new AbortController();
   const values: string[] = [];
   const options = (signal: AbortSignal) => ({ signal, events: { changed: defineRealtimeEvent(data => data, value => values.push(String(value))) } });
-  const first = consumeRealtimeSubscription(49951, () => ({ path: '/first', headers: { 'X-BoxTeam-Workspace-ID': 'one' } }), options(a.signal));
-  const second = consumeRealtimeSubscription(49951, () => ({ path: '/second', headers: { 'X-BoxTeam-Workspace-ID': 'two' } }), options(b.signal));
+  const first = consumeRealtimeSubscription(49951, () => ({ path: '/first', headers: { 'X-Backyard-Workspace-ID': 'one' } }), options(a.signal));
+  const second = consumeRealtimeSubscription(49951, () => ({ path: '/second', headers: { 'X-Backyard-Workspace-ID': 'two' } }), options(b.signal));
   await until(() => streams.size === 2);
   const socket = RealtimeTestSocket.sockets[0]!;
   expect(RealtimeTestSocket.sockets).toHaveLength(1);
   expect(socket.commands.filter(c => c.type === 'subscribe').map(c => c.headers)).toEqual([
-    { 'X-BoxTeam-Workspace-ID': 'one' }, { 'X-BoxTeam-Workspace-ID': 'two' },
+    { 'X-Backyard-Workspace-ID': 'one' }, { 'X-Backyard-Workspace-ID': 'two' },
   ]);
   a.abort(); await first;
   await until(() => closed.includes('/first'));
@@ -122,7 +122,7 @@ test('半开连接会关闭底层 WS 并结束所有订阅，即使有订阅未�
 test('终端同路由共享观察，不同连接独立订阅且共用页面实时连接', async () => {
   const requests: string[] = [], cancelled: string[] = [];
   backend((_, init) => {
-    const connection = new Headers(init?.headers).get("x-boxteam-gateway-connection-id")!;
+    const connection = new Headers(init?.headers).get("x-backyard-gateway-connection-id")!;
     requests.push(connection);
     return new Response(new ReadableStream<Uint8Array>({ start(c) {
       c.enqueue(new TextEncoder().encode(JSON.stringify({ type: "event", event: "resources_changed", id: null, data: { resource_ids: null } }) + "\n"));

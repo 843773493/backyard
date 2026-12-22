@@ -45,7 +45,7 @@ tests/
 - 升级/维护相关用例分两层：`tests/unit/gateway/server/` 用纯 `SimpleNamespace` 状态投影验证协调器与保留策略（不启动真实进程、不写真实 Home）；`tests/integration/gateway/test_maintenance_status.py` 用真实 Gateway＋工作区后端验证状态汇总与面板契约投影。新增 `migrations/` 目录必须登记升级单元，由 `tests/unit/core/test_update_units_owner_guard.py` 守卫。
 - 正式产物路径镜像测试文件路径写入 `out/tests/`；临时诊断写入 `out/tests/temp/YYYY/MM/DD/<task_name>/`。
 - 性能排查先使用现有矩阵和默认收据，不临时复制观察器；核心排查命令、报告查询与比较见 `tests/harness/performance/AGENTS.md`。SQL/内部调用次数是诊断数据，不自动变成业务断言。
-- 正式测试内部的临时目录和 `BOXTEAM_HOME` 也必须位于对应 `out/tests/.../runtime/`，并按运行与节点隔离。
+- 正式测试内部的临时目录和 `BACKYARD_HOME` 也必须位于对应 `out/tests/.../runtime/`，并按运行与节点隔离。
 - pytest 自动按文件保留最近 2 次已结束运行，额外保留最近 1 次失败运行（去重），参数变体整组保留；成功 runtime 关闭后回收，失败保存已关闭资源的工作区现场，共享装具延后到作用域结束。`preserve_test_state` 显式保留，异常退出及清理失败的现场禁止自动覆盖或删除。共享证据跟随最后一个消费者回收，详见 `harness/python/AGENTS.md`；独立脚本和矩阵外层产物不在此清理范围内。
 - 测试层标记与 integration／e2e 文件分组由根 `conftest.py` 按实际文件归属统一生成；子目录 collection hook 不得标记全 session。runtime manifest 由每个 pytest session 独占，不共用可重写文件。
 - 当前客户端 E2E 目录主要覆盖 Web；Linux Electron 的 ASAR 与模型回放测试保留在 `integration/clients/electron/`，不因模型模式自动迁移。Web parity、模型回放及任一平台结果均不能冒充未实际运行的原生平台或真实 Provider 证据。

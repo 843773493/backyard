@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
-import re
+import shlex
 import subprocess
 import time
 from dataclasses import dataclass
@@ -13,7 +14,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
@@ -35,16 +36,53 @@ from app.schemas.gateway.federation import FederationWorkspaceDTO
 logger = logging.getLogger(__name__)
 
 FEDERATION_PROTOCOL_VERSION = 2
-#: SSH 配对的两次尝试共享同一有限期限。
+#: SSH 环境探测与签发共享同一有限期限。
 PAIRING_SSH_TIMEOUT_SECONDS = 30.0
-DEFAULT_REMOTE_PAIR_COMMAND = "boxteam gateway issue-federation-token"
-WINDOWS_SOURCE_PAIR_COMMAND = (
-    "powershell -NoProfile -Command "
-    "\"Set-Location (Join-Path $env:LOCALAPPDATA 'boxteam-windows\\source'); "
-    "& (Join-Path $env:LOCALAPPDATA "
-    "'boxteam-windows\\venv\\Scripts\\python.exe') "
-    '-m app.gateway.federation_pairing {pairing_args}"'
-)
+# CMD 和 PowerShell 分别展开一个变量，POSIX shell 不会把它们展开为 Windows_NT。
+PAIRING_OS_PROBE = "echo %OS% $env:OS"
+_PAIRING_CLI_MISSING = "找不到 bkyd 或 bkyd-insiders，请安装 Backyard CLI 或配置 remote_pair_command"
+
+
+def _installed_pairing_command(*, windows: bool, arguments: list[str]) -> str:
+    if not windows:
+        script = """
+for name in bkyd bkyd-insiders; do
+    if cli=$(command -v "$name"); then exec "$cli" gateway issue-federation-token "$@"; fi
+done
+for name in bkyd bkyd-insiders; do
+    cli="$HOME/.local/bin/$name"
+    if [ -f "$cli" ] && [ -x "$cli" ]; then exec "$cli" gateway issue-federation-token "$@"; fi
+done
+printf '%s\\n' "$0" >&2
+exit 127
+"""
+        return shlex.join(["sh", "-c", script, _PAIRING_CLI_MISSING, *arguments])
+
+    # 桌面安装器将自定义安装位置登记到当前用户；两个发行版均提供 bkyd.cmd。
+    # EncodedCommand 让 CMD 和 PowerShell 默认 shell 使用完全相同的引号语义。
+    parameters = " ".join("'" + value.replace("'", "''") + "'" for value in arguments)
+    script = rf"""
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$cli = Get-Command bkyd.cmd,bkyd-insiders.cmd -CommandType Application -ErrorAction Ignore |
+    Select-Object -First 1 -ExpandProperty Source
+if (-not $cli) {{
+    foreach ($product in 'Backyard', 'Backyard Insiders') {{
+        $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+        if (-not (Test-Path -LiteralPath $key)) {{ continue }}
+        $root = (Get-Item -LiteralPath $key).GetValue('InstallLocation')
+        if (-not $root) {{ continue }}
+        $candidate = Join-Path $root 'bkyd.cmd'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {{ $cli = $candidate; break }}
+    }}
+}}
+if (-not $cli) {{ [Console]::Error.WriteLine('{_PAIRING_CLI_MISSING}'); exit 127 }}
+& $cli gateway issue-federation-token {parameters}
+exit $LASTEXITCODE
+"""
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,27 +221,16 @@ def obtain_pairing_credential_over_ssh(
     remote_pair_command: str | None = None,
     expected_gateway_id: str | None = None,
 ) -> FederationCredential:
-    # Windows 源码开发目标未安装发行命令，因此使用其固定 Python 运行时启动配对模块。
-    pairing_command = (
-        remote_pair_command
-        if remote_pair_command is not None
-        else (
-            WINDOWS_SOURCE_PAIR_COMMAND
-            if ssh_config_host and "windows" in ssh_config_host.lower()
-            else DEFAULT_REMOTE_PAIR_COMMAND
-        )
-    ).strip()
-    if not pairing_command:
+    pairing_command = remote_pair_command.strip() if remote_pair_command is not None else None
+    if pairing_command == "":
         raise ValueError("远端 Gateway 配对命令不能为空")
-    pairing_args = (
-        f"--gateway-port {remote_gateway_port} --connection-id {connection_id}:{local_gateway_id} "
-        f"--peer-gateway-id {local_gateway_id} --json"
-    )
+    arguments = [
+        "--gateway-port", str(remote_gateway_port),
+        "--connection-id", f"{connection_id}:{local_gateway_id}",
+        "--peer-gateway-id", local_gateway_id, "--json",
+    ]
     if expected_gateway_id is not None:
-        pairing_args += f" --expected-gateway-id {validate_gateway_id(expected_gateway_id)}"
-    remote_command = pairing_command.replace("{pairing_args}", pairing_args)
-    if remote_command == pairing_command:
-        remote_command = f"{pairing_command} {pairing_args}"
+        arguments.extend(["--expected-gateway-id", validate_gateway_id(expected_gateway_id)])
     command = build_ssh_command(
         host=host,
         port=port,
@@ -214,24 +241,26 @@ def obtain_pairing_credential_over_ssh(
     )
     deadline = time.monotonic() + PAIRING_SSH_TIMEOUT_SECONDS
     try:
-        result = capture_ssh_command([*command, remote_command], timeout=PAIRING_SSH_TIMEOUT_SECONDS)
-        if (
-            remote_pair_command is None
-            and pairing_command == DEFAULT_REMOTE_PAIR_COMMAND
-            and result.returncode == 127
-            and not result.stdout.strip()
-            and re.search(
-                r"(?:^|: )(?:boxteam: (?:command )?not found|command not found: boxteam)$",
-                result.stderr.strip(),
-                re.MULTILINE,
+        remaining = PAIRING_SSH_TIMEOUT_SECONDS
+        if pairing_command is None:
+            probe = capture_ssh_command([*command, PAIRING_OS_PROBE], timeout=remaining, encoding="utf-8")
+            if probe.returncode != 0:
+                detail = probe.stderr.strip() or f"退出码 {probe.returncode}，无 SSH 错误输出"
+                raise RuntimeError(f"远程 Gateway SSH 配对探测失败: {detail}")
+            remote_command = _installed_pairing_command(
+                windows="Windows_NT" in probe.stdout.split(), arguments=arguments,
             )
-        ):
-            # 默认发行安装可能不在非交互 PATH 中。仅在远端 shell 未启动 CLI 时尝试安装位置。
-            installed_command = remote_command.replace("boxteam ", '"$HOME/.local/bin/boxteam" ', 1)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(command, PAIRING_SSH_TIMEOUT_SECONDS)
-            result = capture_ssh_command([*command, installed_command], timeout=remaining)
+        else:
+            pairing_args = " ".join(arguments)
+            remote_command = (
+                pairing_command.replace("{pairing_args}", pairing_args)
+                if "{pairing_args}" in pairing_command
+                else f"{pairing_command} {pairing_args}"
+            )
+        result = capture_ssh_command([*command, remote_command], timeout=remaining, encoding="utf-8")
     except subprocess.TimeoutExpired as error:
         # 复用联邦既有稳定错误码，与 channel 超时同一口径；不新造第二条超时语义。
         raise FederationError(
@@ -321,7 +350,7 @@ async def discover_remote_gateway(
     verify_identity: bool = False,
 ) -> tuple[dict[str, object], list[dict[str, object]]]:
     headers = {
-        "X-BoxTeam-Federation-Token": credential.token,
+        "X-Backyard-Federation-Token": credential.token,
     }
     async with httpx.AsyncClient(timeout=10, trust_env=False, verify=httpx.create_ssl_context(trust_env=True)) as client:
         manifest_response, workspaces_response = await asyncio.gather(
@@ -421,13 +450,13 @@ async def send_remote_gateway_management(
     if content is not None and payload is not None:
         raise ValueError("Gateway 管理请求不能同时提供 JSON 对象与原始正文")
     headers = {
-        "X-BoxTeam-Federation-Token": credential.token,
+        "X-Backyard-Federation-Token": credential.token,
         "X-Request-ID": request_id,
     }
     if target_gateway_id is not None:
-        headers["X-BoxTeam-Target-Gateway-Id"] = target_gateway_id
+        headers["X-Backyard-Target-Gateway-Id"] = target_gateway_id
     if sender_gateway_id is not None:
-        headers["X-BoxTeam-Gateway-Id"] = sender_gateway_id
+        headers["X-Backyard-Gateway-Id"] = sender_gateway_id
     if content_type is not None:
         headers["Content-Type"] = content_type
     if last_event_id is not None:

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
 
-from boxteam_plugin_sdk.logging import runtime_log_path_identity
+from backyard_plugin_sdk.logging import runtime_log_path_identity
 
 from app.gateway.runtime.log_query import (
     LogFileObservation,

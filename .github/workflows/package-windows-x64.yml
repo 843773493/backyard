@@ -9,15 +9,16 @@ on:
         required: true
       channel-public-key:
         type: string
-  push:
-    tags:
-      - "v*"
 
 jobs:
   package:
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
+      - name: 启用 Git 长路径支持
+        shell: pwsh
+        run: git config --global core.longpaths true
+
       - uses: actions/checkout@v4
         with:
           submodules: true
@@ -46,23 +47,25 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $gcc = (msys2 -c 'cygpath -w /mingw64/bin/gcc.exe').Trim()
           if (!(Test-Path -LiteralPath $gcc)) { throw "Missing GCC: $gcc" }
-          "BOXTEAM_WINDOWS_CC=$gcc" >> $env:GITHUB_ENV
-          "BOXTEAM_NSIS_BIN=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
+          Split-Path -Parent $gcc >> $env:GITHUB_PATH
+          "BACKYARD_WINDOWS_CC=$gcc" >> $env:GITHUB_ENV
+          "BACKYARD_NSIS_BIN=${env:ProgramFiles(x86)}\NSIS\makensis.exe" >> $env:GITHUB_ENV
 
       - run: bun scripts/plugins/prepare-product-sdk.mjs --check node python
       - run: uv sync --frozen --no-editable
       - run: bun install --frozen-lockfile
       - run: bun run check:protocol:application
       - run: bun run worktree create release HEAD
-      - name: 构建 Windows 完整安装器与增量组件
+      - name: 构建 Windows 桌面安装器、更新组件和后台 npm／ZIP
         working-directory: out/worktrees/release
         shell: pwsh
         env:
           CHANNEL_PUBLIC_KEY: ${{ inputs.channel-public-key }}
         run: |
-          $arguments = @('run', 'package:desktop', '--platform', 'windows-x64')
+          $arguments = @('run', 'package:desktop', '--platform', 'windows-x64',
+            '--with-standalone-runtime-packages', '--skip-runtime-installer')
           if ($env:CHANNEL_PUBLIC_KEY) {
-            $key = Join-Path $env:RUNNER_TEMP 'boxteam-components-public.pem'
+            $key = Join-Path $env:RUNNER_TEMP 'backyard-components-public.pem'
             [IO.File]::WriteAllText($key, $env:CHANNEL_PUBLIC_KEY)
             $arguments += @('--windows-channel-public-key', $key)
           }
@@ -73,12 +76,12 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: boxteam-windows-x64-unsigned
+          name: backyard-windows-x64-unsigned
           path: |
             out/worktrees/release/out/packaging/electron/releases/*.exe
             out/worktrees/release/out/packaging/electron/releases/*.exe.sha256
             out/worktrees/release/out/packaging/electron/component-release/
-            out/worktrees/release/out/packaging/electron/runtime/tarballs/boxteam-[0-9]*.tgz
+            out/worktrees/release/out/packaging/electron/runtime/tarballs/backyard-ai-[0-9]*.tgz
             out/worktrees/release/out/packaging/electron/runtime/component-release/
             out/worktrees/release/out/packaging/electron/runtime/standalone/*.zip
             out/worktrees/release/out/packaging/electron/release.json

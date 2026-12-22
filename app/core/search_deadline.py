@@ -4,7 +4,7 @@ import math
 import time
 from dataclasses import dataclass
 
-SEARCH_DEADLINE_HEADER = "X-BoxTeam-Name-Search-Deadline"
+SEARCH_DEADLINE_HEADER = "X-Backyard-Name-Search-Deadline"
 SEARCH_MAX_SECONDS = 15.0
 
 

@@ -15,8 +15,8 @@ test("无 Turn 的执行控制按完整 owner 读取，并精确提交原 execut
   installGatewayFetch(({ path, url, method, init }) => {
     expect(path).toBe("/api/v1/jobs/control");
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(owner.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(owner.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(owner.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(owner.workspaceId);
     const query = new URL(url, "http://localhost").searchParams;
     expect(query.get("session_id")).toBe(snapshot.session_id);
     expect(query.get("thread_id")).toBe(snapshot.thread_id);

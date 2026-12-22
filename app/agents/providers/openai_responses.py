@@ -34,7 +34,7 @@ from app.agents.model_retry_policy import (
 from app.agents.provider_api_mode import parse_provider_api_mode
 from app.agents.provider_capabilities import parse_provider_capabilities
 from app.agents.providers.litellm_chat import (
-    BoxteamLiteLLMChatModel,
+    BackyardLiteLLMChatModel,
     _message_chunk_token,
 )
 from app.agents.providers.litellm_stream_types import (
@@ -102,7 +102,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_RESPONSES_STREAM_OPEN_TIMEOUT_SECONDS = 45.0
 
 
-class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
+class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
     """LiteLLM Responses API 包装层，保留加密 reasoning 和标准 content blocks。"""
 
     chatgpt_account: ChatGPTAccountBinding | None = Field(default=None, exclude=True, repr=False)
@@ -418,12 +418,10 @@ class BoxteamOpenAIResponsesModel(BoxteamLiteLLMChatModel):
                 raise RuntimeError(
                     f"Responses function_call 缺少工具名: call_id={call_id}"
                 )
-            arguments = event_item_dict.get("arguments")
-            if not isinstance(arguments, str):
-                arguments = ""
             if output_index in part_state.responses_tool_calls:
                 raise RuntimeError(f"Responses function_call 重复 output_index: {output_index}")
-            part_state.responses_tool_calls[output_index] = _ResponsesToolCall(item_id, call_id, name, arguments)
+            # added 只登记工具身份；它的快照可能是代理占位，不能约束最终参数。
+            part_state.responses_tool_calls[output_index] = _ResponsesToolCall(item_id, call_id, name)
             return (
                 output_index,
                 output_index,
@@ -909,7 +907,7 @@ def build_openai_responses_model(
     prompt_cache_key: str | None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
     chatgpt_account: ChatGPTAccountBinding | None = None,
-) -> BoxteamOpenAIResponsesModel:
+) -> BackyardOpenAIResponsesModel:
     api_mode = parse_provider_api_mode(provider)
     if api_mode.protocol != "responses":
         raise ValueError(
@@ -929,7 +927,7 @@ def build_openai_responses_model(
             request_parameters["litellm_session_id"] = prompt_cache_key
     elif api_mode.request_features.prompt_cache_key:
         request_parameters["prompt_cache_key"] = (
-            prompt_cache_key or f"boxteam:{provider['provider_id']}:{provider['model_id']}"
+            prompt_cache_key or f"backyard:{provider['provider_id']}:{provider['model_id']}"
         )
 
     responses_include = (
@@ -938,7 +936,7 @@ def build_openai_responses_model(
         else []
     )
 
-    return BoxteamOpenAIResponsesModel(
+    return BackyardOpenAIResponsesModel(
         invocation_purpose=invocation_purpose,
         model=provider["model"],
         api_key=provider.get("api_key"),

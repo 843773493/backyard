@@ -535,7 +535,7 @@ def seed_boundary_cases(
     unknown = [session_id for session_id in targets if session_id not in SESSION_SEEDS]
     if unknown:
         raise ValueError(f"未知边界会话: {unknown}")
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     for session_id in targets:
         SESSION_SEEDS[session_id](sessions_dir)
 
@@ -559,7 +559,7 @@ def prepare_boundary_test_workspace(
     with fixture_catalog_scope():
         for session_id in session_ids:
             seed_catalog_session_bundle(
-                workspace_root / ".boxteam/sessions", session_id, title=entries[session_id]["title"],
+                workspace_root / ".bkyd/sessions", session_id, title=entries[session_id]["title"],
             )
         seed_boundary_cases(workspace_root, session_ids=session_ids)
     return workspace_root

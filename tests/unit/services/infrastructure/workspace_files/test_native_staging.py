@@ -39,7 +39,7 @@ def test_long_staging_reopens_proof_publishes_without_overwrite_and_cleans(long_
     observed: list[Path] = []
     original = captured_source(source, validate=observed.append)
     assert observed[0] == source  # 扩展路径不污染逻辑归属检查。
-    stage = long_parent / ".boxteam-file-op_0123456789abcdef0123456789abcdef-0"
+    stage = long_parent / ".backyard-file-op_0123456789abcdef0123456789abcdef-0"
     target = long_parent / "published"
     _, proof = stage_step(stage_root=stage, operation_id="original", request_hash="hash", source=source, kind=kind)
     proof_file = tmp_path / "proof.json"
@@ -63,7 +63,7 @@ def test_long_staging_reopens_proof_publishes_without_overwrite_and_cleans(long_
 
 
 def test_long_staging_rejects_wrong_owner(long_parent: Path) -> None:
-    stage = long_parent / ".boxteam-file-original-0"
+    stage = long_parent / ".backyard-file-original-0"
     stage_step(stage_root=stage, operation_id="original", request_hash="hash", source=None, kind="file")
     with pytest.raises(FileEffectUnverifiedError, match="owner"):
         stage_step(stage_root=stage, operation_id="another", request_hash="hash", source=None, kind="file")

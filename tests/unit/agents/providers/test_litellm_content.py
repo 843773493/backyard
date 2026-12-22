@@ -394,7 +394,7 @@ def test_stream_thinking_block_stays_a_direct_litellm_block():
 def test_stream_finalization_preserves_native_thinking_identity(block_type: str, direct_proxy_routes) -> None:
     from langchain_core.messages import message_chunk_to_message
 
-    from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+    from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
     from app.agents.providers.litellm_stream_types import _StreamPartState
 
     original = {
@@ -402,7 +402,7 @@ def test_stream_finalization_preserves_native_thinking_identity(block_type: str,
         "provider_extension": {"trace_group": "native-source"},
         **({"thinking": "原始推理", "signature": "original-signature"} if block_type == "thinking" else {"data": "sealed-native-data"}),
     }
-    model = BoxteamLiteLLMChatModel(model="openai/test-model", api_key="test-key", proxy_routes=direct_proxy_routes)
+    model = BackyardLiteLLMChatModel(model="openai/test-model", api_key="test-key", proxy_routes=direct_proxy_routes)
     chunk, = model._delta_to_message_chunks({"thinking_blocks": [original]}, part_state=_StreamPartState())
     message = message_chunk_to_message(chunk)
     assert isinstance(message, AIMessage)
@@ -617,9 +617,9 @@ def test_tool_projection_keeps_non_mapping_entries():
 
 
 def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch, direct_proxy_routes):
-    from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+    from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="openai/test-model",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -645,7 +645,7 @@ def test_streaming_invoke_canonicalizes_langchain_cache_merge(monkeypatch, direc
             message=AIMessageChunk(content=[{"type": "text", "text": "完成"}])
         )
 
-    monkeypatch.setattr(BoxteamLiteLLMChatModel, "_stream", fake_stream)
+    monkeypatch.setattr(BackyardLiteLLMChatModel, "_stream", fake_stream)
     response = model.invoke("开始")
 
     assert response.content == [

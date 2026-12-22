@@ -8,12 +8,12 @@ from collections.abc import Iterator, Mapping
 from itertools import islice
 from typing import TypedDict
 
-from boxteam_plugin_sdk.failures import (
+from backyard_plugin_sdk.failures import (
     MAX_ISSUES,
     PUBLIC_ERROR_BYTES,
     bounded_failure_text,
 )
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse

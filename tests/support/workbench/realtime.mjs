@@ -35,7 +35,7 @@ export function countFileIntentReads() {
   globalThis.fileIntentReads = 0;
   const transaction = IDBDatabase.prototype.transaction;
   IDBDatabase.prototype.transaction = function (stores, mode, options) {
-    if (this.name === 'boxteam-workspace-file-intents' && mode === 'readonly') globalThis.fileIntentReads++;
+    if (this.name === 'backyard-workspace-file-intents' && mode === 'readonly') globalThis.fileIntentReads++;
     return transaction.call(this, stores, mode, options);
   };
 }

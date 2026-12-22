@@ -29,8 +29,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Generic, TypeVar
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.tool_ui import ToolUi
 
 from app.abstractions.turn_terminal_status import (
     ToolResultCompletion,
@@ -158,6 +158,7 @@ MESSAGE_STREAM_INDEX_LOCK_SHARDS = 64
 # 消息事件日志逐事件持久化；状态快照只是恢复加速索引，不需要逐 token 写入。
 MESSAGE_STREAM_SNAPSHOT_INTERVAL_EVENTS = 32
 MESSAGE_STREAM_REPLAY_BATCH_EVENTS = 256
+MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS = 32
 MESSAGE_STREAM_MAINTENANCE_SESSIONS = 32
 MESSAGE_STREAM_MAINTENANCE_STREAMS = 64
 MESSAGE_STREAM_MAINTENANCE_SECONDS = 1.0
@@ -2264,7 +2265,8 @@ class MessageStreamStore:
             for _, index in indexes:
                 index.preview()
             for _, index in indexes:
-                index.prepare()
+                if not index.published:
+                    index.prepare()
             return [session_id for session_id, _ in indexes]
 
         return await run_sync_shielded(prepare)
@@ -2304,6 +2306,12 @@ class MessageStreamStore:
             for turn_stream_id, indexed in await run_sync_shielded(
                 self._recovery_stream_ids, session_id, activities, locations,
             ):
+                # 交接索引在终态事件落盘后发布；原件存在性已检查，正文由首次读取校验。
+                if (indexed is not None and indexed.terminal_commit_id is not None
+                        and indexed.execution_id is not None and indexed.job_id is not None
+                        and indexed.terminal_outcome not in {None, "execution_lost"}):
+                    self._evict_stream_cache(turn_stream_id)
+                    continue
                 try:
                     async with self._lock_for(turn_stream_id):
                         await self._load_state_from_disk(session_id, turn_stream_id)
@@ -2315,11 +2323,6 @@ class MessageStreamStore:
                     logger.info("启动恢复跳过空消息流: session_id=%s turn_stream_id=%s", session_id, turn_stream_id)
                     continue
                 closed = state["stream_status"] in TERMINAL_STREAM_STATUSES
-                if (closed and indexed is not None and indexed.terminal_commit_id is not None
-                        and indexed.terminal_commit_id == state.get("terminal_commit_id")
-                        and indexed.terminal_outcome != "execution_lost"):
-                    self._evict_stream_cache(turn_stream_id)
-                    continue
                 terminal = admission = None
                 if terminal_status_writer is not None and state.get("job_id"):
                     try:
@@ -2642,6 +2645,7 @@ class MessageStreamStore:
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
         read_context_notices: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]] | None = None,
+        accepts_snapshot: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
         history_only: bool = False,
     ) -> AsyncGenerator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO, None]:
         """交付 Thread 历史位置、所选正文流和调度收敛。"""
@@ -2651,6 +2655,7 @@ class MessageStreamStore:
         observation.listeners.add(changed)
         previous_position: TranscriptPositionDTO | None = None
         previous_settled: TranscriptSettledDTO | None = None
+        initial = True
 
         async def frame_notices(event: dict[str, Any]) -> TranscriptContextNoticesDTO | None:
             if read_context_notices is None or event["type"] not in {"model.started", "stream.snapshot"}:
@@ -2671,6 +2676,8 @@ class MessageStreamStore:
                 )
                 if position != previous_position:
                     previous_position = position
+                    if current is None:
+                        initial = False
                     yield position
                 # 版本读取和投递都可能与开始或结算交错。
                 if changed.is_set():
@@ -2687,12 +2694,15 @@ class MessageStreamStore:
                     continue
                 if current != turn_stream_id:
                     turn_stream_id, after_seq = current, 0
+                replay_budget = 0 if initial and after_seq == 0 else MESSAGE_STREAM_TRANSCRIPT_REPLAY_EVENTS
+                initial = False
                 # 当前流在版本交付后仍有效，重放与溢出快照共用同一读取占用。
                 with ExitStack() as read_scope:
                     self._pin_stream(current, read_scope)
                     try:
                         async with aclosing(self.stream_records(
                             session_id=session_id, turn_stream_id=current, after_seq=after_seq,
+                            replay_budget=replay_budget, accepts_snapshot=accepts_snapshot,
                         )) as records:
                             async for event in records:
                                 after_seq = int(event["event_seq"])
@@ -2721,12 +2731,25 @@ class MessageStreamStore:
         session_id: str,
         turn_stream_id: str,
         after_seq: int = 0,
+        replay_budget: int | None = None,
+        accepts_snapshot: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         subscription = await self.subscribe(turn_stream_id)
         last_seq = after_seq
         try:
             replay_high_water = int(self._cached_state(turn_stream_id)["snapshot_seq"])
-            while True:
+            replaying = True
+            if replay_budget is not None and replay_high_water - last_seq > replay_budget:
+                # 先订阅再取快照。快照生成、投影期间提交的后续事件仍由原队列交付。
+                snapshot_event, terminal = await self._recovery_snapshot(turn_stream_id)
+                if accepts_snapshot is None or await accepts_snapshot(snapshot_event):
+                    last_seq = int(snapshot_event["event_seq"])
+                    yield snapshot_event
+                    if terminal:
+                        return
+                    replaying = False
+                del snapshot_event
+            while replaying:
                 try:
                     initial_events = await self.list_events(
                         session_id=session_id,
@@ -2752,7 +2775,7 @@ class MessageStreamStore:
             # 指到它已经收到的终态帧上，或终态之后只追加了 interrupt.rejected 这类
             # 非终态事件。此时必须立刻用控制帧收敛并关闭；否则生成器会永久阻塞在
             # 订阅队列上，SSE 连接既收不到帧也不结束。
-            if self._is_terminal_snapshot(self._cached_state(turn_stream_id)):
+            if replaying and self._is_terminal_snapshot(self._cached_state(turn_stream_id)):
                 snapshot_event, _ = await self._recovery_snapshot(turn_stream_id)
                 yield snapshot_event
                 return

@@ -40,10 +40,10 @@ from tests.support.communication.probe import (
 )
 
 GATEWAY_ID = "gateway_3097a8378d6e2c98a52a687e4a004769"
-FILE_URI = f"boxteam://{GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root/%e6%96%87%20%E4%BB%B6.txt"
+FILE_URI = f"backyard://{GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root/%e6%96%87%20%E4%BB%B6.txt"
 INVALID_ADDRESSES = [
     "/private/fork/file.txt", r"C:\private\fork\file.txt", r"\\host\share\file.txt",
-    "relative/file.txt", "file:///private/fork/file.txt", "boxteam://invalid",
+    "relative/file.txt", "file:///private/fork/file.txt", "backyard://invalid",
 ]
 
 
@@ -175,7 +175,7 @@ async def test_internal_output_validation_is_safe_server_failure(
         "transfer": ("POST", f"{prefix}/fork-transfer", fork_output_request.model_dump(mode="json")),
     }
     method, path, body = routes[endpoint]
-    headers = {"X-Request-ID": "req_fork_output_error", "X-BoxTeam-Gateway-Id": GATEWAY_ID}
+    headers = {"X-Request-ID": "req_fork_output_error", "X-Backyard-Gateway-Id": GATEWAY_ID}
     response = await client.request(method, path, headers=headers, json=body)
     assert response.status_code == 500
     assert response.headers["X-Request-ID"] == "req_fork_output_error"

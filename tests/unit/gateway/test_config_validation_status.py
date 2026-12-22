@@ -483,7 +483,7 @@ async def test_schema_failure_status_never_echoes_values_or_dynamic_keys(
                 else (config_path.parent / "secret-marker.json").as_uri()
             )
         else:
-            schema["x-boxteam-policy-manifest"] = [marker]
+            schema["x-backyard-policy-manifest"] = [marker]
         schema_path.write_text(json.dumps(schema), encoding="utf-8")
     config_path.write_text(json.dumps(payload), encoding="utf-8")
 

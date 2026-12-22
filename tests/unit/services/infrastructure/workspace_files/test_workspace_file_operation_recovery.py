@@ -151,7 +151,7 @@ async def test_upload_crash_resumes_original_operation_and_retains_external_effe
         assert owner.store.pending() == () and owner.store.cleanup_pending() == ()
         assert receipt.snapshots and receipt.directories
         assert list(upload_staging_root(workspace).iterdir()) == []
-        assert not list((workspace / "target").glob(".boxteam-file-*"))
+        assert not list((workspace / "target").glob(".backyard-file-*"))
     finally:
         await service.stop()
         service.close()
@@ -180,7 +180,7 @@ async def test_file_database_upgrade_preserves_original_transfer(recovery_case, 
         await service.stop()
         service.close()
 
-    database = workspace / ".boxteam/navigation/workspace-files.sqlite"
+    database = workspace / ".bkyd/navigation/workspace-files.sqlite"
     with closing(sqlite3.connect(database)) as connection, connection:
         connection.execute("DROP INDEX file_transfers_recent")
         connection.execute("DROP INDEX file_transfers_actor_recent")
@@ -244,7 +244,7 @@ async def test_relocation_restart_reconciles_original_inode_without_touching_rep
             moved = workspace / "target/moved.txt"
             assert moved.read_bytes() == b"original"
             assert moved.stat().st_ino == original_inode
-        assert not list(source.parent.glob(".boxteam-file-*"))
+        assert not list(source.parent.glob(".backyard-file-*"))
         assert not owner.store.cleanup_pending()
     finally:
         await service.stop()

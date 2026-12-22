@@ -9,13 +9,13 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { fileSearchRequests, searchReceipt } from '../../../support/workbench/search-observation.mjs';
 import { readSavedSettings, writeUserSettings } from '../../../support/workbench/settings.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshotPath = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
-const cdpPort = process.env.BOXTEAM_BROWSER_CDP_PORT;
-const localWorkspace = process.env.BOXTEAM_BROWSER_LOCAL_WORKSPACE;
-const peerWorkspace = process.env.BOXTEAM_BROWSER_PEER_WORKSPACE;
-const gitRemote = process.env.BOXTEAM_BROWSER_GIT_REMOTE;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshotPath = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+const cdpPort = process.env.BACKYARD_BROWSER_CDP_PORT;
+const localWorkspace = process.env.BACKYARD_BROWSER_LOCAL_WORKSPACE;
+const peerWorkspace = process.env.BACKYARD_BROWSER_PEER_WORKSPACE;
+const gitRemote = process.env.BACKYARD_BROWSER_GIT_REMOTE;
 if (!baseUrl || !resultPath || !screenshotPath || !cdpPort || !localWorkspace || !peerWorkspace || !gitRemote) throw new Error('工作区归属恢复验收缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_workspace_owner_recovery.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], scmErrors: [], switches: [], restored: [], searches: [], breadcrumbs: [],
@@ -51,14 +51,14 @@ const command = async (id, ...args) => {
 };
 const open = uri => command('_workbench.open', uri, [undefined, { pinned: true }]);
 const key = owner => JSON.stringify([owner.gatewayId, owner.workspaceId]);
-const threadUri = owner => `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
-const thread = owner => page.locator(`section.boxteam-thread[data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+const threadUri = owner => `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
+const thread = owner => page.locator(`section.backyard-thread[data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
 const editor = () => page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last();
 const pathLabels = () => page.locator('.monaco-breadcrumbs:visible .monaco-breadcrumb-item .label-name');
 
 async function switchTo(owner) {
   const row = page.getByTestId(`workspace-node-${key(owner)}`);
-  await command('boxteam.workspace.activate', owner);
+  await command('backyard.workspace.activate', owner);
   await expect(row).toHaveAttribute('aria-current', 'location');
   expect((await api('/api/gateway/workspaces')).data.active_workspace).toEqual({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId });
   result.switches.push(owner.gatewayId);
@@ -94,8 +94,8 @@ try {
   page.on('request', request => {
     result.searches.push(...fileSearchRequests(request));
     const match = new URL(request.url()).pathname.match(/^\/api\/v1\/session-catalog\/breadcrumb\/([^/]+)$/);
-    if (match) result.breadcrumbs.push({ sessionId: match[1], gatewayId: request.headers()['x-boxteam-target-gateway-id'],
-      workspaceId: request.headers()['x-boxteam-workspace-id'], phase: result.phase });
+    if (match) result.breadcrumbs.push({ sessionId: match[1], gatewayId: request.headers()['x-backyard-target-gateway-id'],
+      workspaceId: request.headers()['x-backyard-workspace-id'], phase: result.phase });
   });
   page.on('response', response => {
     const request = response.request();
@@ -153,7 +153,7 @@ try {
   const realtimeStatus = async (owner, root, parentId) => {
     const query = parentId ? '?parent_repository_id=' + parentId : '';
     return (await api('/api/v1/workspace/git/status' + query, { headers: {
-      'x-boxteam-target-gateway-id': owner.gateway_id, 'x-boxteam-workspace-id': owner.workspace_id,
+      'x-backyard-target-gateway-id': owner.gateway_id, 'x-backyard-workspace-id': owner.workspace_id,
     } })).data.repositories.find(repo => repo.watch_native_root === root);
   };
   await expect.poll(async () => (await realtimeStatus(targets[0], localWorkspace))?.watch_state).toBe('disabled');
@@ -163,8 +163,8 @@ try {
     for (let sample = 0; sample < 20; sample++) {
       const start = performance.now();
       const response = await fetch('/api/v1/workspace/git/status', { cache: 'no-store', headers: {
-        'X-Local-Token': credential.data.token, 'x-boxteam-workspace-id': owner.workspace_id,
-        'x-boxteam-target-gateway-id': owner.gateway_id,
+        'X-Local-Token': credential.data.token, 'x-backyard-workspace-id': owner.workspace_id,
+        'x-backyard-target-gateway-id': owner.gateway_id,
       } });
       const text = await response.text();
       const ms = Math.round((performance.now() - start) * 100) / 100;
@@ -252,7 +252,7 @@ try {
   } finally { await sideContext.close(); }
   await unlink(externalFile);
   await expect(externalRow).toHaveCount(0);
-  const source = join(localWorkspace, '.boxteam/workspace.jsonc');
+  const source = join(localWorkspace, '.bkyd/workspace.jsonc');
   const enabledSource = await readFile(source, 'utf8');
   expect(enabledSource).toMatch(/"realtime_worktrees"\s*:\s*\[\s*"\."\s*\]/);
   const edited = enabledSource.replace(/("realtime_worktrees"\s*:)\s*\[[^\]]*\]/, '$1 []');
@@ -268,7 +268,7 @@ try {
   result.phase = 'native-scm-realtime-parent';
   const parentNativeRoot = dirname(peerWorkspace);
   const parentStatus = (await api('/api/v1/workspace/git/status', { headers: {
-    'x-boxteam-target-gateway-id': targets[1].gateway_id, 'x-boxteam-workspace-id': targets[1].workspace_id,
+    'x-backyard-target-gateway-id': targets[1].gateway_id, 'x-backyard-workspace-id': targets[1].workspace_id,
   } })).data.parent;
   const parentContext = await browser.newContext();
   try {
@@ -278,8 +278,8 @@ try {
     await parentPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
     await expect(parentPage.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
     await parentCommand('workbench.view.scm');
-    await Promise.all([parentCommand('boxteam.workspaceFiles.selectWorkspace'),
-      parentPage.locator('.boxteam-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
+    await Promise.all([parentCommand('backyard.workspaceFiles.selectWorkspace'),
+      parentPage.locator('.backyard-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await parentPage.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();
     await parentPage.locator('.quick-input-widget:visible').getByRole('option').filter({ hasText: /peer/ }).click();
     await writeUserSettings({ page: parentPage, command: parentCommand }, { 'scm.alwaysShowRepositories': true });
@@ -352,8 +352,8 @@ try {
   await editor().getByRole('textbox').focus();
   await page.keyboard.press('Control+Home');
   await page.keyboard.press('ArrowDown');
-  expect((await blame).request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
-  await expect(editor().locator('.boxteam-git-blame')).toContainText('fixture, Fixture');
+  expect((await blame).request().headers()['x-backyard-target-gateway-id']).toBe(targets[0].gateway_id);
+  await expect(editor().locator('.backyard-git-blame')).toContainText('fixture, Fixture');
   const blameStatus = page.locator('[id="git.blame"]');
   await expect(blameStatus).toContainText('Fixture');
   await page.keyboard.press('ArrowUp');
@@ -372,7 +372,7 @@ try {
     new URL(reply.url()).pathname.endsWith('/api/v1/workspace/git/history/timeline') &&
     new URL(reply.url()).searchParams.get('path')?.endsWith('/scm-chunks.txt'));
   await command('files.openTimeline');
-  expect((await timelineRead).request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
+  expect((await timelineRead).request().headers()['x-backyard-target-gateway-id']).toBe(targets[0].gateway_id);
   // 在紧凑侧栏里收起文件树，给原生时间线留出实际可点击的空间。
   await expect(filesHeader).toHaveAttribute('aria-expanded', 'true');
   await filesHeader.click();
@@ -480,7 +480,7 @@ try {
     stageHunk.click(),
   ]);
   expect(staged.status()).toBe(200);
-  expect(staged.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
+  expect(staged.request().headers()['x-backyard-target-gateway-id']).toBe(targets[0].gateway_id);
   const indexLines = (await staged.json()).data.selection.content.trimEnd().split('\n');
   expect(indexLines[0]).toBe('hunk first new');
   expect(indexLines.at(-1)).toBe('hunk last old');
@@ -579,7 +579,7 @@ try {
     const reply = await pending;
     expect(reply.status()).toBe(200);
     expect(reply.request().postDataJSON().repository_paths).toEqual(['scm-write.txt']);
-    expect(reply.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
+    expect(reply.request().headers()['x-backyard-target-gateway-id']).toBe(targets[0].gateway_id);
   };
   await applyEditorAction('stage', /^(暂存更改|Stage Changes)$/);
   await expect(changeToStage.locator('.codicon-remove')).toHaveCount(1);
@@ -640,7 +640,7 @@ try {
   await renameBranch;
   await expect(scm.locator('.scm-editor')).toContainText('renamed-feature-ui');
   expect((await renamed.json()).data.outcome).toBe('succeeded');
-  expect(renamed.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[0].gateway_id);
+  expect(renamed.request().headers()['x-backyard-target-gateway-id']).toBe(targets[0].gateway_id);
   const refItem = name => gitQuick.getByRole('option', { name: new RegExp(`(?:^|\\s)${name}(?:[\\s,]|$)`) });
   const quickEntry = refItem('main');
   await expect(branchStatus).toContainText('renamed-feature-ui');
@@ -745,7 +745,7 @@ try {
   expect((await createdTag.json()).data.outcome).toBe('succeeded');
   const tags = await api('/api/v1/workspace/git/history/refs?repository_id='
     + createdTag.request().postDataJSON().repository_id, { headers: {
-      'X-BoxTeam-Target-Gateway-ID': targets[0].gateway_id, 'X-BoxTeam-Workspace-ID': targets[0].workspace_id,
+      'X-Backyard-Target-Gateway-ID': targets[0].gateway_id, 'X-Backyard-Workspace-ID': targets[0].workspace_id,
     } });
   const tag = tags.data.refs.find(ref => ref.id === 'refs/tags/acceptance-v1');
   expect(tag.tag_object).not.toBe(tag.revision);
@@ -976,11 +976,11 @@ try {
   const oldRequest = url => url.pathname.endsWith('/api/v1/workspace/git/status') && url.searchParams.has('refresh');
   await page.route(oldRequest, async route => {
     const headers = route.request().headers();
-    if (headers['x-boxteam-target-gateway-id'] !== targets[0].gateway_id) return route.fallback();
+    if (headers['x-backyard-target-gateway-id'] !== targets[0].gateway_id) return route.fallback();
     try {
       const response = await route.fetch({ timeout: 8_000 });
-      previousReply = { status: response.status(), gatewayId: headers['x-boxteam-target-gateway-id'],
-        workspaceId: headers['x-boxteam-workspace-id'] };
+      previousReply = { status: response.status(), gatewayId: headers['x-backyard-target-gateway-id'],
+        workspaceId: headers['x-backyard-workspace-id'] };
       await release.promise;
       await route.fulfill({ response });
     } catch (error) { refreshFailure = String(error); }
@@ -994,8 +994,8 @@ try {
     await expect.poll(() => previousReply ?? refreshFailure, { timeout: 10_000 }).toBeTruthy();
     expect(previousReply).toEqual({ status: 200, gatewayId: targets[0].gateway_id, workspaceId: targets[0].workspace_id });
     result.phase = 'native-scm-parent-picker';
-    await Promise.all([command('boxteam.workspaceFiles.selectWorkspace'),
-      page.locator('.boxteam-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
+    await Promise.all([command('backyard.workspaceFiles.selectWorkspace'),
+      page.locator('.backyard-search-dropdown').getByRole('option').filter({ hasText: targets[1].remote_gateways[0].name }).click()]);
     await expect(scm.getByRole('treeitem').filter({ hasText: 'only-owner-B.txt' })).toHaveCount(0);
     await expect(refresh).not.toBeVisible();
     await page.locator('.part.sidebar .welcome-view').getByRole('button', { name: '打开存储库' }).click();
@@ -1107,7 +1107,7 @@ try {
   } finally { release.resolve(); }
   const owners = [];
   for (const [index, target] of targets.entries()) {
-    const headers = { 'X-BoxTeam-Workspace-Id': target.workspace_id, 'X-BoxTeam-Target-Gateway-Id': target.gateway_id };
+    const headers = { 'X-Backyard-Workspace-Id': target.workspace_id, 'X-Backyard-Target-Gateway-Id': target.gateway_id };
     const workspace = await api('/api/v1/workspace', { headers });
     expect(workspace.data.workspace_id).toBe(target.workspace_id);
     const roots = await api('/api/v1/workspace/files/roots', { headers });
@@ -1116,7 +1116,7 @@ try {
     const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, { headers })).data;
     const owner = { gatewayId: target.gateway_id, workspaceId: target.workspace_id, rootUri: roots.data.workspace_uri,
       sessionId: session.session_id, threadId: main.thread_id, label: index === 0 ? 'A' : 'B', rootLabel: target.name };
-    owner.fileUri = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+    owner.fileUri = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/identity-owner.txt` }).toString(), owner);
     owners.push(owner);
   }
@@ -1137,7 +1137,7 @@ try {
     await open(threadUri(owner));
     await expect(thread(owner).getByTestId('composer-input')).toHaveValue(`仅 ${owner.label} 草稿`);
   }
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   result.phase = 'reload-original-owners';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${key(owners[1])}`)).toHaveAttribute('aria-current', 'location');
@@ -1159,7 +1159,7 @@ try {
     if (owner === owners[1]) {
       const viewport = page.viewportSize();
       await page.setViewportSize({ width: 640, height: 720 });
-      const root = page.locator('.monaco-breadcrumbs:visible .boxteam-workspace-root .monaco-icon-label-container');
+      const root = page.locator('.monaco-breadcrumbs:visible .backyard-workspace-root .monaco-icon-label-container');
       await expect.poll(() => root.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
       await expect(pathLabels().last()).toBeInViewport({ ratio: 1 });
       await page.setViewportSize(viewport);
@@ -1208,7 +1208,7 @@ try {
   const cloned = await clonePost;
   expect(cloned.status()).toBe(202);
   const receipt = (await cloned.json()).data;
-  expect(cloned.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[1].gateway_id);
+  expect(cloned.request().headers()['x-backyard-target-gateway-id']).toBe(targets[1].gateway_id);
   result.clone = { gatewayId: targets[1].gateway_id, operationId: receipt.operation_id };
   await writeUserSettings({ page, command }, cloneSettings);
   await command('workbench.scm.action.collapseAllRepositories');
@@ -1235,7 +1235,7 @@ try {
     await page.keyboard.press('Enter');
   })()]);
   expect(created.status()).toBe(200);
-  expect(created.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[1].gateway_id);
+  expect(created.request().headers()['x-backyard-target-gateway-id']).toBe(targets[1].gateway_id);
   const worktreeRoot = (await created.json()).data.created_root_uri;
   expect(worktreeRoot).toMatch(/\/clones\/remote\.worktrees\/linked-acceptance$/);
   expect(await readFile(join(peerWorkspace, 'clones/remote.worktrees/linked-acceptance/local-worktree.txt'), 'utf8'))
@@ -1268,13 +1268,13 @@ try {
     const worktree = data.repositories.find(repo => repo.root_uri === worktreeRoot);
     const change = worktree?.changes.find(entry => entry.repository_path === worktreeFile);
     worktreeReceipts.push({ repositoryId: worktree?.repository_id, workspaceId: data.workspace_id,
-      gatewayId: request.headers()['x-boxteam-target-gateway-id'], watchState: worktree?.watch_state,
+      gatewayId: request.headers()['x-backyard-target-gateway-id'], watchState: worktree?.watch_state,
       untracked: change?.untracked ?? false, refresh: url.searchParams.get('refresh') === 'true', requestId: request_id });
   };
   context.on('response', observeWindowStatus);
   [worktreeWindow] = await Promise.all([page.waitForEvent('popup'), command('git.openWorktreeInNewWindow')]);
-  await worktreeWindow.waitForURL(url => url.searchParams.has('boxteam-git'), { waitUntil: 'domcontentloaded' });
-  const requested = new URL(worktreeWindow.url()).searchParams.get('boxteam-git');
+  await worktreeWindow.waitForURL(url => url.searchParams.has('backyard-git'), { waitUntil: 'domcontentloaded' });
+  const requested = new URL(worktreeWindow.url()).searchParams.get('backyard-git');
   const repositoryId = new URL(requested).pathname.split('/').at(-1);
   await expect.poll(() => worktreeReceipts, { timeout: 20_000 }).toContainEqual(expect.objectContaining({
     repositoryId, workspaceId: targets[1].workspace_id, gatewayId: targets[1].gateway_id,
@@ -1298,7 +1298,7 @@ try {
     await refItem('remote').click();
     const reply = await prepared;
     expect(reply.request().postDataJSON().worktree_repository_id).toBe(repositoryId);
-    expect(reply.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[1].gateway_id);
+    expect(reply.request().headers()['x-backyard-target-gateway-id']).toBe(targets[1].gateway_id);
     expect((await reply.json()).data.outcome).toBe('confirmation_required');
     await expect(migrationPrompt).toBeVisible();
     return { migration };
@@ -1325,7 +1325,7 @@ try {
     if (pick) await pick();
     const proposed = await pending;
     expect(proposed.request().postDataJSON().worktree_repository_id).toBe(repositoryId);
-    expect(proposed.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[1].gateway_id);
+    expect(proposed.request().headers()['x-backyard-target-gateway-id']).toBe(targets[1].gateway_id);
     expect((await proposed.json()).data.outcome).toBe('confirmation_required');
     await expect(worktreePrompt).toContainText('linked-acceptance');
     return { deletion };
@@ -1402,7 +1402,7 @@ try {
   const [sentCommit] = await Promise.all([action('commit'), command('git.commitMessageAccept'), editorCommit]);
   expect(sentCommit.request().postDataJSON().commit_options.editor_message).toBe(true);
   expect(sentCommit.request().postDataJSON().commit_options.require_user_config).toBe(true);
-  expect(sentCommit.request().headers()['x-boxteam-target-gateway-id']).toBe(targets[1].gateway_id);
+  expect(sentCommit.request().headers()['x-backyard-target-gateway-id']).toBe(targets[1].gateway_id);
   expect((await runGit('log', '-1', '--format=%B')).stdout.trim()).toBe('native editor commit');
   expect((await runGit('show', 'HEAD:editor-commit-only.txt')).stdout.trim()).toBe('提交前保存的文件修改');
   await command('git.showOutput');

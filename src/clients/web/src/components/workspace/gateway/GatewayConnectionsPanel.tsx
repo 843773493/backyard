@@ -5,7 +5,7 @@ import { onGatewayTokenInvalidated } from '../../../api/http';
 import { listGatewayManagementTargets, watchGatewayManagementTargets, updateRemoteGatewayConnection,
   addRemoteGatewayConnection, reconnectRemoteGatewayConnection, removeRemoteGatewayConnection, updateReverseGatewayAccess } from '../../../gatewayApi';
 import type { AddRemoteGatewayConnectionRequest, GatewayWorkspace, GatewayWorkspaceList } from '../../../types/backend';
-import type { GatewayManagementDirectoryDTO } from '../../../types/protocol_generated/boxteam/gateway/v2/public';
+import type { GatewayManagementDirectoryDTO } from '../../../types/protocol_generated/backyard/gateway/v2/public';
 import { errorDiagnostic, errorMessage } from '../../../utils/errorMessage';
 import { failureSummary } from '../../../../../shared/core/failurePresentation';
 import { ComposerDiagnosticsContext } from '../../composer/ComposerDiagnosticsContext';
@@ -150,7 +150,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
   };
   return <section className={`gateway-connections-master${adding || editing || compactDetail ? ' is-detail' : ''}`} aria-busy={busy}>
     {error && (directory ? <div className="gateway-directory-problem"><PanelFeedback message={failureSummary(error)} /></div>
-      : <p className="failure-summary bt-error-notice" role="alert">{failureSummary(error)}</p>)}
+      : <p className="failure-summary bkyd-error-notice" role="alert">{failureSummary(error)}</p>)}
     <div className="gateway-connections-layout">
       <div className="gateway-connections-list" aria-label={t('gateway.control.remoteGateways')}>
         {!directory && !error ? <p role="status">{t('gateway.connections.loading')}</p> : null}
@@ -196,7 +196,7 @@ export default function GatewayConnectionsPanel({ apiPort, gatewayId, workspaces
             </dl></details>
           </> : null}
         </> : directory ? selected
-          ? <><p className="bt-error-notice" role="alert">{t('gateway.connections.ownerUnavailable')}</p>
+          ? <><p className="bkyd-error-notice" role="alert">{t('gateway.connections.ownerUnavailable')}</p>
             <button type="button" className="gateway-connections-back" onClick={() => setCompactDetail(false)}>{t('gateway.connection.back')}</button></>
           : <p>{t('gateway.connections.chooseOrAdd')}</p> : null}
       </div>

@@ -38,6 +38,10 @@ if TYPE_CHECKING:
     )
 
 
+class DeferredRolloutUpgrade(Exception):
+    """先结束只读事务及共享锁，再进入 Thread 独占升级。"""
+
+
 class RolloutIndexMixin:
     if TYPE_CHECKING:
         _host: RolloutStorage
@@ -66,12 +70,29 @@ class RolloutIndexMixin:
         return _RolloutFileLock(lock_path, exclusive=False)
 
     def open_read_snapshot(
+        self, session_id: str, thread_id: str, checkpoint_ns: str | None = "", *,
+        validate_integrity: bool = False, stable_metadata: bool = False,
+    ) -> RolloutReadSnapshot:
+        try:
+            return self._open_read_snapshot(
+                session_id, thread_id, checkpoint_ns, validate_integrity=validate_integrity,
+                stable_metadata=stable_metadata,
+            )
+        except DeferredRolloutUpgrade:
+            self._host._upgrade_thread_rollout(session_id, thread_id, checkpoint_ns or "")
+            return self._open_read_snapshot(
+                session_id, thread_id, checkpoint_ns, validate_integrity=validate_integrity,
+                stable_metadata=stable_metadata,
+            )
+
+    def _open_read_snapshot(
         self,
         session_id: str,
         thread_id: str,
         checkpoint_ns: str | None = "",
         *,
         validate_integrity: bool = False,
+        stable_metadata: bool = False,
     ) -> RolloutReadSnapshot:
         """打开只读事务；未指定 namespace 时从同库选择已发布的 manifest。"""
         if checkpoint_ns is not None and not isinstance(checkpoint_ns, str):
@@ -103,7 +124,15 @@ class RolloutIndexMixin:
                 connection.execute("BEGIN")
                 # 在事务入口校验一次格式，后续分页、投影与 checkpoint 共用同一快照。
                 self._host._require_current_rollout_format(connection)
-                self._validate_schema_state(connection)
+                deferred = self._host._deferred_rollout_version(connection)
+                if not stable_metadata and self._host.fork_paths.source_snapshot(session_id) is None and (
+                    deferred is not None or self._host._thread_rollout_journal(index_path).exists()
+                ):
+                    raise DeferredRolloutUpgrade
+                if deferred is not None and stable_metadata:
+                    self._validate_schema_state(connection, expected_version=deferred)
+                else:
+                    self._validate_schema_state(connection)
                 self._host._validate_reasoning_projection_connection(connection)
                 database_state = connection.execute(
                     "SELECT database_state FROM database_meta WHERE singleton_id = 1"
@@ -282,6 +311,14 @@ class RolloutIndexMixin:
                 session_id=session_id,
                 read_only=True,
             ) as connection:
+                index = self._host.index_path(session_id, checkpoint_ns, thread_id=thread_id)
+                if self._host.fork_paths.source_snapshot(session_id) is not None or not (
+                    self._host._thread_rollout_journal(index).exists() or self._host._deferred_rollout_version(connection)
+                ):
+                    yield connection
+                    return
+            self._host._upgrade_thread_rollout(session_id, thread_id, checkpoint_ns)
+            with self._host._connect(thread_id, checkpoint_ns, session_id=session_id, read_only=True) as connection:
                 yield connection
         except sqlite3.DatabaseError as error:
             raise RuntimeError(

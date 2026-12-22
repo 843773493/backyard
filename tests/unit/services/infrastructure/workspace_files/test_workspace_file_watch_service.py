@@ -263,7 +263,7 @@ def test_queue_overflow_is_reported_instead_of_silently_dropping() -> None:
     assert queue.get_nowait().error == "watch stopped"
 
 
-@pytest.mark.parametrize("path", ["external.txt", ".boxteam/state.json"])
+@pytest.mark.parametrize("path", ["external.txt", ".bkyd/state.json"])
 @pytest.mark.asyncio
 async def test_live_watcher_delivers_external_file_change(
     live_workspace_watch: tuple[Path, _WorkspaceWatchStarter], path: str,
@@ -281,7 +281,7 @@ async def test_live_watcher_delivers_external_file_change(
     )
 
 
-@pytest.mark.parametrize("path", ["same-name.txt", ".boxteam/same-name.txt"])
+@pytest.mark.parametrize("path", ["same-name.txt", ".bkyd/same-name.txt"])
 @pytest.mark.asyncio
 async def test_live_watcher_preserves_lexical_path_when_file_becomes_symlink(
     live_workspace_watch: tuple[Path, _WorkspaceWatchStarter], path: str,

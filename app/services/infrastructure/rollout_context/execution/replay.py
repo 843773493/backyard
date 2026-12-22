@@ -196,7 +196,7 @@ class RolloutReplayMixin:
             root_item_id=f"item-replay-{replay_id}",
             extensions={
                 **(source_root.extensions if task_input else {}),
-                "boxteam.replay.annotations": {
+                "backyard.replay.annotations": {
                     "extension_version": "1",
                     "protection": "public",
                     "value": {

@@ -16,7 +16,7 @@
 ## 规范
 
 - 共享的 cassette 数据必须只读；每个请求独立创建 response stream 和 cursor。
-- 只在 `BOXTEAM_TEST_MODEL_STREAM_CONFIG` 显式配置后安装 transport。
+- 只在 `BACKYARD_TEST_MODEL_STREAM_CONFIG` 显式配置后安装 transport。
 - 配置、资产和请求不匹配都必须显式抛出详细错误。
 - 同步和异步共用匹配、录制及中断结算；replay 不构造真实出口，record 包装调用方实际选中的代理／直连传输。实例只能关闭自己的真实路由，不关闭共享录放 owner。
 - 录放 controller 只持有共享 transport 和匹配状态，不改写 SDK 的 session、client factory 或全局客户端缓存；实际 SDK 调用显式传入模型实例的 client。

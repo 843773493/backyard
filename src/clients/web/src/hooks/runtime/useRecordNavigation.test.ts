@@ -4,7 +4,7 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { HttpRequestError } from "../../api/http";
 import * as sessionMessages from "../../api/session/sessionMessages";
 import type { LocatedLLMRequestLog, LocatedTrace } from "../../api/session/sessionMessages";
-import type { LLMRequestLogMatchDTO, TraceMatchDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { LLMRequestLogMatchDTO, TraceMatchDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { useRequestLogNavigation } from "./useRequestLogNavigation";
 import { useTraceNavigation } from "./useTraceNavigation";
 

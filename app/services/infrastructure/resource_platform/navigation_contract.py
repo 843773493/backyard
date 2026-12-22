@@ -55,7 +55,7 @@ class ResourceFileOperationError(ValueError):
         return detail
 
 
-NAVIGATION_DEADLINE_HEADER = "X-BoxTeam-Resource-Navigation-Deadline"
+NAVIGATION_DEADLINE_HEADER = "X-Backyard-Resource-Navigation-Deadline"
 
 
 def navigation_deadline(

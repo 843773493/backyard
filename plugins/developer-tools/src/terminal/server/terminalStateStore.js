@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
 
@@ -15,7 +15,7 @@ export const STATE_FILE_NAME = "terminals.sqlite";
 export class TerminalStateStore {
   constructor({ workspaceRoot, workspaceId }) {
     this.workspaceId = workspaceId;
-    this.stateDir = path.join(workspaceRoot, ".boxteam", "terminal-manager");
+    this.stateDir = path.join(workspaceRoot, ".bkyd", "terminal-manager");
     this.stateFile = path.join(this.stateDir, STATE_FILE_NAME);
     this.worker = null;
     this.requests = new Map();

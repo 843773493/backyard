@@ -91,7 +91,7 @@ async def test_missing_data_is_explicit_without_copying_response_body(
     assert str(caught.value) == "远程 Gateway 响应缺少 data 对象: status=200"
     assert len(remote_reply.requests) == (1 if entry == "management" else 2)
     for request in remote_reply.requests:
-        assert request.headers["X-BoxTeam-Federation-Token"] == "private-federation-token"
+        assert request.headers["X-Backyard-Federation-Token"] == "private-federation-token"
         assert request.headers["X-Request-ID"]
     records = [record for record in caplog.records if record.name == "app.gateway.federation"]
     assert len(records) == 1 and records[0].levelno == logging.ERROR

@@ -63,7 +63,7 @@ def test_notice_projections_preserve_saved_structure_and_boundary(notice_item):
 ])
 @pytest.mark.parametrize("notice_item", ["checkpoint_reminder"], indirect=True)
 def test_notice_projections_do_not_invent_or_downgrade_schema(notice_item, extension_version, values, error):
-    item = replace(notice_item, extensions={"boxteam.checkpoint.annotations": {
+    item = replace(notice_item, extensions={"backyard.checkpoint.annotations": {
         "extension_version": extension_version, "protection": "public", "value": values,
     }})
     codec = LangChainMessageCodec()

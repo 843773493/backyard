@@ -33,7 +33,7 @@ export function prepareBunDependencies({ sourceRoot, stage, bunExecutable, sdk }
     mkdirSync(path.dirname(path.join(packageRoot, patch)), { recursive: true });
     cpSync(path.join(sourceRoot, patch), path.join(packageRoot, patch));
   }
-  manifest.dependencies["@boxteam/plugin-sdk"] = `file:${sdkPath}`;
+  manifest.dependencies["@backyard/plugin-sdk"] = `file:${sdkPath}`;
   writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 
   const credentialHome = path.join(stage, "home");

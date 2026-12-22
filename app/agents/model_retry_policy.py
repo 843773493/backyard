@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import NamedTuple, TypeVar
 
+from app.agents.sealed_assembly_dispatch import authorize_sealed_provider_send
 from app.core.failures import is_provider_failure
 from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.runtime.provider_errors import (
@@ -172,7 +173,7 @@ class ModelAttempt:
             )
 
 
-CURRENT_MODEL_ATTEMPT: ContextVar[ModelAttempt | None] = ContextVar("boxteam_model_attempt", default=None)
+CURRENT_MODEL_ATTEMPT: ContextVar[ModelAttempt | None] = ContextVar("backyard_model_attempt", default=None)
 
 
 def admit_model_attempt() -> None:
@@ -225,6 +226,7 @@ def should_retry_model_request(error: Exception, *, sends: int, limit: int, defa
 
 def _start_model_send() -> None:
     _check_cancelled()
+    authorize_sealed_provider_send()
     if attempt := CURRENT_MODEL_ATTEMPT.get():
         attempt.start_send()
 

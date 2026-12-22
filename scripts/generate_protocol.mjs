@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-const projectRoot = path.resolve(process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+const projectRoot = path.resolve(process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
 const scriptArguments = process.argv.slice(2);
 const checkOnly = scriptArguments.includes("--check");
 const breakingAgainstIndex = scriptArguments.indexOf("--breaking-against");
@@ -25,7 +25,7 @@ const stagingRoot = path.resolve(
 );
 const bufExecutable = createRequire(path.join(projectRoot, "package.json"))
   .resolve("@bufbuild/buf/bin/buf");
-const pythonOutputRoot = path.join(projectRoot, "sdk", "python", "src", "boxteam");
+const pythonOutputRoot = path.join(projectRoot, "sdk", "python", "src", "backyard");
 const generatedRoots = [
   {
     directory: pythonOutputRoot,
@@ -118,7 +118,7 @@ async function addGeneratedGuidance(directory) {
 
 # 可修改内容
 
-仅由 bun run gen:protocol 从 proto/boxteam/ 及固定生成配置更新。
+仅由 bun run gen:protocol 从 proto/backyard/ 及固定生成配置更新。
 
 # 不可修改内容
 
@@ -126,7 +126,7 @@ async function addGeneratedGuidance(directory) {
 
 # 规范
 
-协议源码只有 proto/boxteam/ 一份；使用 bun run check:protocol 核对产物，包内不得建立平行协议。
+协议源码只有 proto/backyard/ 一份；使用 bun run check:protocol 核对产物，包内不得建立平行协议。
 `);
   for (const entry of await readdir(directory, { withFileTypes: true })) {
     if (entry.isDirectory()) await addGeneratedGuidance(path.join(directory, entry.name));

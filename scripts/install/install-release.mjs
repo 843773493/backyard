@@ -9,9 +9,11 @@ import { assertReleaseSource } from "../release/source-policy.mjs";
 
 import { computeBuildInputFingerprint } from "../../packaging/runtime/build-input-fingerprint.mjs";
 import { sha256File } from "../../packaging/runtime/runtime-release-assets.mjs";
-import { BOXTEAM_VERSION } from "../../packaging/runtime/versions.mjs";
+import { BACKYARD_VERSION } from "../../packaging/runtime/versions.mjs";
 
-const LAUNCHER_PACKAGE_NAME = "boxteam";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
+
+const LAUNCHER_PACKAGE_NAME = productEdition().npmPackage;
 
 function requiredValue(value, optionName) {
   const normalized = value?.trim() ?? "";
@@ -47,7 +49,7 @@ function resolveLocalPackagePaths({ projectRoot, targetPlatform, version }) {
     runtimeTarball: path.join(
       outputRoot,
       "tarballs",
-      `boxteam-runtime-${targetPlatform}-${version}.tgz`,
+      `backyard-runtime-${targetPlatform}-${version}.tgz`,
     ),
   });
 }
@@ -104,7 +106,7 @@ async function buildResultMatches({
   const components = result.npm_components;
   if (!Array.isArray(components) || !components.length ||
       components.some(item => typeof item?.filename !== "string" ||
-        !new RegExp(`^boxteam-runtime-${targetPlatform}-[a-z0-9-]+-0\\.0\\.0-sha256\\.h[a-f0-9]{64}\\.tgz$`).test(item.filename) ||
+        !new RegExp(`^backyard-runtime-${targetPlatform}-[a-z0-9-]+-0\\.0\\.0-sha256\\.h[a-f0-9]{64}\\.tgz$`).test(item.filename) ||
         !/^[a-f0-9]{64}$/.test(item.sha256)) ||
       new Set(components.map(item => item.filename)).size !== components.length) {
     return false;
@@ -124,7 +126,7 @@ function runPackageBuild({
 }) {
   const result = spawnSyncImpl(process.execPath, [paths.buildScript], {
     cwd: projectRoot,
-    env: { ...environment, BOXTEAM_PROJECT_ROOT: projectRoot },
+    env: { ...environment, BACKYARD_PROJECT_ROOT: projectRoot },
     stdio: "inherit",
   });
   if (result.error) {
@@ -144,7 +146,7 @@ export function buildReleaseInstallCommand({
   platform = process.platform,
   architecture = process.arch,
   projectRoot = process.cwd(),
-  version = BOXTEAM_VERSION,
+  version = BACKYARD_VERSION,
 } = {}) {
   const targetPlatform = resolveTargetPlatform(platform, architecture);
   const paths = resolveLocalPackagePaths({
@@ -252,7 +254,7 @@ export function verifyInstalledRelease({
   const launcherRoot = path.join(globalRoot, LAUNCHER_PACKAGE_NAME);
   const runtimeRoot = path.join(
     globalRoot,
-    "@boxteam",
+    "@backyard",
     `runtime-${command.targetPlatform}`,
   );
   const launcherPackage = JSON.parse(
@@ -264,7 +266,7 @@ export function verifyInstalledRelease({
   if (
     launcherPackage.name !== LAUNCHER_PACKAGE_NAME ||
     launcherPackage.version !== command.version ||
-    runtimePackage.name !== `@boxteam/runtime-${command.targetPlatform}` ||
+    runtimePackage.name !== `@backyard/runtime-${command.targetPlatform}` ||
     runtimePackage.version !== command.version
   ) {
     throw new Error(
@@ -274,7 +276,7 @@ export function verifyInstalledRelease({
     );
   }
 
-  if (!existsSync(path.join(launcherRoot, "bin", "boxteam.mjs"))) {
+  if (!existsSync(path.join(launcherRoot, "bin", "bkyd.mjs"))) {
     throw new Error(`全局 npm 安装缺少启动入口: ${launcherRoot}`);
   }
   const release = JSON.parse(readFileSync(path.join(runtimeRoot, "component-release.json"), "utf8"));
@@ -315,7 +317,7 @@ export async function ensureCurrentLocalPackage({
   }
 
   process.stdout.write(
-    `本地发行包缺失或已过期，重新打包: ${command.targetPlatform} ${BOXTEAM_VERSION}\n`,
+    `本地发行包缺失或已过期，重新打包: ${command.targetPlatform} ${BACKYARD_VERSION}\n`,
   );
   runPackageBuild({
     paths: {
@@ -344,14 +346,14 @@ export async function main(args = process.argv.slice(2)) {
   if (options.help) {
     process.stdout.write(
       "用法: bun run scripts/install/install-release.mjs [--prefix <目录>]\n" +
-        "安装本地源码打包的 BoxTeam CLI 和当前平台 runtime；缺失或过期时自动重新打包。\n" +
-        "安装完成后使用 boxteam start 启动 packaged Gateway。\n",
+        "安装本地源码打包的 Backyard CLI 和当前平台 runtime；缺失或过期时自动重新打包。\n" +
+        "安装完成后使用 bkyd start 启动 packaged Gateway。\n",
     );
     return;
   }
 
   const projectRoot = path.resolve(
-    process.env.BOXTEAM_PROJECT_ROOT?.trim() || process.cwd(),
+    process.env.BACKYARD_PROJECT_ROOT?.trim() || process.cwd(),
   );
   assertReleaseSource(projectRoot);
   const command = buildReleaseInstallCommand({
@@ -371,7 +373,7 @@ export async function main(args = process.argv.slice(2)) {
   });
   process.stdout.write(
     `本地发行包安装完成: ${command.version}\n` +
-      "下一步: boxteam start（Gateway 将在 8014 托管打包 Web UI）\n",
+      "下一步: bkyd start（Gateway 将在 8014 托管打包 Web UI）\n",
   );
 }
 

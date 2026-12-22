@@ -8,8 +8,8 @@ import { confirmContentCategories } from './default_interactions.mjs';
 import { searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH, query = process.env.BOXTEAM_TRACE_SEARCH_QUERY;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH, query = process.env.BACKYARD_TRACE_SEARCH_QUERY;
 if (!base || !output || !screenshot || !query) throw new Error('Trace 验收缺少隔离目标或产物路径');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_trace_content.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], searches: [], searchReceipts: [], resourceParses: [], locations: [], fullTraces: [],
@@ -60,7 +60,7 @@ try {
   await api('/api/gateway/workspaces');
   const session = await api('/api/v1/sessions', { title: 'Trace 原文定位验收' });
   const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).thread_id;
-  const interactions = JSON.parse(process.env.BOXTEAM_TRACE_SEARCH_INTERACTIONS);
+  const interactions = JSON.parse(process.env.BACKYARD_TRACE_SEARCH_INTERACTIONS);
   const send = async (thread, content) => {
     await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: thread, interactions: [interactions.shift()] });
     const accepted = await api(`/api/v1/sessions/${session.session_id}/threads/${thread}/messages`,
@@ -87,7 +87,7 @@ try {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole('button', { name: '查看会话 Trace 原文定位验收', exact: true })
     .and(page.locator(`button[data-session-id="${session.session_id}"]`))).toBeAttached();
-  expect(await page.locator(`section.boxteam-thread[data-thread-id="${child}"]`).count()).toBe(0);
+  expect(await page.locator(`section.backyard-thread[data-thread-id="${child}"]`).count()).toBe(0);
   result.phase = 'choose-category';
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const quick = page.locator('.quick-input-widget');
@@ -112,7 +112,7 @@ try {
   expect(new Set(wireHits.map(hit => hit.session_uri)).size).toBe(1);
   result.phase = 'open-unloaded-child';
   await rows.first().locator('[data-quick-input-id]').click();
-  const pane = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${child}"]`);
+  const pane = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${child}"]`);
   const mark = pane.getByLabel('Trace 命中原文').locator('mark');
   await expect(mark).toHaveText(query);
   await expect(pane.locator('.event-queue-card')).toContainText('agent_end');
@@ -247,9 +247,9 @@ try {
   await command('workbench.action.quickOpen', 'content ' + query); await openSearch();
   const beforeDeletion = result.searches.length;
   // 只删除刚由产品执行生成并经原 owner 核验的文件，保留旧候选测试失效出口。
-  result.deletion = JSON.parse(execFileSync(process.env.BOXTEAM_BROWSER_PYTHON,
+  result.deletion = JSON.parse(execFileSync(process.env.BACKYARD_BROWSER_PYTHON,
     ['-m', 'tests.integration.clients.web.quick_access.record_deletion', 'trace',
-      process.env.BOXTEAM_BROWSER_WORKSPACE, JSON.stringify(first), output + '.removed-original'], { encoding: 'utf8', timeout: 15_000 }));
+      process.env.BACKYARD_BROWSER_WORKSPACE, JSON.stringify(first), output + '.removed-original'], { encoding: 'utf8', timeout: 15_000 }));
   expect(result.deletion).toMatchObject({ category: 'trace', exists_after: false });
   expect(result.deletion.removed_bytes).toBeGreaterThan(0);
   const deleted = page.waitForResponse(response => response.url().endsWith('/traces/locate') && response.status() === 409);

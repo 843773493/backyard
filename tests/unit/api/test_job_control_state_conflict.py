@@ -80,7 +80,7 @@ def _client(job_service: JobService, workspace_root: Path) -> TestClient:
     return TestClient(
         app,
         raise_server_exceptions=False,
-        headers={"X-BoxTeam-Workspace-Id": workspace_id},
+        headers={"X-Backyard-Workspace-Id": workspace_id},
     )
 
 

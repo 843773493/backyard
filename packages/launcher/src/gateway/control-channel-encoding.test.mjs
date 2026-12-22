@@ -117,10 +117,10 @@ async function observeFragmentedControl(scenario, splitCharacter, controlUrl, su
         return productionSocket;
       };
       const outcome = await within(requestGatewayHandoff({
-        boxteamHome: process.cwd(),
+        backyardHome: process.cwd(),
         environment: {
-          BOXTEAM_CONFIG_CANDIDATE_REF: label, BOXTEAM_CONFIG_GENERATION: "generation-2",
-          BOXTEAM_CONFIG_FENCING_TOKEN: "fence-2",
+          BACKYARD_CONFIG_CANDIDATE_REF: label, BACKYARD_CONFIG_GENERATION: "generation-2",
+          BACKYARD_CONFIG_FENCING_TOKEN: "fence-2",
         }, timeoutMs: 500,
       }).then((value) => ({ value }), (error) => ({ error })), "请求交付");
       observation.result = outcome.value;

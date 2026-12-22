@@ -55,7 +55,7 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
         job = accepted.json()["data"]["job_id"]
         approval, = await read_approvals(client, job)
         next_call = str(UUID(hex=replay.control.next_uuid(f"model_call/{session}/{thread}")))
-        ledger_path = case.mount.workspace_root / ".boxteam/resources.sqlite"
+        ledger_path = case.mount.workspace_root / ".bkyd/resources.sqlite"
         before = read_lease_snapshot(ledger_path)
         qualified = [lease for lease in before["leases"] if lease["holder_session_id"] == session and lease["status"] == "active"]
         assert {lease["lease_id"].split(":", 1)[0] for lease in qualified} == {"mcp-prepared", "mcp-execution"}
@@ -65,10 +65,10 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
         restarted = await asyncio.to_thread(
             start_backend_process, workspace_root=str(case.mount.workspace_root), port=backends[0].port,
             log_name="mcp-approval-restarted", asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=case.context.boxteam_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
+            backyard_home=case.context.backyard_home_for_node(f"mcp-product-gateway:{case.mount.workspace_id}"),
             refresh_user_configuration=False,
             env_overrides={**replay.environment,
-                "BOXTEAM_GATEWAY_URL": str(client.base_url).rstrip("/")},
+                "BACKYARD_GATEWAY_URL": str(client.base_url).rstrip("/")},
         )
         backends.append(restarted)
         response = await client.get(f"/api/v1/sessions/{session}/traces", params={"thread_id": thread})
@@ -115,7 +115,7 @@ async def test_process_exit_during_approval_rejects_old_decision_and_allows_new_
         after = read_lease_snapshot(ledger_path)
         active_connections = {record["resource_id"] for record in after["records"] if record["kind"] == "mcp_connection" and record["status"] == "running"}
         assert len(active_connections) == 1 and old_connection not in active_connections
-        with RolloutCheckpointSaver(case.mount.workspace_root / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(case.mount.workspace_root / ".bkyd/sessions") as saver:
             with saver._storage.storage.read_connection(session, thread) as connection:
                 executions = connection.execute("SELECT job_id,execution_id,outcome FROM executions ORDER BY created_at").fetchall()
             assert [(row[0], row[2]) for row in executions] == [(job, "execution_lost"), (new_job, "completed")]

@@ -168,7 +168,7 @@ async def test_public_fork_file_wait_keeps_owner_and_settles_before_cleanup(
     budget = asyncio.timeout(None)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://workspace",
-                                headers={"X-BoxTeam-Gateway-Id": "gateway_2d2ab24c1f08e28f5f0217140c8be744"}) as client:
+                                headers={"X-Backyard-Gateway-Id": "gateway_2d2ab24c1f08e28f5f0217140c8be744"}) as client:
         async def fork() -> httpx.Response:
             async with budget:
                 return await client.post(f"/api/v1/sessions/{source.session_id}/fork-context",

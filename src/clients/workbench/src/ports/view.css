@@ -1,6 +1,6 @@
 .host-ports-view { position: relative; overflow: hidden; container-type: inline-size; }
 .host-ports-status { position: absolute; z-index: 5; inset-inline: 8px; bottom: 4px; max-height: 30%; padding: 4px 8px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--vscode-editorWidget-background); border: 1px solid var(--vscode-editorWidget-border); font-size: 12px; }
-.host-ports-status[role="alert"] { background: var(--bt-error-background); color: var(--bt-error-foreground); border-color: currentColor; border-inline-start-width: 2px; }
+.host-ports-status[role="alert"] { background: var(--bkyd-error-background); color: var(--bkyd-error-foreground); border-color: currentColor; border-inline-start-width: 2px; }
 .host-ports-table .monaco-table-th { font-size: 12px; font-weight: normal; padding-inline-start: 6px; }
 .port-grid-cell { display: flex; align-items: center; min-width: 0; height: 26px; padding: 0 6px; box-sizing: border-box; }
 .port-grid-label { flex: 1; min-width: 0; height: 22px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -23,7 +23,7 @@
   .monaco-list-row:not(:hover, :focus-within, .focused, .selected) .port-grid-actions .port-grid-action { opacity: 0; }
 }
 /* 列表会重着色选中行的操作图标，状态色直接应用到图标字形。 */
-.port-grid-state .codicon-circle-filled::before { color: var(--bt-chart-success); }
+.port-grid-state .codicon-circle-filled::before { color: var(--bkyd-chart-success); }
 .port-grid-state .codicon-error::before { color: var(--vscode-errorForeground); }
 .port-grid-add .port-grid-label { color: var(--vscode-textLink-foreground); cursor: pointer; }
 .host-ports-editor-mount { position: absolute; }

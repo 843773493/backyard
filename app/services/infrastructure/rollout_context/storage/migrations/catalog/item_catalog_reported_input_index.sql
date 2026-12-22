@@ -3,5 +3,5 @@ CREATE INDEX IF NOT EXISTS item_catalog_reported_input_index ON item_catalog(
     json_extract(projection_manifest_json,'$.projection_identity.model_call_id'), item_sequence DESC
 )
 WHERE status='completed'
-  AND json_type(projection_manifest_json,'$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')='integer'
-  AND json_extract(projection_manifest_json,'$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')>0;
+  AND json_type(projection_manifest_json,'$.extensions."backyard.checkpoint.annotations".value.token_usage.input_tokens')='integer'
+  AND json_extract(projection_manifest_json,'$.extensions."backyard.checkpoint.annotations".value.token_usage.input_tokens')>0;

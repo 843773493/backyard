@@ -29,7 +29,7 @@ app/abstractions/
 │   ├── custom_tool_context.py       自定义工具上下文
 │   ├── embeddings.py               Embedding 计算端口
 │   ├── internal_message.py         内部消息值对象
-│   ├── team.py                     团队存储、扇出与协调端口
+│   ├── team.py                     Workspace 团队装配与协调操作端口
 │   └── tool_selection.py           工具选择快照读取
 ├── 资源边界
 │   ├── browser_resources.py        Browser 动作与传输

@@ -138,9 +138,9 @@ class ForkDeadlineWatchdogClient {
 function forkWatchdogForThisDriver() {
   if (forkWatchdog) return forkWatchdog;
   const identity = assertIsolatedDriver(process.pid);
-  const artifactRoot = process.env.BOXTEAM_E2E_FORK_ARTIFACT_ROOT
-    || process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
-  if (!artifactRoot) throw new Error("缺少 fork deadline 诊断目录 BOXTEAM_E2E_FORK_ARTIFACT_ROOT");
+  const artifactRoot = process.env.BACKYARD_E2E_FORK_ARTIFACT_ROOT
+    || process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
+  if (!artifactRoot) throw new Error("缺少 fork deadline 诊断目录 BACKYARD_E2E_FORK_ARTIFACT_ROOT");
   forkWatchdog = new ForkDeadlineWatchdogClient(artifactRoot, process.pid, identity);
   return forkWatchdog;
 }
@@ -443,7 +443,7 @@ if (process.argv[2] === "--browser-driver-watchdog") {
 }
 
 export async function testControl(payload) {
-  const address = JSON.parse(process.env.BOXTEAM_E2E_TEST_CONTROL);
+  const address = JSON.parse(process.env.BACKYARD_E2E_TEST_CONTROL);
   return new Promise((resolve, reject) => {
     const connection = createConnection(address.port, address.host);
     connection.setEncoding("utf8");

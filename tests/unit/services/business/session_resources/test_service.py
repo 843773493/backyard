@@ -78,14 +78,16 @@ class FakeTerminalResourceOwner:
         self,
         *,
         session_id: str | None = None,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[dict[str, object]]:
         self.listed_session_ids.append(session_id)
         return [
             terminal
             for terminal in self.terminals
-            if session_id is None or any(
+            if (resource_ids is None or terminal["terminal_id"] in resource_ids)
+            and (session_id is None or any(
                 ref["session_id"] == session_id for ref in terminal["thread_associations"]
-            )
+            ))
         ]
 
     async def get_resource(self, terminal_id: str) -> dict[str, object]:
@@ -112,8 +114,11 @@ class FakeBrowserResourceOwner:
         self.deleted_browser_ids: list[str] = []
         self.woken_browser_ids: list[str] = []
 
-    async def list_resources(self, *, session_id: str) -> list[dict[str, object]]:
+    async def list_resources(
+        self, *, session_id: str, resource_ids: frozenset[str] | None = None,
+    ) -> list[dict[str, object]]:
         return [browser for browser in self.browsers if browser["status"] != "deleted"
+                and (resource_ids is None or browser["browser_id"] in resource_ids)
                 and any(ref["session_id"] == session_id for ref in browser["thread_associations"])]
 
     async def get_resource(self, resource_id: str) -> dict[str, object]:
@@ -221,8 +226,8 @@ async def test_resource_list_holds_read_admission_until_providers_finish(catalog
     entered, release, deleting = asyncio.Event(), asyncio.Event(), asyncio.Event()
     registry = SessionResourceProviderRegistry()
 
-    async def held_list(owner_id, *, include_history):
-        assert owner_id == session_id and include_history is True
+    async def held_list(owner_id, *, include_history, resource_ids=None):
+        assert owner_id == session_id and include_history is True and resource_ids is None
         entered.set()
         await release.wait()
         assert source.is_dir(), "已准入资源读取完成前，删除不得隔离 Session 目录"
@@ -267,7 +272,7 @@ async def test_resource_list_api_rejects_deleting_session_before_provider_reads(
     registry = SessionResourceProviderRegistry()
     provider_calls = []
 
-    async def observed_list(owner_id, *, include_history):
+    async def observed_list(owner_id, *, include_history, resource_ids=None):
         provider_calls.append(owner_id)
         return []
 
@@ -459,7 +464,7 @@ def test_browser_resource_projection_excludes_checkpoint_real_path():
         "updated_at": "2026-07-05T01:02:04+00:00",
         "checkpoint": {
             "version": 1,
-            "path": "/home/user/secret-workspace/.boxteam/browser-manager/checkpoints/browser_checkpoint_path.json",
+            "path": "/home/user/secret-workspace/.bkyd/browser-manager/checkpoints/browser_checkpoint_path.json",
         },
     }
     resource = browser_to_session_resource(
@@ -640,7 +645,7 @@ async def test_list_includes_closed_background_task_history(
     session_bundle_factory,
 ):
     session_id = "ses_019c7618ac207a1e89d845aa0622881f"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -669,7 +674,7 @@ async def test_list_excludes_deleted_background_task_history(
     session_bundle_factory,
 ):
     session_id = "ses_019beb2ad93f78668af7471f0ac9538c"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -695,7 +700,7 @@ async def test_cleanup_session_cleans_jobs_background_tasks_and_terminals(
     session_bundle_factory,
 ):
     session_id = "ses_019b7fe1fe727dcf8650ad9c92cb293e"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     registry = build_background_registry(sessions_dir)
 
@@ -744,7 +749,7 @@ async def test_cancel_background_task_does_not_inject_monitor_reminder(
     session_bundle_factory,
 ):
     session_id = "ses_019c74e9583b7f338610345dcba9c87a"
-    sessions_dir = tmp_path / ".boxteam" / "sessions"
+    sessions_dir = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions_dir, session_id)
     saver = RolloutCheckpointSaver(sessions_dir=sessions_dir)
     owner = saver.forks.source.resolve_main_thread_owner(session_id)

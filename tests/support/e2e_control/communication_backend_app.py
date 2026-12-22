@@ -13,7 +13,7 @@ from tests.support.e2e_control.tool_observations import ObservedCanonicalItemSin
 
 runner.CanonicalItemSink = ObservedCanonicalItemSink
 
-if os.environ.get("BOXTEAM_TEST_REAL_COMMUNICATION_WAIT_CLOCK") == "1":
+if os.environ.get("BACKYARD_TEST_REAL_COMMUNICATION_WAIT_CLOCK") == "1":
     # 联邦等待的期限由 Gateway 使用真实 UTC 校验；不能让 Backend 的等待时钟冻结在进程启动前。
     app.state.clock_ports = replace(app.state.clock_ports, wait=None, deadline_timer=None)
 

@@ -87,7 +87,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
         assert str(root) not in str(error)
         assert await client.list_resources() == []
     assert not_directory.read_text(encoding="utf-8") == "原件不能被终端创建改写"
-    state = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")
+    state = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")
     assert state["terminals"] == []
     assert await owner.list_resources() == []
     # 真实 Python 创建入口消费同一正式拒绝，不能留下 phantom 资源或原 operation 占用。
@@ -102,7 +102,7 @@ async def test_real_terminal_http_failures_keep_native_details_in_server_diagnos
     assert owner._leases.leases_for_resource(rejected_record.resource_id) == []
     assert await owner.list_resources() == []
     run = TestRunContext.from_test_file(Path(request.node.path))
-    logs = run.boxteam_home_for_node(request.node.nodeid) / "state/logs"
+    logs = run.backyard_home_for_node(request.node.nodeid) / "state/logs"
     diagnostic = "\n".join(path.read_text() for path in logs.rglob("*.log"))
     assert str(not_directory) in diagnostic
     assert "ENOENT" in diagnostic
@@ -152,11 +152,11 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
     record, = owner._store.all()
     rid = record.resource_id
     assert str(root) not in str(error)
-    state = read_terminal_state(root / ".boxteam/terminal-manager/terminals.sqlite")
+    state = read_terminal_state(root / ".bkyd/terminal-manager/terminals.sqlite")
     native, = state["terminals"]
     assert native["terminal_id"] == rid
     assert native["release_reason"] == "terminal_startup_failed"
-    ledger = read_lease_snapshot(root / ".boxteam/resources.sqlite")
+    ledger = read_lease_snapshot(root / ".bkyd/resources.sqlite")
     lease, = [item for item in ledger["leases"] if item["resource_id"] == rid]
     original_lease_id = lease["lease_id"]
     receipt = error.creation_receipt
@@ -181,7 +181,7 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
     if lose_receipt:
         assert calls == [rid]
     # 新建领域 owner 从原文件恢复；不得重放 POST 或替产品填写终态。
-    cold_leases = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
+    cold_leases = ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite")
     cold = TerminalResourceOwner(
         working_directories=owner._working_directories, file_paths=owner._file_paths,
         sessions=owner._sessions, threads=owner._threads, transport=owner._transport,
@@ -195,7 +195,7 @@ async def test_real_terminal_startup_failure_preserves_identity_and_requires_sto
     assert cold_leases.get_lease(original_lease_id).status == "settled"
     if lose_receipt:
         assert calls == [rid]
-    logs = TestRunContext.from_test_file(Path(request.node.path)).boxteam_home_for_node(request.node.nodeid) / "state/logs"
+    logs = TestRunContext.from_test_file(Path(request.node.path)).backyard_home_for_node(request.node.nodeid) / "state/logs"
     diagnostic = "\n".join(path.read_text() for path in logs.rglob("*.log"))
     assert str(root) in diagnostic
     if mode == "missing":
@@ -213,7 +213,7 @@ async def test_real_terminal_tool_preserves_native_external_workdir(
     external = root.with_name(f"external-{uuid4().hex}")
     external.mkdir()
     probe = external / "terminal-cwd-probe.txt"
-    probe.write_text("BOXTEAM_NATIVE_EXTERNAL_CWD", encoding="utf-8")
+    probe.write_text("BACKYARD_NATIVE_EXTERNAL_CWD", encoding="utf-8")
     execute = create_exec_command_tool(
         session_id, terminal_owner=owner, invocation_context=context,
     )
@@ -222,11 +222,11 @@ async def test_real_terminal_tool_preserves_native_external_workdir(
             "cmd": "cat terminal-cwd-probe.txt", "workdir": str(external),
             "yield_time_ms": 1000,
         })
-        assert "BOXTEAM_NATIVE_EXTERNAL_CWD" in result["output"]
+        assert "BACKYARD_NATIVE_EXTERNAL_CWD" in result["output"]
         assert result["exit_code"] == 0
         assert str(root) not in json.dumps(result)
         assert str(external) not in json.dumps(result)
-        assert probe.read_text(encoding="utf-8") == "BOXTEAM_NATIVE_EXTERNAL_CWD"
+        assert probe.read_text(encoding="utf-8") == "BACKYARD_NATIVE_EXTERNAL_CWD"
     finally:
         probe.unlink()
         external.rmdir()
@@ -243,7 +243,7 @@ async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snaps
     node = shutil.which("node")
     assert node is not None
     # 源命令只带 Base64；真实 PTY 回显不会被误认成探针的标准输出。
-    data = "\x1b]0;BOXTEAM_PROBE_TITLE\x07\x1b[32m中文输出\x1b[0m\r\n"
+    data = "\x1b]0;BACKYARD_PROBE_TITLE\x07\x1b[32m中文输出\x1b[0m\r\n"
     payload = base64.b64encode(data.encode()).decode("ascii")
     command = [node, "-e", f"process.stdout.write(Buffer.from('{payload}','base64'))"]
     result = await execute.ainvoke({
@@ -253,7 +253,7 @@ async def test_real_terminal_tool_projects_plain_text_without_changing_pty_snaps
     assert result["exit_code"] == 0
     assert "中文输出" in result["output"]
     assert "\x1b" not in result["output"]
-    assert "BOXTEAM_PROBE_TITLE" not in result["output"]
+    assert "BACKYARD_PROBE_TITLE" not in result["output"]
     snapshot = await container.terminal_plugin_client.get_resource(result["terminal_id"])
     assert re.search(r"\x1b\[[0-9;]*32m", snapshot["buffer"])
 
@@ -267,7 +267,7 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
     directory = owner.workspace_root / "附件处理 with spaces"
     directory.mkdir()
     original = directory / "probe.txt"
-    original.write_text("BOXTEAM_SHARED_DIRECTORY_INPUT", encoding="utf-8")
+    original.write_text("BACKYARD_SHARED_DIRECTORY_INPUT", encoding="utf-8")
     uri = resource_display_uri(
         scope="workspace", scope_id=owner.workspace_id, kind="files",
         tail_segments=("root", directory.name),
@@ -281,8 +281,8 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
     command = [node, "--input-type=module", "-e", (
         "import { readFileSync, writeFileSync } from 'node:fs'; "
         "process.stdout.write(readFileSync('probe.txt')); "
-        "process.stdout.write('boxteam://literal-command-text'); "
-        "writeFileSync('output.txt', 'BOXTEAM_DERIVED_OUTPUT');"
+        "process.stdout.write('backyard://literal-command-text'); "
+        "writeFileSync('output.txt', 'BACKYARD_DERIVED_OUTPUT');"
     )]
     command_text = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
     receipts: list[dict[str, object]] = []
@@ -292,11 +292,11 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
             "workdir": workdir, "yield_time_ms": 1000,
         })
         assert result["exit_code"] == 0
-        assert "BOXTEAM_SHARED_DIRECTORY_INPUT" in result["output"]
-        assert "boxteam://literal-command-text" in result["output"]
+        assert "BACKYARD_SHARED_DIRECTORY_INPUT" in result["output"]
+        assert "backyard://literal-command-text" in result["output"]
         assert result["cwd_relative"] == directory.name
         assert str(owner.workspace_root) not in json.dumps(result)
-        assert (directory / "output.txt").read_text() == "BOXTEAM_DERIVED_OUTPUT"
+        assert (directory / "output.txt").read_text() == "BACKYARD_DERIVED_OUTPUT"
         (directory / "output.txt").unlink()
         record = await owner.get_resource(result["terminal_id"])
         assert record["status"] == "deleted"
@@ -304,23 +304,23 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
         assert owner._leases.leases_for_resource(result["terminal_id"]) == []
         receipts.append(result)
     assert len({item["terminal_id"] for item in receipts}) == 3
-    assert original.read_text(encoding="utf-8") == "BOXTEAM_SHARED_DIRECTORY_INPUT"
+    assert original.read_text(encoding="utf-8") == "BACKYARD_SHARED_DIRECTORY_INPUT"
     if os.name != "nt":
         native_directory = owner.workspace_root / "build:" / "debug"
         native_directory.mkdir(parents=True)
-        (native_directory / "probe.txt").write_text("BOXTEAM_NATIVE_COLON_DIRECTORY", encoding="utf-8")
+        (native_directory / "probe.txt").write_text("BACKYARD_NATIVE_COLON_DIRECTORY", encoding="utf-8")
         for workdir in ("build://debug", str(owner.workspace_root) + "/build://debug"):
             result = await execute.ainvoke({"cmd": "cat probe.txt", "workdir": workdir, "yield_time_ms": 1000})
             assert result["exit_code"] == 0
-            assert "BOXTEAM_NATIVE_COLON_DIRECTORY" in result["output"]
+            assert "BACKYARD_NATIVE_COLON_DIRECTORY" in result["output"]
             assert result["cwd_relative"] == "build:/debug"
             assert str(owner.workspace_root) not in json.dumps(result)
             assert (await owner.get_resource(result["terminal_id"]))["status"] == "deleted"
             assert owner._leases.leases_for_resource(result["terminal_id"]) == []
             receipts.append(result)
     state_files = [
-        owner._store.path, owner.workspace_root / ".boxteam/resources.sqlite",
-        owner.workspace_root / ".boxteam/terminal-manager/terminals.sqlite",
+        owner._store.path, owner.workspace_root / ".bkyd/resources.sqlite",
+        owner.workspace_root / ".bkyd/terminal-manager/terminals.sqlite",
     ]
     def persisted_states() -> dict[Path, object]:
         return {path: read_terminal_state(path) if path.name == "terminals.sqlite" else path.read_bytes() for path in state_files}
@@ -381,9 +381,9 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     result = await execute.ainvoke(
         {
             "cmd": (
-                "printf 'BOXTEAM_TERMINAL_OK\\n'; read value; "
-                "printf 'BOXTEAM_STDIN:%s\\n' \"$value\"; "
-                f"printf '%016000d\\nBOXTEAM_TAIL\\n' 0; exit {exit_code}"
+                "command -v rg; printf 'BACKYARD_TERMINAL_OK\\n'; read value; "
+                "printf 'BACKYARD_STDIN:%s\\n' \"$value\"; "
+                f"printf '%016000d\\nBACKYARD_TAIL\\n' 0; exit {exit_code}"
             ),
             "yield_time_ms": 1000,
         }
@@ -392,9 +392,10 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     assert result["status"] == "running"
     assert result["session_id"] == result["terminal_id"]
     assert (
-        "BOXTEAM_TERMINAL_OK" in result["output"]
-        and "__BOXTEAM_CMD_" not in result["output"]
+        "BACKYARD_TERMINAL_OK" in result["output"]
+        and "__BACKYARD_CMD_" not in result["output"]
     )
+    assert str(Path.cwd() / "out/native/ripgrep/rg") in result["output"].splitlines()
     resource = await owner.get_resource(result["terminal_id"])
     assert resource["source_thread"] == {
         "session_id": session_id,
@@ -406,12 +407,12 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     completed = await write.ainvoke(
         {
             "session_id": result["terminal_id"],
-            "chars": "boxteam-input\r",
+            "chars": "backyard-input\r",
             "yield_time_ms": 1000,
         }
     )
-    assert "BOXTEAM_STDIN:boxteam-input" in completed["output"]
-    assert "BOXTEAM_TAIL" in completed["output"]
+    assert "BACKYARD_STDIN:backyard-input" in completed["output"]
+    assert "BACKYARD_TAIL" in completed["output"]
     assert "仅显示首尾" in completed["output"]
     assert len(completed["output"].encode()) <= 8_000 < completed["original_token_count"] * 4
     assert completed["exit_code"] == exit_code
@@ -560,21 +561,21 @@ async def test_actual_python_crash_stopped_pty_settles_persisted_lease_and_allow
         asyncio.run(crash())
     """)
     run = TestRunContext.from_test_file(Path(request.node.path))
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = run.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     async with developer_tools_gateway_for_workspace(
-        workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, boxteam_home=home,
+        workspace_root=root, artifacts_dir=run.artifacts_dir, gateway_port=port, backyard_home=home,
         plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
         crashed = await asyncio.to_thread(
             subprocess.run, ["uv", "run", "--no-sync", "python", "-c", child, str(root)],
             capture_output=True, text=True, timeout=45, check=False,
         )
         assert crashed.returncode == 71, crashed.stderr
         identity = json.loads(crashed.stdout.splitlines()[-1])
-        persisted = read_lease_snapshot(root / ".boxteam" / "resources.sqlite")
+        persisted = read_lease_snapshot(root / ".bkyd" / "resources.sqlite")
         assert next(lease for lease in persisted["leases"] if lease["lease_id"] == identity["lease_id"])["status"] == "active"
         workspace_id = load_or_create_workspace_id(root)
         with (

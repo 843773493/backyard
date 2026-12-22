@@ -27,7 +27,7 @@ def workspace_root(empty_workspace_scope: tuple[str, Path]) -> Path:
 
 
 def test_tool_output_missing_session_is_missing_resource(workspace_root: Path, session_bundle_factory):
-    session_bundle_factory(workspace_root / ".boxteam/sessions", "ses_019bd0aa8bb2784aaadbe51563ee17f0")
+    session_bundle_factory(workspace_root / ".bkyd/sessions", "ses_019bd0aa8bb2784aaadbe51563ee17f0")
     missing_session = "ses_019c3567da377a6f855e1bddac8f1f76"
     uri = session_artifact_uri(read_workspace_id(workspace_root), missing_session, "tool-results", "tool_" + "a" * 24 + ".txt")
     store = ToolOutputStore(workspace_root=workspace_root)
@@ -50,12 +50,12 @@ def test_tool_output_store_keeps_small_result_unchanged(workspace_root: Path) ->
     )
 
     assert result is message
-    if (workspace_root / ".boxteam").exists():
+    if (workspace_root / ".bkyd").exists():
         # catalog 模式：ToolOutputStore 构造经 path_utils 工厂装配 SQLite
         # catalog（开关副作用），但不允许物化任何工具输出产物。
-        assert not list((workspace_root / ".boxteam").rglob("tool-results"))
-        assert not (workspace_root / ".boxteam" / "sessions").exists()
-    # 旧模式：构造零副作用（.boxteam 不存在即完整锁定）。
+        assert not list((workspace_root / ".bkyd").rglob("tool-results"))
+        assert not (workspace_root / ".bkyd" / "sessions").exists()
+    # 旧模式：构造零副作用（.bkyd 不存在即完整锁定）。
 
 
 def test_tool_output_store_persists_exact_large_result_and_returns_preview(
@@ -64,7 +64,7 @@ def test_tool_output_store_persists_exact_large_result_and_returns_preview(
 ) -> None:
     session_id = "ses_019bd0aa8bb2784aaadbe51563ee17f0"
     session_dir = session_bundle_factory(
-        workspace_root / ".boxteam" / "sessions",
+        workspace_root / ".bkyd" / "sessions",
         session_id,
     )
     content = "\n".join(f"large-line-{index:04d}: {'内容' * 20}" for index in range(80))
@@ -126,7 +126,7 @@ def test_tool_output_store_reuses_identical_tool_call_output(
     session_bundle_factory,
 ) -> None:
     session_id = "ses_019c268530e971098bb8da438d000f00"
-    session_bundle_factory(workspace_root / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(workspace_root / ".bkyd" / "sessions", session_id)
     content = "x" * 2_000
     store = ToolOutputStore(
         workspace_root=workspace_root,
@@ -157,7 +157,7 @@ def test_tool_output_store_keeps_large_exec_command_result_valid_json(
     session_bundle_factory,
 ) -> None:
     session_id = "ses_019bea2f102b7f6c805a92b787288ac0"
-    session_bundle_factory(workspace_root / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(workspace_root / ".bkyd" / "sessions", session_id)
     full_payload = {
         "chunk_id": "term_large",
         "exit_code": 0,
@@ -193,7 +193,7 @@ def test_tool_output_middleware_uses_custom_target_name(
     session_bundle_factory,
 ) -> None:
     session_id = "ses_019c49d551f17a0686eed4c785689d2a"
-    session_bundle_factory(workspace_root / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(workspace_root / ".bkyd" / "sessions", session_id)
     store = ToolOutputStore(
         workspace_root=workspace_root,
         max_lines=20,
@@ -230,7 +230,7 @@ async def test_approval_edit_materializes_output_under_selected_target(mode, wor
     from langgraph.prebuilt.tool_node import ToolCallRequest
 
     session = "ses_019c49d551f17a0686eed4c785689d2a"
-    session_bundle_factory(workspace_root / ".boxteam/sessions", session)
+    session_bundle_factory(workspace_root / ".bkyd/sessions", session)
     store = ToolOutputStore(workspace_root=workspace_root, max_lines=20, max_bytes=1024)
     middleware = ToolOutputMiddleware(session_id=session, store=store)
     original = ToolCall(name="invoke_extension_tool", args={"tool_name": "original_target", "arguments": {}}, id="edited-call", type="tool_call")
@@ -272,7 +272,7 @@ def test_tool_output_uri_reopens_after_owner_restart_and_rejects_other_session(w
     import pytest
 
     session_id = "ses_019bd0aa8bb2784aaadbe51563ee17f0"
-    session_bundle_factory(workspace_root / ".boxteam/sessions", session_id)
+    session_bundle_factory(workspace_root / ".bkyd/sessions", session_id)
     store = ToolOutputStore(workspace_root=workspace_root, max_lines=8, max_bytes=1024)
     body = "hit\r\n" * 1000
     bounded = store.limit_message(session_id=session_id, tool_name="large", tool_call_id="call-reopen",

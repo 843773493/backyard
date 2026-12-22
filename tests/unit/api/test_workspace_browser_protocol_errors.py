@@ -13,7 +13,7 @@ from app.services.infrastructure.browser_plugin_client import BrowserPluginClien
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.sessions import SESSION_A, WORKSPACE_ID
 
-BROWSER_SERVICE_URL = "http://browser.test/api/gateway/service-plugins/boxteam.developer-tools/browser/services/http"
+BROWSER_SERVICE_URL = "http://browser.test/api/gateway/service-plugins/backyard.developer-tools/browser/services/http"
 
 
 @pytest.mark.parametrize("native_path", [
@@ -114,7 +114,7 @@ def test_malformed_response_keeps_original_diagnostics_and_durable_unknown(
     listed = browser_resource_api_client.get("/api/v1/resources?kind=browser")
     assert listed.status_code == 200, listed.text
     assert listed.json()["data"]["items"] == [current]
-    saved = json.loads((browser_owner_bundle.root / ".boxteam/browser-resources.json").read_text())
+    saved = json.loads((browser_owner_bundle.root / ".bkyd/browser-resources.json").read_text())
     assert saved["records"][0]["error"] == expected
     pending, = browser_owner_bundle.leases.leases_for_resource(rid)
     assert pending.status == "reconcile_required"
@@ -146,7 +146,7 @@ def test_malformed_successful_grant_marks_unknown_before_api_serialization(
     elif field != "headers":
         grant[field] = value
     headers = {} if field == "headers" else {
-        "X-BoxTeam-Plugin-Instance-Id": "browser-instance", "X-BoxTeam-Plugin-Gateway-Id": "gateway_test",
+        "X-Backyard-Plugin-Instance-Id": "browser-instance", "X-Backyard-Plugin-Gateway-Id": "gateway_test",
     }
     attempts: list[tuple[str, str]] = []
 
@@ -205,7 +205,7 @@ def test_empty_revision_receipt_cannot_finish_owner_restart_recovery(
     expected = "ValueError: 浏览器管理器响应协议错误: stage=browser；请查看工作区浏览器服务日志"
     assert failed.status_code == 400, failed.text
     assert failed.json() == {"detail": expected}
-    saved = json.loads((browser_owner_bundle.root / ".boxteam/browser-resources.json").read_text())
+    saved = json.loads((browser_owner_bundle.root / ".bkyd/browser-resources.json").read_text())
     assert saved["records"][0]["reconciliation_status"] == "unknown"
     assert saved["records"][0]["error"] == expected
     frozen_revision = saved["records"][0]["owner_revision"]
@@ -225,7 +225,7 @@ def test_empty_revision_receipt_cannot_finish_owner_restart_recovery(
     assert blocked.status_code == 400, blocked.text
     assert blocked.json() == {"detail": expected}
     assert attempts == [f"{BROWSER_SERVICE_URL}/api/browsers/{rid}/owner-revision?package_version=0.1.0&workspace_id={WORKSPACE_ID}"] * 2
-    persisted = json.loads((browser_owner_bundle.root / ".boxteam/browser-resources.json").read_text())
+    persisted = json.loads((browser_owner_bundle.root / ".bkyd/browser-resources.json").read_text())
     assert persisted["records"][0]["owner_revision"] == frozen_revision
     assert persisted["records"][0]["reconciliation_status"] == "unknown"
     assert persisted["records"][0]["error"] == expected

@@ -17,9 +17,9 @@ SELECT checkpoint_id, checkpoint_json, metadata_json, versions_seen_type, versio
 FROM checkpoints WHERE runtime_retired=0;
 
 UPDATE checkpoints SET
-    metadata_json=json_remove(metadata_json,'$.boxteam_graph_execution',
-        '$.boxteam_graph_recovery_shape','$.boxteam_graph_recovery_extensions',
-        '$.boxteam_job_id','$.boxteam_session_id','$.ls_integration','$.lc_agent_name','$.ls_provider'),
+    metadata_json=json_remove(metadata_json,'$.backyard_graph_execution',
+        '$.backyard_graph_recovery_shape','$.backyard_graph_recovery_extensions',
+        '$.backyard_job_id','$.backyard_session_id','$.ls_integration','$.lc_agent_name','$.ls_provider'),
     checkpoint_json=json_remove(checkpoint_json,'$.id','$.v','$.ts')
 WHERE runtime_retired=0;
 DROP INDEX checkpoints_unretired_runtime;

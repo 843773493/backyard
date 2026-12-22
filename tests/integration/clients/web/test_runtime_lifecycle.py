@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -38,7 +38,7 @@ from tests.support.workspaces import (
 async def lifecycle_gateway(
     request: pytest.FixtureRequest, prepared_developer_tools_package: Path,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, TestRunContext]]:
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port = integration_ports_for_file(Path(request.node.path)).port(20)
     base = f"http://127.0.0.1:{port}"
@@ -53,12 +53,12 @@ async def lifecycle_gateway(
     )
     prepare_developer_tools_configuration(workspace, base, package_version=prepared_developer_tools_package.name,
                                           plugin_ids=frozenset({"browser"}))
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     seed_developer_tools_package(prepared_developer_tools_package, home)
     gateway = await asyncio.to_thread(
         start_gateway_process, workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets)},
+        backyard_home=home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets)},
     )
     try:
         async with httpx.AsyncClient(base_url=base, headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
@@ -91,9 +91,9 @@ async def test_browser_policy_sync_and_disconnected_runtime(
                "node", "tests/integration/clients/web/runtime_lifecycle.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": gateway,
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result), "BOXTEAM_BROWSER_GATEWAY_ID": owner_id,
-                 "BOXTEAM_BROWSER_WORKSPACE_ID": target, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": gateway,
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result), "BACKYARD_BROWSER_GATEWAY_ID": owner_id,
+                 "BACKYARD_BROWSER_WORKSPACE_ID": target, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")
     (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr, encoding="utf-8")

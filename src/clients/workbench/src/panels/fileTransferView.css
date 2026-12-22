@@ -1,4 +1,4 @@
-.boxteam-file-transfers {
+.backyard-file-transfers {
   --transfer-border: var(--vscode-panel-border, transparent);
   --transfer-muted: var(--vscode-descriptionForeground);
   --transfer-accent: var(--vscode-focusBorder);
@@ -61,7 +61,7 @@
   inset-block-start: 0;
   z-index: 1;
   min-height: 22px;
-  background: var(--bt-reading-background);
+  background: var(--bkyd-reading-background);
   color: var(--transfer-muted);
   border-bottom: 1px solid var(--transfer-border);
   font-size: 11px;
@@ -151,7 +151,7 @@ button.transfer-file { cursor: pointer; }
   gap: 4px;
   padding: 2px 6px;
   border: 1px solid var(--vscode-button-secondaryBackground, transparent);
-  border-radius: var(--bt-radius-small, 4px);
+  border-radius: var(--bkyd-radius-small, 4px);
   background: transparent;
   color: inherit;
   font: inherit;
@@ -164,8 +164,8 @@ button.transfer-file { cursor: pointer; }
   outline: 1px solid var(--transfer-accent);
   outline-offset: -1px;
 }
-.transfer-problem:not(.codicon) { background: var(--bt-error-background); color: var(--bt-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; overflow-wrap: anywhere; }
-.transfer-problem.codicon { color: var(--bt-status-danger); }
+.transfer-problem:not(.codicon) { background: var(--bkyd-error-background); color: var(--bkyd-error-foreground); border-inline-start: 2px solid currentColor; padding: 4px 8px; overflow-wrap: anywhere; }
+.transfer-problem.codicon { color: var(--bkyd-status-danger); }
 .transfer-detail {
   display: grid;
   justify-items: start;
@@ -194,7 +194,7 @@ button.transfer-file { cursor: pointer; }
 @container transfer-panel (width < 790px) {
   .transfer-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 120px) 84px 52px; gap: 5px; }
   .transfer-destination, .transfer-meter-label { display: none; }
-  .transfer-actions { container: bt-action-toolbar / inline-size; }
+  .transfer-actions { container: bkyd-action-toolbar / inline-size; }
   .transfer-actions .transfer-button { padding-inline: 4px; }
 }
 @container transfer-panel (width < 500px) {

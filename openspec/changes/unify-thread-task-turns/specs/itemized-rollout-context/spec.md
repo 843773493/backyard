@@ -275,7 +275,7 @@ LangChain、native、history 和 Provider 诊断投影 MUST 复用同一 authori
 
 `bindings_hash` MUST只覆盖按activation ordinal排列的resource identity/kind/scope/facet/revision/integrity token/availability/display URI等实际选择语义，provider-neutral`plan_hash`只使用该bindings hash及其它实际context selection。独立`activation_provenance_hash` MUST覆盖snapshot kind、`parent_kind + parent_bindings_hash`关系描述、activation policy revision/hash、Registry generation及各binding effective boundary/captured generation；具体`parent_execution_snapshot_id`由typed relation/FK及turn-bound binding逐字节复用校验保护。`activation_snapshot_id`、Turn/model-call identity和captured_at只作typed relation，不进入内容hash。policy/effective boundary/generation不得进入bindings/plan hash；相同wire选择不能因为无关resource event、新Turn identity、policy发布或重启generation而改变hash。display URI只作provenance，不得替代resource identity、capability、dedupe或幂等key；URI不包含revision。恢复、replay、history、fork和Provider projection MUST使用已封存resource identity/revision/hash/snapshot ref，不得把display URI解析为当前资源，不得访问当前文件、network endpoint或ResourceRegistry补造历史。owner、parent/policy、ordinal、URI/resource binding、integrity或required snapshot任一缺失/冲突时必须显式失败。
 
-模型可见或普通history projection只能返回策略允许的display URI、resource kind/scope/facet、revision安全标识、availability和typed provenance ref；provider locator、credential、内部 handle 和受保护正文 MUST NOT 作为公开资源引用进入 JSONL、普通 history、模型请求日志或工具结果；普通正文、展示和诊断中的原生路径按统一 URI owner 职责合同保留。Skill source URI属于resource/context envelope而不是Skill metadata。正常v2 runtime不得从旧`.boxteam/.../SKILL.md`、`read_file_path`、middleware location字符串或当前catalog反推resource provenance，也不得双写兼容字段。
+模型可见或普通history projection只能返回策略允许的display URI、resource kind/scope/facet、revision安全标识、availability和typed provenance ref；provider locator、credential、内部 handle 和受保护正文 MUST NOT 作为公开资源引用进入 JSONL、普通 history、模型请求日志或工具结果；普通正文、展示和诊断中的原生路径按统一 URI owner 职责合同保留。Skill source URI属于resource/context envelope而不是Skill metadata。正常v2 runtime不得从旧`.bkyd/.../SKILL.md`、`read_file_path`、middleware location字符串或当前catalog反推resource provenance，也不得双写兼容字段。
 
 assembly 检查响应 MUST在同一 authority read snapshot 内取得已校验 assembly、canonical history 和 sealed resource activation，不能另读当前 Registry 或重读来源补齐。`SessionContextItemDTO.resource_refs` 只在 assembly 记录按封存 binding 顺序返回安全资源摘要；每条包含 nullable `display_uri`、`resource_kind`、`owner_scope`、`facet`、`availability`、稳定展示 `revision` 和 typed `provenance_ref={kind:sealed_resource,token}`。展示 revision 固定为 `sha256_jcs({schema:resource-display-revision:v1,revision:<封存语义revision>})`，不直接回显任意格式的原 revision；provenance token 是 owner/snapshot/resource/revision 的固定 opaque 哈希，只用于比较来源身份，不能定位或授权当前资源。不得返回 activation snapshot ID、detail/snapshot/lineage reference、members、content hash、payload 或凭据。该摘要不生成 canonical item，也不影响 Turn统计。
 
@@ -335,13 +335,13 @@ assembly 检查响应 MUST在同一 authority read snapshot 内取得已校验 a
 
 #### Scenario: 旧路径型来源字段进入正常v2运行时
 
-- **WHEN** 正常v2 plan、assembly或history记录只携带`.boxteam` Skill路径、`read_file_path`或middleware location而缺少typed resource provenance
+- **WHEN** 正常v2 plan、assembly或history记录只携带`.bkyd` Skill路径、`read_file_path`或middleware location而缺少typed resource provenance
 - **THEN** 系统返回schema/provenance错误并停止seal/restore/dispatch，不创建兼容ResourceProvenanceRef、不双写也不回退猜测
 
 #### Scenario: 模型只能看到安全虚拟来源
 
 - **WHEN** Skill activation来自Gateway全局资源并进入history或工具结果
-- **THEN** projection可以返回`boxteam://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`及安全revision标识，但不得返回`${BOXTEAM_HOME}`路径、provider handle、credential或完整受保护正文
+- **THEN** projection可以返回`backyard://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`及安全revision标识，但不得返回`${BACKYARD_HOME}`路径、provider handle、credential或完整受保护正文
 
 ### Requirement: Rollout JSONL 是不可变 item 事实日志
 

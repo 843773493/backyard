@@ -85,7 +85,7 @@ class SessionDefaults:
     def workspace_session_defaults_path(self) -> Path:
         if self._workspace_root is None:
             raise RuntimeError("ConfigService 未绑定工作区，无法保存工作区会话默认值")
-        return self._workspace_root / ".boxteam" / "settings" / "session_defaults.json"
+        return self._workspace_root / ".bkyd" / "settings" / "session_defaults.json"
 
     def read_workspace_session_defaults(self) -> dict[str, object]:
         if self._workspace_root is None:

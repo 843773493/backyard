@@ -3,12 +3,45 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 
 from app.core.distribution_identity import MANIFEST_ENV, load_bundled_plugin_versions
 
 BUNDLED_PLUGIN_VERSION = "@bundled"
+TEAM_PLUGIN_PACKAGE = "backyard.team"
+TEAM_PLUGIN_ID = "team"
+
+
+def is_workspace_host_plugin(package_id: str, plugin_id: str) -> bool:
+    return (package_id, plugin_id) == (TEAM_PLUGIN_PACKAGE, TEAM_PLUGIN_ID)
+
+
+def workspace_host_binding(entry: Mapping[str, object]) -> bool:
+    return is_workspace_host_plugin(str(entry["package_id"]), str(entry["plugin_id"]))
+
+
+def require_workspace_host_selection(entry: Mapping[str, object]) -> None:
+    if entry.get("pinned") or entry.get("package_version") != BUNDLED_PLUGIN_VERSION:
+        raise ValueError("团队插件跟随应用发行，绑定版本必须是 @bundled 且不能固定")
+
+
+def bundled_team_default() -> dict[str, object] | None:
+    if _bundled_version(TEAM_PLUGIN_PACKAGE) is None:
+        return None
+    return {
+        "package_id": TEAM_PLUGIN_PACKAGE,
+        "plugin_id": TEAM_PLUGIN_ID,
+        "package_version": BUNDLED_PLUGIN_VERSION,
+        "enabled": True,
+    }
+
+
+def with_workspace_bundled_defaults(entries: Sequence[object]) -> Sequence[object]:
+    default = bundled_team_default()
+    if default is not None and not any(isinstance(entry, Mapping) and workspace_host_binding(entry) for entry in entries):
+        return (*entries, default)
+    return entries
 
 
 @lru_cache(maxsize=1)
@@ -55,7 +88,13 @@ def project_plugin_versions(config: dict[str, object], *sections: str) -> dict[s
     plugins = config.get("plugins")
     if not isinstance(plugins, dict):
         return config
-    return {**config, "plugins": {**plugins, **{
-        section: {**group, "entries": [resolve_plugin_version(entry) for entry in group["entries"]]}
-        for section in sections if (group := plugins.get(section)) and group.get("entries")
-    }}}
+    result = {**plugins}
+    for section in sections:
+        group = plugins.get(section)
+        if group is None:
+            continue
+        entries = group.get("entries", [])
+        if section == "workspace_defaults":
+            entries = with_workspace_bundled_defaults(entries)
+        result[section] = {**group, "entries": [resolve_plugin_version(entry) for entry in entries]}
+    return {**config, "plugins": result}

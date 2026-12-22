@@ -86,7 +86,7 @@ async def test_submission_uses_workspace_receipt_and_never_reposts(
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert request.headers["X-Request-ID"] == "request"
-        assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         assert request.extensions["timeout"]["read"] is not None
         if request.method == "POST":
             payload = json.loads(request.content)

@@ -6,13 +6,13 @@ import asyncio
 import logging
 import re
 from collections.abc import AsyncIterable, Callable, Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from typing import Annotated
 from urllib.parse import unquote
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -54,7 +54,11 @@ from app.gateway.proxy_upstream import (
     relay_websocket_upstream_to_client,
     send_upstream_request,
 )
-from app.gateway.runtime.service_plugins.runtime import PluginObservationUnavailable
+from app.gateway.runtime.service_plugins.runtime import (
+    GatewayPluginRuntime,
+    PluginObservationUnavailable,
+    PluginServiceEndpoint,
+)
 from app.gateway.server.management_routes import management_gateway_route
 from app.protocol.event_stream import (
     EVENT_MEDIA_TYPE,
@@ -80,6 +84,7 @@ BINDING_DEBUG_RUNTIME_PATH = "/api/gateway/service-plugins/{package_id}/{plugin_
 INSTANCE_DEBUG_RUNTIME_PATH = "/api/gateway/service-plugins/{package_id}/{plugin_id}/instances/{instance_id}/debug-runtime"
 _workspace_id_adapter = TypeAdapter(CanonicalWorkspaceId)
 _OBSERVATION = re.compile(r"observations/([a-z][a-z0-9_-]{0,63})/events")
+_RESOURCE_STREAM_READY_TIMEOUT_SECONDS = 15
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,19 +127,45 @@ def plugin_gateway_route(request: Request, payload: PluginTarget,
         yield None
 
 
-@contextmanager
-def _route(connection: HTTPConnection, auth: GatewayAuthContext, *, package_id: str,
+async def _wait_for_resource_endpoint(request: Request, owner: GatewayPluginRuntime,
+                                      binding: PluginBinding, service_id: str) -> PluginServiceEndpoint:
+    endpoint: PluginServiceEndpoint | None = None
+    disconnected = False
+
+    async def resolve() -> None:
+        nonlocal endpoint
+        endpoint = await owner.wait_for_service_endpoint(binding, service_id=service_id)
+
+    async def watch_disconnect() -> None:
+        nonlocal disconnected
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        disconnected = True
+
+    try:
+        async with asyncio.timeout(_RESOURCE_STREAM_READY_TIMEOUT_SECONDS):
+            await run_channel(resolve(), watch_disconnect())
+    except TimeoutError as error:
+        raise HTTPException(503, f"等待插件服务就绪超时: {binding.package_id}/{binding.plugin_id}, "
+                            f"workspace_id={binding.workspace_id}") from error
+    if disconnected:
+        raise HTTPException(499, "等待插件服务就绪时订阅端已断开")
+    assert endpoint is not None
+    return endpoint
+
+
+async def _route(references: ExitStack, connection: HTTPConnection, auth: GatewayAuthContext, *, package_id: str,
            plugin_id: str, workspace_id: str | None, package_version: str | None,
            instance_id: str | None, service_id: str, path: str, websocket: bool = False,
            observation_id: str | None = None, bounded_stream: bool = False,
-           policy: PluginServiceProxyPolicy = _DEFAULT_POLICY, debug_control: bool = False) -> Iterator[_ServiceRoute]:
+           policy: PluginServiceProxyPolicy = _DEFAULT_POLICY, debug_control: bool = False) -> _ServiceRoute:
     registry = connection.app.state.registry
     header_gateway = parse_target_gateway_id(connection.headers.get(TARGET_GATEWAY_ID_HEADER))
     query_gateway = parse_target_gateway_id(connection.query_params.get("target_gateway_id"))
     if header_gateway and query_gateway and header_gateway != query_gateway:
         raise ValueError("插件服务目标 Gateway 头部与查询冲突")
     gateway_id = header_gateway or query_gateway or registry.gateway_id
-    header_connection = connection.headers.get("X-BoxTeam-Gateway-Connection-Id")
+    header_connection = connection.headers.get("X-Backyard-Gateway-Connection-Id")
     query_connection = connection.query_params.get("gateway_connection_id") if websocket else None
     if header_connection is not None and query_connection is not None and header_connection != query_connection:
         raise ValueError("插件服务 Gateway 连接头部与查询冲突")
@@ -142,63 +173,66 @@ def _route(connection: HTTPConnection, auth: GatewayAuthContext, *, package_id: 
     routing_params = {"token", "target_gateway_id"}
     if websocket:
         routing_params.add("gateway_connection_id")
-    with management_gateway_route(connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth,
-                                  workspace_id=workspace_id, streaming=websocket or bounded_stream) as remote:
-        query = [(key, value) for key, value in connection.query_params.multi_items() if key not in routing_params]
-        headers = {key: value for key, value in connection.headers.items()
-                   if key.lower() in {"content-type", "content-encoding", "accept", "last-event-id", "mcp-session-id", "mcp-protocol-version", "x-boxteam-plugin-instance-id", "x-boxteam-workspace-id"}}
-        if bounded_stream:
-            headers["Accept-Encoding"] = "identity"
-        caller_workspace_id = connection.headers.get("X-BoxTeam-Workspace-Id")
-        if caller_workspace_id is not None:
-            _workspace_id_adapter.validate_python(caller_workspace_id)
-            if (workspace_id is not None or observation_id is not None) and caller_workspace_id != workspace_id:
-                raise ValueError("插件实例与请求工作区不一致")
-        header_instance = connection.headers.get("X-BoxTeam-Plugin-Instance-Id")
-        if instance_id is not None and header_instance is not None and instance_id != header_instance:
-            raise ValueError("插件实例路径与请求头身份冲突")
-        selected_instance = instance_id or header_instance
-        if remote is not None:
-            if debug_control:
-                raise PermissionError("调试运行控制必须由原生 Gateway 转发")
-            headers.update(remote.headers)
-            url = build_upstream_url(remote.base_url, (), connection.url.path.lstrip("/"))
-            yield _ServiceRoute(url.copy_merge_params(tuple(query)), headers, remote.stopped, selected_instance or "", gateway_id, True)
-            return
-        # 工作区插件与 Backend 路由换代分离；Backend 单独重启不能退役原服务连接。
-        native_workspace = workspace_id or caller_workspace_id
-        if native_workspace is not None:
-            target = registry.resolve((gateway_id, native_workspace))
-            if target.connection_kind != "local":
-                raise LookupError("插件服务不属于原生工作区")
-        owner = connection.app.state.service_plugins
-        debug_ready = None
-        if observation_id is not None:
-            endpoint, allowed_query = owner.observation_endpoint((package_id, plugin_id, workspace_id),
-                service_id=service_id, observation_id=observation_id)
-            query = [(key, value) for key, value in query if key != "workspace_id"]
-            if (any(key not in allowed_query for key, _ in query)
-                    or any(len(value.encode("utf-8")) > 512 for _, value in query)):
-                raise ValueError("插件观察查询超出声明范围")
-            headers["X-BoxTeam-Observation-Actor"] = auth.peer_gateway_id or "local"
+    remote = references.enter_context(management_gateway_route(
+        connection, gateway_id=gateway_id, gateway_connection_id=connection_id, auth=auth,
+        workspace_id=workspace_id, streaming=websocket or bounded_stream))
+    query = [(key, value) for key, value in connection.query_params.multi_items() if key not in routing_params]
+    headers = {key: value for key, value in connection.headers.items()
+               if key.lower() in {"content-type", "content-encoding", "accept", "last-event-id", "mcp-session-id", "mcp-protocol-version", "x-backyard-plugin-instance-id", "x-backyard-workspace-id"}}
+    if bounded_stream:
+        headers["Accept-Encoding"] = "identity"
+    caller_workspace_id = connection.headers.get("X-Backyard-Workspace-Id")
+    if caller_workspace_id is not None:
+        _workspace_id_adapter.validate_python(caller_workspace_id)
+        if (workspace_id is not None or observation_id is not None) and caller_workspace_id != workspace_id:
+            raise ValueError("插件实例与请求工作区不一致")
+    header_instance = connection.headers.get("X-Backyard-Plugin-Instance-Id")
+    if instance_id is not None and header_instance is not None and instance_id != header_instance:
+        raise ValueError("插件实例路径与请求头身份冲突")
+    selected_instance = instance_id or header_instance
+    if remote is not None:
+        if debug_control:
+            raise PermissionError("调试运行控制必须由原生 Gateway 转发")
+        headers.update(remote.headers)
+        url = build_upstream_url(remote.base_url, (), connection.url.path.lstrip("/"))
+        return _ServiceRoute(url.copy_merge_params(tuple(query)), headers, remote.stopped, selected_instance or "", gateway_id, True)
+    # 工作区插件与 Backend 路由换代分离；Backend 单独重启不能退役原服务连接。
+    native_workspace = workspace_id or caller_workspace_id
+    if native_workspace is not None:
+        target = registry.resolve((gateway_id, native_workspace))
+        if target.connection_kind != "local":
+            raise LookupError("插件服务不属于原生工作区")
+    if policy.native_headers is not None:
+        headers.update(policy.native_headers(connection, auth))
+    owner = connection.app.state.service_plugins
+    debug_ready = None
+    if observation_id is not None:
+        endpoint, allowed_query = owner.observation_endpoint((package_id, plugin_id, workspace_id),
+            service_id=service_id, observation_id=observation_id)
+        query = [(key, value) for key, value in query if key != "workspace_id"]
+        if (any(key not in allowed_query for key, _ in query)
+                or any(len(value.encode("utf-8")) > 512 for _, value in query)):
+            raise ValueError("插件观察查询超出声明范围")
+        headers["X-Backyard-Observation-Actor"] = auth.peer_gateway_id or "local"
+    else:
+        binding = PluginBinding(package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
+                                package_version=package_version, enabled=True)
+        if debug_control:
+            endpoint, debug_ready = owner.debug_control_endpoint(binding, selected_instance)
+        elif policy.resource_stream and workspace_id is not None and selected_instance is None:
+            assert isinstance(connection, Request)
+            endpoint = await _wait_for_resource_endpoint(connection, owner, binding, service_id)
         else:
-            binding = PluginBinding(package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
-                                    package_version=package_version, enabled=True)
-            if debug_control:
-                endpoint, debug_ready = owner.debug_control_endpoint(binding, selected_instance)
-            else:
-                endpoint = owner.service_endpoint(binding, service_id=service_id,
-                    instance_id=selected_instance, websocket=websocket)
-        headers.update({"X-Local-Token": endpoint.token, "X-Request-ID": get_request_id(connection),
-                        "X-BoxTeam-Gateway-Id": gateway_id})
-        if workspace_id is not None:
-            headers["x-boxteam-workspace-id"] = workspace_id
-        if policy.native_headers is not None:
-            headers.update(policy.native_headers(connection, auth))
-        query = [(key, value) for key, value in query if key not in {"package_version", "workspace_id"}]
-        url = httpx.URL(endpoint.url) if debug_control else build_upstream_url(endpoint.url, (), path)
-        yield _ServiceRoute(url.copy_merge_params(tuple(query)), headers, endpoint.stopped,
-            endpoint.instance_id, gateway_id, package_digest=endpoint.package_digest, debug_ready=debug_ready)
+            endpoint = owner.service_endpoint(binding, service_id=service_id,
+                instance_id=selected_instance, websocket=websocket)
+    headers.update({"X-Local-Token": endpoint.token, "X-Request-ID": get_request_id(connection),
+                    "X-Backyard-Gateway-Id": gateway_id})
+    if workspace_id is not None:
+        headers["x-backyard-workspace-id"] = workspace_id
+    query = [(key, value) for key, value in query if key not in {"package_version", "workspace_id"}]
+    url = httpx.URL(endpoint.url) if debug_control else build_upstream_url(endpoint.url, (), path)
+    return _ServiceRoute(url.copy_merge_params(tuple(query)), headers, endpoint.stopped,
+        endpoint.instance_id, gateway_id, package_digest=endpoint.package_digest, debug_ready=debug_ready)
 
 
 async def _watch_access(connection: HTTPConnection, auth: GatewayAuthContext, stopped: asyncio.Event,
@@ -288,7 +322,7 @@ def _service_response_headers(response: httpx.Response) -> dict[str, str]:
     return filter_hop_by_hop_headers((key, value) for key, value in response.headers.items()
         if key.lower() not in GATEWAY_PROXY_DROPPED_HEADERS | {
             "set-cookie", "content-length", "content-encoding",
-            "x-boxteam-plugin-instance-id", "x-boxteam-plugin-gateway-id", "x-boxteam-plugin-package-digest"})
+            "x-backyard-plugin-instance-id", "x-backyard-plugin-gateway-id", "x-backyard-plugin-package-digest"})
 
 
 class _ServiceResponse(StreamingResponse):
@@ -306,20 +340,20 @@ class _ServiceResponse(StreamingResponse):
             source = body
         super().__init__(source, status_code=response.status_code, headers=_service_response_headers(response))
         if route.remote and response.is_success:
-            remote_instance = response.headers.get("X-BoxTeam-Plugin-Instance-Id")
-            remote_gateway = response.headers.get("X-BoxTeam-Plugin-Gateway-Id")
+            remote_instance = response.headers.get("X-Backyard-Plugin-Instance-Id")
+            remote_gateway = response.headers.get("X-Backyard-Plugin-Gateway-Id")
             if (not remote_instance or not remote_gateway or (route.instance_id and remote_instance != route.instance_id)
                 or remote_gateway != route.gateway_id):
                 raise ValueError("远端插件服务未返回有效的原始实例身份")
-            self.headers["X-BoxTeam-Plugin-Instance-Id"] = remote_instance
-            self.headers["X-BoxTeam-Plugin-Gateway-Id"] = remote_gateway
-            if package_digest := response.headers.get("X-BoxTeam-Plugin-Package-Digest"):
-                self.headers["X-BoxTeam-Plugin-Package-Digest"] = package_digest
+            self.headers["X-Backyard-Plugin-Instance-Id"] = remote_instance
+            self.headers["X-Backyard-Plugin-Gateway-Id"] = remote_gateway
+            if package_digest := response.headers.get("X-Backyard-Plugin-Package-Digest"):
+                self.headers["X-Backyard-Plugin-Package-Digest"] = package_digest
         elif not route.remote and route.instance_id:
-            self.headers["X-BoxTeam-Plugin-Instance-Id"] = route.instance_id
-            self.headers["X-BoxTeam-Plugin-Gateway-Id"] = route.gateway_id
+            self.headers["X-Backyard-Plugin-Instance-Id"] = route.instance_id
+            self.headers["X-Backyard-Plugin-Gateway-Id"] = route.gateway_id
             if route.package_digest is not None:
-                self.headers["X-BoxTeam-Plugin-Package-Digest"] = route.package_digest
+                self.headers["X-Backyard-Plugin-Package-Digest"] = route.package_digest
         self.request, self.auth, self.route, self.body = request, auth, route, body
         self.capabilities = capabilities
         self.bounded_stream = observation_stream or resource_stream
@@ -406,7 +440,7 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
         reserved = {"token", "binding", "package_version", "instance_id"}
         keys = {key for key, _ in request.query_params.multi_items()}
         if (keys & reserved or len(keys) > 12 or len(request.url.query.encode()) > 8192
-                or request.headers.get("x-boxteam-plugin-instance-id") is not None
+                or request.headers.get("x-backyard-plugin-instance-id") is not None
                 or len(request.query_params.multi_items()) != len(keys)
                 or request.headers.get("content-length", "0") != "0" or request.headers.get("transfer-encoding")):
             raise HTTPException(422, "插件观察请求参数无效")
@@ -419,25 +453,23 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
     for capability in capabilities:
         require_federation_capability(request, auth, capability)
     # 路由引用一直留到响应体完成；不能在返回 StreamingResponse 时提前归还。
-    routes = _route(request, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
-                    package_version=package_version, instance_id=instance_id, service_id=service_id,
-                    path=path, observation_id=observation_id, bounded_stream=bounded_stream, policy=policy)
-    try:
-        route = routes.__enter__()
-    except PluginObservationUnavailable as error:
-        raise HTTPException(error.status_code, str(error)) from error
-    except LookupError as error:
-        raise HTTPException(409, str(error)) from error
-    except ValueError as error:
-        raise HTTPException(422, str(error)) from error
-    except PermissionError as error:
-        raise HTTPException(403, str(error)) from error
+    routes = ExitStack()
     body: UpstreamResponseBody | None = None
     handed_off = False
-    def release_route() -> None:
-        routes.__exit__(None, None, None)
 
     try:
+        try:
+            route = await _route(routes, request, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
+                package_version=package_version, instance_id=instance_id, service_id=service_id,
+                path=path, observation_id=observation_id, bounded_stream=bounded_stream, policy=policy)
+        except PluginObservationUnavailable as error:
+            raise HTTPException(error.status_code, str(error)) from error
+        except LookupError as error:
+            raise HTTPException(409, str(error)) from error
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from error
+        except PermissionError as error:
+            raise HTTPException(403, str(error)) from error
         if route.stopped.is_set():
             raise HTTPException(503 if observation_id is not None else 409, "插件原路由已退役")
         client = request.app.state.service_plugins.client
@@ -450,7 +482,7 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
             nonlocal response, body
             request.state.proxy_request = True
             response = await send_upstream_request(client, upstream)
-            body = UpstreamResponseBody(response, release_route)
+            body = UpstreamResponseBody(response, routes.close)
 
         async def open_bounded_stream() -> None:
             nonlocal response
@@ -499,7 +531,7 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
             if body is not None:
                 await body.aclose()
             else:
-                routes.__exit__(None, None, None)
+                routes.close()
 
 
 @router.websocket(SERVICE_PATH)
@@ -509,12 +541,13 @@ async def service_websocket(websocket: WebSocket, package_id: str, plugin_id: st
     try:
         auth = verify_gateway_access(
             x_local_token=websocket.headers.get("x-local-token") or websocket.query_params.get("token"),
-            x_boxteam_federation_token=websocket.headers.get("x-boxteam-federation-token"))
+            x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"))
         require_federation_capability(websocket, auth, "send")
         require_federation_capability(websocket, auth, "read")
-        with _route(websocket, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
+        with ExitStack() as routes:
+            route = await _route(routes, websocket, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
                     package_version=package_version, instance_id=instance_id, service_id=service_id,
-                    path=path, websocket=True) as route:
+                    path=path, websocket=True)
             if route.stopped.is_set():
                 raise LookupError("插件原路由已退役")
             url = str(route.url.copy_with(scheme="wss" if route.url.scheme == "https" else "ws"))
@@ -570,7 +603,7 @@ async def debug_runtime_websocket(
     try:
         if websocket.query_params.get("token") is not None:
             raise PermissionError("调试运行控制不接受查询参数凭据")
-        header_workspace = websocket.headers.get("x-boxteam-workspace-id")
+        header_workspace = websocket.headers.get("x-backyard-workspace-id")
         if header_workspace and workspace_id and header_workspace != workspace_id:
             raise ValueError("调试运行通道的 Workspace 头与查询参数冲突")
         workspace_id = workspace_id or header_workspace
@@ -578,17 +611,16 @@ async def debug_runtime_websocket(
             raise ValueError("调试运行通道必须明确指定 workspace_id")
         auth = verify_gateway_access(
             x_local_token=websocket.headers.get("x-local-token"),
-            x_boxteam_federation_token=websocket.headers.get("x-boxteam-federation-token"),
+            x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"),
         )
         if auth.kind != "local":
             raise PermissionError("调试运行控制只接受本机 Workspace Backend")
         require_federation_capability(websocket, auth, "send")
         require_federation_capability(websocket, auth, "read")
-        with _route(
-            websocket, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
-            package_version=package_version, instance_id=instance_id, service_id="dap",
-            path="", websocket=True, debug_control=True,
-        ) as route:
+        with ExitStack() as routes:
+            route = await _route(routes, websocket, auth, package_id=package_id, plugin_id=plugin_id,
+                workspace_id=workspace_id, package_version=package_version, instance_id=instance_id,
+                service_id="dap", path="", websocket=True, debug_control=True)
             if route.stopped.is_set():
                 raise LookupError("插件原路由已退役")
             assert route.debug_ready is not None

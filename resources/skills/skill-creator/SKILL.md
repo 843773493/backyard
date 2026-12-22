@@ -1,13 +1,13 @@
 ---
 name: skill-creator
-description: 当用户要创建、修改或审查 BoxTeam Skill，或把重复工作整理成可复用的 Skill 时使用。
+description: 当用户要创建、修改或审查 Backyard Skill，或把重复工作整理成可复用的 Skill 时使用。
 ---
 
 # 制作 Skill
 
 从一个有代表性的请求出发，确定 Skill 应何时触发、应交付什么，以及哪几条任务约束值得复用。`description` 用一行说明适用场景，正文只保留会影响执行的步骤、判断、约束和所需资源。名称使用小写字母、数字和单连字符，与目录同名，最长 64 字符。
 
-- **工作区自用**：用 `search_tools` 精确查询 `create_skill`，按返回的入口创建 `.boxteam/skills/<name>/SKILL.md`。提供可直接使用的 Markdown 正文；工具生成并校验 frontmatter。已有 Skill 先读再用普通文件工具编辑，保留仍适用的约束和资源。
+- **工作区自用**：用 `search_tools` 精确查询 `create_skill`，按返回的入口创建 `.bkyd/skills/<name>/SKILL.md`。提供可直接使用的 Markdown 正文；工具生成并校验 frontmatter。已有 Skill 先读再用普通文件工具编辑，保留仍适用的约束和资源。
 - **随插件分发**：在对应插件源码包中编写 Skill，并通过插件 manifest 声明。已安装的包由安装管理器维护。
 - **配套资源**：只有能减少重复执行或提高一致性时才添加脚本、参考资料或资产。在正文说明什么时候需要读或执行它们，并验证引用和脚本可用。
 

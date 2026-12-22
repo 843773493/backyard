@@ -36,8 +36,8 @@ def test_allocate_local_port_in_range_scans_from_random_offset(
 
 
 def test_ssh_tunnel_port_range_reads_env(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN", "43000")
-    monkeypatch.setenv("BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX", "43010")
+    monkeypatch.setenv("BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN", "43000")
+    monkeypatch.setenv("BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX", "43010")
 
     assert ssh_tunnel_port_range_from_env() == (43000, 43010)
 
@@ -45,8 +45,8 @@ def test_ssh_tunnel_port_range_reads_env(monkeypatch: pytest.MonkeyPatch):
 def test_ssh_tunnel_port_range_rejects_invalid_order(
     monkeypatch: pytest.MonkeyPatch,
 ):
-    monkeypatch.setenv("BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MIN", "43010")
-    monkeypatch.setenv("BOXTEAM_GATEWAY_SSH_TUNNEL_PORT_MAX", "43000")
+    monkeypatch.setenv("BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MIN", "43010")
+    monkeypatch.setenv("BACKYARD_GATEWAY_SSH_TUNNEL_PORT_MAX", "43000")
 
     with pytest.raises(ValueError, match="不能大于"):
         ssh_tunnel_port_range_from_env()

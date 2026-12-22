@@ -182,7 +182,7 @@ class FrozenExtensionDispatch:
 
 @dataclass(frozen=True, slots=True)
 class FrozenToolCatalog:
-    """冻结目录的定义视图；按 ID 选取时仍保留完整目录的 revision。"""
+    """一次调用的完整冻结定义、关联及目录 revision。"""
 
     catalog_revision: str
     activation_snapshot_id: str
@@ -193,7 +193,6 @@ class FrozenToolCatalog:
 def restore_frozen_tool_catalog(
     snapshot: ResourceActivationSnapshotRef,
     read_payload: Callable[[ResourceActivationSnapshotRef, ResourceProvenanceRef], object],
-    *, tool_ids: frozenset[str] | None = None,
 ) -> FrozenToolCatalog:
     """只解析调用所属快照；缺失历史定义时拒绝，不从 live 同名工具补齐。"""
     parents = tuple(binding for binding in snapshot.bindings if binding.resource_id == MCP_TOOL_CATALOG_RESOURCE_ID)
@@ -207,14 +206,12 @@ def restore_frozen_tool_catalog(
     skill_associations = _frozen_skill_tool_associations(parent_payload)
     facets = {binding.resource_id: binding for binding in snapshot.bindings
               if binding.resource_kind == "mcp_tool_catalog" and binding.facet == DEFINITION_FACET}
-    definitions = []
-    for member in parent.members:
-        # 准备只消费已发现的定义；完整搜索仍读取全部正文，不跨操作保留校验结果。
-        if tool_ids is not None and member.member_id not in tool_ids:
-            continue
-        definitions.append(_restore_tool_definition(
+    definitions = tuple(
+        _restore_tool_definition(
             snapshot, parent, member, facets.get(definition_resource_id(member.member_id)), lineage_id, read_payload,
-        ))
+        )
+        for member in parent.members
+    )
     associations_by_source = {
         (item.tool_id, item.skill_name, item.entry_identity): item for item in skill_associations
     }
@@ -229,5 +226,5 @@ def restore_frozen_tool_catalog(
         key=lambda item: (item.skill_name, item.tool_id, item.entry_identity or ""),
     ))
     return FrozenToolCatalog(
-        revision, snapshot.activation_snapshot_id, tuple(definitions), all_skill_associations,
+        revision, snapshot.activation_snapshot_id, definitions, all_skill_associations,
     )

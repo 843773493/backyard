@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import portalocker
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import sessions
@@ -467,12 +467,12 @@ async def test_product_fork_reply_follows_attachment_commit_before_target_delete
 def _upload_state(case: CommunicationCase, session: str) -> dict[str, list[dict[str, object]]]:
     """仅核对真实 owner 已提交的事实，不替上传或恢复生成状态。"""
     node = case.main_thread_node(session)
-    session_node = get_session_path_resolver(case.workspace / ".boxteam/sessions").resolve_session_node(session)
+    session_node = get_session_path_resolver(case.workspace / ".bkyd/sessions").resolve_session_node(session)
     queries = {
         session_node / "session-control.sqlite": {
             "pins": "SELECT * FROM session_operation_leases WHERE operation_kind='attachment' ORDER BY lease_id",
         },
-        case.workspace / ".boxteam/attachments/catalog.sqlite": {
+        case.workspace / ".bkyd/attachments/catalog.sqlite": {
             "ingests": "SELECT * FROM attachment_directory_ingests ORDER BY ingest_id",
             "refs": "SELECT * FROM attachment_directory_associations ORDER BY attachment_id,session_id,thread_id",
             "directories": "SELECT * FROM attachment_directories ORDER BY attachment_id",
@@ -489,7 +489,7 @@ def _upload_state(case: CommunicationCase, session: str) -> dict[str, list[dict[
     }
     state = {}
     for database, tables in queries.items():
-        if database in {node / "rollout/index.sqlite", case.workspace / ".boxteam/attachments/catalog.sqlite"}:
+        if database in {node / "rollout/index.sqlite", case.workspace / ".bkyd/attachments/catalog.sqlite"}:
             # 上传接受前允许尚未物化 rollout；显式记录缺库，不能靠读探针创建业务库。
             state["rollout_database" if database == node / "rollout/index.sqlite" else "attachment_database"] = [{"exists": database.exists()}]
             if not database.exists():
@@ -538,7 +538,7 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
         assert len(before["acceptances"]) == len(before["roots"]) == len(before["queue_identity"]) == int(accepted)
         assert len(before["refs"]) == len(before["directories"]) == int(published)
         assert before["queue"] == ([{"job_id": before["queue_identity"][0]["job_id"], "phase": "queued"}] if accepted else [])
-        attachments_root = case.workspace / ".boxteam/attachments"
+        attachments_root = case.workspace / ".bkyd/attachments"
         staging = None
         if boundary == "pin_acquired":
             assert before["ingests"] == before["files"] == []
@@ -641,7 +641,7 @@ async def test_gateway_attachment_upload_recovers_after_process_loss(
         assert session_node.exists()
         case.record("upload-terminal-after-restarts", {"state": settled, "history": history.json()})
     finally:
-        control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": barrier,
         })
         if not upload.done():

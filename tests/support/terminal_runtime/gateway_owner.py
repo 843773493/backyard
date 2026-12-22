@@ -103,16 +103,16 @@ if (entry.split(path.sep).slice(-3).join('/') === 'terminal/server/entry.js') {
         preload = Path.cwd() / "tests/support/terminal_runtime/terminal_startup_failure.mjs"
         monkeypatch.setenv("SHELL", str(shell))
         monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-        monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
+        monkeypatch.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(control))
     port = integration_ports_for_file(Path(request.node.path)).port(40)
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = run.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     async with developer_tools_gateway_for_workspace(
         workspace_root=root, artifacts_dir=run.artifacts_dir,
-        gateway_port=port, boxteam_home=home,
+        gateway_port=port, backyard_home=home,
         plugin_id="terminal",
         prepared_package_root=prepared_developer_tools_package,
     ) as plugin:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin.gateway_url)
+        monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin.gateway_url)
         async with workspace_tool_runtime(root) as runtime:
             yield runtime

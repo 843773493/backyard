@@ -30,7 +30,7 @@ class TurnReplacement:
 
 
 def replacement_checkpoint_id(operation_id: str) -> str:
-    return str(uuid5(NAMESPACE_URL, f"boxteam:turn-replacement:{operation_id}"))
+    return str(uuid5(NAMESPACE_URL, f"backyard:turn-replacement:{operation_id}"))
 
 
 class ContextReplayMixin:

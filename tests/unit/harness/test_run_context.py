@@ -24,7 +24,7 @@ def test_run_context_mirrors_test_path(tmp_path: Path) -> None:
     assert context.workspace_root == context.output_root / "workspace"
     assert context.artifacts_dir.parent.parent.parent == context.run_root
     assert context.artifacts_dir.parent.name.startswith("node-")
-    assert context.boxteam_home == context.output_root / "boxteam-home"
+    assert context.backyard_home == context.output_root / "backyard-home"
 
 
 def test_run_context_separates_artifacts_between_test_runs(
@@ -33,7 +33,7 @@ def test_run_context_separates_artifacts_between_test_runs(
 ) -> None:
     project_root = tmp_path / "project"
     test_file = project_root / "tests" / "integration" / "sample" / "test_case.py"
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "first-run")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "first-run")
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     first = TestRunContext.from_test_file(test_file, project_root=project_root)
     same_run = TestRunContext.from_test_file(test_file, project_root=project_root)
@@ -42,7 +42,7 @@ def test_run_context_separates_artifacts_between_test_runs(
     parallel_worker = TestRunContext.from_test_file(
         test_file, project_root=project_root
     )
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "second-run")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "second-run")
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     second = TestRunContext.from_test_file(test_file, project_root=project_root)
 
@@ -51,9 +51,9 @@ def test_run_context_separates_artifacts_between_test_runs(
     assert first.run_root != parallel_worker.run_root
     assert first.run_root != second.run_root
     assert first.artifacts_dir != second.artifacts_dir
-    assert first.boxteam_home == second.boxteam_home
+    assert first.backyard_home == second.backyard_home
     node_id = "tests/sample.py::case"
-    assert first.boxteam_home_for_node(node_id) != second.boxteam_home_for_node(node_id)
+    assert first.backyard_home_for_node(node_id) != second.backyard_home_for_node(node_id)
     assert first.workspace_root == second.workspace_root
     first.write_result("passed", {"run": "first"})
     second.write_result("passed", {"run": "second"})
@@ -70,7 +70,7 @@ def test_run_context_separates_artifacts_between_pytest_nodes(
 ) -> None:
     project_root = tmp_path / "project"
     test_file = project_root / "tests" / "integration" / "sample" / "test_case.py"
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "same-run")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "same-run")
     monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
     monkeypatch.setenv("PYTEST_CURRENT_TEST", "tests/sample.py::first (call)")
     context = TestRunContext.from_test_file(test_file, project_root=project_root)
@@ -96,24 +96,24 @@ def test_run_context_separates_artifacts_between_pytest_nodes(
     assert json.loads((second_artifacts / "result.json").read_text())["run_id"] == context.run_root.name
 
 
-def test_run_context_isolates_boxteam_home_by_test_node(
+def test_run_context_isolates_backyard_home_by_test_node(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "run-context-test")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "run-context-test")
     context = TestRunContext.from_test_file(
         tmp_path / "tests" / "unit" / "test_context.py",
         project_root=tmp_path,
     )
 
-    first = context.boxteam_home_for_node("tests/unit/test_context.py::test_first")
-    second = context.boxteam_home_for_node("tests/unit/test_context.py::test_second")
+    first = context.backyard_home_for_node("tests/unit/test_context.py::test_first")
+    second = context.backyard_home_for_node("tests/unit/test_context.py::test_second")
 
     assert first != second
     assert first.parent.parent.parent == context.output_root / "runtime"
     assert first.parent.parent.name.startswith("run-")
     assert first.parent.name.startswith("node-")
-    assert first.name == "boxteam-home"
+    assert first.name == "backyard-home"
 
 
 def test_run_context_rejects_empty_test_node(tmp_path: Path) -> None:

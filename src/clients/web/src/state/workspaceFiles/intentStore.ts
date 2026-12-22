@@ -85,7 +85,7 @@ export function fileIntentScopeKey(scope: FileIntentScope): string {
   for (const value of Object.values(scope)) {
     if (!value || value.includes("\u0000")) throw new Error("文件意图的固定目标身份无效");
   }
-  if (!scope.workspaceRoot.startsWith("boxteam://")) throw new Error("文件意图的资源根必须使用 URI");
+  if (!scope.workspaceRoot.startsWith("backyard://")) throw new Error("文件意图的资源根必须使用 URI");
   return [scope.gatewayId, scope.workspaceId,
     scope.workspaceRoot, scope.actor].join("\u0000");
 }
@@ -125,7 +125,7 @@ function sources(command: FileIntentCommand): string[] {
 }
 
 function validateReferences(directory: string, key: WorkspaceDirectoryKey, command: FileIntentCommand): void {
-  if (directory !== key.path || [directory, key.root, ...sources(command)].some((uri) => !uri.startsWith("boxteam://"))) {
+  if (directory !== key.path || [directory, key.root, ...sources(command)].some((uri) => !uri.startsWith("backyard://"))) {
     throw new Error("文件意图的位置必须先由目标 owner 解析为资源 URI");
   }
 }

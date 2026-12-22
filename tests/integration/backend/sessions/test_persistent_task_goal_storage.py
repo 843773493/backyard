@@ -63,8 +63,8 @@ async def _goal(case, session_id: str) -> dict | None:
 
 def _goal_state(case, session_id: str) -> dict:
     """内部记账只通过原任务 owner 读取，公开 Goal 不再携带 Job 明细。"""
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
-    database = case.workspace / ".boxteam/state/workspace.sqlite"
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
+    database = case.workspace / ".bkyd/state/workspace.sqlite"
     # 真实服务持有写入所有权；观察原 owner 的读取转换，不另开写入实例。
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         connection.row_factory = sqlite3.Row
@@ -353,8 +353,8 @@ async def test_fork_goal_publication_hard_restart_preserves_original_creation(
     restart_source_case: RestartRuntimeSourceCase, restart_fork_deadlines: ForkDeadlineRegistry, phase: str,
 ) -> None:
     case = restart_source_case
-    case.client.headers["X-BoxTeam-Gateway-Id"] = load_or_create_gateway_id(
-        case.workspace.parent / "boxteam-home/state/gateway/identity.json",
+    case.client.headers["X-Backyard-Gateway-Id"] = load_or_create_gateway_id(
+        case.workspace.parent / "backyard-home/state/gateway/identity.json",
     )
     source_id, _, _ = await _target(case)
     response = await case.client.put(f"/api/v1/sessions/{source_id}/goal", json=await goal_control_payload(case.client, source_id, {
@@ -376,13 +376,13 @@ async def test_fork_goal_publication_hard_restart_preserves_original_creation(
     }
 
     def snapshot() -> tuple[dict, dict]:
-        catalog = case.workspace / ".boxteam/navigation/session-catalog.sqlite"
+        catalog = case.workspace / ".bkyd/navigation/session-catalog.sqlite"
         with sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True) as connection:
             connection.row_factory = sqlite3.Row
             record = dict(connection.execute(
                 "SELECT * FROM session_creation_records WHERE session_creation_idempotency_key=?", (creation_key,),
             ).fetchone())
-        with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+        with sqlite3.connect((case.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
             connection.row_factory = sqlite3.Row
             rows = connection.execute(
                 "SELECT task_id,application_json,retired_at FROM persistent_tasks WHERE owner_session_id=?",
@@ -480,7 +480,7 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
         else:
             await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
         # 只读核对产品已写的应用状态；完成后屏障持有原 Goal 锁，不能用 GET 等待该锁。
-        with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+        with sqlite3.connect((case.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
             row, = connection.execute(
                 "SELECT task_id,application_json FROM persistent_tasks WHERE owner_session_id=? AND retired_at IS NULL",
                 (session_id,),
@@ -563,7 +563,7 @@ async def test_user_created_goal_without_a_goal_admission_root_recovers_after_ha
                                    "SELECT execution_id,job_id,execution_origin,outcome FROM executions ORDER BY created_at"),
                 "models": _sql(case.workspace, session_id, thread_id,
                                "SELECT model_call_id,execution_id,outcome FROM model_calls ORDER BY created_at"),
-                "backend_logs": {path.name: path.read_text() for path in (case.workspace / ".boxteam/logs").glob("runtime-source-restart-*.stderr.log")},
+                "backend_logs": {path.name: path.read_text() for path in (case.workspace / ".bkyd/logs").glob("runtime-source-restart-*.stderr.log")},
             })
 
 
@@ -573,7 +573,7 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
 ) -> None:
     case = restart_source_case
     session_id, thread_id, _ = await _target(case)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     control_path = resolver.resolve_session_node(session_id) / CONTROL_DATABASE_NAME
     await case.plan(session_id, [
         _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_restart_done"),
@@ -598,7 +598,7 @@ async def test_goal_restart_before_continuation_acceptance_does_not_lose_activat
     try:
         barrier = await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
         goal_id = barrier["details"]["goal_id"]
-        with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+        with sqlite3.connect((case.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
             row = connection.execute("SELECT task_id,application_json FROM persistent_tasks WHERE owner_session_id=? AND retired_at IS NULL", (session_id,)).fetchone()
         assert row[0] == goal_id and json.loads(row[1])["status"] == "active"
         assert not (resolver.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite").exists()
@@ -747,7 +747,7 @@ async def test_goal_pending_read_checkpoint_resumes_the_original_execution_witho
     def release_after_stop() -> None:
         case.control.release(read_tool, "canonical.tool_result.before_commit")
         if legacy_checkpoint:
-            resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+            resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
             database = resolver.resolve_thread_node(session_id, thread_id) / "rollout/index.sqlite"
             field = "$." + GRAPH_EXECUTION_METADATA
             with closing(sqlite3.connect(database)) as connection, connection:

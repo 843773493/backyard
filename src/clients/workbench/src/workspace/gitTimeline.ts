@@ -13,7 +13,7 @@ import { ISCMService } from '../../upstream/src/vs/workbench/contrib/scm/common/
 import { ITimelineService, type TimelineItem, type TimelineOptions, type TimelineProvider } from '../../upstream/src/vs/workbench/contrib/timeline/common/timeline.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { getWorkspaceTimelinePage } from '../../upstream/extensions/git/src/timelineProvider.js';
-import type { WorkspaceGitTimelineEntry } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitTimelineEntry } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { gitComparisonSource, gitDiffResources, type GitComparison } from '../resources/gitComparisonDocuments.js';
 import type { WorkspaceGitProvider, WorkspaceGitResource } from './sourceControl.js';
 import { gitProviderForUri } from './gitLocalActions.js';
@@ -31,7 +31,7 @@ type TimelineCursor = { commit: string; path?: string; skip?: number };
 
 export class WorkspaceGitTimeline extends Disposable implements TimelineProvider {
   readonly id = 'git-history';
-  readonly scheme = 'boxteam-file';
+  readonly scheme = 'backyard-file';
   readonly label;
   private readonly changes = this._register(new Emitter<readonly URI[] | undefined>());
   readonly onDidChange = this.changes.event;

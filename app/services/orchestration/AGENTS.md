@@ -35,7 +35,7 @@ orchestration/
 ├── runtime_source_dispatcher.py           内部 runtime source/wakeup 的准入与恢复派发
 ├── mcp_wait/                              MCP 连接终态观察、原子通知与原 thread 独立执行投递
 ├── thread_residency.py                    runtime admission、generation、blocker 与 idle 回收流程
-├── thread_residency_state.py               驻留状态、runtime slot、lease 和快照的数据形状
+├── thread_residency_state.py               驻留内存状态、runtime slot 和 lease
 ├── session_subagent_service.py            Session subagent 委派
 ├── session_title_service.py               消费首次有效用户准入与快捷 Fork 发布，生成标题并交原目录提交
 ├── session_turn_replay_service.py         在精确 Thread 回退上下文并原子接收替换输入，由原队列派发
@@ -43,8 +43,7 @@ orchestration/
 ├── workspace_runtime_lifecycle.py         工作区执行启动恢复、Job 准入排空和强制中断
 ├── session_stop.py                        interrupt/stop/删除的统一资源排空，数据删除仍归原 owner
 ├── communication/                         Session 间 Inbox admission 与冷观察
-├── resource_activation/                    Execution/ModelCall 资源快照冻结
-└── team/                                   团队 fanout、恢复与 team_state 发布
+└── resource_activation/                    Execution/ModelCall 资源快照冻结
 ```
 
 `persistent_tasks/`负责通用任务 worker、手动触发和既有 source 动作对账；定义与运行事实归工作区状态库，不另建执行器。Goal 和生成器的完整迁移仍由对应 OpenSpec 追踪。
@@ -55,7 +54,7 @@ orchestration/
 
 - 可以新增、修改、删除编排服务实现文件。
 - 可以维护 job / session / agent 之间的执行顺序与控制逻辑。
-- `team/`编排Session协作fanout、冷投递恢复和Registry发布，消费既有ledger及Thread pending owner，不另持协作事实。
+- 团队 fanout、冷投递恢复及 `team_state` 发布由 [`plugins/team/`](../../../plugins/team/) 编排，沿会话原账本及 Thread 队列 owner 提交。
 
 ## 不可修改内容
 

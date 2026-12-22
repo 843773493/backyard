@@ -11,7 +11,7 @@ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/s
 import { installedThemes } from '../extensions/packages/pluginInventory.js';
 import { getPluginThemePreview, onDidChangePluginThemePreview, resolvePluginTheme, pluginThemeAssetUrl } from '../extensions/packages/pluginThemes.js';
 import { watchPluginInventory } from '../../../web/src/api/pluginInventory.js';
-import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { createAppearanceAssetReader, prepareAppearanceAssets, type AppearanceAssetInputs, type PreparedAppearanceAssets, type PreparedAppearanceImages } from '../../../web/src/theme/appearanceAssets.js';
@@ -33,7 +33,7 @@ import { resolveWorkbenchBackground } from './workbenchBackground.js';
 
 declare global {
   interface Window {
-    boxteamWindowControls?: { setSymbolColors(active: string, inactive: string): void };
+    backyardWindowControls?: { setSymbolColors(active: string, inactive: string): void };
   }
 }
 
@@ -103,7 +103,7 @@ class AppearanceContribution extends Disposable {
       const container = [...this.layout.containers].find(candidate => getWindow(candidate).vscodeWindowId === part.windowId);
       if (container) {
         this.paint(container);
-        const scene = auxiliaryWindowConfiguration(part.boxteamIdentity)?.background_scene;
+        const scene = auxiliaryWindowConfiguration(part.backyardIdentity)?.background_scene;
         if (scene && !('source' in scene) && !this.inventoryWatch.value) this.apply();
       }
     }));
@@ -246,7 +246,7 @@ class AppearanceContribution extends Disposable {
     const warnings = new Set<string>();
     const gatewayId = this.gatewayId;
     const auxiliaryTheme = this.editorGroups.parts.some(part => {
-      const scene = auxiliaryWindowConfiguration((part as IAuxiliaryEditorPart).boxteamIdentity)?.background_scene;
+      const scene = auxiliaryWindowConfiguration((part as IAuxiliaryEditorPart).backyardIdentity)?.background_scene;
       return scene && scene.gateway_id === gatewayId && !('source' in scene);
     });
     if (gatewayId && (auxiliaryTheme || [selection, settings.theme, pluginScene].some(theme => theme?.gateway_id === gatewayId))) {
@@ -313,13 +313,13 @@ class AppearanceContribution extends Disposable {
     const classes = new Set<string>();
     for (const [role, surface] of Object.entries(mergeAppearanceSurfaces(theme?.surfaces, settings.overrides.surfaces))) {
       for (const [key, css] of Object.entries(resolveSurfaceMaterial(surface ?? {}))) {
-        styles.set(`--boxteam-theme-${role}-${key.replaceAll('_', '-')}`, css);
-        classes.add(`boxteam-theme-${role}-${key}`);
+        styles.set(`--backyard-theme-${role}-${key.replaceAll('_', '-')}`, css);
+        classes.add(`backyard-theme-${role}-${key}`);
       }
     }
-    if (Object.keys(assets.ornament).length) classes.add('boxteam-theme-composer-ornament');
-    for (const [key, value] of Object.entries(assets.ornament)) styles.set(`--boxteam-theme-composer-ornament-${key}`, value);
-    for (const [slot, value] of assets.textures) styles.set(`--boxteam-theme-button-texture-${slot.replaceAll(/[._]/g, '-')}`, value);
+    if (Object.keys(assets.ornament).length) classes.add('backyard-theme-composer-ornament');
+    for (const [key, value] of Object.entries(assets.ornament)) styles.set(`--backyard-theme-composer-ornament-${key}`, value);
+    for (const [slot, value] of assets.textures) styles.set(`--backyard-theme-button-texture-${slot.replaceAll(/[._]/g, '-')}`, value);
     this.projection = { active: Boolean(theme || Object.keys(settings.overrides).length), background: assets.background,
       colors, styles, classes, scene, sceneStatus, still };
     for (const container of this.layout.containers) this.paint(container);
@@ -367,7 +367,7 @@ class AppearanceContribution extends Disposable {
   private auxiliaryBackground(container: HTMLElement): typeof DEFAULT_BACKGROUND | undefined {
     const windowId = getWindow(container).vscodeWindowId;
     const part = this.editorGroups.parts.find(candidate => candidate.windowId === windowId) as IAuxiliaryEditorPart | undefined;
-    const entry = auxiliaryWindowConfiguration(part?.boxteamIdentity);
+    const entry = auxiliaryWindowConfiguration(part?.backyardIdentity);
     const selection = entry?.background_scene;
     if (!entry || !selection) {
       this.disposeAuxiliaryPlayer(container);
@@ -438,4 +438,4 @@ class AppearanceContribution extends Disposable {
     super.dispose();
   }
 }
-registerWorkbenchContribution2('boxteam.appearance', AppearanceContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.appearance', AppearanceContribution, WorkbenchPhase.BlockRestore);

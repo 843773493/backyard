@@ -1,0 +1,247 @@
+name: publish-backyard-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "发布标签，例如 v0.1.0，须匹配候选 package.json"
+        type: string
+        required: true
+      candidate:
+        description: "已验收的 main 历史中的完整候选提交 SHA"
+        type: string
+        required: true
+      sequence:
+        description: "Windows 渠道发布序号"
+        type: string
+        required: true
+      expires-at:
+        description: "Windows 渠道有效期（UTC ISO 时间）"
+        type: string
+        required: true
+      linux-online-source:
+        description: "允许在线升级的已验收 Linux 来源提交 SHA，可用空格分隔。首个固定版本留空。"
+        type: string
+        required: false
+      linux-sequence:
+        description: "Linux 渠道发布序号"
+        type: string
+        required: true
+      linux-expires-at:
+        description: "Linux 渠道有效期（UTC ISO 时间）"
+        type: string
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      commit: ${{ steps.freeze.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: 创建固定发布分支
+        id: freeze
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main ]] || { echo "请从 main 触发正式发布" >&2; exit 1; }
+          [[ "$RELEASE_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          git merge-base --is-ancestor "$RELEASE_COMMIT" origin/main
+          [[ "$(git cat-file -t "$RELEASE_COMMIT")" == commit ]]
+          [[ "$RELEASE_TAG" == "v$(git show "$RELEASE_COMMIT:package.json" | jq -er .version)" ]]
+          if git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            [[ "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")" == "$RELEASE_COMMIT" ]]
+          fi
+          branch="refs/heads/release/$RELEASE_TAG"
+          existing="$(git ls-remote origin "$branch" | cut -f1)"
+          if [[ -z "$existing" ]]; then
+            git push --force-with-lease="$branch:" origin "$RELEASE_COMMIT:$branch"
+          else
+            [[ "$existing" == "$RELEASE_COMMIT" ]]
+          fi
+          printf 'commit=%s\n' "$RELEASE_COMMIT" >> "$GITHUB_OUTPUT"
+
+  package-linux:
+    needs: prepare
+    uses: ./.github/workflows/package-linux-x64.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+
+  package-windows:
+    needs: prepare
+    uses: ./.github/workflows/package-windows-x64.yml
+    with:
+      ref: ${{ needs.prepare.outputs.commit }}
+      channel-public-key: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
+
+  publish:
+    needs: [prepare, package-linux, package-windows]
+    runs-on: ubuntu-24.04
+    # 使用已配置审批和签名凭据的 GitHub 环境。
+    environment: boxteam-release
+    concurrency:
+      group: backyard-public-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+          fetch-depth: 0
+          submodules: true
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.3.11"
+
+      - uses: astral-sh/setup-uv@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: backyard-*-unsigned
+          path: artifacts
+
+      - run: bun install --frozen-lockfile
+      - run: bun run worktree create release HEAD --no-setup
+      - run: bun run worktree setup release --scopes=root
+      - run: git fetch origin 'refs/backyard/releases/*:refs/backyard/releases/*'
+      - run: git fetch origin main:refs/remotes/origin/main
+
+      - name: 发布固定组件、平台渠道和 npm 入口
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          SIGNING_KEY: ${{ secrets.BOXTEAM_COMPONENT_SIGNING_KEY }}
+          PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_COMMIT: ${{ needs.prepare.outputs.commit }}
+          CHANNEL_SEQUENCE: ${{ inputs.sequence }}
+          CHANNEL_EXPIRES_AT: ${{ inputs.expires-at }}
+          LINUX_ONLINE_SOURCES: ${{ inputs.linux-online-source }}
+          LINUX_CHANNEL_SEQUENCE: ${{ inputs.linux-sequence }}
+          LINUX_CHANNEL_EXPIRES_AT: ${{ inputs.linux-expires-at }}
+        run: |
+          set -euo pipefail
+          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}"
+          [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
+          release_commit="$(git rev-parse HEAD)"
+          [[ "$release_commit" == "$RELEASE_COMMIT" ]]
+          git merge-base --is-ancestor "$release_commit" origin/main
+          [[ "$(git ls-remote origin "refs/heads/release/$RELEASE_TAG" | cut -f1)" == "$release_commit" ]]
+          validate_channel() {
+            local sequence="$1" expiry="$2"
+            [[ "$sequence" =~ ^[1-9][0-9]*$ && -n "$expiry" ]]
+            node --input-type=module -e 'const [sequence, expiry] = process.argv.slice(1); if (!Number.isSafeInteger(Number(sequence)) || !(Date.parse(expiry) > Date.now())) process.exit(1)' "$sequence" "$expiry"
+          }
+          validate_channel "$CHANNEL_SEQUENCE" "$CHANNEL_EXPIRES_AT"
+          validate_channel "$LINUX_CHANNEL_SEQUENCE" "$LINUX_CHANNEL_EXPIRES_AT"
+          windows_channel=(--channel stable --sequence "$CHANNEL_SEQUENCE" --expires-at "$CHANNEL_EXPIRES_AT")
+          linux_channel=(--channel stable --sequence "$LINUX_CHANNEL_SEQUENCE" --expires-at "$LINUX_CHANNEL_EXPIRES_AT")
+          read -r -a linux_commits <<< "$LINUX_ONLINE_SOURCES"
+          if [[ "${#linux_commits[@]}" -eq 0 ]]; then
+            linux_channel+=(--from "$release_commit")
+          else
+            for commit in "${linux_commits[@]}"; do
+              [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+              bun run --silent release:policy compare "$commit" "$release_commit" |
+                jq -e '.source_in_release_window and all(.contracts[]; .status == "unchanged")' >/dev/null
+              linux_channel+=(--from "$commit")
+            done
+          fi
+          staging="$(mktemp -d "${RUNNER_TEMP}/backyard-components.XXXXXX")"
+          trap 'rm -rf "$staging"' EXIT
+          key="$staging/signing-key"
+          (umask 077; touch "$key")
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          cmp <(openssl pkey -in "$key" -pubout -outform DER) <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
+          unset SIGNING_KEY
+          storage="$staging/storage"
+          attachments="$staging/attachments"
+          mkdir -p "$storage/channels/linux-x64" "$attachments"
+          latest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          if [[ -n "$latest" ]]; then
+            bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2].slice(1)) < 0) process.exit(1)' "$RELEASE_TAG" "$latest"
+            gh release download "$latest" --pattern channels--stable.json --output "$storage/channels/stable.json"
+          fi
+          if npm_latest="$(npm view backyard-ai@latest version 2>"$staging/npm-view.log")"; then
+            if [[ -n "$npm_latest" ]]; then
+              bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2]) < 0) process.exit(1)' "$RELEASE_TAG" "$npm_latest"
+              previous="$(npm pack "@backyard/runtime-linux-x64@$npm_latest" --json --ignore-scripts --pack-destination "$staging" | jq -er '.[0].filename')"
+              tar -xOf "$staging/$previous" package/channel.signed.json > "$storage/channels/linux-x64/stable.json"
+            fi
+          elif ! grep -q 'E404' "$staging/npm-view.log"; then
+            cat "$staging/npm-view.log" >&2
+            exit 1
+          fi
+
+          publish_component() {
+            bun run release:components --project-root "$PWD/out/worktrees/release" \
+              --component-source "$1" --destination "$storage" --signing-key "$key" "${@:2}"
+          }
+
+          windows=artifacts/backyard-windows-x64-unsigned
+          linux=artifacts/backyard-linux-x64-unsigned
+          jq -e --arg commit "$release_commit" --arg version "${RELEASE_TAG#v}" '
+            .version == $version and .commit == $commit and .edition == "stable" and
+            .platform == "win32" and .arch == "x64" and
+            .updateTrust.channel == "stable" and (.installers | length == 1)
+          ' "$windows/release.json" >/dev/null
+          cmp <(jq -er '.updateTrust.public_key' "$windows/release.json" | openssl pkey -pubin -outform DER) \
+              <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)
+          installer="backyard-desktop-windows-x64-${RELEASE_TAG#v}-setup.exe"
+          [[ "$(sha256sum "$windows/releases/$installer" | cut -d ' ' -f1)" == "$(jq -er '.installers[0].sha256' "$windows/release.json")" ]]
+          (cd "$windows/releases" && sha256sum --check --strict "$installer.sha256")
+          jq -es --arg commit "$release_commit" '
+            length == 3 and all(.[]; .commit == $commit and (.edition // "stable") == "stable")
+          ' \
+            "$linux/component-release/manifest.unsigned.json" "$windows/runtime/component-release/manifest.unsigned.json" \
+            "$windows/component-release/manifest.unsigned.json" >/dev/null
+          publish_component "$linux/component-release" --npm "${linux_channel[@]}" > "$linux/component-release/publication.json"
+          publish_component "$windows/runtime/component-release" --npm > "$windows/runtime/component-release/publication.json"
+          publish_component "$windows/component-release" "${windows_channel[@]}" > "$windows/component-release/publication.json"
+          while IFS=$'\t' read -r object name; do
+            [[ -e "$attachments/$name" ]] || ln "$storage/$object" "$attachments/$name"
+          done < <(jq -r '.github_assets[] | [.object, .name] | @tsv' "$windows/component-release/publication.json")
+
+          mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/standalone/*.zip' \) | sort)
+          [[ "${#assets[@]}" == 3 ]]
+          assets+=("$attachments"/*)
+          tag="refs/tags/$RELEASE_TAG"
+          git fetch origin --tags
+          if git show-ref --verify --quiet "$tag"; then
+            [[ "$(git rev-parse "$tag^{commit}")" == "$release_commit" ]]
+          else
+            git push --force-with-lease="$tag:" origin "$release_commit:$tag"
+          fi
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Backyard $RELEASE_TAG" --generate-notes
+          fi
+          release_details="$(gh release view "$RELEASE_TAG" --json isDraft,assets)"
+          for asset in "${assets[@]}"; do
+            name="${asset##*/}"
+            if jq -e --arg name "$name" '.assets | any(.name == $name)' <<< "$release_details" >/dev/null; then
+              actual="$(gh release download "$RELEASE_TAG" --pattern "$name" --output - | sha256sum | cut -d ' ' -f 1)"
+              [[ "$actual" == "$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
+            else
+              jq -e '.isDraft' <<< "$release_details" >/dev/null
+              gh release upload "$RELEASE_TAG" "$asset"
+            fi
+          done
+          bun scripts/release/internal/publish-npm.mjs --edition stable --version "${RELEASE_TAG#v}" \
+            --launcher "$linux/tarballs/backyard-ai-${RELEASE_TAG#v}.tgz" \
+            --publication "$windows/runtime/component-release/publication.json" \
+            --publication "$linux/component-release/publication.json"
+          gh release edit "$RELEASE_TAG" --verify-tag --draft=false --latest

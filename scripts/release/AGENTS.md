@@ -6,6 +6,7 @@
 - `package-runtime.mjs`：npm／命令行后台运行时及安装验收。
 - `policy.mjs`：发布基线登记与检查，不构建产品。
 - `publish-components.mjs`：签署已构建的组件清单和发布指定平台产物。
+- `publish-insiders.mjs`：构建或复用本机目标，收齐同候选两平台产物后签发，再公布测试渠道。
 - `source-policy.mjs`：来源与基线的公共规则。
 - `internal/package-product.mjs`：两个产品入口共用的帮助、参数及阶段执行；不直接调用。
 
@@ -25,11 +26,11 @@
 
 - 正式发布只从主 worktree 的 `out/worktrees/release/` 中明确提交或标签构建；`source-policy.mjs` 核对受管记录、detached SHA、干净源码和子模块，不导入根/dev 的未提交补丁和开发 Home。首次通过 `bun run worktree create release <ref>` 创建，后续用 `bun run worktree sync release --ref <ref>` 快进候选，发布入口不自动切换 checkout。
 - 发布支持基线取根 `AGENTS.md` 定义的两次用户完整验收发布提交，目录名、Agent 测试通过和 `HEAD~1` 不替代验收证据。候选发布从 `R_current` 评估升级；正式安装、发布与远端切换按任务授权执行。
-- 根或实验 checkout 定向构建验证须显式传 `--development`，这些产物不能直接作为正式发布物；正式安装入口不接受此选项。`policy.mjs` 登记用户已验收且已发布的提交与证据，列出最近两条并生成迁移差异审查清单，不自动迁移。细节见 [worktree 与发布迁移约定](../../docs/architecture/worktree-and-release-policy.md)。
+- 根或实验 checkout 打包试装使用 `--development`。制品及摘要就绪后返回，Windows 桌面默认交付完整离线 EXE。正式安装只接受正式发布入口的制品。`policy.mjs` 登记用户已验收且已发布的提交与证据，列出最近两条并生成迁移差异审查清单，不自动迁移。细节见 [worktree 与发布迁移约定](../../docs/architecture/worktree-and-release-policy.md)。
 - JavaScript 脚本使用 ESM，失败时保留底层命令的明确退出信息。
 - 所有产物写入 `out/packaging/`，版本和下载资源遵守 `packaging/runtime/` 的固定清单。
 - 本地与 CI 使用相同的 `package.json` 发布入口。
 - Electron 正式回归复用同一发布入口，通过 `--output-root` 将临时构建与归档写入正式测试镜像的 runtime，不复用开发应用 bundle。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 
-- Windows 桌面与后台共用同一 runtime 构建。桌面打包结束后可用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收原后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。
+- Windows 桌面与后台共用同一 runtime 构建。需要同时产出独立后台包时，给桌面打包传 `--with-standalone-runtime-packages`，再用 `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` 验收后台产物。发布桌面安装器前应在隔离 Windows 环境检查成品安装及启动。

@@ -8,7 +8,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.base import empty_checkpoint
@@ -47,6 +47,7 @@ from tests.support.mcp.session_doubles import MutableSchemaSessionFactory
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.detail_payloads import DetailPayload, register_detail
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
@@ -60,7 +61,7 @@ async def test_gc_removes_unreferenced_historical_detail_from_target_node_only(
     storage = saver._storage.storage
     source_thread_id = storage.main_thread_id(source_session_id)
     body = {"source": "expired historical detail"}
-    record = saver._detail_store.write(
+    record = register_detail(saver._detail_store,
         session_id=source_session_id,
         thread_id=source_thread_id,
         assembly_id="historical-orphan",
@@ -70,12 +71,11 @@ async def test_gc_removes_unreferenced_historical_detail_from_target_node_only(
         detail=body,
         retention_days=1,
     )
-    saver._storage.assemblies.register_context_plan_details((record,))
     source_node = storage._path_resolver.resolve_thread_node(
         source_session_id, source_thread_id
     )
-    source_body = source_node / record.relative_path
-    assert source_body.is_file()
+    source_body = DetailPayload(source_node, record.detail_ref)
+    assert source_body.exists()
 
     target_session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(storage.sessions_dir, target_session_id)
@@ -89,9 +89,9 @@ async def test_gc_removes_unreferenced_historical_detail_from_target_node_only(
         target_node = target_storage._path_resolver.resolve_thread_node(
             target_session_id, target_thread_id
         )
-        target_body = target_node / record.relative_path
-        assert target_body.is_file()
-        assert target_body.read_bytes() == source_body.read_bytes()
+        target_body = DetailPayload(target_node, record.detail_ref)
+        assert target_body.exists()
+        assert target_body.read() == source_body.read()
         assert record.detail_ref.session_id == source_session_id
         assert (record.detail_ref.session_id, record.detail_ref.thread_id) != (
             target_session_id, target_thread_id,
@@ -120,7 +120,7 @@ async def test_gc_removes_unreferenced_historical_detail_from_target_node_only(
                 (canonical_json_bytes(record.detail_ref.to_dict()).decode("utf-8"),),
             ).fetchone() == ("unavailable", "unavailable")
 
-    assert source_body.is_file()
+    assert source_body.exists()
     assert saver.read_context_plan_detail(
         source_session_id, source_thread_id, detail_ref=record.detail_ref,
     )["detail"] == body
@@ -254,13 +254,14 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
             )
 
         with closing(sqlite3.connect(target_path)) as connection:
-            protected_keys = tuple(row[0] for row in connection.execute(
+            lineage_keys = tuple(row[0] for row in connection.execute(
                 "SELECT lineage_detail_ref FROM resource_activation_snapshots"
             ))
-            protected_keys += tuple(
+            body_keys = tuple(
                 canonical_json_bytes((binding.detail_ref or binding.snapshot_ref).to_dict()).decode("utf-8")
                 for binding in forked.bindings
             )
+            protected_keys = lineage_keys + body_keys
             placeholders = ",".join("?" for _ in protected_keys)
         # 以未来 GC cutoff 取得原 manifest 一致的候选，不篡改不可变正文的到期字段。
         candidates = restarted._storage.assemblies.context_detail_gc_candidates(
@@ -270,7 +271,8 @@ async def test_complete_mixed_members_survive_five_real_persistence_paths(
         candidate_keys = {
             canonical_json_bytes(ref.to_dict()).decode("utf-8") for ref in candidates
         }
-        assert set(protected_keys) <= candidate_keys
+        assert set(lineage_keys) <= candidate_keys
+        assert set(body_keys).isdisjoint(candidate_keys)
         with pytest.raises(RuntimeError, match="detail-retention-protected"):
             restarted._storage.assemblies.mark_context_plan_details_unavailable(
                 target_session_id, target_thread,

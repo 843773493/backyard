@@ -64,7 +64,7 @@ def _close_and_files(container: AppContainer) -> tuple[Path, dict[str, bytes]]:
     path = container.session_service.path_resolver.catalog_store.database_path
     container.workspace_activity_service.store.close()
     container.session_catalog.close()
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     # catalog/WAL只比较逻辑dump；Session、staging与隔离的原正文逐字节比较。
     return path, {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
                   for p in (root / directory).rglob("*") if p.is_file()}
@@ -123,7 +123,7 @@ async def test_container_rejects_creation_envelope_corruption_without_repair(
     with pytest.raises(CatalogMaintenanceRequiredError, match="creation record envelope"):
         _build_owned_container(container.workspace_root, monkeypatch, request)
     assert _catalog_dump(path) == before
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     assert {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
             for p in (root / directory).rglob("*") if p.is_file()} == files
 
@@ -142,6 +142,6 @@ async def test_container_accepts_original_creation_envelope_after_business_chang
     restarted = _build_owned_container(container.workspace_root, monkeypatch, request)
     assert restarted.session_service.path_resolver.catalog_store.get_creation_record(record.session_creation_idempotency_key) == record
     assert _catalog_dump(path) == before
-    root = container.workspace_root / ".boxteam"
+    root = container.workspace_root / ".bkyd"
     assert {str(p.relative_to(root)): p.read_bytes() for directory in ("sessions", "orphaned")
             for p in (root / directory).rglob("*") if p.is_file()} == files

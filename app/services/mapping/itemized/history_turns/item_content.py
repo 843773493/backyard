@@ -106,7 +106,7 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
         uri = block.get("uri") or block.get("path") or block.get("file_id")
         name = str(block.get("name") or f"attachment-{ordinal + 1}")
         mime = block.get("mime_type") or block.get("content_type")
-        if isinstance(uri, str) and uri.startswith("boxteam://"):
+        if isinstance(uri, str) and uri.startswith("backyard://"):
             contents.append(ThreadItemContentDTO(name=name, language="", uri=uri,
                 mime_type=mime if isinstance(mime, str) else None))
             continue

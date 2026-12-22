@@ -5,10 +5,10 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import Context
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
-from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
 
 from app.abstractions.background_mailbox import BackgroundMailboxProtocol
 from app.abstractions.job_event_bus import JobEventBusProtocol
@@ -22,6 +22,7 @@ from app.agents.graph_binding import (
     DEEP_AGENT_GRAPH_BINDING,
     GraphBinding,
 )
+from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.skill_catalog import PublishedSkillCatalog
 from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import report_failure
@@ -82,6 +83,9 @@ from app.services.orchestration.thread_residency import (
     ThreadRuntimeLease,
 )
 
+if TYPE_CHECKING:
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
+
 RUNTIME_SHUTDOWN_WAIT_SECONDS = 30.0
 logger = logging.getLogger(__name__)
 
@@ -112,6 +116,7 @@ class AgentExecutionService(JobStepExecutor):
         committed_item_observer: Callable[[str, str, Sequence[CanonicalItemRecord]], None],
         completion_obligation: Callable[[str, Mapping[str, object]], CompletionObligation | None],
         # Turn 控制 inbox 状态路径解析器；None 时用 SQLite catalog 解析到会话节点。
+        model_logs: LLMLoggingMiddleware | None = None,
         control_inbox_state_path: Callable[[str, str], Path] | None = None,
         gateway_skill_sources: GatewaySkillSources | None = None,
         gateway_channel_client: GatewayChannelClient | None = None,
@@ -119,6 +124,7 @@ class AgentExecutionService(JobStepExecutor):
         # 真实 Thread 图由 tracker 的 generation scope 持有；invocation 的
         # admission 与工具调用 ContextVar 由 Runner 每轮绑定。
         self._config_service = config_service
+        self._model_logs = model_logs
         self._background_task_registry = background_task_registry
         self._background_mailbox = background_mailbox
         self._bus = job_event_bus
@@ -182,8 +188,8 @@ class AgentExecutionService(JobStepExecutor):
         """把 Turn 控制 inbox 状态落到该会话节点内。
 
         Turn 控制事实按 session 归属，MUST 与其它会话数据聚合在同一
-        ``.boxteam/sessions/{...}/{session_id}/`` 节点下；随会话物理目录删除
-        被一并回收，不散落到工作区级 ``.boxteam/control/``。
+        ``.bkyd/sessions/{...}/{session_id}/`` 节点下；随会话物理目录删除
+        被一并回收，不散落到工作区级 ``.bkyd/control/``。
         """
         return (
             get_session_path_resolver().resolve_session_node_for_runtime(session_id)
@@ -203,6 +209,7 @@ class AgentExecutionService(JobStepExecutor):
         model_plan: Mapping[str, object],
         resource_registry: ResourceRegistry,
         resource_activation: ResourceActivationCoordinator | None,
+        contribution_tool_specs: tuple[ParsedCustomToolSpec, ...],
         lifetime_scope: LifetimeScope | None = None,
         skill_catalog: PublishedSkillCatalog | None = None,
     ) -> AgentEventSource:
@@ -213,12 +220,14 @@ class AgentExecutionService(JobStepExecutor):
             agent_id=agent_id,
             tool_selection_reader=self._tool_selection_store,
             config_service=self._config_service,
+            model_logs=self._model_logs,
             background_task_registry=self._background_task_registry,
             background_mailbox=self._background_mailbox,
             job_event_bus=self._bus,
             dependency_provider=self._dependency_provider,
             resource_registry=resource_registry,
             resource_activation=resource_activation,
+            contribution_tool_specs=contribution_tool_specs,
             execution_overrides=execution_overrides,
             model_visibility_overrides=model_visibility_overrides,
             model_plan=model_plan,
@@ -246,24 +255,26 @@ class AgentExecutionService(JobStepExecutor):
         snapshot = self._config_service.get_snapshot()
         with self._config_service.use_snapshot(snapshot):
             credentials = await self._config_service.prepare_llm_credentials(model_plan["models"])
-        oauth_account = None
+        oauth_accounts = ()
         if any(model.get("custom_llm_provider") == "chatgpt" for model in model_plan["models"]):
-            from app.runtime.chatgpt_auth import installed_chatgpt_account
+            from app.runtime.provider_model import read_candidate_chatgpt_accounts
 
-            oauth_account = await asyncio.to_thread(installed_chatgpt_account)
+            oauth_accounts = await asyncio.to_thread(read_candidate_chatgpt_accounts, model_plan["models"])
         # Job 执行根已经绑定真实 Gateway；空 Context builder 与后台发布显式用此身份。
         gateway_id = get_current_gateway_id()
         if gateway_id is not None:
             if self._gateway_skill_sources is None:
                 raise RuntimeError("正式 Gateway runtime 需要认证 Gateway Skill source owner")
             await self._gateway_skill_sources.ensure_bound(gateway_id)
+        contribution_tool_specs = self._dependency_provider.get_contribution_tool_specs()
         generation_key = (
             graph_binding.selector_fields(),
             snapshot.revision,
             snapshot.network_revision,
             tuple(sorted((key, value.revision) for key, value in credentials.items())),
-            oauth_account,
+            oauth_accounts,
             agent_id,
+            tuple((spec.name, spec.workspace_registration) for spec in contribution_tool_specs),
             # MCP target 的开关由 dispatch 读取，固定信封不因此重新编译。
             tuple(sorted((name, enabled) for name, enabled in execution_overrides.items() if not name.startswith("mcp__"))),
             tuple(sorted((name, visible) for name, visible in model_visibility_overrides.items() if not name.startswith("mcp__"))),
@@ -305,6 +316,7 @@ class AgentExecutionService(JobStepExecutor):
                         model_plan=model_plan,
                         resource_registry=registry,
                         resource_activation=activation,
+                        contribution_tool_specs=contribution_tool_specs,
                         lifetime_scope=scope,
                         skill_catalog=skill_catalog,
                     )

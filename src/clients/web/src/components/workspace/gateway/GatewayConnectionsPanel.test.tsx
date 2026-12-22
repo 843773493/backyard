@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import * as gatewayApi from "../../../gatewayApi";
-import type { GatewayManagementDirectoryDTO } from "../../../types/protocol_generated/boxteam/gateway/v2/public";
+import type { GatewayManagementDirectoryDTO } from "../../../types/protocol_generated/backyard/gateway/v2/public";
 import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment } from "../../../tests/fixtures/session/gatewayEnvironment";
 import WarmConfirmProvider from "../../shell/WarmConfirmProvider";
 import GatewayConnectionsPanel from "./GatewayConnectionsPanel";

@@ -79,6 +79,7 @@ from tests.support.rollout.context_registry import mutate_seal_projection
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414 - 显式注入 pytest fixture
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 
 pytestmark = pytest.mark.parametrize("registry_db", ["protected"], indirect=True)
 
@@ -192,8 +193,8 @@ def test_cold_projection_preserves_content_and_rejects_damaged_storage(
                   if source.source_binding is not None and source.source_binding.source_ref == "instruction:R01")
     detail_ref = next(entry.detail_ref for entry in prepared["snapshot"].selection
                       if entry.contribution_id == source.contribution_id and entry.included)
-    target = saver._detail_store._files.path(detail_ref)
-    raw = target.read_bytes()
+    target = DetailPayload.for_owner(saver._detail_store, detail_ref)
+    raw = target.read()
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
         plan = prepared["snapshot"].as_sealed_plan()
         for _ in range(2):
@@ -201,12 +202,12 @@ def test_cold_projection_preserves_content_and_rejects_damaged_storage(
         damaged = raw.replace("基础规则第一版".encode(), "基础规则被篡改".encode(), 1)
         assert damaged != raw
         try:
-            target.write_bytes(damaged)
+            target.replace(damaged)
             with pytest.raises(DetailUnavailableError, match="hash/length 不一致"):
                 cold.project_context_plan_for_dispatch(session, thread, plan, target_format=target_format)
-            assert target.read_bytes() == damaged
+            assert target.read() == damaged
         finally:
-            target.write_bytes(raw)
+            target.replace(raw)
         # 同一 Saver 的下一次调用须重新核验 catalog locator，不能跨快照保留目录。
         node = cold._storage.storage.fork_paths.thread_node(session, thread)
         hidden = node.with_name(node.name + "-moved")
@@ -1042,9 +1043,9 @@ def test_summary_prepare_does_not_read_unrelated_parent_detail(frozen_provider_w
     previous = prepare("summary-damaged-base")
     snapshot = saver.get_context_assembly(session, thread, assembly_id=previous["assembly_id"])
     source = next(entry for entry in snapshot.selection if entry.included and entry.ref.ref_type == "request_only")
-    path = saver._detail_store._files.path(source.detail_ref)
+    path = DetailPayload.for_owner(saver._detail_store, source.detail_ref)
     assert path is not None
-    path.write_bytes(b"{}")
+    path.replace(b"{}")
     pending = manager.prepare_pending()
     items = saver.read_canonical_items(session, thread)
     result = frozen_summary_prepare(saver, session, thread, key="summary-damaged-candidate", items=items)
@@ -1369,14 +1370,14 @@ def test_late_desired_after_seal_is_preserved_and_next_call_applies_exact_base(
     assert manager.prepare_pending() is None
 
 
-def test_same_body_new_semantic_revision_is_not_discarded(production_context):
+def test_same_body_new_revision_updates_observation_without_an_application(production_context):
     _saver, _session, _thread, connection, manager, prepare = production_context
-    prepare("same-body-first")
+    first = prepare("same-body-first")
     manager.observe("instruction:R01", "基础规则第一版", revision="instructions:2")
-    pending = manager.prepare_pending()
-    assert pending.deltas[0].revision == "instructions:2"
+    assert manager.prepare_pending() is None
     second = prepare("same-body-second")
-    assert parse_root_section(second["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
+    assert second["messages"] == first["messages"]
+    assert second["snapshot"].seal_binding.source_revisions == ()
     assert connection.execute(
         "SELECT latest_visible_committed_revision, latest_revision FROM context_source_control_states"
-    ).fetchone() == ("instructions:2", "instructions:2")
+    ).fetchone() == ("instructions:1", "instructions:2")

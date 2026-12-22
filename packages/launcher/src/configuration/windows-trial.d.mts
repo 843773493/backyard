@@ -1,13 +1,14 @@
 export function windowsTrialPath(root: string): string;
+export function waitForWindowsUpdateExecutor(runRoot: string): Promise<void>;
 export function readWindowsTrial(root: string, token?: string): {
   id: string;
   to: string;
-  boxteamHome: string;
+  backyardHome: string;
   indexDigest: string;
   receipt: string;
   desktopQuitReceipt?: boolean;
 } | null;
-export function clearCommittedWindowsDownload(
+export function waitForWindowsUpdateCommit(
   root: string, trial: NonNullable<ReturnType<typeof readWindowsTrial>>, signal?: AbortSignal,
-): Promise<void>;
+): Promise<string | null>;
 export function readWindowsInstalledHome(root: string): string | null;

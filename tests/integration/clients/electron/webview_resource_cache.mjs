@@ -11,7 +11,7 @@ await runWebviewResourceCache({
     const host = await launchElectron({ ...options,
       usePage(nextPage) { page = nextPage; options.usePage(nextPage); },
     });
-    const owner = JSON.parse(process.env.BOXTEAM_WEBVIEW_FIXTURE);
+    const owner = JSON.parse(process.env.BACKYARD_WEBVIEW_FIXTURE);
     const reads = options.result.imageReads = [];
     await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 45000 });
     let image = await observeImageCache(page, reads);

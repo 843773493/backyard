@@ -12,7 +12,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
@@ -28,10 +28,10 @@ def ownership_scene(
 ) -> Path:
     """启动前只准备本场景输入；两工作区由原网络装具复制同一显式父引用。"""
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    assets = Path(os.environ["BOXTEAM_SETTINGS_OWNER_WEB_ASSETS"]).resolve(strict=True)
+    assets = Path(os.environ["BACKYARD_SETTINGS_OWNER_WEB_ASSETS"]).resolve(strict=True)
     validate_source_workbench_assets(context.project_root, assets)
     assert (assets / "version.json").is_file()
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     shared = context.runtime_root_for_node("shared-source") / "shared-parent.jsonc"
     shared.parent.mkdir(parents=True, exist_ok=True)
@@ -74,7 +74,7 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
             raise AssertionError(f"测试配置读写授权未激活：{policy}")
     initial_documents = []
     for client, workspace in zip(network.clients, network.workspace_roots, strict=True):
-        assert commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))["extends"] == str(shared)
+        assert commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))["extends"] == str(shared)
         directory = client.get("/api/v1/config/sources").raise_for_status().json()["data"]
         assert {"user", "user_local", "workspace", "inline", "source"} <= {item["layer"] for item in directory["sources"]}
         entry, = [item for item in directory["sources"] if item["layer"] == "source"]
@@ -94,7 +94,7 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
     assert response.status_code == 200, response.text
     target, = [item for item in response.json()["data"]["items"] if item["gateway_id"] == gateway_b]
     connection, = target["remote_gateways"]
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     main_digest = hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest()
     result_path = context.artifacts_dir / "source-ownership-result.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180",
@@ -103,7 +103,7 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
         run = subprocess.run(command, cwd=context.project_root, capture_output=True, text=True, check=False,
             timeout=195, env=os.environ | temporary | {
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_SOURCE_OWNERSHIP_FIXTURE": json.dumps({"baseUrl": str(network.clients[0].base_url),
+                "BACKYARD_SOURCE_OWNERSHIP_FIXTURE": json.dumps({"baseUrl": str(network.clients[0].base_url),
                     "gatewayA": gateway_a, "gatewayB": gateway_b, "workspaceId": network.workspace_id,
                     "remoteName": remote_name, "connectionId": connection["gateway_connection_id"],
                     "artifacts": str(context.artifacts_dir), "resultPath": str(result_path)}),

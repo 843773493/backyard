@@ -27,7 +27,7 @@ async def test_runtime_recovery_pause_and_worker_failure_are_visible(
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
-        product_case(secure, sibling, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
                      backend_app="tests.integration.clients.web.persistent_tasks.runtime_app:app") as (client, replay, case),
     ):
         title = "恢复与失败验收"

@@ -24,7 +24,7 @@
   残留互不扫描、互不吸收；幂等 key 只用于 journal 查询与进程内 key lock。
 - **CAS 失败定点回收**：publish CAS 失败后保留 preparing record 与物理目录；
   fork 调用方先释放真实 retention，再调用 ``abort_prepared`` 将唯一 stage/target
-  隔离到 ``.boxteam/orphaned/session-creation/<session_id>/``。普通创建也显式
+  隔离到 ``.bkyd/orphaned/session-creation/<session_id>/``。普通创建也显式
   调用同一 abort 入口，不静默改绑或遗失审计现场。
 - **并发边界**：进程内同 key 并发由 per-key ``asyncio.Lock`` 串行收敛
   到同一结果；gate 为进程内原语，跨进程互斥归 8.1-C（构造时可注入共享
@@ -102,7 +102,7 @@ _SESSION_MANIFEST_NAME = "session.json"
 _STAGING_DIR_NAME = ".staging"
 
 # CAS 失败定点回收隔离区：sessions_root.parent("orphaned") / "session-creation"
-# / <session_id>（sessions_root.parent 即 workspace .boxteam/ 根）。
+# / <session_id>（sessions_root.parent 即 workspace .bkyd/ 根）。
 _ORPHANED_DIR_NAME = "orphaned"
 _ORPHANED_CREATION_DIR_NAME = "session-creation"
 _SESSION_ID_PATH_PLACEHOLDER = "ses_00000000000070008000000000000000"
@@ -364,6 +364,7 @@ class SessionCreationService:
         *,
         fork_completion: ForkCompletionProof | None = None,
         verify_workspace_copy: Callable[[Path], None] | None = None,
+        before_catalog_publish: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
         on_published: Callable[[SessionCreationRecord], Awaitable[None]] | None = None,
     ) -> SessionCreationResult:
         """仅在准备 envelope 与 fork proof 完整时 CAS 发布 Session。"""
@@ -386,8 +387,9 @@ class SessionCreationService:
                         f"key={current.session_creation_idempotency_key!r}, "
                         f"reason={current.abort_reason!r}"
                     )
-                metadata = self.read_prepared_session_metadata(current)
                 prepared = self._prepared_directory(current)
+                metadata = validate_session_creation_envelope(current)
+                self._verify_session_directory(prepared, current, metadata, stage="prepared metadata 恢复")
                 if verify_workspace_copy is not None:
                     verify_workspace_copy(prepared)
                 target = self._date_bucket_dir(current.storage_relative_locator)
@@ -407,6 +409,8 @@ class SessionCreationService:
                         await on_published(current)
                 return await run_sync_shielded(self._result_for_published, current)
             async with self._gate.exclusive(), self._session_gate.exclusive(current.session_id):
+                if before_catalog_publish is not None:
+                    await before_catalog_publish(current)
                 try:
                     node = await run_sync_shielded(
                         self._store.publish_creation_record,
@@ -436,8 +440,10 @@ class SessionCreationService:
         self,
         record: SessionCreationRecord,
         reason: str,
+        *,
+        before_discard: Callable[[], Awaitable[None]] | None = None,
     ) -> SessionCreationRecord:
-        """先定点隔离 prepared 物理树，再把 preparing record 终结为 aborted。"""
+        """先定点隔离 prepared 物理树；可在资源解约后回收明确可丢弃的树。"""
         if not isinstance(record, SessionCreationRecord):
             raise TypeError(
                 f"record 必须是 SessionCreationRecord: {record!r}"
@@ -447,6 +453,14 @@ class SessionCreationService:
         if not reason:
             raise ValueError("abort reason 不能为空")
         async with self._key_lock(record.session_creation_idempotency_key):
+            if before_discard is not None:
+                current = self._require_record_capability(record)
+                if current.state == "preparing" and (
+                    self._staging_dir(current.session_id).exists()
+                    or self._date_bucket_dir(current.storage_relative_locator).exists()
+                ):
+                    await before_discard()
+
             def abort() -> SessionCreationRecord:
                 current = self._require_record_capability(record)
                 if current.state == "aborted":
@@ -457,12 +471,12 @@ class SessionCreationService:
                         f"key={current.session_creation_idempotency_key!r}"
                     )
                 self._quarantine_prepared(current)
-                if current.purpose == "workspace_copy":
-                    # 迁移副本已有独立失败回执，不保留可从源验证的整套临时正文。
+                if current.purpose == "workspace_copy" or before_discard is not None:
                     quarantined = self._orphaned_dir(current.session_id)
                     if quarantined.exists():
-                        with _creation_access(current, "回收未发布的导入目录"):
+                        with _creation_access(current, "回收未发布的副本目录"):
                             shutil.rmtree(quarantined)
+                            _fsync_directory(quarantined.parent)
                 return self._store.abort_creation_record(
                     current.session_creation_idempotency_key,
                     reason,

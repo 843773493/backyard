@@ -8,7 +8,10 @@ import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences
 import { formatByteSize } from "../../utils/format";
 import WorkspaceMarkdownPreview from "./preview/WorkspaceMarkdownPreview";
 import WorkspaceCodePreview from "./preview/WorkspaceCodePreview";
-import TooltipButton from "../overlays/TooltipButton";
+import { getWorkspaceFileDisplayPath } from "../../api/workspaceFilesystem";
+import CopyButton from "../feedback/CopyButton";
+import { ActionButton } from "../feedback/ActionButton";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
 import { useResourceAppearance } from "../../hooks/workspace/useResourceAppearance";
 import { useTerminalFrameObservation } from "../../hooks/workspace/useTerminalFrameObservation";
 
@@ -110,6 +113,7 @@ export default function WorkspaceFilePreviewArea({
   const activeEditorContent = activeTab?.previewType === "file"
     ? editingActiveFile ? draftContent : activeTab.content
     : "";
+  const scope = `${workspaceName || t("workspace.auxiliary.currentWorkspace")} · ${sessionTitle || t("workspace.auxiliary.currentSession")}`;
   const markdownActiveFile = activeTab?.previewType === "file" &&
     activeTab.language === "markdown";
   return (
@@ -118,26 +122,25 @@ export default function WorkspaceFilePreviewArea({
       hidden={!visible}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
       aria-label={t("workspace.preview.fileRegion")}
-      data-bt-surface="workspace"
+      data-bkyd-surface="workspace"
     >
       <div className="workspace-preview-content">
         {activeTab?.previewType === "file" ? (
-          <div className="workspace-preview-toolbar workspace-file-preview-toolbar">
+          <div className="panel-toolbar workspace-preview-toolbar workspace-file-preview-toolbar">
             <div className="workspace-preview-title-group">
-              <span className="workspace-preview-title" title={activeTab.path}>
+              <TooltipText className="workspace-preview-title resource-label" tooltip={`${scope}\n${activeTab.path}`}>
                 {activeTab.name}
-              </span>
-              <span
-                className="workspace-preview-scope"
-                title={`${workspaceName || t("workspace.auxiliary.currentWorkspace")} · ${sessionTitle || t("workspace.auxiliary.currentSession")}`}
-              >
-                {workspaceName || t("workspace.auxiliary.currentWorkspace")} · {sessionTitle || t("workspace.auxiliary.currentSession")}
-              </span>
+              </TooltipText>
+              <TooltipText className="workspace-preview-scope resource-label" tooltip={scope}>{scope}</TooltipText>
+              {editingActiveFile && <span className="workspace-preview-dirty-indicator codicon codicon-circle-filled"
+                aria-hidden={!hasUnsavedEdit} role="img" aria-label={t("workspace.preview.unsaved")} />}
             </div>
             <div className="workspace-preview-toolbar-actions" aria-label={t("workspace.preview.fileActions")}>
-              {onClose ? <button type="button" className="auxiliary-icon-button" title={t("workspace.preview.closeFilePreview")} aria-label={t("workspace.preview.closeFilePreview")} onClick={onClose}>
+              {onClose ? <TooltipButton type="button" className="thread-resource-icon-button" tooltip={t("workspace.preview.closeFilePreview")} aria-label={t("workspace.preview.closeFilePreview")} onClick={onClose}>
                 <span className="codicon codicon-close" aria-hidden="true" />
-              </button> : null}
+              </TooltipButton> : null}
+              <CopyButton iconOnly label={t("fileTree.menu.copyAbsolutePath")} text={activeTab.path}
+                resolveText={uri => getWorkspaceFileDisplayPath(apiPort, workspaceId, uri, false)} />
               <span className="workspace-preview-meta">
                 {activeTab.language} · {formatByteSize(activeTab.size)}
               </span>
@@ -169,9 +172,6 @@ export default function WorkspaceFilePreviewArea({
               ) : null}
               {editingActiveFile ? (
                 <>
-                  {hasUnsavedEdit ? (
-                    <span className="workspace-preview-dirty-indicator">{t("workspace.preview.unsaved")}</span>
-                  ) : null}
                   <button
                     type="button"
                     disabled={savingPath === activeTab.path}
@@ -179,22 +179,9 @@ export default function WorkspaceFilePreviewArea({
                   >
                     {t("workspace.preview.cancelEdit")}
                   </button>
-                  <button
-                    type="button"
-                    className="workspace-preview-save-button"
-                    disabled={!hasUnsavedEdit || savingPath === activeTab.path}
-                    onClick={() => void onSaveEdit()}
-                  >
-                    <span
-                      className={`codicon ${
-                        savingPath === activeTab.path
-                          ? "codicon-loading codicon-modifier-spin"
-                          : "codicon-save"
-                      }`}
-                      aria-hidden="true"
-                    />
-                    {savingPath === activeTab.path ? t("workspace.preview.saving") : t("workspace.preview.save")}
-                  </button>
+                  <ActionButton className="workspace-preview-save-button" busy={savingPath === activeTab.path}
+                    disabled={!hasUnsavedEdit} label={t("workspace.preview.save")} progress={t("workspace.preview.saving")}
+                    onClick={() => void onSaveEdit()} />
                 </>
               ) : null}
               {onOpenInEditor ? (
@@ -259,7 +246,7 @@ export default function WorkspaceFilePreviewArea({
           <div className="workspace-preview-status">{t("workspace.preview.readingFile", loadingPath)}</div>
         ) : null}
         {error ? (
-          <div className="workspace-preview-error failure-summary bt-error-notice" role="alert">
+          <div className="workspace-preview-error failure-summary bkyd-error-notice" role="alert">
             {failureSummary(error)}
           </div>
         ) : null}

@@ -6,9 +6,9 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { webSelectors } from '../../../clients/selectors/web-selectors.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_LIVE_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_LIVE_FIXTURE);
 const shellOnly = fixture.scenario === 'shell-environment';
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须显式设置正式测试产物目录');
 const result = { phase: 'initialization', scenario: fixture.scenario, pageErrors: [], initialization: [], probes: [], sessions: [], receipts: [] };
 let browser, context, page, failure;
@@ -25,7 +25,7 @@ try {
   const api = (url, method = 'GET', body) => page.evaluate(async ({ url, method, body, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId },
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const envelope = await response.json();
     if (!response.ok || !envelope.request_id || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
@@ -48,10 +48,10 @@ try {
   assert.equal(result.initialization[2].data.workspace_id, fixture.workspaceId);
   const terminalSession = (await api('/api/v1/sessions', 'POST', { title: '真实PTY代理验收', agent_id: 'default' })).data;
   const terminalMain = (await api(`/api/v1/sessions/${terminalSession.session_id}/main-thread`)).data;
-  await command('_workbench.open', `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible({ timeout: 30000 });
+  await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
+  await expect(page.locator(`section.backyard-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible({ timeout: 30000 });
   result.phase = 'real-pty-inherited-proxy';
-  await command('boxteam.terminal.focus');
+  await command('backyard.terminal.focus');
   const terminalPanel = page.locator(`.native-workspace-panel[data-panel-kind="terminal"][data-workspace-id="${fixture.workspaceId}"]`).getByTestId('terminal-panel');
   await expect(terminalPanel).toBeVisible();
   const created = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/v1/resources/terminals');
@@ -64,11 +64,11 @@ try {
   const input = frame.locator('.xterm-helper-textarea');
   const terminalDigest = async (targetFrame, marker) => {
     const targetInput = targetFrame.locator('.xterm-helper-textarea');
-    const script = `import {createHash} from "node:crypto"; const names=${JSON.stringify(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'])}; const digest=createHash("sha256").update(JSON.stringify(names.map(name=>[name,process.env[name]??null]))).digest("hex"); console.log(["BOXTEAM","ENV",${JSON.stringify(marker)},digest].join("_"));`;
+    const script = `import {createHash} from "node:crypto"; const names=${JSON.stringify(['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'])}; const digest=createHash("sha256").update(JSON.stringify(names.map(name=>[name,process.env[name]??null]))).digest("hex"); console.log(["BACKYARD","ENV",${JSON.stringify(marker)},digest].join("_"));`;
     await targetInput.focus();
     await targetInput.pressSequentially(`node --input-type=module -e '${script}'`, { delay: 1 });
     await targetInput.press('Enter');
-    const expected = new RegExp(`BOXTEAM_ENV_${marker}_([a-f0-9]{64})`);
+    const expected = new RegExp(`BACKYARD_ENV_${marker}_([a-f0-9]{64})`);
     await expect(targetFrame.locator('.xterm-rows')).toContainText(expected);
     return expected.exec(await targetFrame.locator('.xterm-rows').innerText())[1];
   };
@@ -77,11 +77,11 @@ try {
   if (!shellOnly) {
   await input.focus();
   // 没有 export 或 --proxy；分段 marker 排除命令回显造成的假通过。
-  const shell = "curl --fail --silent --show-error --head --max-time 40 https://example.com >/dev/null; code=$?; printf 'BOXTEAM_%s_%s_%s\\n' 'PTY' 'HTTPS' \"$code\"";
+  const shell = "curl --fail --silent --show-error --head --max-time 40 https://example.com >/dev/null; code=$?; printf 'BACKYARD_%s_%s_%s\\n' 'PTY' 'HTTPS' \"$code\"";
   const ptyStartedAt = Date.now();
   await input.pressSequentially(shell, { delay: 1 });
   await input.press('Enter');
-  await expect(frame.locator('.xterm-rows')).toContainText('BOXTEAM_PTY_HTTPS_0', { timeout: 50000 });
+  await expect(frame.locator('.xterm-rows')).toContainText('BACKYARD_PTY_HTTPS_0', { timeout: 50000 });
   result.terminal = { resourceId: terminal.resource_id, startedAt: ptyStartedAt, completedAt: Date.now(),
     command: shell, output: await frame.locator('.xterm-rows').innerText() };
   const location = { version: 2, gateway_id: fixture.gatewayId, workspace_id: fixture.workspaceId,
@@ -89,7 +89,7 @@ try {
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   const article = form.locator('article[data-definition-id]');
   result.phase = 'ui-create-provider';
-  await command('boxteam.settings.modelsProviders', location, 'primary');
+  await command('backyard.settings.modelsProviders', location, 'primary');
   await page.getByRole('button', { name: '添加模型服务', exact: true }).click();
   await expect(article).not.toHaveAttribute('data-definition-id', 'primary');
   const providerId = await article.getAttribute('data-definition-id');
@@ -192,20 +192,20 @@ try {
       result.agentBinding = { model: modelRef, requestId: bound.requestId };
       agentBound = true;
       await command('workbench.action.closeActiveEditor');
-      await command('boxteam.settings.modelsProviders', location, providerId, modelId);
+      await command('backyard.settings.modelsProviders', location, providerId, modelId);
     }
     const inspection = await api(`/api/v1/config/llm/inspection?provider_id=${providerId}&model_id=${modelId}`);
     assert.equal(inspection.data.model_options.options.api_mode.streaming, streaming);
     const session = (await api('/api/v1/sessions', 'POST', { title: `真实代理${streaming ? '流式' : '非流式'}`, agent_id: 'default' })).data;
     await api(`/api/v1/sessions/${session.session_id}`, 'PATCH', { model: modelRef });
     const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).data;
-    await command('_workbench.open', `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${session.session_id}/threads/${main.thread_id}`);
-    const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${main.thread_id}"]`);
+    await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${session.session_id}/threads/${main.thread_id}`);
+    const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${main.thread_id}"]`);
     const composer = thread.locator(webSelectors.composer);
     await expect(composer).toBeVisible({ timeout: 30000 });
     const sent = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `/api/v1/sessions/${session.session_id}/threads/${main.thread_id}/messages`);
-    await composer.fill('请只回复 BOXTEAM_LIVE_OK，不调用任何工具。');
+    await composer.fill('请只回复 BACKYARD_LIVE_OK，不调用任何工具。');
     const startedAt = Date.now();
     await thread.locator(webSelectors.sendButton).click();
     const accepted = await receipt(await sent);
@@ -218,13 +218,13 @@ try {
       await new Promise(resolve => setTimeout(resolve, 200));
     } while (Date.now() < deadline);
     assert.equal(job.status, 'completed', '真实正式会话须完成业务Job');
-    await expect(thread.locator(`.chat-turn[data-turn-id="${accepted.turn_id}"]`)).toContainText('BOXTEAM_LIVE_OK', { timeout: 15000 });
+    await expect(thread.locator(`.chat-turn[data-turn-id="${accepted.turn_id}"]`)).toContainText('BACKYARD_LIVE_OK', { timeout: 15000 });
     result.sessions.push({ streaming, startedAt, completedAt: Date.now(), sessionId: session.session_id, threadId: main.thread_id,
       jobId: accepted.job_id, turnId: accepted.turn_id, status: job.status, inspectionRequestId: inspection.requestId });
-    if (streaming) await command('boxteam.settings.modelsProviders', location, providerId, modelId);
+    if (streaming) await command('backyard.settings.modelsProviders', location, providerId, modelId);
   }
   result.phase = 'isolated-proxy-failure';
-  await command('boxteam.settings.modelsProviders', location, providerId, modelId);
+  await command('backyard.settings.modelsProviders', location, providerId, modelId);
   await openDetails(article.locator('.configuration-provider-connection'));
   await openDetails(article.locator('.configuration-provider-connection .configuration-node-reference'));
   const proxyFields = article.locator('.configuration-provider-connection .configuration-proxy-fields');
@@ -259,9 +259,9 @@ try {
     expected_active_digest: loadedSource.active_digest, idempotency_key: crypto.randomUUID() });
   assert(savedWorkspace.data.edit.source_saved && savedWorkspace.data.edit.state === 'active');
   // 临时终端仍须关联真实 Thread；模型设置编辑器不提供该创建上下文。
-  await command('_workbench.open', `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible();
-  await command('boxteam.terminal.focus');
+  await command('_workbench.open', `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${terminalSession.session_id}/threads/${terminalMain.thread_id}`);
+  await expect(page.locator(`section.backyard-thread[data-session-id="${terminalSession.session_id}"]`).getByTestId('composer-input')).toBeVisible();
+  await command('backyard.terminal.focus');
   const oldEnvironmentDigest = await terminalDigest(frame, 'OLD');
   const newTerminalResponse = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === '/api/v1/resources/terminals');

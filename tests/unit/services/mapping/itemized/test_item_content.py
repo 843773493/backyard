@@ -57,7 +57,7 @@ def test_inline_media_preserves_bytes_instead_of_rendering_base64_as_text(item):
 
 
 def test_attachment_uses_its_canonical_reference_and_unknown_structure_stays_json(item):
-    uri = "boxteam://gateway_1/workspace/workspace_1/resources/session/session_1/attachments/image/content"
+    uri = "backyard://gateway_1/workspace/workspace_1/resources/session/session_1/attachments/image/content"
     attachment = item({"ref": uri, "length": 12, "hash": "hash"}, kind="attachment", payload_kind="attachment_ref")
     content, = item_contents(attachment)
     assert content.uri == uri and content.content is None
@@ -66,7 +66,7 @@ def test_attachment_uses_its_canonical_reference_and_unknown_structure_stays_jso
 
 
 def test_user_skill_has_its_own_read_only_document_alongside_attachments(item):
-    uri = "boxteam://gateway_1/workspace/workspace_1/resources/attachments/att_1/original/content"
+    uri = "backyard://gateway_1/workspace/workspace_1/resources/attachments/att_1/original/content"
     frozen = "## 已冻结的版本\n\n```sh\necho hello\n```\n"
     message = item({
         "content": [

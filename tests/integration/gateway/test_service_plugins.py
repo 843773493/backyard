@@ -113,7 +113,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
             archive.writestr("plugin.jsonc", json.dumps(manifest))
             archive.writestr("nested/custom/entry.py", PYTHON_PLUGIN.replace(
                 "'version': identity['package_version'], 'cwd': os.getcwd(),",
-                "'credential_digest': __import__('hashlib').sha256(json.loads(os.environ['BOXTEAM_PLUGIN_PARAMETERS']).get('credentialValue', '').encode()).hexdigest(), 'version': identity['package_version'], 'cwd': os.getcwd(),"))
+                "'credential_digest': __import__('hashlib').sha256(json.loads(os.environ['BACKYARD_PLUGIN_PARAMETERS']).get('credentialValue', '').encode()).hexdigest(), 'version': identity['package_version'], 'cwd': os.getcwd(),"))
             archive.writestr("nested/custom/local_module.py", "VALUE = 1\n")
             archive.writestr("another/plugin.mjs", NODE_PLUGIN)
             for runtime in ("python", "node"):
@@ -138,7 +138,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         return exchange("GET", path + "?package_version=" + binding["package_version"])
 
     def installed_content() -> dict[str, str]:
-        root = context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages"
+        root = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages"
         return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in root.rglob('*') if path.is_file()}
 
@@ -192,7 +192,7 @@ def test_multi_plugin_package_install_enable_restart_switch_and_uninstall(
         source_document = exchange("GET", "/api/gateway/config/sources/gateway_mutable_override").json()["data"]
         assert private_value not in json.dumps(source_document)
         assert private_value not in json.dumps(states())
-        private_path = (context.boxteam_home_for_node(request.node.nodeid)
+        private_path = (context.backyard_home_for_node(request.node.nodeid)
             / "credentials/plugins" / f"{reference['version']}.json")
         unavailable_private_path = private_path.with_suffix(".unavailable")
         before_missing_input = states()
@@ -338,7 +338,7 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
     if runtime_change == "missing-package" and shared_package:
         pytest.skip("整包丢失会同时移除兄弟插件；本反例使用两个独立包核恢复隔离")
     replacement_node = ""
-    expected_error = "插件包版本不存在" if runtime_change == "missing-package" else "BOXTEAM_NODE_BIN"
+    expected_error = "插件包版本不存在" if runtime_change == "missing-package" else "BACKYARD_NODE_BIN"
     replacement_identity = None
     selected_node_identity = None
     if runtime_change == "missing-package":
@@ -350,9 +350,9 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
             "JSON.stringify({version:process.versions.node,abi:process.versions.modules})"],
             text=True, capture_output=True, check=True, timeout=5).stdout)
     if runtime_change == "different-version":
-        alternate = os.environ.get("BOXTEAM_TEST_ALTERNATE_NODE_BIN")
+        alternate = os.environ.get("BACKYARD_TEST_ALTERNATE_NODE_BIN")
         if not alternate:
-            pytest.skip("需要 BOXTEAM_TEST_ALTERNATE_NODE_BIN 提供版本和 ABI 不同的真实 Node")
+            pytest.skip("需要 BACKYARD_TEST_ALTERNATE_NODE_BIN 提供版本和 ABI 不同的真实 Node")
         replacement_node = str(Path(alternate).resolve(strict=True))
         replacement_identity = json.loads(subprocess.run([replacement_node, "--print",
             "JSON.stringify({version:process.versions.node,abi:process.versions.modules})"],
@@ -364,7 +364,7 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
         expected_error = "插件 Node 运行时不匹配"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = Path(integration_workspace_root_path)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     config_path = install_test_workspace_config(workspace_root=workspace,
         config_path=Path("configs/tests/workspace/default.jsonc"), schema_path=Path("configs/workspace_schema.jsonc"))
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
@@ -397,7 +397,7 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
 
     try:
         gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None,
-            port=unused_tcp_port, boxteam_home=home, artifacts_dir=context.artifacts_dir)
+            port=unused_tcp_port, backyard_home=home, artifacts_dir=context.artifacts_dir)
         with httpx.Client(base_url=f"http://127.0.0.1:{unused_tcp_port}", headers=LOCAL_TOKEN_HEADERS,
                           timeout=30, trust_env=False) as client:
             gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
@@ -457,8 +457,8 @@ def test_saved_plugin_without_runtime_reports_failure_and_preserves_other_bindin
             lost_package = home / "plugins/packages" / bindings[0]["package_id"] / "1.0.0"
             lost_package.rename(context.artifacts_dir / "lost-installed-package")
         gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None,
-            port=unused_tcp_port, boxteam_home=home, artifacts_dir=context.artifacts_dir,
-            extra_env={"BOXTEAM_NODE_BIN": replacement_node})
+            port=unused_tcp_port, backyard_home=home, artifacts_dir=context.artifacts_dir,
+            extra_env={"BACKYARD_NODE_BIN": replacement_node})
         with httpx.Client(base_url=f"http://127.0.0.1:{unused_tcp_port}", headers=LOCAL_TOKEN_HEADERS,
                           timeout=30, trust_env=False) as client:
             current = states(client)

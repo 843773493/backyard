@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 from threading import RLock
 from typing import TYPE_CHECKING, cast
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 from pydantic import JsonValue
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol

@@ -7,9 +7,9 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.api.messages import (
-    submit_session_composer_input,
     list_main_thread_pending_requests,
     list_pending_requests,
+    submit_session_composer_input,
     update_pending_request_policy,
     withdraw_pending_requests,
 )
@@ -89,7 +89,7 @@ def scoped_pending_readers(request: pytest.FixtureRequest):
             return main_thread
 
     class PendingReader:
-        async def withdraw_pending(self, session_id, thread_id, *, message_ids):
+        async def withdraw_pending(self, session_id, thread_id, *, message_ids, for_edit=False):
             calls.append(("withdraw", session_id, thread_id, message_ids))
             return PendingRequestWithdrawalDTO(
                 snapshot=PendingRequestListDTO(session_id=session_id, thread_id=thread_id),

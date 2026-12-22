@@ -20,8 +20,8 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
 
 RESOURCE_ACTIVATION_SCHEMA_VERSION: Annotated[
     int,
-    "boxteam.version:rollout.resource-activation",
-    "boxteam.contract-files:migrations/*.sql",
+    "backyard.version:rollout.resource-activation",
+    "backyard.contract-files:migrations/*.sql",
 ] = 6
 
 ACTIVATION_RETENTION_SCHEMA_SQL = load_sql(__package__, "migrations/v4_sqlite_to_v5_sqlite.sql")

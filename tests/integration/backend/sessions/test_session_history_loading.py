@@ -222,7 +222,7 @@ def _seed_rollout(
     tool_count: int = 1,
     tool_argument_size: int = 0,
 ) -> Path:
-    sessions_dir = workspace_root / ".boxteam" / "sessions"
+    sessions_dir = workspace_root / ".bkyd" / "sessions"
     saver = RolloutCheckpointSaver(sessions_dir)
     thread_id = saver._storage.storage.main_thread_id(session_id)
     config = build_checkpoint_config(thread_id)
@@ -272,14 +272,14 @@ async def test_workspace_history_policy_applies_to_all_routes_and_freezes_anchor
     frozen_provider_prepare,
 ) -> None:
     entry, origin = (communication_triad.nodes[name] for name in ("a", "c"))
-    header = {"X-BoxTeam-History-Loading": "invalid policy from caller"}
+    header = {"X-Backyard-History-Loading": "invalid policy from caller"}
     remote_headers = {
         **header,
-        "X-BoxTeam-Target-Gateway-Id": origin.gateway_id,
-        "X-BoxTeam-Workspace-Id": origin.workspace_id,
-        "X-BoxTeam-Gateway-Connection-Id": "rgw_c3_c",
+        "X-Backyard-Target-Gateway-Id": origin.gateway_id,
+        "X-Backyard-Workspace-Id": origin.workspace_id,
+        "X-Backyard-Gateway-Connection-Id": "rgw_c3_c",
     }
-    config_path = origin.workspace / ".boxteam/workspace.jsonc"
+    config_path = origin.workspace / ".bkyd/workspace.jsonc"
     document = commentjson.loads(config_path.read_text(encoding="utf-8"))
     workspace_settings = document["settings"].setdefault("workspace", {})
 
@@ -314,8 +314,8 @@ async def test_workspace_history_policy_applies_to_all_routes_and_freezes_anchor
     base = f"/api/v1/sessions/{session_id}"
     async with httpx.AsyncClient(
         base_url=f"http://127.0.0.1:{origin.backend.port}",
-        headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": origin.workspace_id,
-                 "X-BoxTeam-Gateway-Id": origin.gateway_id},
+        headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": origin.workspace_id,
+                 "X-Backyard-Gateway-Id": origin.gateway_id},
         trust_env=False, timeout=15,
     ) as backend_client:
         routes = [(backend_client, header), (origin.client, header), (entry.client, remote_headers)]
@@ -358,7 +358,7 @@ async def test_workspace_history_policy_applies_to_all_routes_and_freezes_anchor
     response.raise_for_status()
     sibling_id = read_workspace_id(sibling_root)
     async with httpx.AsyncClient(base_url=origin.client.base_url, timeout=30, trust_env=False,
-        headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": sibling_id}) as sibling:
+        headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": sibling_id}) as sibling:
         sibling_session = await create_session(sibling, "另一个 Workspace 历史")
         _seed_rollout(frozen_provider_prepare, sibling_root, sibling_session, count=6)
         defaults = await _load_history(sibling, sibling_session, {})
@@ -439,7 +439,7 @@ async def test_history_loads_rollout_summary_and_tool_details(
 
     # 重启恢复通过 Saver 注入 message codec；storage 不装配 LangChain 投影。
     saver = RolloutCheckpointSaver(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     )
     owner = saver.forks.source.resolve_main_thread_owner(session_id)
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
@@ -594,7 +594,7 @@ async def test_history_user_projection_keeps_canonical_preview_out_of_display_co
             "phase": "final_answer",
         },
     )
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     saver = RolloutCheckpointSaver(sessions_dir)
     owner = saver.forks.source.resolve_main_thread_owner(session_id)
     with _history_user_execution(frozen_provider_prepare, saver, session_id, user, "job-attachment-projection"):
@@ -661,7 +661,7 @@ async def test_history_tool_selector_only_materializes_requested_tool(
         tool_count=2,
     )
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     reader = RolloutHistoryReader(RolloutContextReader(storage))
@@ -856,7 +856,7 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
         ),
     ]
     sessions_dir = (
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     )
     saver = RolloutCheckpointSaver(sessions_dir)
     thread_id = saver.forks.source.resolve_main_thread_owner(session_id).thread_id
@@ -1129,7 +1129,7 @@ async def test_history_does_not_fallback_to_old_trace_projection(
     session_id = await create_session(integration_client, "不回退旧投影")
     old_trace_root = (
         Path(integration_workspace_root_path)
-        / ".boxteam"
+        / ".bkyd"
         / "sessions"
         / session_id
         / "logs"
@@ -1149,7 +1149,7 @@ async def test_history_does_not_fallback_to_old_trace_projection(
     assert page["items"] == []
     assert not (
         Path(integration_workspace_root_path)
-        / ".boxteam"
+        / ".bkyd"
         / "sessions"
         / session_id
         / "turn_history"
@@ -1163,7 +1163,7 @@ async def test_turn_finalize_pointer_wins_over_heuristic_final_response(
     frozen_provider_prepare,
 ) -> None:
     session_id = await create_session(integration_client, "finalization 指针优先")
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     saver = RolloutCheckpointSaver(sessions_dir)
     thread_id = saver.forks.source.resolve_main_thread_owner(session_id).thread_id
     config = build_checkpoint_config(thread_id)
@@ -1226,7 +1226,7 @@ async def test_finalization_window_keeps_unfinalized_history_readable(
     frozen_provider_prepare,
 ) -> None:
     session_id = await create_session(integration_client, "finalization 崩溃窗口")
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     saver = RolloutCheckpointSaver(sessions_dir)
     owner = saver.forks.source.resolve_main_thread_owner(session_id)
     config = build_checkpoint_config(owner.thread_id)
@@ -1295,7 +1295,7 @@ async def test_bounded_history_uses_sqlite_turn_spans_without_materializing_all_
     _seed_rollout(frozen_provider_prepare, Path(integration_workspace_root_path), session_id, count=128)
 
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     reader = RolloutHistoryReader(RolloutContextReader(storage))
@@ -1353,7 +1353,7 @@ async def test_internal_leading_messages_do_not_create_empty_indexed_turn(
         "内部消息不创建空 Turn",
     )
     saver = RolloutCheckpointSaver(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     )
     owner = saver.forks.source.resolve_main_thread_owner(session_id)
     config = build_checkpoint_config(owner.thread_id)
@@ -1463,7 +1463,7 @@ async def test_internal_leading_messages_do_not_create_empty_indexed_turn(
     reader = RolloutHistoryReader(
         RolloutContextReader(
             RolloutContextStore(
-                Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+                Path(integration_workspace_root_path) / ".bkyd" / "sessions",
                 message_codec=LangChainMessageCodec(),
             )
         )
@@ -1497,7 +1497,7 @@ async def test_history_detail_enforces_per_item_budget(
     )
 
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     reader = RolloutHistoryReader(RolloutContextReader(storage))
@@ -1608,7 +1608,7 @@ async def test_history_final_summary_never_reads_final_jsonl_body(
     frozen_provider_prepare,
 ) -> None:
     session_id = await create_session(integration_client, "final 有界读取")
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     saver = RolloutCheckpointSaver(sessions_dir)
     messages = _turn_messages(1)
     final_text = "最终正文" * 30_000
@@ -1689,7 +1689,7 @@ async def test_history_turn_visibility_uses_canonical_root_membership(
     session_id = await create_session(integration_client, "canonical root 可见性")
     _seed_rollout(frozen_provider_prepare, Path(integration_workspace_root_path), session_id, count=1)
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     with storage.storage.open_read_snapshot(
@@ -1727,7 +1727,7 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
     session_id = await create_session(integration_client, "final pointer 必须一致")
     _seed_rollout(frozen_provider_prepare, Path(integration_workspace_root_path), session_id, count=1)
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     thread_id = storage.storage.main_thread_id(session_id)
@@ -1777,7 +1777,7 @@ async def test_history_job_identity_requires_canonical_last_execution(
     session_id = await create_session(integration_client, "真实 Job 归属必须一致")
     _seed_rollout(frozen_provider_prepare, Path(integration_workspace_root_path), session_id, count=1)
     storage = RolloutContextStore(
-        Path(integration_workspace_root_path) / ".boxteam" / "sessions",
+        Path(integration_workspace_root_path) / ".bkyd" / "sessions",
         message_codec=LangChainMessageCodec(),
     )
     thread_id = storage.storage.main_thread_id(session_id)
@@ -1839,7 +1839,7 @@ async def test_item_navigation_and_process_details_share_http_snapshot(
     missing = await integration_client.post(path, json={"direction":"around", "anchor_item_id":"missing-item"})
     assert missing.status_code == 404, missing.text
     assert missing.json()["request_id"] == missing.headers["x-request-id"]
-    missing_context = json.loads(missing.headers["x-boxteam-error-context"])
+    missing_context = json.loads(missing.headers["x-backyard-error-context"])
     assert missing_context["stage"] == "history_locate"
     assert missing_context["error_type"] == "HistoryItemUnavailableError"
     assert missing_context["target"] == {"session_id":session_id, "thread_id":tail["thread_id"], "item_id":"missing-item"}

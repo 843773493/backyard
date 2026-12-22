@@ -68,14 +68,17 @@ def _profile_config_resource(domain: str, profile: ConfigProfile) -> str:
     return f"{domain}{suffix}.jsonc"
 
 
-def install_workspace_configuration(*, workspace_root: Path) -> Path:
+def install_workspace_configuration(
+    *, workspace_root: Path, initial_plugin_entries: Sequence[dict[str, object]] = (),
+) -> Path:
     """显式初始化当前工作区的最小入口；既有来源保持原样。"""
     root = workspace_root.expanduser().resolve(strict=True)
     if not root.is_dir():
         raise NotADirectoryError(f"显式初始化工作区不是目录: {root}")
-    target = root / ".boxteam/workspace.jsonc"
+    target = root / ".bkyd/workspace.jsonc"
     if not target.exists():
-        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": {}}
+        settings = {"workspace": {"plugins": {"runtime": {"entries": list(initial_plugin_entries)}}}} if initial_plugin_entries else {}
+        document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "user:workspace_local", "settings": settings}
         atomic_write(target, (json.dumps(document, ensure_ascii=False, indent=2) + "\n").encode(), 0o600)
     return target
 
@@ -163,7 +166,7 @@ def install_user_configuration(
             created_config_paths.append(local_target)
 
     if workspace_root is not None:
-        workspace_target = workspace_root.expanduser().resolve() / ".boxteam/workspace.jsonc"
+        workspace_target = workspace_root.expanduser().resolve() / ".bkyd/workspace.jsonc"
         existed = workspace_target.exists()
         config_paths.append(install_workspace_configuration(workspace_root=workspace_root))
         if not existed:
@@ -185,7 +188,7 @@ def install_source_development_configuration(
     bundled_packages: Sequence[dict[str, str]] = (),
     workspace_root: Path | None = None,
 ) -> ConfigurationInstallation:
-    """把源码开发资源安装到 BOXTEAM_HOME，运行期不再读取源码文件。"""
+    """把源码开发资源安装到 BACKYARD_HOME，运行期不再读取源码文件。"""
     resolved_project_root = project_root.expanduser().resolve()
     source_env_path = resolved_project_root / ".env"
     if not source_env_path.is_file():
@@ -211,11 +214,11 @@ def install_source_development_configuration(
     )
 
 
-def install_bundled_plugins(*, boxteam_home: Path, packages: Sequence[dict[str, str]]) -> list[str]:
+def install_bundled_plugins(*, backyard_home: Path, packages: Sequence[dict[str, str]]) -> list[str]:
     """沿原发布入口核实内置包；启用状态仍归配置 owner。"""
     from app.gateway.plugins.packages import PluginPackageStore
 
-    store = PluginPackageStore(boxteam_home / "plugins/packages")
+    store = PluginPackageStore(backyard_home / "plugins/packages")
     installed = []
     for entry in packages:
         package_id, version = entry["package_id"], entry["package_version"]

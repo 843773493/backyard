@@ -5,9 +5,9 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { verifyTextModelSharing } from './quick_access_text_models.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL, resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const workspace = process.env.BOXTEAM_CACHE_WORKSPACE, other = process.env.BOXTEAM_CACHE_OTHER;
-if (!baseUrl || !resultPath || !workspace || !other || !process.env.BOXTEAM_CACHE_UPDATE || !process.env.BOXTEAM_CACHE_ORIGINAL) throw new Error('文件缓存验收缺少隔离路径');
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL, resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const workspace = process.env.BACKYARD_CACHE_WORKSPACE, other = process.env.BACKYARD_CACHE_OTHER;
+if (!baseUrl || !resultPath || !workspace || !other || !process.env.BACKYARD_CACHE_UPDATE || !process.env.BACKYARD_CACHE_ORIGINAL) throw new Error('文件缓存验收缺少隔离路径');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_quick_access_file_cache.py');
 const result = { classification: 'E2E', phase: 'initialization', pageErrors: [], network: [], receipts: [] };
 let page, failure;
@@ -21,7 +21,7 @@ try {
   const record = id => { if (!records.has(id)) records.set(id, { id, encodedBodyBytes: 0 }); return records.get(id); };
   const selectedHeaders = headers => Object.fromEntries(Object.entries(headers).filter(([key]) =>
     ['if-none-match', 'etag', 'cache-control', 'vary', 'range', 'content-range', 'content-length',
-      'content-type', 'x-request-id', 'x-boxteam-target-gateway-id', 'x-boxteam-workspace-id'].includes(key.toLowerCase())).map(([key, value]) => [key.toLowerCase(), value]));
+      'content-type', 'x-request-id', 'x-backyard-target-gateway-id', 'x-backyard-workspace-id'].includes(key.toLowerCase())).map(([key, value]) => [key.toLowerCase(), value]));
   cdp.on('Network.requestWillBeSent', event => {
     if (new URL(event.request.url).pathname !== '/api/v1/workspace/files/raw') return;
     const item = record(event.requestId);
@@ -47,19 +47,19 @@ try {
   const initialHealth = await api('/api/gateway/health'), initial = await api('/api/gateway/workspaces');
   expect(initialHealth.status).toBe(200); expect(initial.status).toBe(200);
   const ownerA = { gatewayId: initialHealth.body.data.gateway_id,
-    workspaceId: JSON.parse(await readFile(join(workspace, '.boxteam/workspace-identity.json'), 'utf8')).workspace_id };
+    workspaceId: JSON.parse(await readFile(join(workspace, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
   expect(initial.body.data.active_workspace).toEqual({ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId });
   const ownTargets = initial.body.data.items.filter(item => item.gateway_id === ownerA.gatewayId && item.workspace_id === ownerA.workspaceId);
   expect(ownTargets).toHaveLength(1); expect(ownTargets[0].connection_kind).toBe('local');
   const registered = await api('/api/gateway/managed-workspaces', { method: 'POST', body: JSON.stringify({ root_path: other, name: 'Cache B' }) });
   expect(registered.status).toBe(200);
   const ownerB = { gatewayId: ownerA.gatewayId,
-    workspaceId: JSON.parse(await readFile(join(other, '.boxteam/workspace-identity.json'), 'utf8')).workspace_id };
+    workspaceId: JSON.parse(await readFile(join(other, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
   expect(ownerB.workspaceId).not.toBe(ownerA.workspaceId);
   const otherTargets = registered.body.data.items.filter(item => item.gateway_id === ownerB.gatewayId && item.workspace_id === ownerB.workspaceId);
   expect(otherTargets).toHaveLength(1); expect(otherTargets[0].name).toBe('Cache B');
   expect(registered.body.data.gateway_id).toBe(ownerB.gatewayId); expect(registered.body.data.connection_kind).toBe('local');
-  const ownerHeaders = owner => ({ 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId });
+  const ownerHeaders = owner => ({ 'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId });
   const activation = await api(`/api/gateway/workspaces/${ownerA.workspaceId}/activate`, { method: 'POST', headers: ownerHeaders(ownerA) });
   expect(activation.status).toBe(200);
   expect(activation.body.data.active_workspace).toEqual({ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId });
@@ -99,7 +99,7 @@ try {
   const imageUri = target => target.rootUri + '/cache-image.png';
   const imageReads = target => result.network.filter(item => new URL(item.url).searchParams.get('path') === imageUri(target));
   const openImage = async (target, width) => {
-    const uri = await page.evaluate(target => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: target.gatewayId,
+    const uri = await page.evaluate(target => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: target.gatewayId,
       path: `/${target.workspaceId}/${encodeURIComponent(target.rootUri)}/cache-image.png` }).toString(), target);
     await command('_workbench.open', uri, [undefined, { pinned: true }]);
     const image = page.locator('.image-preview-editor').filter({ visible: true }).locator('img');
@@ -109,8 +109,8 @@ try {
   const completeRead = async (target, after, status) => {
     await expect.poll(() => imageReads(target).slice(after).some(item => item.finished && item.wireStatus === status)).toBe(true);
     const item = imageReads(target).slice(after).find(item => item.finished && item.wireStatus === status);
-    expect(item.wireRequest['x-boxteam-target-gateway-id']).toBe(target.gatewayId);
-    expect(item.wireRequest['x-boxteam-workspace-id']).toBe(target.workspaceId);
+    expect(item.wireRequest['x-backyard-target-gateway-id']).toBe(target.gatewayId);
+    expect(item.wireRequest['x-backyard-workspace-id']).toBe(target.workspaceId);
     expect(item.response['cache-control']).toBe('private, no-cache');
     expect(item.response['x-request-id']).toBeTruthy();
     return item;
@@ -118,8 +118,8 @@ try {
   const raw = (target, name, headers = {}, endpoint = 'raw', cache) => page.evaluate(async ({ target, name, headers, endpoint, cache }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(`/api/v1/workspace/files/${endpoint}?${new URLSearchParams({ path: target.rootUri + '/' + name })}`,
-      { cache, headers: { 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': target.gatewayId,
-        'X-BoxTeam-Workspace-Id': target.workspaceId, ...headers } });
+      { cache, headers: { 'X-Local-Token': token, 'X-Backyard-Target-Gateway-Id': target.gatewayId,
+        'X-Backyard-Workspace-Id': target.workspaceId, ...headers } });
     return { status: response.status, headers: Object.fromEntries(response.headers), bytes: [...new Uint8Array(await response.arrayBuffer())] };
   }, { target, name, headers, endpoint, cache });
   result.phase = 'original-image-cold';
@@ -148,7 +148,7 @@ try {
   result.ownerIsolated = true;
   await command('workbench.action.closeActiveEditor');
   result.phase = 'external-update-keeps-original-image-editor';
-  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BOXTEAM_CACHE_UPDATE, 'base64'));
+  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BACKYARD_CACHE_UPDATE, 'base64'));
   const beforeUpdate = imageReads(targets[0]).length;
   await openImage(targets[0], 2);
   const updated = await completeRead(targets[0], beforeUpdate, 200);
@@ -163,8 +163,8 @@ try {
       [target.rootUri + '/cache-image.png', `/api/v1/workspaces/${target.workspaceId}`, 'explicit-invalid-credential'],
     ]) {
       const response = await fetch(`${prefix}/workspace/files/raw?${new URLSearchParams({ path })}`, { headers: {
-        'X-Local-Token': credential, 'X-BoxTeam-Target-Gateway-Id': target.gatewayId,
-        'X-BoxTeam-Workspace-Id': target.workspaceId, 'If-None-Match': etag,
+        'X-Local-Token': credential, 'X-Backyard-Target-Gateway-Id': target.gatewayId,
+        'X-Backyard-Workspace-Id': target.workspaceId, 'If-None-Match': etag,
       } });
       receipts.push({ status: response.status, etag: response.headers.get('etag'), policy: response.headers.get('cache-control'),
         requestId: response.headers.get('x-request-id'), bodyLength: (await response.arrayBuffer()).byteLength });
@@ -179,7 +179,7 @@ try {
   result.inputVariants = variants;
   result.phase = 'watcher-updates-visible-original-image';
   const beforeWatcher = imageReads(targets[0]).length;
-  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BOXTEAM_CACHE_ORIGINAL, 'base64'));
+  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BACKYARD_CACHE_ORIGINAL, 'base64'));
   const visibleImage = page.locator('.image-preview-editor').filter({ visible: true }).locator('img');
   await expect.poll(() => visibleImage.evaluate(element => [element.naturalWidth, element.naturalHeight])).toEqual([1, 1]);
   const watched = await completeRead(targets[0], beforeWatcher, 200);
@@ -187,7 +187,7 @@ try {
   result.watcherUpdatedImage = true;
   result.phase = 'browser-hard-reload';
   const beforeHardReload = imageReads(targets[0]).length;
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   // 走浏览器标准硬刷新，保留真实页面恢复及原图片读取链。
   await Promise.all([page.waitForNavigation({ waitUntil: 'domcontentloaded' }),
     cdp.send('Page.reload', { ignoreCache: true })]);
@@ -206,7 +206,7 @@ try {
   // 硬刷新文档不会把随后异步 fetch 全部变成无条件读取；资源调用方用标准 reload 明确重取。
   const forced = await raw(targets[0], 'cache-image.png', {}, 'raw', 'reload');
   expect(forced.status).toBe(200);
-  expect(Buffer.from(forced.bytes)).toEqual(Buffer.from(process.env.BOXTEAM_CACHE_ORIGINAL, 'base64'));
+  expect(Buffer.from(forced.bytes)).toEqual(Buffer.from(process.env.BACKYARD_CACHE_ORIGINAL, 'base64'));
   const bypassed = await completeRead(targets[0], beforeForcedRead, 200);
   expect(bypassed.encodedBodyBytes).toBe(cold.encodedBodyBytes);
   expect(bypassed.response.etag).toBe(watched.response.etag);
@@ -254,8 +254,8 @@ try {
   await expect.poll(() => otherTextReads.at(-1)?.wireStatus).toBe(304);
   expect(otherTextReads.at(-1).encodedBodyBytes).toBe(0);
   for (const item of otherTextReads) {
-    expect(item.wireRequest['x-boxteam-target-gateway-id']).toBe(targets[1].gatewayId);
-    expect(item.wireRequest['x-boxteam-workspace-id']).toBe(targets[1].workspaceId);
+    expect(item.wireRequest['x-backyard-target-gateway-id']).toBe(targets[1].gatewayId);
+    expect(item.wireRequest['x-backyard-workspace-id']).toBe(targets[1].workspaceId);
   }
   result.textOwnersIsolated = true;
   result.textRevalidated = true;
@@ -281,7 +281,7 @@ try {
   await expect(imageFailure).toContainText('无法读取图片：');
   await expect(visibleImage).not.toBeVisible();
   result.deletedImageFailureVisible = true;
-  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BOXTEAM_CACHE_ORIGINAL, 'base64'));
+  await writeFile(join(workspace, 'cache-image.png'), Buffer.from(process.env.BACKYARD_CACHE_ORIGINAL, 'base64'));
   await expect.poll(() => visibleImage.evaluate(element => element.naturalWidth)).toBe(1);
   await expect(imageFailure).not.toBeVisible();
   result.deletedImageRecovery = true;

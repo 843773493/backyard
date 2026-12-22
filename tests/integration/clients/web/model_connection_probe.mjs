@@ -15,7 +15,7 @@ const localModelOptions = (document, providerId, modelId) => {
   return document.profiles[name].settings.model_options ?? {};
 };
 
-const fixture = JSON.parse(process.env.BOXTEAM_MODEL_PROBE_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_MODEL_PROBE_FIXTURE);
 assert(fixture.artifacts && fixture.visibleMarker, '必须显式指定测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], requests: [], responses: [], initialization: [] };
 const failures = [];
@@ -41,7 +41,7 @@ try {
     const receipts = [];
     for (const url of ['/api/gateway/health', '/api/gateway/workspaces', '/api/v1/workspace']) {
       const response = await fetch(url, { headers: { 'X-Local-Token': token,
-        'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId } });
+        'X-Backyard-Target-Gateway-Id': fixture.gatewayId, 'X-Backyard-Workspace-Id': fixture.workspaceId } });
       const envelope = await response.json();
       if (!response.ok || !envelope.request_id || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
       receipts.push({ url, requestId: envelope.request_id });
@@ -58,7 +58,7 @@ try {
     await page.locator('.configuration-catalog-popup').getByRole('option', { name: new RegExp('^' + value + '(?: |$)') }).click();
   };
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-  await command('boxteam.settings.modelsProviders', location, 'primary', 'default');
+  await command('backyard.settings.modelsProviders', location, 'primary', 'default');
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   const panel = form.getByRole('region', { name: '发现与测试模型', exact: true });
   const quickResult = panel.locator('.configuration-model-actions .configuration-test-summary');
@@ -226,7 +226,7 @@ try {
   assert.equal(result.requests.filter(item => item.method === 'PUT').length, 0);
   assert(result.responses.every(item => item.status === 200 && item.requestId));
   result.phase = 'same-source-jsonc';
-  await command('boxteam.settings.openSource', { location });
+  await command('backyard.settings.openSource', { location });
   const sourceEditor = page.locator('.editor-instance:visible .monaco-editor').last();
   await expect(sourceEditor).toBeVisible();
   await page.keyboard.press('Control+f');
@@ -234,7 +234,7 @@ try {
   await expect(sourceEditor.locator('.view-lines')).toContainText('upstream-new');
   await page.keyboard.press('Escape');
   result.phase = 'create-provider-without-model';
-  await command('boxteam.settings.modelsProviders', location);
+  await command('backyard.settings.modelsProviders', location);
   await openDetails(panel.locator('.configuration-probe-more'));
   await panel.getByLabel('连接编辑结束后自动获取一次模型', { exact: true }).uncheck();
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
@@ -296,7 +296,7 @@ try {
   const rotated = await page.evaluate(async ({ key, gatewayId }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch('/api/gateway/secrets/' + key.id, { method: 'PUT', headers: {
-      'Content-Type': 'application/json', 'X-Local-Token': token, 'X-BoxTeam-Target-Gateway-Id': gatewayId,
+      'Content-Type': 'application/json', 'X-Local-Token': token, 'X-Backyard-Target-Gateway-Id': gatewayId,
     }, body: JSON.stringify({ name: key.name, expected_revision: key.revision, value: 'rotated-fixture-input' }) });
     const envelope = await response.json();
     if (!response.ok || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
@@ -499,7 +499,7 @@ try {
   assert.equal(catalogModel.options.request_options?.parameters?.max_output_tokens, undefined);
   result.catalogModel = catalogModel;
 
-  await command('boxteam.settings.modelsProviders', location, 'primary', 'default');
+  await command('backyard.settings.modelsProviders', location, 'primary', 'default');
   await expect(form.locator('[data-definition-id="primary"] [data-model-id="default"]')).toBeVisible();
   await openDetails(panel.locator('.configuration-probe-more'));
   await panel.getByLabel(/^本次操作使用的输入/).selectOption('draft');
@@ -507,7 +507,7 @@ try {
   const sourceExchange = (method, url, body) => page.evaluate(async ({ method, url, body, fixture }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(url, { method, headers: { 'Content-Type': 'application/json', 'X-Local-Token': token,
-      'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId },
+      'X-Backyard-Target-Gateway-Id': fixture.gatewayId, 'X-Backyard-Workspace-Id': fixture.workspaceId },
       ...(body ? { body: JSON.stringify(body) } : {}) });
     const envelope = await response.json();
     if (!response.ok || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
@@ -594,7 +594,7 @@ try {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch('/api/v1/config/llm/test', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Local-Token': token,
-        'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId },
+        'X-Backyard-Target-Gateway-Id': fixture.gatewayId, 'X-Backyard-Workspace-Id': fixture.workspaceId },
       body: JSON.stringify(body) });
     return { status: response.status, requestId: response.headers.get('X-Request-ID'), text: await response.text() };
   }, { body, fixture });

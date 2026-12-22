@@ -1,13 +1,13 @@
 [project]
-name = "boxteam"
+name = "backyard"
 # 版本唯一维护在根 package.json，Python 项目不单独发布。
 dynamic = ["version"]
-description = "BoxTeam AI 编程助手后端"
+description = "Backyard AI 编程助手后端"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "boxteam-plugin-sdk==0.0.61",
-    "boxteam-process-runtime==0.1.0",
+    "backyard-plugin-sdk==0.0.61",
+    "backyard-process-runtime==0.1.0",
     "fastapi>=0.109.0",
     "httpx>=0.27.0",
     "httpx-sse>=0.4.3,<1",
@@ -56,7 +56,7 @@ dependencies = [
     "wcmatch>=10.1",
     "orjson>=3.11,<4",
     "jsonyx>=2.5,<3",
-    "cdifflib>=1.2.9,<2",
+    "pygit2>=1.19,<2",
     "readability-lxml>=0.9",
     "markdownify>=1.2.4",
     "lxml>=6.1.1",
@@ -76,12 +76,14 @@ namespaces = false
 [tool.setuptools.package-data]
 "app.schemas.gateway" = ["button_theme_slots.json"]
 "app.services.infrastructure.agent_memory" = ["schema.sql"]
+"app.services.infrastructure.rollout_context.operations" = ["migrations/*.sql"]
+"app.services.infrastructure" = ["llm_request_logs/migrations/*.sql"]
 
 [tool.pytest.ini_options]
 addopts = ["--import-mode=importlib"]
 asyncio_mode = "auto"
 pythonpath = ["."]
-testpaths = ["tests"]
+testpaths = ["tests", "plugins/team/tests"]
 norecursedirs = ["out"]
 markers = [
     "unit: 单元测试",
@@ -99,5 +101,5 @@ filterwarnings = [
 ]
 
 [tool.uv.sources]
-boxteam-plugin-sdk = { path = "sdk/python", editable = true }
-boxteam-process-runtime = { path = "packages/process-runtime/bindings/python", editable = true }
+backyard-plugin-sdk = { path = "sdk/python", editable = true }
+backyard-process-runtime = { path = "packages/process-runtime/bindings/python", editable = true }

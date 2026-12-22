@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     require_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -87,6 +87,7 @@ from tests.integration.backend.sessions.rollout_context.test_derived_summary_req
 from tests.support.rollout.context_registry import (
     registry_db as registry_db,  # noqa: PLC0414
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 from tests.unit.services.business.session_service_test_support import (
     SessionServiceConfigStub,
@@ -147,14 +148,14 @@ async def test_input_release_preserves_cold_receipt_and_unaccepted_discard_allow
     with monkeypatch.context() as clock:
         clock.setattr(detail_store, "datetime", FutureDateTime)
         assert handler.read_input(handle).task_id == handle.task_id
-    body_path = saver._detail_store._files.path(ref)
-    body = body_path.read_bytes()
-    body_path.unlink()
+    body_path = DetailPayload.for_owner(saver._detail_store, ref)
+    body = body_path.read()
+    body_path.replace(None)
     with pytest.raises(DetailUnavailableError, match="正文缺失|路径访问失败"):
         handler.read_input(handle)
     with pytest.raises(DetailUnavailableError, match="正文缺失|路径访问失败"):
         saver.freeze_derived_input(session, thread, **arguments)
-    body_path.write_bytes(body)
+    body_path.replace(body)
     assert handler.read_input(handle).task_id == handle.task_id
     saver.discard_derived_input(session, thread, plan_id=arguments["plan_id"])
     assert not saver._storage.assemblies.find_referenced_context_details(session, thread, detail_refs=(ref,))
@@ -371,7 +372,7 @@ async def test_public_submission_runs_original_file_tools_and_preserves_source(
     )
     settings = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=list_tool_definitions),
-        selection_store=ToolSelectionStore(boxteam_root=workspace_root / ".boxteam"),
+        selection_store=ToolSelectionStore(backyard_root=workspace_root / ".bkyd"),
         config_service=config, test_supported_tools={"read_file"})
     _, tool_set = settings.derived_tools("default", ("read_file",))
     parent = prepare("parent-file-tools", supplier=lambda: tool_set) if sealed else None

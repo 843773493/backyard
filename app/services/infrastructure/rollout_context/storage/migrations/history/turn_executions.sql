@@ -91,8 +91,8 @@ SELECT tr.turn_id, tr.status, tr.final_item_id, tr.session_id,
           AND call.session_id=tr.session_id AND call.thread_id=tr.thread_id
         LEFT JOIN (
             SELECT item.item_id,
-                   json_extract(item.projection_manifest_json, '$.extensions."boxteam.model-source".value.model') AS model,
-                   json_extract(item.projection_manifest_json, '$.extensions."boxteam.checkpoint.annotations".value.token_usage') AS usage
+                   json_extract(item.projection_manifest_json, '$.extensions."backyard.model-source".value.model') AS model,
+                   json_extract(item.projection_manifest_json, '$.extensions."backyard.checkpoint.annotations".value.token_usage') AS usage
             FROM item_catalog item
         ) anchor ON anchor.item_id=(
             SELECT item.item_id

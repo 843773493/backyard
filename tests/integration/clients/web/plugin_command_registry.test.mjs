@@ -24,8 +24,8 @@ const files = [testFile, ...[
   'upstream/src/vs/base/common/keyCodes.ts', 'upstream/src/vs/base/common/platform.ts',
   'upstream/src/vs/base/common/lifecycle.ts', 'upstream/src/vs/base/common/event.ts',
 ].map(path => `src/clients/workbench/${path}`),
-  'src/clients/web/src/types/protocol_generated/boxteam/gateway/v2/plugin_commands.ts',
-  'src/clients/web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.ts',
+  'src/clients/web/src/types/protocol_generated/backyard/gateway/v2/plugin_commands.ts',
+  'src/clients/web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.ts',
   'src/clients/shared/core/i18n/index.ts', 'src/clients/shared/core/i18n/messages/en.json',
   'src/clients/shared/core/i18n/messages/zh-cn.json'];
 const sourceFingerprints = Object.fromEntries(await Promise.all(files.map(async path => [

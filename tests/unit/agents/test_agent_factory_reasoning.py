@@ -28,9 +28,9 @@ from app.services.infrastructure.config_service import ConfigService
 
 # 标记：真实 API 测试必须显式开启，避免本机残留凭据让单元测试访问网络。
 pytestmark = pytest.mark.skipif(
-    os.environ.get("BOXTEAM_RUN_LIVE_MODEL_TESTS") != "1"
+    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
     or os.environ.get("OPENCODE_ZEN_API_KEY") is None,
-    reason="需要 BOXTEAM_RUN_LIVE_MODEL_TESTS=1 和 OPENCODE_ZEN_API_KEY",
+    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 OPENCODE_ZEN_API_KEY",
 )
 
 
@@ -149,7 +149,7 @@ async def test_astream_exposes_reasoning_content(live_reasoning_stream_chunks):
 
     # 使用 LiteLLM 包装层后，应该能拿到标准 reasoning content block。
     assert len(reasoning_chunks) > 0, (
-        f"BoxteamLiteLLMChatModel 应该暴露 reasoning，"
+        f"BackyardLiteLLMChatModel 应该暴露 reasoning，"
         f"但 0 个 chunk 含 type='reasoning'。总计 {total} 个 chunk"
     )
 

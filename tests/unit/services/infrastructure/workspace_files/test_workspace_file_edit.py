@@ -423,7 +423,7 @@ async def test_file_manager_creates_file_and_directory_with_parent_snapshot(
 ) -> None:
     service, workspace_root, _ = workspace_file_service
     initial_entry_names = {item.name for item in (await service.list_files()).items}
-    assert ".boxteam" in initial_entry_names
+    assert ".bkyd" in initial_entry_names
 
     after_file = await service.create_file_entry(
         directory_path="",

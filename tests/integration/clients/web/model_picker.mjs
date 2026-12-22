@@ -8,7 +8,7 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { Perf } from '../../../harness/js/performance.mjs';
 import { observePage } from '../../../harness/js/browser-performance.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_MODEL_PICKER_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_MODEL_PICKER_FIXTURE);
 assert(fixture.artifacts, '必须指定正式测试产物目录');
 const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_model_picker.py');
 const perf = new Perf(scope, { mode: 'core' });
@@ -38,14 +38,14 @@ async function command(id, ...args) {
 }
 async function open(session) {
   const started = performance.now();
-  await command('_workbench.open', `boxteam-thread://${fixture.gatewayId}/${fixture.workspaceId}/${session.session_id}/${session.thread_id}`,
+  await command('_workbench.open', `backyard-thread://${fixture.gatewayId}/${fixture.workspaceId}/${session.session_id}/${session.thread_id}`,
     [undefined, { pinned: true }]);
-  const thread = page.locator(`.editor-group-container.active section.boxteam-thread[data-session-id="${session.session_id}"]`);
+  const thread = page.locator(`.editor-group-container.active section.backyard-thread[data-session-id="${session.session_id}"]`);
   await expect(thread.getByTestId('composer-input')).toBeEditable();
   result.composerOpenMs.push({ sessionId: session.session_id, elapsedMs: performance.now() - started });
   return thread;
 }
-const menu = () => page.locator('.boxteam-search-dropdown');
+const menu = () => page.locator('.backyard-search-dropdown');
 const modelLabels = { default: '默认', backup: '备用方案' };
 const row = model => menu().getByRole('option').filter({ has: page.locator('.search-dropdown-label', { hasText: new RegExp(`^${modelLabels[model] ?? `picker-${model}`}$`) }) });
 async function picker(thread) {
@@ -118,7 +118,7 @@ async function verifyModelLayouts() {
   await command('workbench.action.toggleLightDarkThemes');
   await command('workbench.action.splitEditorRight');
   await expect(page.locator('.editor-group-container')).toHaveCount(2);
-  await command('boxteam.settings.modelsProviders', { version: 2, gateway_id: fixture.gatewayId,
+  await command('backyard.settings.modelsProviders', { version: 2, gateway_id: fixture.gatewayId,
     workspace_id: fixture.workspaceId, source_key: 'workspace_root_mutable_override', name: '模型布局工作区' }, 'primary', 'backup');
   await expect(form).toBeVisible();
   for (const [label, x] of [['drag-left', 1], ['drag-right', 1399]]) {
@@ -266,6 +266,13 @@ async function verifyPicker() {
   const directoryPath = `/api/v1/workspaces/${fixture.workspaceId}/model-plans`;
   let directoryReads = 0;
   page.on('request', request => { if (new URL(request.url()).pathname === directoryPath) directoryReads++; });
+  const modelButton = thread.locator('.composer-model-pill');
+  await picker(thread);
+  await expect(modelButton).toHaveAttribute('aria-expanded', 'true');
+  await modelButton.click();
+  await expect(menu()).toBeHidden();
+  await expect(modelButton).toHaveAttribute('aria-expanded', 'false');
+  await expect(modelButton).toBeFocused();
   await picker(thread);
   await open(result.sessions[1]);
   await expect(menu()).toBeHidden();
@@ -312,7 +319,7 @@ async function verifyPicker() {
     if (theme === 'toggled') await command('workbench.action.toggleLightDarkThemes');
     await picker(thread);
     const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.boxteam-search-dropdown'], {
+      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.backyard-search-dropdown'], {
       encoding: 'utf8', timeout: 25000,
     });
     await writeFile(path.join(fixture.artifacts, `composer-model-contrast-${theme}.log`), scan);
@@ -374,7 +381,7 @@ async function verifyPicker() {
   result.phase = 'native-storage-reload-and-model-settings';
   await itemAction(thread, 'backup', '收藏方案');
   if (await menu().isVisible()) await page.keyboard.press('Escape');
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
   thread = await open(result.sessions[0]);
@@ -384,7 +391,7 @@ async function verifyPicker() {
   await page.keyboard.press('Escape');
   if (await menu().isVisible()) await page.keyboard.press('Escape');
   const settingsStarted = performance.now();
-  await command('boxteam.settings.modelsProviders', { version: 2, gateway_id: fixture.gatewayId,
+  await command('backyard.settings.modelsProviders', { version: 2, gateway_id: fixture.gatewayId,
     workspace_id: fixture.workspaceId, source_key: 'workspace_root_mutable_override', name: '模型布局工作区' }, 'primary', 'backup');
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"] article[data-definition-id="primary"] section[data-model-id="backup"]')).toBeVisible();
   await expect(page.locator('.configuration-entities[data-definition-kind="providers"]').getByLabel('API 地址').first()).toBeEditable();
@@ -405,7 +412,7 @@ async function verifyPicker() {
 
 async function verifyMemberParameters() {
   result.phase = 'configured-model-reference-picker';
-  await command('boxteam.settings.modelPlans', { version: 2, gateway_id: fixture.gatewayId,
+  await command('backyard.settings.modelPlans', { version: 2, gateway_id: fixture.gatewayId,
     workspace_id: fixture.workspaceId, source_key: 'workspace_root_mutable_override', name: '模型布局工作区' }, 'default');
   const planForm = page.locator('.configuration-entities[data-definition-kind="modelPlans"]:visible');
   const primary = planForm.getByRole('button', { name: '主模型', exact: true });
@@ -477,7 +484,7 @@ async function verifyMemberParameters() {
   for (const theme of ['initial', 'toggled']) {
     if (theme === 'toggled') await command('workbench.action.toggleLightDarkThemes');
     const scan = execFileSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
-      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.boxteam-react-surface >> .configuration-plans'], {
+      `http://127.0.0.1:${fixture.cdpPort}`, '--selector', '.backyard-react-surface >> .configuration-plans'], {
       encoding: 'utf8', timeout: 25000,
     });
     await writeFile(path.join(fixture.artifacts, `model-plan-contrast-${theme}.log`), scan);
@@ -507,7 +514,7 @@ try {
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const active = workspaces.data.active_workspace;
   fixture.gatewayId = active.gateway_id; fixture.workspaceId = active.workspace_id;
-  headers = { 'X-BoxTeam-Target-Gateway-Id': active.gateway_id, 'X-BoxTeam-Workspace-Id': active.workspace_id };
+  headers = { 'X-Backyard-Target-Gateway-Id': active.gateway_id, 'X-Backyard-Workspace-Id': active.workspace_id };
   const workspace = await api('/api/v1/workspace');
   assert.equal(health.data.gateway_id, active.gateway_id);
   assert.equal(workspace.data.workspace_id, active.workspace_id);

@@ -15,8 +15,8 @@ WITH RECURSIVE lineage(view_id) AS (
     SELECT cp.checkpoint_id, cp.view_id
     FROM lineage CROSS JOIN checkpoints cp USING(view_id)
     WHERE cp.commit_id <= ? AND cp.checkpoint_ns=?
-      AND (json_type(cp.metadata_json,'$.boxteam_execution_binding') IS NULL
-       OR json_extract(cp.metadata_json,'$.boxteam_execution_binding.execution_id')
+      AND (json_type(cp.metadata_json,'$.backyard_execution_binding') IS NULL
+       OR json_extract(cp.metadata_json,'$.backyard_execution_binding.execution_id')
           IN (SELECT execution_id FROM fork_selected_executions))
 ), views AS MATERIALIZED (
     SELECT view_id FROM candidates

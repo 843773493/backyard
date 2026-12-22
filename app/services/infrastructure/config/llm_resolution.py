@@ -115,14 +115,16 @@ class LlmResolution:
             raise TypeError("Workspace 配置命名空间必须是对象")
         return workspace
 
-    def resolve_default_model(self, graph: ConfigGraph) -> str:
+    def resolve_default_model(self, graph: ConfigGraph) -> str | None:
         config = self._workspace(graph)
         default_agent_id = config["default_agent"]
         agents = config["agents"]
         if not isinstance(agents, Mapping) or default_agent_id not in agents:
             raise ValueError(f"default_agent 引用了不存在的 Agent: {default_agent_id}")
-        agent = agents[default_agent_id]
-        primary, _ = self.plan_members(config, agent["model_plan_id"])[0]
+        plan_id = agents[default_agent_id].get("model_plan_id")
+        if plan_id is None:
+            return None
+        primary, _ = self.plan_members(config, plan_id)[0]
         return self.model_definition(graph, primary)["model"]
 
     @staticmethod

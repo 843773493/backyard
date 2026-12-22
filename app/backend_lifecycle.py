@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
 from app.core.path_utils import catalog_provider_scope, initialize_directories
 from app.core.shielded_cleanup import run_sync_shielded
+from app.schemas.gateway.service_plugin_workspace import WorkspacePluginCreation
 from app.services.infrastructure.attachment_blob_catalog.maintenance import (
     AttachmentMaintenanceLock,
 )
@@ -22,6 +23,7 @@ from app.services.infrastructure.attachment_blob_catalog.store import (
 )
 from app.workspace_lifecycle import CloseAction, WorkspaceLifespan
 from configs.installer import install_workspace_configuration
+from configs.plugin_versions import is_workspace_host_plugin
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -30,6 +32,8 @@ if TYPE_CHECKING:
     from app.runtime.model_stream import ModelStreamTransportController
 
 logger = logging.getLogger(__name__)
+
+BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS = 30
 
 
 class WorkspaceMembershipRejected(ValueError):
@@ -69,7 +73,7 @@ class BackendLifespan:
 
     def _acquire_workspace_access(self, mount: MountedWorkspace) -> None:
         lock = AttachmentMaintenanceLock(
-            mount.workspace_root / ".boxteam" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
+            mount.workspace_root / ".bkyd" / ATTACHMENT_ROOT_DIRECTORY_NAME, exclusive=False,
         )
         lock.acquire()
         self._access[mount.workspace_id] = lock
@@ -81,7 +85,18 @@ class BackendLifespan:
 
         def build():
             with catalog_provider_scope(registry):
-                install_workspace_configuration(workspace_root=mount.workspace_root)
+                creation = (
+                    WorkspacePluginCreation.model_validate(mount.plugin_creation)
+                    if mount.plugin_creation is not None else None
+                )
+                seed = ()
+                if creation is not None and any(
+                    not binding.enabled and is_workspace_host_plugin(binding.package_id, binding.plugin_id)
+                    for binding in creation.bindings
+                ):
+                    # 显式停用的创建模板必须先于团队装配。默认启用与普通插件保持原创建交接。
+                    seed = creation.config_entries()
+                install_workspace_configuration(workspace_root=mount.workspace_root, initial_plugin_entries=seed)
                 initialize_directories(mount.workspace_id, mount.workspace_root)
                 return registry.get(mount.workspace_id)
 
@@ -208,7 +223,7 @@ class BackendLifespan:
             self._close_owner.add_done_callback(self._report_close_failure)
         close_owner = self._close_owner
         # 只限制本次观察；取消或到期不能取消仍在写入/核实的原关闭owner。
-        deadline = timeout(30)
+        deadline = timeout(BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS)
         try:
             async with deadline:
                 await asyncio.shield(close_owner)
@@ -223,7 +238,7 @@ class BackendLifespan:
                 for workspace in self.workspaces.values() if not workspace.closed
             )
             raise TimeoutError(
-                f"Backend关闭等待超过30秒: stage={self._steps[0][0]} "
+                f"Backend关闭等待超过{BACKEND_LIFESPAN_CLOSE_TIMEOUT_SECONDS}秒: stage={self._steps[0][0]} "
                 f"pending_workspaces=[{pending}]；原关闭owner与未释放依赖继续保留"
             ) from error
 

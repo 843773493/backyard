@@ -110,7 +110,7 @@ def release_process_tree() -> Callable[[int], dict[str, object]]:
     node = shutil.which("node")
     assert node is not None, "未找到 Terminal 使用的 Node 运行时"
     script = """
-import { readProcessStat, terminateProcessTree } from '@boxteam/plugin-sdk/process-lifecycle';
+import { readProcessStat, terminateProcessTree } from '@backyard/plugin-sdk/process-lifecycle';
 const pid = Number(process.argv[1]);
 const before = await readProcessStat(pid);
 const result = await terminateProcessTree({

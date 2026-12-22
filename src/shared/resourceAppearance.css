@@ -1,84 +1,84 @@
-:root[data-bt-attach] {
+:root[data-bkyd-attach] {
   color-scheme: light dark;
-  --bt-reading-background: light-dark(#f8fafc, #171d26);
-  --bt-reading-foreground: light-dark(#172033, #eef2f7);
-  --bt-text-muted: light-dark(#475569, #b9c4d4);
-  --bt-widget-border: light-dark(#cbd5e1, #496077);
-  --bt-input-background: light-dark(#fff, #111827);
-  --bt-input-foreground: var(--bt-reading-foreground);
-  --bt-input-border: var(--bt-widget-border);
-  --bt-input-placeholder: var(--bt-text-muted);
-  --bt-button-secondary-background: light-dark(#fff, #1f2937);
-  --bt-button-secondary-foreground: var(--bt-reading-foreground);
-  --bt-button-secondary-hover-background: light-dark(#dbeafe, #283548);
-  --bt-hover-background: light-dark(#e2e8f0, #283548);
-  --bt-hover-foreground: var(--bt-reading-foreground);
-  --bt-active-selection-background: light-dark(#dbeafe, #334155);
-  --bt-active-selection-foreground: var(--bt-reading-foreground);
-  --bt-menu-background: var(--bt-reading-background);
-  --bt-menu-foreground: var(--bt-reading-foreground);
-  --bt-menu-border: var(--bt-widget-border);
-  --bt-focus-border: light-dark(#1d4ed8, #93c5fd);
-  --bt-link-foreground: light-dark(#1d4ed8, #bfdbfe);
-  --bt-status-danger: light-dark(#991b1b, #fca5a5);
-  --bt-status-warning: light-dark(#854d0e, #fde68a);
-  --bt-status-success: light-dark(#166534, #bbf7d0);
+  --bkyd-reading-background: light-dark(#f8fafc, #171d26);
+  --bkyd-reading-foreground: light-dark(#172033, #eef2f7);
+  --bkyd-text-muted: light-dark(#475569, #b9c4d4);
+  --bkyd-widget-border: light-dark(#cbd5e1, #496077);
+  --bkyd-input-background: light-dark(#fff, #111827);
+  --bkyd-input-foreground: var(--bkyd-reading-foreground);
+  --bkyd-input-border: var(--bkyd-widget-border);
+  --bkyd-input-placeholder: var(--bkyd-text-muted);
+  --bkyd-button-secondary-background: light-dark(#fff, #1f2937);
+  --bkyd-button-secondary-foreground: var(--bkyd-reading-foreground);
+  --bkyd-button-secondary-hover-background: light-dark(#dbeafe, #283548);
+  --bkyd-hover-background: light-dark(#e2e8f0, #283548);
+  --bkyd-hover-foreground: var(--bkyd-reading-foreground);
+  --bkyd-active-selection-background: light-dark(#dbeafe, #334155);
+  --bkyd-active-selection-foreground: var(--bkyd-reading-foreground);
+  --bkyd-menu-background: var(--bkyd-reading-background);
+  --bkyd-menu-foreground: var(--bkyd-reading-foreground);
+  --bkyd-menu-border: var(--bkyd-widget-border);
+  --bkyd-focus-border: light-dark(#1d4ed8, #93c5fd);
+  --bkyd-link-foreground: light-dark(#1d4ed8, #bfdbfe);
+  --bkyd-status-danger: light-dark(#991b1b, #fca5a5);
+  --bkyd-status-warning: light-dark(#854d0e, #fde68a);
+  --bkyd-status-success: light-dark(#166534, #bbf7d0);
 }
 
-:root[data-bt-attach] :where(button, input, select, summary, a):focus-visible {
-  outline: 2px solid var(--bt-focus-border);
+:root[data-bkyd-attach] :where(button, input, select, summary, a):focus-visible {
+  outline: 2px solid var(--bkyd-focus-border);
   outline-offset: 1px;
 }
 
 /* 错误表面不与壁纸混色；宿主和独立附着页共享同一套默认色。 */
-:where(.monaco-workbench, :root[data-bt-attach]) {
-  --bt-error-light-background: #fff1f0;
-  --bt-error-light-foreground: #6f1d1b;
-  --bt-error-dark-background: #391f23;
-  --bt-error-dark-foreground: #ffe2df;
-  --bt-error-background: var(--bt-error-palette-background, light-dark(var(--bt-error-light-background), var(--bt-error-dark-background)));
-  --bt-error-foreground: var(--bt-error-palette-foreground, light-dark(var(--bt-error-light-foreground), var(--bt-error-dark-foreground)));
+:where(.monaco-workbench, :root[data-bkyd-attach]) {
+  --bkyd-error-light-background: #fff1f0;
+  --bkyd-error-light-foreground: #6f1d1b;
+  --bkyd-error-dark-background: #391f23;
+  --bkyd-error-dark-foreground: #ffe2df;
+  --bkyd-error-background: var(--bkyd-error-palette-background, light-dark(var(--bkyd-error-light-background), var(--bkyd-error-dark-background)));
+  --bkyd-error-foreground: var(--bkyd-error-palette-foreground, light-dark(var(--bkyd-error-light-foreground), var(--bkyd-error-dark-foreground)));
 }
 
 .monaco-workbench:where(.vs) {
-  --bt-error-palette-background: var(--bt-error-light-background);
-  --bt-error-palette-foreground: var(--bt-error-light-foreground);
+  --bkyd-error-palette-background: var(--bkyd-error-light-background);
+  --bkyd-error-palette-foreground: var(--bkyd-error-light-foreground);
 }
 
 .monaco-workbench:where(.vs-dark) {
-  --bt-error-palette-background: var(--bt-error-dark-background);
-  --bt-error-palette-foreground: var(--bt-error-dark-foreground);
+  --bkyd-error-palette-background: var(--bkyd-error-dark-background);
+  --bkyd-error-palette-foreground: var(--bkyd-error-dark-foreground);
 }
 
 .monaco-workbench:where(.hc-light) {
-  --bt-error-palette-background: white;
-  --bt-error-palette-foreground: black;
+  --bkyd-error-palette-background: white;
+  --bkyd-error-palette-foreground: black;
 }
 
 .monaco-workbench:where(.hc-black) {
-  --bt-error-palette-background: black;
-  --bt-error-palette-foreground: white;
+  --bkyd-error-palette-background: black;
+  --bkyd-error-palette-foreground: white;
 }
 
 @media (forced-colors: active) {
-  :where(.monaco-workbench, :root[data-bt-attach]) {
-    --bt-error-background: Canvas;
-    --bt-error-foreground: CanvasText;
+  :where(.monaco-workbench, :root[data-bkyd-attach]) {
+    --bkyd-error-background: Canvas;
+    --bkyd-error-foreground: CanvasText;
   }
 }
 
-:is(button, a, summary).bt-error-action {
+:is(button, a, summary).bkyd-error-action {
   border-color: currentColor;
-  background-color: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background-color: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
 }
 
-:is(button, a, summary).bt-error-action:not(:disabled):is(:hover, :active) {
-  background-color: var(--bt-error-foreground);
-  color: var(--bt-error-background);
+:is(button, a, summary).bkyd-error-action:not(:disabled):is(:hover, :active) {
+  background-color: var(--bkyd-error-foreground);
+  color: var(--bkyd-error-background);
 }
 
-:is(button, a, summary).bt-error-action:focus-visible {
-  outline: 2px solid var(--bt-error-foreground);
+:is(button, a, summary).bkyd-error-action:focus-visible {
+  outline: 2px solid var(--bkyd-error-foreground);
   outline-offset: 1px;
 }

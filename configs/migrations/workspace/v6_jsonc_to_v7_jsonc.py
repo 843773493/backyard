@@ -85,7 +85,8 @@ def apply_v7_workspace_defaults(workspace: dict, defaults: dict) -> None:
     # 跟随当前内置来源新增的配置，避免首次启动因这些默认值另留一个重启候选。
     workspace.setdefault("session_history", deepcopy(defaults["session_history"]))
     workspace.setdefault("agents", {}).setdefault("memory", deepcopy(defaults["agents"]["memory"]))
-    workspace.setdefault("runtime", {}).setdefault("team", deepcopy(defaults["runtime"]["team"]))
+    if "logging" in defaults:
+        workspace.setdefault("logging", deepcopy(defaults["logging"]))
     resources = workspace.setdefault("resources", {})
     if isinstance(resources, dict):
         defaults_for_skills = defaults["resources"]["skill_sources"]

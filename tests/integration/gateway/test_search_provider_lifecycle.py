@@ -87,15 +87,15 @@ def lifecycle_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
     ports = integration_ports_for_file(Path(request.node.path))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
+    monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
     workspace_a = prepare_source_workspace(context, ports.port(10))
     workspace_b = workspace_a / "secondary-b"
     prepare_default_test_workspace(workspace_root=workspace_b,
                                    template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
                                    fresh_identity=True)
     install_test_workspace_config(workspace_root=workspace_b,
-                                  config_path=workspace_a / ".boxteam/workspace.jsonc",
-                                  schema_path=workspace_a / ".boxteam/workspace_schema.jsonc")
+                                  config_path=workspace_a / ".bkyd/workspace.jsonc",
+                                  schema_path=workspace_a / ".bkyd/workspace_schema.jsonc")
     home = runtime / "gateway-home"
     gateway_root = home / "state/gateway"
     gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
@@ -117,8 +117,8 @@ def lifecycle_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
             backend = start_backend_process(
                 workspace_root=str(workspace), port=ports.port(index), log_name=f"lifecycle-backend-{index}",
                 asgi_app="tests.integration.gateway.search_lifecycle_app:app" if index == 0 else "tests.support.e2e_control.backend_app:app",
-                env_overrides={**model.environment, **({"BOXTEAM_SEARCH_LIFECYCLE_CONTROL": str(control)} if index == 0 else {})},
-                boxteam_home=home, artifacts_dir=context.artifacts_dir,
+                env_overrides={**model.environment, **({"BACKYARD_SEARCH_LIFECYCLE_CONTROL": str(control)} if index == 0 else {})},
+                backyard_home=home, artifacts_dir=context.artifacts_dir,
             )
             cleanup.callback(close_backend_process, backend)
             backends.append(backend)
@@ -134,7 +134,7 @@ def lifecycle_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
             registry.close()
             state.close()
         gateway = start_gateway_process(workspace_root=workspace_a, default_backend_url=f"http://127.0.0.1:{backends[0].port}",
-                                        port=ports.port(20), boxteam_home=home, artifacts_dir=context.artifacts_dir)
+                                        port=ports.port(20), backyard_home=home, artifacts_dir=context.artifacts_dir)
         cleanup.callback(close_gateway_process, gateway)
         yield LifecycleNetwork((workspace_a, workspace_b), (backends[0], backends[1]), gateway_id,
                                gateway.port, context.artifacts_dir, control, model)
@@ -142,7 +142,7 @@ def lifecycle_network(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
 
 def can_take_session_exclusive(workspace: Path, session_id: str) -> bool:
     """从测试进程探测真实 Backend 持有的原 OS guard，不读取内部锁计数。"""
-    path = SessionLifecycleGate(workspace / ".boxteam/sessions").gates_root / f"{session_id}.lock"
+    path = SessionLifecycleGate(workspace / ".bkyd/sessions").gates_root / f"{session_id}.lock"
     with path.open("r+b") as stream:
         try:
             portalocker.lock(stream, portalocker.LOCK_EX | portalocker.LOCK_NB)
@@ -191,7 +191,7 @@ async def test_canonical_provider_close_and_version_handover(lifecycle_network: 
     sessions: list[str] = []
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.gateway_port}", headers=LOCAL_TOKEN_HEADERS,
                                  timeout=30, trust_env=False) as client:
-        client.headers["X-BoxTeam-Target-Gateway-Id"] = network.gateway_id
+        client.headers["X-Backyard-Target-Gateway-Id"] = network.gateway_id
 
         async def search(selected: list[dict], request_id: str, *, version: int = 1,
                          progress: list[dict] | None = None, b_ready: asyncio.Event | None = None) -> list[dict]:
@@ -213,7 +213,7 @@ async def test_canonical_provider_close_and_version_handover(lifecycle_network: 
             return events
 
         async def capabilities(workspace_id: str) -> list[dict]:
-            response = await client.get("/api/v1/search/capabilities", headers={"X-BoxTeam-Workspace-Id": workspace_id})
+            response = await client.get("/api/v1/search/capabilities", headers={"X-Backyard-Workspace-Id": workspace_id})
             assert response.status_code == 200, response.text
             assert response.headers["X-Request-ID"] == response.json()["request_id"]
             return response.json()["data"]["providers"]
@@ -230,7 +230,7 @@ async def test_canonical_provider_close_and_version_handover(lifecycle_network: 
             assert health.json()["data"]["gateway_id"] == network.gateway_id
             assert {item["workspace_id"] for item in listing.json()["data"]["items"]} == {workspace_a, workspace_b}
             for index, workspace_id in enumerate((workspace_a, workspace_b)):
-                client.headers["X-BoxTeam-Workspace-Id"] = workspace_id
+                client.headers["X-Backyard-Workspace-Id"] = workspace_id
                 session = await create_session(client, f"Provider lifecycle {'AB'[index]}")
                 case = RestartRuntimeSourceCase(client, network.model, network.workspaces[index], network.artifacts, [network.backends[index]])
                 await case.plan(session, [{"content": f"lifecycle-canonical {'AB'[index]} 🧪"}])

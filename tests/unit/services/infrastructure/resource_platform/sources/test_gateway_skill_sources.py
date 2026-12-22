@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -417,7 +417,7 @@ async def test_navigation_200_echoes_and_validates_request_identity(
 ):
     owner, source, _skill, _channel = source_case
     request = ResourceNavigationRequest(
-        uri=f"boxteam://gateway/{GATEWAY_ID}/resources/skills/demo/SKILL.md",
+        uri=f"backyard://gateway/{GATEWAY_ID}/resources/skills/demo/SKILL.md",
         operation="read",
     )
     result = await owner.navigate(request)
@@ -487,7 +487,7 @@ async def test_navigation_preserves_file_execution_error_domain(source_case, nav
 
     navigation_transport(reply)
     request = ResourceNavigationRequest(
-        uri=f"boxteam://gateway/{GATEWAY_ID}/resources/skills/demo", operation="list", scan_limit=1,
+        uri=f"backyard://gateway/{GATEWAY_ID}/resources/skills/demo", operation="list", scan_limit=1,
     )
     with pytest.raises(ResourceFileOperationError) as failure:
         if mode == "sync":
@@ -798,8 +798,8 @@ async def test_wrong_identity_audience_or_bytes_never_replace_accepted_snapshot(
 
 @pytest.mark.parametrize("uri", [
     "/private-skills/demo/SKILL.md", r"C:\private-skills\demo\SKILL.md",
-    "boxteam://workspace/ws/resources/session",
-    "boxteam://workspace/ws/resources/skills/demo",
+    "backyard://workspace/ws/resources/session",
+    "backyard://workspace/ws/resources/skills/demo",
 ])
 async def test_invalid_network_source_address_blocks_publication_until_valid_recovery(source_case, uri: str):
     owner, source, _skill, channel = source_case
@@ -957,7 +957,7 @@ async def test_skill_navigation_transport_enforces_total_body_deadline(source_ca
     stream = Stream()
     navigation_transport(lambda request: httpx.Response(200, stream=stream))
     request = ResourceNavigationRequest(
-        uri=f"boxteam://gateway/{GATEWAY_ID}/resources/skills/demo/SKILL.md", operation="read", timeout_ms=80,
+        uri=f"backyard://gateway/{GATEWAY_ID}/resources/skills/demo/SKILL.md", operation="read", timeout_ms=80,
     )
     started = time.monotonic()
     with pytest.raises(ResourceFileOperationError) as failure:

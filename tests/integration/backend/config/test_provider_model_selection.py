@@ -77,7 +77,7 @@ def services(tmp_path: Path, model_definitions: dict) -> Iterator[tuple[ConfigSe
     initialize_directories(workspace_id, workspace)
     install_workspace_configuration(workspace_root=workspace)
     with workspace_context(workspace_id, workspace):
-        path = workspace / ".boxteam/workspace.jsonc"
+        path = workspace / ".bkyd/workspace.jsonc"
         path.write_text(json.dumps(model_definitions), encoding="utf-8")
         config = ConfigService(config_dir=Path.cwd() / "configs", workspace_root=workspace)
         config.validate_workspace_config()

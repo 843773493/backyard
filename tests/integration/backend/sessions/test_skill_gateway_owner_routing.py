@@ -147,13 +147,13 @@ class SkillGatewayCase:
         backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(source.workspace), port=previous.port,
             log_name="skill-owner-cold-recovery", refresh_user_configuration=False,
-            env_unset=("BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR", "BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE"),
+            env_unset=("BACKYARD_TEST_COMMUNICATION_BARRIER_DIR", "BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE"),
             env_overrides={
                 **self.replay.environment,
                 "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{source.gateway.port}",
-                "BOXTEAM_TEST_SKILL_OBSERVATION_DIR": str(self.context.artifacts_dir / "skill-request-identity"),
-                "BOXTEAM_TEST_SKILL_OBSERVATION_ROLE": "backend",
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{source.gateway.port}",
+                "BACKYARD_TEST_SKILL_OBSERVATION_DIR": str(self.context.artifacts_dir / "skill-request-identity"),
+                "BACKYARD_TEST_SKILL_OBSERVATION_ROLE": "backend",
             }, asgi_app=OBSERVATION_APP,
         )
         source.backend = peer.backend = backend
@@ -197,7 +197,7 @@ class SkillGatewayCase:
         result, = results
         assert result["error"] is None, result
         assert result["display_uri"] == (
-            f"boxteam://gateway/{self.nodes[gateway].gateway_id}/resources/skills/{SKILL_NAME}/SKILL.md"
+            f"backyard://gateway/{self.nodes[gateway].gateway_id}/resources/skills/{SKILL_NAME}/SKILL.md"
         )
         wire = json.dumps(continuation, ensure_ascii=False)
         assert f"private-skill-owner-{gateway}" in wire
@@ -211,11 +211,11 @@ async def skill_gateways(request: pytest.FixtureRequest):
     context = replace(base, workspace_root=base.workspace_root / run_node).prepare()
     ports = integration_ports_for_file(context.test_file)
     barrier = getattr(request, "param", None)
-    observation_environment = {"BOXTEAM_TEST_SKILL_OBSERVATION_DIR": str(context.artifacts_dir / "skill-request-identity")}
-    environment = {**observation_environment, "BOXTEAM_TEST_SKILL_OBSERVATION_ROLE": "backend"}
+    observation_environment = {"BACKYARD_TEST_SKILL_OBSERVATION_DIR": str(context.artifacts_dir / "skill-request-identity")}
+    environment = {**observation_environment, "BACKYARD_TEST_SKILL_OBSERVATION_ROLE": "backend"}
     if barrier is not None:
-        environment.update({"BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR": str(context.artifacts_dir),
-                            "BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE": barrier})
+        environment.update({"BACKYARD_TEST_COMMUNICATION_BARRIER_DIR": str(context.artifacts_dir),
+                            "BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE": barrier})
     with model_stream_replay(
         context.artifacts_dir, runtime_root=base.runtime_root_for_node(request.node.nodeid),
         business_assertion="gateway-skill-owner-routing-and-cold-recovery",
@@ -226,7 +226,7 @@ async def skill_gateways(request: pytest.FixtureRequest):
             backend_asgi_app=OBSERVATION_APP,
             backend_environment=environment,
             gateway_asgi_apps={"a": OBSERVATION_APP, "b": OBSERVATION_APP},
-            gateway_environment={**observation_environment, "BOXTEAM_TEST_SKILL_OBSERVATION_ROLE": "gateway"},
+            gateway_environment={**observation_environment, "BACKYARD_TEST_SKILL_OBSERVATION_ROLE": "gateway"},
         ) as nodes:
             snapshots = {}
             for name, node in nodes.items():
@@ -274,7 +274,7 @@ async def test_shared_backend_routes_snapshot_navigation_and_concurrent_messages
     })
     assert conditional.status_code == 304 and conditional.headers["ETag"] == connected.headers["ETag"]
     assert conditional.headers["X-Request-ID"] == "req-skill-conditional-B" and not conditional.content
-    uri = f"boxteam://gateway/{target.gateway_id}/resources/skills/{SKILL_NAME}/SKILL.md"
+    uri = f"backyard://gateway/{target.gateway_id}/resources/skills/{SKILL_NAME}/SKILL.md"
     navigation = await source.client.post(connected_path + "/navigation", headers={"X-Request-ID": "req-skill-direct-navigation-B"},
                                           json={"uri": uri, "operation": "read"})
     assert navigation.status_code == 200, navigation.text
@@ -389,7 +389,7 @@ async def test_remote_skill_navigation_is_lightweight_encoded_and_fixed_to_owner
     receipts = []
 
     def persistent_facts() -> dict[str, object]:
-        sessions = target.workspace / ".boxteam/sessions"
+        sessions = target.workspace / ".bkyd/sessions"
         return {
             "tracking": _tracking_counts(case.context.workspace_root),
             "session_files": {str(path.relative_to(sessions)): sha256(path.read_bytes()).hexdigest()
@@ -768,7 +768,7 @@ async def test_runtime_wakeup_cold_restore_uses_frozen_owner_without_request_con
     frozen = json.loads(marker.read_text())["wakeup"]
     assert frozen["gateway_id"] == target.gateway_id
     assert frozen["request_id"] == "req-owner-wakeup-source"
-    resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
     target_node = resolver.resolve_thread_node(target_session, resolver.main_thread_id(target_session))
     database = target_node / "rollout/index.sqlite"
 

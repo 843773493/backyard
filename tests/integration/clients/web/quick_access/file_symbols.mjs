@@ -23,7 +23,7 @@ export async function verifyFileSymbols({ page, command, result, fileUri, owner,
     await command('workbench.action.quickOpen', 'symbol-target');
     await expect(quick).toContainText('文件 · 本次查询完成');
     await expect(quick).toContainText('Thread · 正在查询');
-    const fileRows = quick.locator('[data-quick-input-id^="boxteam-file:"]');
+    const fileRows = quick.locator('[data-quick-input-id^="backyard-file:"]');
     await expect(fileRows).toHaveCount(2);
     const originalIds = await fileRows.evaluateAll(rows => rows.map(row => row.dataset.quickInputId));
     expect(originalIds[1]).toBe(target);

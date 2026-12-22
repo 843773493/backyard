@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -30,7 +30,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(web_workbench_assets))
 
 
 async def test_json_symbols_follow_model_version_and_workspace_identity(
@@ -45,7 +45,7 @@ async def test_json_symbols_follow_model_version_and_workspace_identity(
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
         fresh_identity=True,
     )
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                   schema_path=context.project_root / "configs/workspace_schema.jsonc")
     originals = ('{"alphaOwner":1}\n', '{"betaOwner":2}\n')
     for root, text in zip((workspace, other), originals, strict=True):
@@ -55,8 +55,8 @@ async def test_json_symbols_follow_model_version_and_workspace_identity(
                "node", "tests/integration/clients/web/quick_access/language_models.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_LANGUAGE_OTHER_WORKSPACE": str(other),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_LANGUAGE_OTHER_WORKSPACE": str(other),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

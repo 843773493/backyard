@@ -4,8 +4,8 @@ import path from "node:path";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, "需要显式浏览器产物目录");
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
 let context;
@@ -37,8 +37,8 @@ try {
       const sender = new URL(route.request().frame().url());
       if (sender.searchParams.has("mcp_workspace") && initialCatalogUnavailable) {
         const headers = await route.request().allHeaders();
-        assert.equal(headers["x-boxteam-target-gateway-id"], initialization.owner.gateway_id);
-        assert.equal(headers["x-boxteam-workspace-id"], initialization.owner.workspace_id);
+        assert.equal(headers["x-backyard-target-gateway-id"], initialization.owner.gateway_id);
+        assert.equal(headers["x-backyard-workspace-id"], initialization.owner.workspace_id);
         ++initialCatalogFailures;
         await route.fulfill({ status: 503, contentType: "application/json", headers: { "X-Request-ID": "mcp-initial-catalog-unavailable" },
           body: JSON.stringify({ code: 503, message: initialCatalogError, request_id: "mcp-initial-catalog-unavailable" }) });
@@ -69,8 +69,8 @@ try {
       const headers = { "X-Local-Token": token };
       if (url.startsWith("/api/v1/")) {
         if (!owner) throw new Error("Gateway 未登记完整目标工作区");
-        headers["X-BoxTeam-Target-Gateway-Id"] = owner.gateway_id;
-        headers["X-BoxTeam-Workspace-Id"] = owner.workspace_id;
+        headers["X-Backyard-Target-Gateway-Id"] = owner.gateway_id;
+        headers["X-Backyard-Workspace-Id"] = owner.workspace_id;
       }
       const started = performance.now();
       const response = await fetch(url, { headers });
@@ -97,17 +97,17 @@ try {
   const session = page.locator(`button[data-session-id="${fixture.sessionId}"]`);
   await expect(page.locator(".session-resource-row").filter({ has: session })).toContainText(fixture.sessionTitle);
   await session.click();
-  const thread = page.locator(`section.boxteam-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
   await expect(thread).toHaveAttribute("data-workspace-id", fixture.workspaceId);
   async function mcpPanel() {
     stage = "open-main-mcp-panel";
     // 先展开面板，由实际标题栏的选择器切换范围。
     const firstRequest = requests.length;
-    await page.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.mcp.focus", { preserveFocus: true }));
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.mcp.focus", { preserveFocus: true }));
     const panel = page.locator(".part.panel .mcp-servers-list").filter({ visible: true });
     await expect(panel).toBeVisible();
-    const scope = page.locator('.part.panel .boxteam-panel-scope');
+    const scope = page.locator('.part.panel .backyard-panel-scope');
     const menu = page.locator('.context-view .monaco-menu:visible');
     const pick = async (name, label) => {
       const trigger = scope.and(page.getByRole('button', { name }));
@@ -164,8 +164,8 @@ try {
     const request = response.request();
     assert.equal(new URL(request.url()).pathname, `/api/v1/sessions/${fixture.sessionId}/threads/${fixture.threadId}/messages`);
     const headers = await request.allHeaders();
-    assert.equal(headers["x-boxteam-target-gateway-id"], initialization.owner.gateway_id);
-    assert.equal(headers["x-boxteam-workspace-id"], initialization.owner.workspace_id);
+    assert.equal(headers["x-backyard-target-gateway-id"], initialization.owner.gateway_id);
+    assert.equal(headers["x-backyard-workspace-id"], initialization.owner.workspace_id);
     const body = await response.json();
     assert.equal(response.headers()["x-request-id"], body.request_id);
     return body.data.job_id;
@@ -187,8 +187,8 @@ try {
       assert.equal(body.protocol_version, 1);
       assert.deepEqual(body.target, { kind: "workspace", gateway_id: initialization.owner.gateway_id, workspace_id: initialization.owner.workspace_id });
       const headers = await response.request().allHeaders();
-      assert.equal(headers["x-boxteam-target-gateway-id"], initialization.owner.gateway_id);
-      assert.equal(headers["x-boxteam-workspace-id"], initialization.owner.workspace_id);
+      assert.equal(headers["x-backyard-target-gateway-id"], initialization.owner.gateway_id);
+      assert.equal(headers["x-backyard-workspace-id"], initialization.owner.workspace_id);
       operations.push(body.data);
       return body.data;
     }
@@ -313,7 +313,7 @@ try {
     });
     for (const result of unavailableCommands) assert.match(result.error ?? "", /配置与凭据写入.*尚未接入/, result.command);
     stage = "restore-main-mcp-panel";
-    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.reload({ waitUntil: "domcontentloaded" });
     await expect(page.getByRole("tab", { name: "MCP 连接", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(panel).toBeVisible();
@@ -327,13 +327,13 @@ try {
     assert.equal(payload.code, callback.searchParams.get("code"));
     assert.equal(payload.state, callback.searchParams.get("state"));
     const headers = await callbackPosts[0].allHeaders();
-    assert.equal(headers["x-boxteam-target-gateway-id"], initialization.owner.gateway_id);
-    assert.equal(headers["x-boxteam-workspace-id"], initialization.owner.workspace_id);
+    assert.equal(headers["x-backyard-target-gateway-id"], initialization.owner.gateway_id);
+    assert.equal(headers["x-backyard-workspace-id"], initialization.owner.workspace_id);
     if (initialization.owner.gateway_id !== initialization.relayGatewayId) {
       const original = requests.find(request => request.url.pathname === '/api/v1/mcp/servers'
-        && request.headers['x-boxteam-target-gateway-id'] === initialization.owner.gateway_id);
-      assert(original?.headers['x-boxteam-gateway-connection-id']);
-      assert.equal(headers['x-boxteam-gateway-connection-id'], original.headers['x-boxteam-gateway-connection-id']);
+        && request.headers['x-backyard-target-gateway-id'] === initialization.owner.gateway_id);
+      assert(original?.headers['x-backyard-gateway-connection-id']);
+      assert.equal(headers['x-backyard-gateway-connection-id'], original.headers['x-backyard-gateway-connection-id']);
     }
     const secrets = [payload.code, payload.state];
     for (const request of requests) {
@@ -343,7 +343,7 @@ try {
     for (const opened of [page, management]) {
       const persisted = await opened.evaluate(() => JSON.stringify({ local: { ...localStorage }, session: { ...sessionStorage }, html: document.body.innerText, url: location.href }));
       assert.equal(await opened.locator("#workbench .monaco-workbench").count(), 1, "必须检查真实 Workbench 而非空文档");
-      const surfaces = opened.locator(".boxteam-react-surface");
+      const surfaces = opened.locator(".backyard-react-surface");
       const shadowText = await surfaces.evaluateAll(hosts => hosts.map(host => host.shadowRoot.textContent).join("\n"));
       const readmeText = opened === management ? await detailsBody(opened).innerText() : "";
       assert(secrets.every((secret) => !persisted.includes(secret) && !shadowText.includes(secret) && !readmeText.includes(secret)), "页面或浏览器存储含私有回调参数");

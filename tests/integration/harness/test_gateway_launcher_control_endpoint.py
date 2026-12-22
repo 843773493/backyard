@@ -40,9 +40,9 @@ assert.notEqual(gatewaySupervisorControlAddress(home + "other"), endpoint);
 if (process.platform === "win32") assert.ok(endpoint.startsWith("\\\\.\\pipe\\"));
 else assert.ok(Buffer.byteLength(endpoint) <= 100);
 const environment = {
-  BOXTEAM_CONFIG_CANDIDATE_REF: "candidate-native",
-  BOXTEAM_CONFIG_GENERATION: "generation-native",
-  BOXTEAM_CONFIG_FENCING_TOKEN: "fence-native",
+  BACKYARD_CONFIG_CANDIDATE_REF: "candidate-native",
+  BACKYARD_CONFIG_GENERATION: "generation-native",
+  BACKYARD_CONFIG_FENCING_TOKEN: "fence-native",
 };
 const calls = [];
 const control = createGatewaySupervisorControl({ address: endpoint, onHandoff: async payload => {
@@ -52,7 +52,7 @@ const control = createGatewaySupervisorControl({ address: endpoint, onHandoff: a
 await control.listen();
 let observed;
 try {
-  observed = await requestGatewayHandoff({ boxteamHome: home, environment, timeoutMs: 5000 });
+  observed = await requestGatewayHandoff({ backyardHome: home, environment, timeoutMs: 5000 });
   assert.deepEqual(observed, { handled: true, data: { accepted: true, target_generation: "generation-native" } });
   assert.deepEqual(calls, [{ type: "gateway_pending_handoff", candidate_ref: "candidate-native",
     target_generation: "generation-native", fencing_token: "fence-native" }]);
@@ -60,7 +60,7 @@ try {
   else assert.equal(existsSync(endpoint), true);
 } finally { await control.close(); }
 if (process.platform !== "win32") assert.equal(existsSync(endpoint), false);
-assert.deepEqual(await requestGatewayHandoff({ boxteamHome: home, environment, timeoutMs: 5000 }), { handled: false });
+assert.deepEqual(await requestGatewayHandoff({ backyardHome: home, environment, timeoutMs: 5000 }), { handled: false });
 console.log(JSON.stringify({ platform: process.platform, endpoint, observed, calls, closed: true }));
 ''', encoding="utf-8")
     control_module = (root / "packages/launcher/src/gateway/control-channel.mjs").as_uri()

@@ -18,7 +18,7 @@ const { URI, gateway, fixture, model, WorkspaceSearchService, WorkspaceSearchPro
   workspaceContext, invalidateGatewayToken } = await import(pathToFileURL(bundle).href);
 const ownerA = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
 const ownerB = { gatewayId: 'gateway-b', workspaceId: 'workspace-a' };
-const root = owner => `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
+const root = owner => `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root`;
 const uri = (owner, name = '') => workspaceFileUri(owner, root(owner) + (name ? '/' + name : ''), root(owner));
 const query = (extra = {}) => ({ type: 2, folderQueries: [{ folder: uri(ownerA) }], contentPattern: { pattern: 'needle', isCaseSensitive: true }, ...extra });
 const hit = (path, column = 1) => ({ uri: path, line: 1, column, end_line: 1, end_column: column + 6,
@@ -216,7 +216,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
   });
 
   test('owner规范回执同时归一目录、局部排除和额外文件，按规范模型冻结覆盖且不查询B', async () => {
-    const canonicalRoot = `boxteam://workspace/${ownerA.workspaceId}/resources/files/root`;
+    const canonicalRoot = `backyard://workspace/${ownerA.workspaceId}/resources/files/root`;
     const canonicalUri = (owner, name) => workspaceFileUri(owner, canonicalRoot + '/' + name, canonicalRoot);
     const draft = model(canonicalUri(ownerA, 'Mixed/Doc.txt'), 'removed in A');
     const other = model(canonicalUri(ownerB, 'Mixed/Doc.txt'), 'needle B');
@@ -248,7 +248,7 @@ describe('唯一 SearchService 文件联邦合同（网络页为显式资产）'
     const a = model(uri(ownerA, 'same.txt'), '🧪 needle A'), b = model(uri(ownerB, 'same.txt'), 'needle B');
     const native = model(URI.parse('workbench:/same.txt'), 'needle IndexedDB'), f = fixture([a, b, native]);
     try {
-      expect(f.descriptor.ctor).toBe(WorkspaceSearchService); expect(f.search.schemeHasFileSearchProvider('boxteam-file')).toBe(true);
+      expect(f.descriptor.ctor).toBe(WorkspaceSearchService); expect(f.search.schemeHasFileSearchProvider('backyard-file')).toBe(true);
       await withTransport(async calls => {
         const progress = [], split = f.search.textSearchSplitSyncAsync(query(), undefined, item => progress.push(item));
         expect(split.syncResults.results.map(m => m.resource.toString())).toEqual([a.uri.toString()]);

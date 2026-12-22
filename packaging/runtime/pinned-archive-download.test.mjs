@@ -88,7 +88,7 @@ async function observePinnedArchive(scriptUrl, archiveKind, scenario) {
       server.listen(0, "127.0.0.1", resolve);
     });
     const url = `http://127.0.0.1:${server.address().port}/archive.tgz`;
-    process.env.BOXTEAM_PROJECT_ROOT = fixtureRoot;
+    process.env.BACKYARD_PROJECT_ROOT = fixtureRoot;
     mutableFs.readFileSync = (file, ...args) => {
       if (String(file) === archivePath) {
         observation.fullArchiveReadCount++;

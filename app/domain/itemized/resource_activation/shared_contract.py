@@ -27,7 +27,7 @@ _TOKEN_PATTERN: Final = "^[a-z][a-z0-9_-]{0,63}$"
 _TOKEN_PATTERN_ERROR: Final = f"必须匹配 {_TOKEN_PATTERN}"
 _TOKEN_REGEX: Final = re.compile(_TOKEN_PATTERN)
 _CONTROL_CHARACTER: Final = re.compile(r"[\x00-\x1f\x7f]")
-_DISPLAY_URI_SCHEME: Final = "boxteam://"
+_DISPLAY_URI_SCHEME: Final = "backyard://"
 
 # 公开的单点事实：boundary 集合与 token 正则只在此定义一次，本包与 services
 # 的配置校验统一引用，杜绝同值多份定义漂移。
@@ -235,7 +235,7 @@ LEGACY_FIELDS: Final[frozenset[str]] = frozenset(
         "read_file_path",
         "resource_path",
         "source_path",
-        "boxteam_path",
+        "backyard_path",
         "agents_path",
         "skill_path",
         "prompt_replay",
@@ -278,7 +278,7 @@ def _token(value: object, field_name: str) -> str:
 def _reject_path_or_credential_shape(value: str, field_name: str) -> None:
     """拒绝 identity/URI 值上的路径、locator、凭据与旧路径形态。"""
 
-    if "read_file_path" in value or ".boxteam" in value:
+    if "read_file_path" in value or ".bkyd" in value:
         raise ResourceActivationContractError(
             _CODE_LEGACY_FIELD_REJECTED,
             f"{field_name} 是旧路径形态，正常 runtime 不得读取",
@@ -317,7 +317,7 @@ def _reject_path_or_credential_shape(value: str, field_name: str) -> None:
 def _safe_identity(value: object, field_name: str) -> str:
     text = _non_empty_string(value, field_name)
     _reject_path_or_credential_shape(text, field_name)
-    if any(marker in text for marker in ("/", "\\", "?", "#", " ")):
+    if "/" in text or "?" in text or "#" in text or " " in text:
         raise ResourceActivationContractError(
             _CODE_PROVIDER_LOCATOR_REJECTED,
             f"{field_name} 是内部稳定 identity，不得携带路径/URI 形态",
@@ -502,10 +502,7 @@ class SourceLineageRef:
         lineage = cls(
             lineage_id=value["lineage_id"],
             derivation_version=value["derivation_version"],
-            sources=tuple(
-                (_require_pair(item)[0], _require_pair(item)[1])
-                for item in raw_sources
-            ),
+            sources=tuple(_require_pair(item) for item in raw_sources),
         )
         if value["digest"] != lineage.digest:
             raise ResourceActivationContractError(

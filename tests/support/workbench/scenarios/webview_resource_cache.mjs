@@ -8,13 +8,13 @@ const required = name => {
   return process.env[name];
 };
 export async function runWebviewResourceCache({ run, launch }) {
-  const fixture = JSON.parse(required('BOXTEAM_WEBVIEW_FIXTURE'));
-  const artifacts = dirname(required('BOXTEAM_BROWSER_RESULT_PATH'));
+  const fixture = JSON.parse(required('BACKYARD_WEBVIEW_FIXTURE'));
+  const artifacts = dirname(required('BACKYARD_BROWSER_RESULT_PATH'));
   const result = { classification: 'Integration', boundary: '真实 Gateway、原 Markdown 预览和官方隔离 Worker；无响应替身', phase: 'initialize', routeStubs: [],
     pageErrors: [], consoleErrors: [], failedRequests: [], requests: [], responses: [], cacheEntries: [], frames: [] };
   const selectedHeaders = headers => Object.fromEntries(Object.entries(headers).filter(([name]) =>
     ['if-none-match', 'etag', 'cache-control', 'content-type', 'content-length', 'x-request-id',
-      'x-boxteam-target-gateway-id', 'x-boxteam-workspace-id'].includes(name.toLowerCase())));
+      'x-backyard-target-gateway-id', 'x-backyard-workspace-id'].includes(name.toLowerCase())));
   let page, failure;
   try {
     const usePage = nextPage => {
@@ -52,7 +52,7 @@ export async function runWebviewResourceCache({ run, launch }) {
       await globalThis.workbench.commands.executeCommand(id, ...args);
     }, { id, args });
     await ready();
-    const uri = await page.evaluate(fixture => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
+    const uri = await page.evaluate(fixture => globalThis.workbench.URI.from({ scheme: 'backyard-file',
       authority: fixture.gatewayId,
       path: `/${fixture.workspaceId}/${encodeURIComponent(fixture.rootUri)}/webview-cache/preview.md` }).toString(), fixture);
     result.phase = 'open-original-preview';
@@ -277,7 +277,7 @@ export async function runWebviewResourceCache({ run, launch }) {
         const response = await fetch(`/api/gateway/workspaces/${fixture.workspaceId}/runtime/${endpoint}`, {
           method: 'POST', headers: { 'X-Local-Token': credential.data.token,
             'Content-Type': 'application/json',
-            'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId },
+            'X-Backyard-Target-Gateway-Id': fixture.gatewayId, 'X-Backyard-Workspace-Id': fixture.workspaceId },
           body: body ? JSON.stringify(body) : undefined,
         });
         return { status: response.status, requestId: response.headers.get('X-Request-ID'), body: await response.json() };
@@ -343,7 +343,7 @@ export async function runWebviewResourceCache({ run, launch }) {
     };
     await page.route(credentialPattern, reject, { times: 1 });
     try {
-      const action = await command('boxteam.workspace.activate', {
+      const action = await command('backyard.workspace.activate', {
         gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId,
       }).then(() => ({ succeeded: true }), cause => ({ error: String(cause) }));
       expect(action.error).toContain('Gateway 或访问凭据已改变');
@@ -373,7 +373,7 @@ export async function runWebviewResourceCache({ run, launch }) {
         const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
         const response = await fetch(path, { method, headers: { 'X-Local-Token': token,
           'Content-Type': 'application/json', ...(owner ? {
-            'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+            'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
           } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
         return { status: response.status, header: response.headers.get('x-request-id'), body: await response.json() };
       }, { path, body, method, owner });
@@ -401,7 +401,7 @@ export async function runWebviewResourceCache({ run, launch }) {
     const beforeRejected = result.requests.length;
     const missingOwnerResponse = page.waitForResponse(response => response.status() === 404
       && new URL(response.url()).pathname === '/api/v1/workspace/files/references'
-      && response.request().headers()['x-boxteam-workspace-id'] === fixture.workspaceId);
+      && response.request().headers()['x-backyard-workspace-id'] === fixture.workspaceId);
     const unavailableOwner = await command('_workbench.open', uri, [undefined, { pinned: true }])
       .then(() => ({ succeeded: true }), error => ({ error: String(error) }));
     expect(unavailableOwner.error).toContain('Gateway 工作区不存在');
@@ -410,8 +410,8 @@ export async function runWebviewResourceCache({ run, launch }) {
     expect(missingOwnerBody.request_id).toBe(missingOwner.headers()['x-request-id']);
     expect(missingOwnerBody.request_id).toBeTruthy();
     expect(missingOwnerBody.detail).toContain('Gateway 工作区不存在');
-    expect(missingOwner.request().headers()['x-boxteam-target-gateway-id']).toBe(fixture.gatewayId);
-    expect(missingOwner.request().headers()['x-boxteam-workspace-id']).toBe(fixture.workspaceId);
+    expect(missingOwner.request().headers()['x-backyard-target-gateway-id']).toBe(fixture.gatewayId);
+    expect(missingOwner.request().headers()['x-backyard-workspace-id']).toBe(fixture.workspaceId);
     expect(missingOwner.request().postDataJSON()).toEqual({ paths: [fixture.rootUri + '/webview-cache/preview.md'] });
     await expect(page.locator('iframe.webview')).toHaveCount(0);
     expect(result.requests.slice(beforeRejected)).toEqual([]);
@@ -419,7 +419,7 @@ export async function runWebviewResourceCache({ run, launch }) {
     const replacementRoots = await management('/api/v1/workspace/files/roots', undefined, 'GET', replacementOwner);
     const replacementCss = replacementRoots.workspace_uri + '/webview-cache/style.css';
     const replacementUri = await page.evaluate(({ owner, root }) => globalThis.workbench.URI.from({
-      scheme: 'boxteam-file', authority: owner.gatewayId,
+      scheme: 'backyard-file', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${encodeURIComponent(root)}/webview-cache/preview.md`,
     }).toString(), { owner: replacementOwner, root: replacementRoots.workspace_uri });
     await command('_workbench.open', replacementUri, [undefined, { pinned: true }]);
@@ -428,8 +428,8 @@ export async function runWebviewResourceCache({ run, launch }) {
     await expect(probe()).toHaveCSS('color', 'rgb(201, 202, 203)');
     await expect.poll(() => raw(replacementCss).length).toBeGreaterThan(0);
     for (const request of raw(replacementCss)) {
-      expect(request.headers['x-boxteam-target-gateway-id']).toBe(replacementOwner.gatewayId);
-      expect(request.headers['x-boxteam-workspace-id']).toBe(replacementOwner.workspaceId);
+      expect(request.headers['x-backyard-target-gateway-id']).toBe(replacementOwner.gatewayId);
+      expect(request.headers['x-backyard-workspace-id']).toBe(replacementOwner.workspaceId);
     }
     await expect.poll(async () => (await inspectCache()).some(item => item.url.includes(replacementOwner.workspaceId)
       && item.url.includes('/webview-cache/style.css') && item.etag && item.bytes > 0)).toBe(true);
@@ -457,8 +457,8 @@ export async function runWebviewResourceCache({ run, launch }) {
     await expect(probe()).toHaveCSS('color', 'rgb(101, 112, 123)');
     await expect.poll(() => result.requests.some(item => item.phase === result.phase && item.body
       && JSON.parse(item.body).uri === cssUri && JSON.parse(item.body).operation === 'describe'
-      && item.headers['x-boxteam-workspace-id'] === fixture.workspaceId
-      && item.headers['x-boxteam-target-gateway-id'] === fixture.gatewayId)).toBe(true);
+      && item.headers['x-backyard-workspace-id'] === fixture.workspaceId
+      && item.headers['x-backyard-target-gateway-id'] === fixture.gatewayId)).toBe(true);
     const cachedAfterRelocation = (await inspectCache()).find(item => item.url === cachedStyle.url);
     expect(cachedAfterRelocation).toEqual(cachedBeforeRelocation);
     expect(raw(cssUri)).toHaveLength(readsBeforeRelocation);
@@ -491,7 +491,7 @@ export async function runWebviewResourceCache({ run, launch }) {
   } finally {
     try { await run.close(); }
     catch (cleanupError) { failure = failure ? new AggregateError([failure, cleanupError], 'Webview 验证及清理失败') : cleanupError; }
-    await writeFile(required('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
+    await writeFile(required('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n');
   }
   if (failure) throw failure;
 

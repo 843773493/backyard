@@ -37,11 +37,11 @@ class Perf:
         self._lock = threading.Lock()
         self._bytes = 0
         self._dropped = 0
-        self._limit = int(os.getenv("BOXTEAM_TEST_PERF_LIMIT", str(64 * 1024 * 1024)))
+        self._limit = int(os.getenv("BACKYARD_TEST_PERF_LIMIT", str(64 * 1024 * 1024)))
         self.identity = {
             "schema_version": 1,
-            "run_id": os.getenv("BOXTEAM_TEST_RUN_ID", context.run_root.name),
-            "suite_id": os.getenv("BOXTEAM_TEST_SUITE"),
+            "run_id": os.getenv("BACKYARD_TEST_RUN_ID", context.run_root.name),
+            "suite_id": os.getenv("BACKYARD_TEST_SUITE"),
             "test_id": test_id or context.test_file.relative_to(context.project_root).as_posix(),
             "worker_id": os.getenv("PYTEST_XDIST_WORKER", "main"),
             "pid": os.getpid(),
@@ -52,7 +52,7 @@ class Perf:
             self.directory.mkdir(parents=True, exist_ok=True)
             self._stream = self.path.open("x", encoding="utf-8", buffering=1)
             try:
-                suite_dir = os.getenv("BOXTEAM_TEST_PERF_DIR")
+                suite_dir = os.getenv("BACKYARD_TEST_PERF_DIR")
                 if suite_dir:
                     links = Path(suite_dir) / "links"
                     links.mkdir(parents=True, exist_ok=True)

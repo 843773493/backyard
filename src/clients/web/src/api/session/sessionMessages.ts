@@ -1,3 +1,4 @@
+import { t } from "../../../../shared/core/i18n/index.js";
 import type {
   AgentStateMessages,
   APIResponse,
@@ -6,20 +7,20 @@ import type {
   ComposerInputAccepted,
   CursorPage,
   LLMRequestLogRecord,
-  LLMRequestLogSummaryDTO,
+  LLMRequestLogSummaryPageDTO,
   Message,
   MessageReplayAccepted,
   MessageReplayRequest,
   MessageRunRequest,
 } from "../../types/backend";
-import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
-  freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
+  acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
-import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { getAttachmentTransfer, newFileOperationId, sendAttachmentTransfer, transferWorkspaceFileToDraft } from "../workspaceFileTransfers";
 import { truncateDisplayText } from "../../utils/displayText";
 type MessageSubmissionResult = Omit<GeneratedSubmissionResult, "accepted"> & { accepted?: ComposerInputAccepted | null };
@@ -258,22 +259,29 @@ export async function getAgentStateMessages(
   return unwrapApiData(data);
 }
 
+export const REQUEST_LOG_PAGE_SIZE = 32;
+
 export async function getLLMRequestLogs(
   port: number,
   sessionId: string,
   workspaceId?: string | null,
   signal?: AbortSignal,
-): Promise<LLMRequestLogSummaryDTO[]> {
-  const data = await requestJson<APIResponse<LLMRequestLogSummaryDTO[]>>(
+  cursor?: string,
+): Promise<LLMRequestLogSummaryPageDTO> {
+  const query = new URLSearchParams({ limit: String(REQUEST_LOG_PAGE_SIZE) });
+  if (cursor) query.set("cursor", cursor);
+  const data = await requestJson<APIResponse<LLMRequestLogSummaryPageDTO>>(
     port,
-    `/api/v1/sessions/${encodeURIComponent(sessionId)}/llm-request-logs`,
+    `/api/v1/sessions/${encodeURIComponent(sessionId)}/llm-request-logs?${query}`,
     {
       headers: workspaceHeader(workspaceId),
       timeoutMs: LLM_REQUEST_LOG_TIMEOUT_MS,
       signal,
     },
   );
-  return unwrapApiData(data);
+  const page = unwrapApiData(data);
+  if (!Array.isArray(page?.items)) throw new Error(t("inspection.request.protocolRequired"));
+  return page;
 }
 
 export async function getLLMRequestLog(
@@ -413,7 +421,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
       } else throw new MessageSubmissionUnknownError(request.operation_id, error);
     }
     // 接收已确定时，清理失败仍按原身份恢复，不能让 Composer 生成新操作重发。
-    try { await releaseMessageSubmission(record); }
+    try { await acceptMessageSubmission(record, accepted); }
     catch (error) { throw new MessageSubmissionUnknownError(request.operation_id, error); }
     return accepted;
   } finally {
@@ -436,7 +444,7 @@ export async function reconcileMessageSubmissions(port: number, owner: MessageSu
     }
     const { accepted } = await queryMessageSubmission(port, owner, record.request.operation_id, signal);
     signal?.throwIfAborted();
-    if (accepted) await releaseMessageSubmission(record);
+    if (accepted) await acceptMessageSubmission(record, accepted);
     results.push({ record, accepted: accepted ?? null });
   }
   return results;
@@ -455,6 +463,7 @@ export async function sendUserMessage(
   selectionRevision?: number,
   skillRefs: string[] = [],
   beforeWrite?: () => void,
+  composerScope?: string,
 ): Promise<ComposerInputAccepted> {
   if (!workspaceId || !threadId) throw new Error("可靠消息提交缺少固定工作区或 Thread 身份");
   // 消息提交只冻结稳定引用；本机粘贴内容和可变文件先走同一原始字节上传入口。
@@ -468,7 +477,7 @@ export async function sendUserMessage(
       queue_dispatch_policy: queueDispatchPolicy },
   };
   beforeWrite?.();
-  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload);
+  const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload, composerScope);
   try {
     beforeWrite?.();
   } catch (error) {

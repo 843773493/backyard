@@ -250,34 +250,27 @@ class _ActivationBodyStore:
             ),
         }
         self.written: list[tuple[str, int, object, DetailRef]] = []
-        self._issued: set[tuple[str, str]] = set()
 
     def write_resource_bodies(
         self,
         *,
         owner_session_id: str,
         owner_thread_id: str,
-        activation_snapshot_id: str,
         payloads: Sequence[object],
         checkpoint_ns: str,
     ) -> tuple[tuple[DetailRef, str, int], ...]:
         expected = sorted(self._expected.items(), key=lambda item: item[1][0])
         assert list(payloads) == [payload for _resource, (_ordinal, payload) in expected]
-        if not all((owner_session_id, owner_thread_id, activation_snapshot_id)):
-            raise AssertionError("activation body 缺少完整 session/thread/snapshot owner")
+        if not all((owner_session_id, owner_thread_id)):
+            raise AssertionError("activation body 缺少完整 session/thread owner")
         if checkpoint_ns != "":
             raise AssertionError(f"activation body checkpoint namespace 不匹配: {checkpoint_ns!r}")
         bodies = []
         for resource_id, (activation_ordinal, payload) in expected:
-            identity = (activation_snapshot_id, resource_id)
-            if identity in self._issued:
-                raise AssertionError(f"activation body identity 重复: {identity}")
             detail_id = f"resource-body-{activation_ordinal}-{resource_id.replace(':', '-') }"
             reference = DetailRef(
-                owner_session_id, owner_thread_id, activation_snapshot_id, detail_id,
+                owner_session_id, owner_thread_id, "test-resource-bodies", detail_id,
             )
-            reference.require_owner(owner_session_id, owner_thread_id, activation_snapshot_id)
-            self._issued.add(identity)
             self.written.append((resource_id, activation_ordinal, payload, reference))
             bodies.append((reference, sha256_jcs(payload), len(canonical_json_bytes(payload))))
         return tuple(bodies)
@@ -363,6 +356,7 @@ def agent_execution_dependencies(
     saver = MagicMock(
         spec=[
             "append_items",
+            "transcript_tool_anchors",
             "commit_tool_result",
             "register_model_call",
             "consume_pending_sealed_dispatch",
@@ -384,6 +378,7 @@ def agent_execution_dependencies(
             "register_execution_source",
         ]
     )
+    saver.transcript_tool_anchors.return_value = None
     saver.accepted_user_message.side_effect = accepted_inputs.read_user_message
     saver.execution_admission_for_job.side_effect = accepted_inputs.read_admission
     def read_execution_admission(session_id, *, thread_id, execution_id, checkpoint_ns=""):
@@ -670,7 +665,7 @@ def _build_agent_execution_service(dependencies):
         workspace_root=dependencies["workspace_root"],
         workspace_file_resource_registry=dependencies["workspace_file_resource_registry"],
         session_catalog=get_session_catalog_components(
-            dependencies["workspace_root"] / ".boxteam" / "sessions",
+            dependencies["workspace_root"] / ".bkyd" / "sessions",
             workspace_id=dependencies["workspace_id"],
         ),
         control_inbox_state_path=lambda _session_id, turn_stream_id: (
@@ -1029,7 +1024,7 @@ async def test_primary_success_no_fallback(stream_agent, agent_execution_depende
         async def mock_events(*args, **kwargs):
             yield {
                 "event": "on_chat_model_stream",
-                "name": "BoxteamLiteLLMChatModel",
+                "name": "BackyardLiteLLMChatModel",
                 "data": {
                     "chunk": create_chunk(
                         "主模型成功",

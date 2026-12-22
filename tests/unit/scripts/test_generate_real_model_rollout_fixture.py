@@ -11,9 +11,9 @@ def test_inherit_running_provider_environment_selects_same_project_backend(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider_key = "BOXTEAM_TEST_PROVIDER_KEY"
-    organization_id = "BOXTEAM_TEST_PROVIDER_ORGANIZATION"
-    existing_key = "BOXTEAM_TEST_PROVIDER_EXISTING_KEY"
+    provider_key = "BACKYARD_TEST_PROVIDER_KEY"
+    organization_id = "BACKYARD_TEST_PROVIDER_ORGANIZATION"
+    existing_key = "BACKYARD_TEST_PROVIDER_EXISTING_KEY"
     monkeypatch.delenv(provider_key, raising=False)
     monkeypatch.delenv(organization_id, raising=False)
     monkeypatch.setenv(existing_key, "shell-value")
@@ -78,7 +78,7 @@ def test_inherit_running_provider_environment_reports_inaccessible_backend(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    provider_key = "BOXTEAM_TEST_PROVIDER_KEY_UNREADABLE"
+    provider_key = "BACKYARD_TEST_PROVIDER_KEY_UNREADABLE"
     monkeypatch.delenv(provider_key, raising=False)
     monkeypatch.setattr(generator, "PROJECT_ROOT", tmp_path.resolve())
 
@@ -101,7 +101,7 @@ def test_inherit_running_provider_environment_reports_inaccessible_backend(
         lambda **_kwargs: [ProcessStub()],
     )
 
-    with pytest.raises(RuntimeError, match=r"pid=4321, missing=BOXTEAM_TEST_PROVIDER_KEY_UNREADABLE") as raised:
+    with pytest.raises(RuntimeError, match=r"pid=4321, missing=BACKYARD_TEST_PROVIDER_KEY_UNREADABLE") as raised:
         generator._inherit_running_provider_environment({provider_key})
 
     assert isinstance(raised.value.__cause__, psutil.AccessDenied)

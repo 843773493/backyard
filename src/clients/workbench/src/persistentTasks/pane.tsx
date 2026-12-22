@@ -23,7 +23,7 @@ export interface PersistentTaskEditorOptions extends IEditorOptions { taskAction
 
 /** 只托管原任务产品；底部面板继续属于导航中的当前工作区。 */
 export class PersistentTaskPane extends EditorPane {
-  static readonly ID = 'boxteam.editor.persistentTaskPane';
+  static readonly ID = 'backyard.editor.persistentTaskPane';
   private container!: HTMLElement;
   private surface?: ReactSurface;
   private current?: PersistentTasksInput;

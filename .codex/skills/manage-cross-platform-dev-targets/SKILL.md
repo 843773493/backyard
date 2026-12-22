@@ -15,7 +15,7 @@ description: Manage and develop this repository's isolated Linux, Windows, and D
 bun run scripts/launch/cross-platform-development-target.mjs <command> <target-id> [options]
 ```
 
-默认读取 `${BOXTEAM_HOME:-~/.boxteams-dev}/config/cross-platform-development-targets.jsonc`。仅在用户指定其它配置时使用 `--config <path>`；配置也可由 `BOXTEAM_CROSS_PLATFORM_TARGET_CONFIG` 指定。
+默认读取 `${BACKYARD_HOME:-~/.backyard-dev}/config/cross-platform-development-targets.jsonc`。仅在用户指定其它配置时使用 `--config <path>`；配置也可由 `BACKYARD_CROSS_PLATFORM_TARGET_CONFIG` 指定。
 
 支持以下命令：
 
@@ -38,7 +38,7 @@ bun run scripts/launch/cross-platform-development-target.mjs <command> <target-i
 3. Docker 目标尚未创建时运行 `provision`；外部 Linux/Windows 目标不得自动 provision。
 4. 运行 `sync <target-id> --activate --no-env` 推送当前工作区快照。只有用户明确授权把项目 `.env` 同步到该目标时，才省略 `--no-env`；不得输出 `.env` 内容或真实凭据。
 5. 首次使用或锁文件变化后运行 `bootstrap`。
-6. 运行所需的 `start`、`test` 或其它动作；需要隔离运行目录时显式传递 `--boxteam-home` 和 `--workspace` 绝对路径。
+6. 运行所需的 `start`、`test` 或其它动作；需要隔离运行目录时显式传递 `--backyard-home` 和 `--workspace` 绝对路径。
 7. 再运行 `status`，并按需运行 `collect --output <path>`。仓库测试产物遵循项目 `out/tests/` 隔离规则；一般目标产物使用命令默认目录。
 
 典型开发目标流程：

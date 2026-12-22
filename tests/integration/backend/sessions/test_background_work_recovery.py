@@ -123,7 +123,7 @@ def process_case(request: pytest.FixtureRequest, session_bundle_factory):
     workspace = context.workspace_root
     shutil.rmtree(workspace)
     workspace.mkdir()
-    sessions = workspace / ".boxteam" / "sessions"
+    sessions = workspace / ".bkyd" / "sessions"
     session_id = "ses_019c3df7f8527d568e834acf3c0f6612"
     session_bundle_factory(sessions, session_id)
     return BackgroundCase(context, BackgroundWorkStore(sessions_dir=sessions), session_id,

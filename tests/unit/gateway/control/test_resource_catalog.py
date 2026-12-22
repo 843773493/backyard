@@ -67,7 +67,7 @@ async def test_catalog_loads_unassociated_workspace_browser_without_source_sessi
     calls: list[str] = []
     def request(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         return httpx.Response(200, json={"data": {"workspace_id": WORKSPACE_ID, "items": [resource_record]}})
     async with httpx.AsyncClient(transport=httpx.MockTransport(request)) as client:
         service=GatewayResourceCatalogService(registry=registry, http_client=client)
@@ -112,7 +112,7 @@ async def test_catalog_log_failure_keeps_healthy_resource_and_original_error(
         if request.url.host == "workspace.test" and failed:
             raise original
         workspace_id = target.workspace_id if request.url.host == "workspace.test" else healthy.workspace_id
-        assert request.headers["X-BoxTeam-Workspace-Id"] == workspace_id
+        assert request.headers["X-Backyard-Workspace-Id"] == workspace_id
         return httpx.Response(200, json={"data": {"workspace_id": workspace_id, "items": [
             {**resource_record, "workspace_id": workspace_id},
         ]}})
@@ -171,7 +171,7 @@ async def test_catalog_failure_preserves_scope_and_diagnostics_without_raw_paylo
         calls.append(request)
         assert request.headers["X-Request-ID"] == "req_catalog_failure"
         workspace_id = target.workspace_id if request.url.host == "workspace.test" else healthy.workspace_id
-        assert request.headers["X-BoxTeam-Workspace-Id"] == workspace_id
+        assert request.headers["X-Backyard-Workspace-Id"] == workspace_id
         if request.url.host == "workspace.test" and failed:
             if failure == "envelope":
                 return httpx.Response(200, json={"message": f"目录读取失败: {native_path}"})
@@ -264,15 +264,15 @@ async def test_catalog_rejects_foreign_owner_before_publishing_any_target_items(
     def request(request: httpx.Request) -> httpx.Response:
         calls.append(request)
         assert request.headers["X-Request-ID"] == "req_catalog_owner"
-        assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+        assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
         if token:
-            assert request.headers["X-BoxTeam-Federation-Token"] == token
+            assert request.headers["X-Backyard-Federation-Token"] == token
             assert request.headers[TARGET_GATEWAY_ID_HEADER] == "gateway_" + "c" * 32
-            assert request.headers["X-BoxTeam-Gateway-Id"] == load_proxy_gateway_id()
+            assert request.headers["X-Backyard-Gateway-Id"] == load_proxy_gateway_id()
             assert "X-Local-Token" not in request.headers
         else:
             assert TARGET_GATEWAY_ID_HEADER not in request.headers
-            assert "X-BoxTeam-Federation-Token" not in request.headers
+            assert "X-Backyard-Federation-Token" not in request.headers
         if not failed:
             data = {"workspace_id": WORKSPACE_ID, "items": [resource_record]}
         elif position == "item-after-valid":

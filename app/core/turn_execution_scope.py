@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
-from boxteam_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeHandle, LifetimeScope
 
 from app.core.failures import failure_detail
 from app.core.phase_observer import observe_phase
@@ -36,7 +36,7 @@ class ScopeDeadlineExceededError(ScopeCancelledError):
 
 
 _CURRENT_TURN_SCOPE: ContextVar[TurnExecutionScope | None] = ContextVar(
-    "boxteam_current_turn_execution_scope",
+    "backyard_current_turn_execution_scope",
     default=None,
 )
 

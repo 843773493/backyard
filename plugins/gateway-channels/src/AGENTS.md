@@ -9,7 +9,7 @@
 ## 不可修改内容
 
 - 不读取 Gateway 配置文件，不保存秘密、账号或消息正文。
-- 不绕过 `@boxteam/plugin-sdk/channels` 自建控制协议。
+- 不绕过 `@backyard/plugin-sdk/channels` 自建控制协议。
 
 ## 规范
 

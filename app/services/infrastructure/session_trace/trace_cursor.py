@@ -207,12 +207,12 @@ def offset_after_event(
         raise TraceCursorGoneError(session_id, after_event_id) from error
     row = (
         connection.execute(
-            "SELECT end,is_message FROM trace_events WHERE event_id=? ORDER BY start LIMIT 1",
+            "SELECT end FROM trace_events WHERE event_id=? AND is_message=1 ORDER BY start LIMIT 1",
             (after_event_id,),
         ).fetchone()
         if connection is not None
         else None
     )
-    if row is not None and row[1]:
+    if row is not None:
         return row[0]
     raise TraceCursorGoneError(session_id, after_event_id)

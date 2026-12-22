@@ -34,7 +34,7 @@ from tests.unit.services.infrastructure.rollout_context.test_resource_activation
 SESSION_ID = "ses_019c13b18bcc7288beace1cd3b7c4c84"
 
 
-@pytest.mark.parametrize("value", ["", "https://provider.invalid/skill", "boxteam://workspace/ws/.boxteam/skills/demo/SKILL.md"])
+@pytest.mark.parametrize("value", ["", "https://provider.invalid/skill", "backyard://workspace/ws/.bkyd/skills/demo/SKILL.md"])
 def test_internal_aggregate_display_uri_rejects_empty_and_illegal_values(value: str) -> None:
     with pytest.raises(ValueError):
         SemanticResourceDescriptor(
@@ -50,7 +50,7 @@ def test_internal_aggregate_display_uri_rejects_empty_and_illegal_values(value: 
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SESSION_ID)
     return root
@@ -91,10 +91,10 @@ def test_activation_sqlite_round_trip_preserves_explicit_null_display_uri(
 
 
 @pytest.mark.parametrize("uri", [
-    "boxteam://workspace/ws/resources/files/root/%E6%8C%87%E5%8D%97%20%25%40.md",
-    "boxteam://workspace/ws/resources/files/root/%e6%8c%87%e5%8d%97.md",
-    "boxteam://workspace/ws/resources/files/root/.boxteam-notes.md",
-    "boxteam://workspace/ws/resources/skills/demo/references/read_file_path-%25.md",
+    "backyard://workspace/ws/resources/files/root/%E6%8C%87%E5%8D%97%20%25%40.md",
+    "backyard://workspace/ws/resources/files/root/%e6%8c%87%e5%8d%97.md",
+    "backyard://workspace/ws/resources/files/root/.backyard-notes.md",
+    "backyard://workspace/ws/resources/skills/demo/references/read_file_path-%25.md",
 ])
 def test_activation_cold_storage_keeps_legal_file_uri_and_frozen_bytes(
     activation_store: ResourceActivationStore, storage: RolloutContextStore,

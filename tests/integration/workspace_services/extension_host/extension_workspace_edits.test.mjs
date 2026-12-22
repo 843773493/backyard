@@ -230,7 +230,7 @@ async function inBrowser(name, body, argument) {
       const unexpected = label => () => { throw new Error('本场景不应调用外部服务：' + label); };
       const log = new RecordingLog(), files = lifetime.add(new m.FileService(log));
       // 真实内存 provider 持有全部文件；没有目标磁盘、HTTP 或 Gateway 写入替代实现。
-      for (const scheme of ['boxteam-file', 'boxteam', 'file']) {
+      for (const scheme of ['backyard-file', 'backyard', 'file']) {
         const provider = lifetime.add(new m.InMemoryFileSystemProvider()); lifetime.add(files.registerProvider(scheme, provider));
       }
       const identity = lifetime.add(new m.UriIdentityService(files)), workingCopies = lifetime.add(new m.WorkingCopyService());

@@ -36,7 +36,7 @@ def integration_workspace_config_path(integration_workspace_config_path: str) ->
 
 @pytest.fixture(scope="module", autouse=True)
 def skill_source(integration_workspace_root_path: str) -> Path:
-    path = Path(integration_workspace_root_path) / ".boxteam/skills" / SKILL_NAME / "SKILL.md"
+    path = Path(integration_workspace_root_path) / ".bkyd/skills" / SKILL_NAME / "SKILL.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(skill_file_content(SKILL_BODIES[0]), encoding="utf-8")
     return path
@@ -44,7 +44,7 @@ def skill_source(integration_workspace_root_path: str) -> Path:
 
 async def test_mixed_boundaries_load_original_call_skill_and_restore_frozen_ui(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
     skill_source: Path,
 ) -> None:

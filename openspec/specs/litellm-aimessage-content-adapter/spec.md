@@ -85,6 +85,11 @@ Chat Completions 的纯字符串 `reasoning_content` SHALL 转换为一个 `reas
 - **WHEN** 工具返回大型 JSON 结果
 - **THEN** 结果作为独立 `tool_result` canonical item 保存并通过 `tool_call_id` 关联，LangChain projection 生成 `ToolMessage`，assistant output 不复制结果正文
 
+#### Scenario: Responses 工具参数开始事件带占位值
+
+- **WHEN** `response.output_item.added` 带初始参数快照，之后完成事件确认了该调用的参数
+- **THEN** 适配器按稳定身份关联事件，只使用实际参数增量和完成正文组装完整 JSON 对象；初始快照不参与拼接或前缀校验，重复完成事件必须一致
+
 ### Requirement: 历史恢复必须执行目标 provider 投影
 
 系统 SHALL 将格式4 canonical `assistant_output`、reasoning、tool_call 和 tool_result item 视为不可变来源，在模型请求边界根据来源 provider、目标 provider 和能力配置生成临时 LangChain/provider 投影。投影至少支持独立控制可见 content、`reasoning_content`、`thinking_blocks`、reasoning item、summary 和 encrypted reasoning。
@@ -158,6 +163,11 @@ Chat Completions 的纯字符串 `reasoning_content` SHALL 转换为一个 `reas
 
 - **WHEN** 进程在最终 item finalization 或 AIMessage compatibility projection 前崩溃
 - **THEN** 未完成 draft 可以丢失，但此前已提交 item 保持可读，不产生多条互相矛盾的 assistant revision；未提交 output 不得被标为 final
+
+#### Scenario: 上游工具响应在 Graph 采用前失败
+
+- **WHEN** 模型流已声明工具调用，但响应在 Graph 采用前失败
+- **THEN** 保留原响应组及失败原因供历史读取，关闭未执行的工具调用；该组不进入模型上下文选集，备用候选和后续 Turn 可继续派发，不合成工具结果
 
 ### Requirement: checkpoint、rollout 和 Web 投影必须识别有序 content 布局
 

@@ -36,7 +36,7 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     if not chromium:
         pytest.fail("快速文本搜索验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    prepared = os.getenv("BOXTEAM_TEXT_SEARCH_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_TEXT_SEARCH_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     with (assets / "out/main.js").open("rb") as main:
         fingerprint = hashlib.file_digest(main, "sha256").hexdigest()
@@ -50,12 +50,12 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
         for name in ("A", "B", "C")
     ]
     # B/C 是全新工作区，稳定身份由正式注册／启动入口生成。
-    (other / ".boxteam/workspace-identity.json").unlink()
-    (replacement / ".boxteam/workspace-identity.json").unlink()
+    (other / ".bkyd/workspace-identity.json").unlink()
+    (replacement / ".bkyd/workspace-identity.json").unlink()
     for target in (workspace, other, replacement):
         install_test_workspace_config(
             workspace_root=target, config_path=Path(integration_workspace_config_path),
-            schema_path=workspaces / ".boxteam/workspace_schema.jsonc",
+            schema_path=workspaces / ".bkyd/workspace_schema.jsonc",
         )
     (workspace / "quick-scope.txt").write_text("diskword quickscope\n", encoding="utf-8")
     (workspace / "watch-contract.txt").write_text("watch initial\n", encoding="utf-8")
@@ -73,7 +73,7 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     )
     for name, scope in (("unknown", '{"version":99,"kind":"native"}'), ("broken", "{broken")):
         (other / f"{name}.code-search").write_text(
-            f"# Query: malformed-history\n# BoxTeamScope: {scope}\n\nold results", encoding="utf-8",
+            f"# Query: malformed-history\n# BackyardScope: {scope}\n\nold results", encoding="utf-8",
         )
     (workspace / "quickdiscover-file.txt").write_text("discover A line one\nabcdef\n", encoding="utf-8")
     (other / "quickdiscover-file.txt").write_text("discover B line one\nuvwxyz\n", encoding="utf-8")
@@ -100,19 +100,19 @@ async def test_original_quick_text_search_and_view_keep_business_scope(
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=search_gateway_port,
         asgi_app="tests.integration.clients.web.quick_access.query_gateway_fixture:app",
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["node", "tests/integration/clients/web/quick_access/text_search.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
-                     "BOXTEAM_SEARCH_OTHER_WORKSPACE": str(other),
-                     "BOXTEAM_SEARCH_WORKSPACE": str(workspace),
-                     "BOXTEAM_SEARCH_REPLACEMENT_WORKSPACE": str(replacement),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                     "BACKYARD_SEARCH_OTHER_WORKSPACE": str(other),
+                     "BACKYARD_SEARCH_WORKSPACE": str(workspace),
+                     "BACKYARD_SEARCH_REPLACEMENT_WORKSPACE": str(replacement),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=210, check=False,
             )

@@ -13,11 +13,13 @@ import sys
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
+from time import sleep
 
 from . import _windows
 from ._windows import native_io_path
 
 _DARWIN_RENAME_EXCL = 0x00000004
+_WINDOWS_REPLACE_RETRY_DELAYS = (0.025, 0.05, 0.1)
 
 
 def rename_entry_exclusive(source: Path, target: Path) -> None:
@@ -82,6 +84,7 @@ def atomic_write(
     mode: int | None = None,
     sync_file: bool = True,
     sync_directory: bool = True,
+    retry_windows_replace: bool = False,
     project_error: Callable[[str, BaseException], BaseException] | None = None,
 ) -> None:
     """在同目录准备候选并一次发布。调用方选择持久性及原路径的发布规则。"""
@@ -138,7 +141,16 @@ def atomic_write(
                 rename_entry_exclusive(temporary_path, path)
             else:
                 stage = "replace"
-                os.replace(temporary_path, path)
+                retries = iter(_WINDOWS_REPLACE_RETRY_DELAYS if retry_windows_replace else ())
+                while True:
+                    try:
+                        temporary_path.replace(path)
+                        break
+                    except OSError as error:
+                        # Windows 短暂拒绝替换时复用已经同步的候选，不重做准备或业务操作。
+                        if getattr(error, "winerror", None) not in {5, 32} or (delay := next(retries, None)) is None:
+                            raise
+                        sleep(delay)
             temporary_path = None
             if sync_directory:
                 stage = "sync_directory"

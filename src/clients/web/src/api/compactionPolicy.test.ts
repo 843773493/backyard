@@ -106,8 +106,8 @@ test("目录 API 使用精确路径和冻结工作区路由", async () => {
   ]);
   for (const request of requests) {
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe("gateway-one");
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe("workspace-one");
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe("gateway-one");
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe("workspace-one");
     expect(request.init?.cache).toBe("no-store");
   }
 });

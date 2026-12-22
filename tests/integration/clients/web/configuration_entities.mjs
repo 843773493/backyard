@@ -11,8 +11,8 @@ import { expect } from 'playwright/test';
 
 import { chooseConfigurationScope, localModelOptions } from '../../../support/workbench/settings.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_ENTITIES_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], consoleErrors: [], writes: [], saves: [], secretOperations: [], modelRequests: [], initialization: [], restoredSourceReads: [] };
 let browser, page;
@@ -46,7 +46,7 @@ try {
   const openDetails = async details => { if (!(await details.evaluate(element => element.open))) await details.locator(':scope > summary').click(); };
   const command = async (id, ...args) => {
     const value = await page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
-    if (id === 'boxteam.settings.modelsProviders') {
+    if (id === 'backyard.settings.modelsProviders') {
       const connection = page.locator('.configuration-entity-content .configuration-provider-connection');
       await expect(connection).toBeVisible();
       if (!(await connection.evaluate(element => element.open))) await connection.locator(':scope > summary').click();
@@ -56,8 +56,8 @@ try {
   const api = (url, owner, init = {}) => page.evaluate(async ({ url, owner, init }) => {
     const started = performance.now();
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
-    const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token, 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId,
-      'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+    const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token, 'X-Backyard-Target-Gateway-Id': owner.gatewayId,
+      'X-Backyard-Workspace-Id': owner.workspaceId } });
     const raw = await response.text(), envelope = JSON.parse(raw);
     if (!response.ok || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
     return { status: response.status, requestId: envelope.request_id, data: envelope.data,
@@ -71,8 +71,9 @@ try {
     source_key: 'workspace_root_mutable_override', name: '定义管理工作区' };
   const sourceUrl = '/api/v1/config/sources/' + location.source_key;
   const original = (await api(sourceUrl, fixture)).data;
+  const replayProviderId = 'mcp-plugin-replay';
   const quick = page.locator('.quick-input-widget');
-  const options = page.locator('.action-widget:visible');
+  const dropdown = page.locator('.backyard-search-dropdown:visible');
   const modal = page.locator('.monaco-dialog-box[role="dialog"]');
   const form = kind => page.locator(`.configuration-entities[data-definition-kind="${kind}"]`);
   const input = async value => {
@@ -84,6 +85,22 @@ try {
     await command('notifications.hideToasts');
     await form(kind).getByRole('button', { name: '更多操作...', exact: true }).click();
     await page.locator('.monaco-menu-container:visible').getByText(label, { exact: true }).click({ delay: 150 });
+  };
+  const checkContrast = async (name, selector) => {
+    if (process.env.BACKYARD_ENTITIES_CONTRAST !== '1') return;
+    const [port] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+    for (const [theme, cssClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      const selecting = command('workbench.action.selectTheme');
+      await quick.locator('input').fill(theme);
+      await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+      await selecting;
+      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
+      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+        '--cdp', `http://127.0.0.1:${port}`, '--selector', `.backyard-react-surface >> ${selector}`], { timeout: 25_000 });
+      await writeFile(path.join(artifacts, `contrast-${name}-${cssClass}.log`), stdout + stderr);
+      expect(stdout + stderr).not.toContain('[低对比度]');
+    }
   };
   const save = async kind => {
     await command('notifications.hideToasts');
@@ -109,7 +126,7 @@ try {
     await page.locator('.settings-toc-container').getByText('模型与 Provider', { exact: true }).click();
     await expect(form('providers')).toBeVisible();
   };
-  await command('boxteam.settings.openSource', { location: { ...location, source_key: 'workspace_mutable_override' } });
+  await command('backyard.settings.openSource', { location: { ...location, source_key: 'workspace_mutable_override' } });
   await expect(page.locator('.tabs-container .tab.active:visible').last()).toContainText('workspace_mutable_override.jsonc');
   const restoredSourceText = page.locator('.editor-instance:visible .monaco-editor .view-lines').last();
   await expect(restoredSourceText).toBeVisible();
@@ -119,7 +136,7 @@ try {
   await expect(page.locator('.tabs-container .tab.active:visible').last()).toHaveClass(/\bdirty\b/);
   // 原工作副本在编辑后防抖 1 秒生成热退出备份；本场景验证已落盘备份的恢复。
   await page.waitForTimeout(1500);
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   page.once('dialog', dialog => dialog.accept());
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.locator('.tabs-container .tab.active:visible').last()).toHaveClass(/\bdirty\b/, { timeout: 30000 });
@@ -145,7 +162,7 @@ try {
 
   result.phase = 'settings-hierarchy';
   await openProvidersFromMenu();
-  const settings = page.locator('.settings-editor.boxteam-settings:visible');
+  const settings = page.locator('.settings-editor.backyard-settings:visible');
   const toc = settings.locator('.settings-toc-container');
   const selectedCategory = toc.locator('.monaco-list-row.selected .settings-toc-entry');
   const row = label => toc.locator('.monaco-list-row').filter({ has: page.getByText(label, { exact: true }) });
@@ -186,10 +203,10 @@ try {
   await toc.getByText('外观', { exact: true }).click();
   const advanced = appearance.locator('details.appearance-advanced');
   await expect(advanced).not.toHaveAttribute('open', '');
-  await command('boxteam.appearance.open', true);
+  await command('backyard.appearance.open', true);
   await expect(advanced).toHaveAttribute('open', '');
   await expect(advanced.getByRole('button', { name: '在 JSONC 中编辑外观' })).toBeVisible();
-  await expect(settings.locator('.search-container .view-lines')).not.toContainText('@id:boxteam.appearance');
+  await expect(settings.locator('.search-container .view-lines')).not.toContainText('@id:backyard.appearance');
   await page.setViewportSize({ width: 560, height: 840 });
   await expect(settings.locator('.settings-compact-navigation select')).toBeVisible();
   assert.equal(await appearance.evaluate(element => element.scrollWidth <= element.clientWidth), true);
@@ -221,20 +238,14 @@ try {
   await expect(selectedCategory).toHaveText('模型与 Provider');
 
   await command('settings.action.search');
-  await page.keyboard.insertText('@id:boxteam.appearance');
+  await page.keyboard.insertText('@id:backyard.appearance');
   const searchInput = settings.locator('.search-container .view-lines');
-  await expect(searchInput).toContainText('@id:boxteam.appearance');
+  await expect(searchInput).toContainText('@id:backyard.appearance');
   await expect(form('providers')).toBeHidden();
   await toc.getByText('模型与 Provider', { exact: true }).click();
   await expect(form('providers')).toBeVisible();
-  await expect(searchInput).toContainText('@id:boxteam.appearance');
+  await expect(searchInput).toContainText('@id:backyard.appearance');
   await expect(form('providers').locator('.settings-group-title-label')).toHaveText('模型与 Provider');
-  assert.deepEqual(await selectedContext(), contextBefore);
-  const providers = form('providers');
-  await providers.getByRole('searchbox', { name: '搜索已配置的服务' }).fill('backup_3');
-  await providers.locator('.configuration-definition-selector nav').getByRole('button').click();
-  await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', 'backup_3');
-  await expect(selectedCategory).toHaveText('模型与 Provider');
   assert.deepEqual(await selectedContext(), contextBefore);
   await page.screenshot({ path: path.join(artifacts, 'settings-hierarchy.png') });
   await page.setViewportSize({ width: 560, height: 840 });
@@ -250,7 +261,7 @@ try {
 
   result.phase = 'provider-create';
   const started = performance.now();
-  await command('boxteam.settings.modelsProviders', location);
+  await command('backyard.settings.modelsProviders', location);
   await expect(form('providers')).toBeVisible();
   result.firstAvailableMs = performance.now() - started;
   assert(result.firstAvailableMs <= 3000, `定义管理首次可用 ${result.firstAvailableMs}ms`);
@@ -314,7 +325,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   await expect(form('providers').getByRole('textbox', { name: /^API 地址/ }).first()).toHaveValue('https://entities.example/v1');
   await expect(form('providers').getByText('尚未添加模型。', { exact: false })).toBeVisible();
   await form('providers').getByRole('button', { name: '添加模型…', exact: true }).click();
@@ -377,6 +388,65 @@ try {
   await expect(capacity).toBeFocused();
   await expect(capacity).toHaveValue('922,000');
   assert.equal(result.writes.length, writesBeforeAccept, '采用建议只改草稿');
+  result.phase = 'model-capacity-feedback-layout';
+  const status = capabilitySection(luna).locator('.feedback-row-status');
+  const loading = capabilitySection(luna).locator('.codicon-loading');
+  const failure = status.getByRole('button');
+  const matchesPreflight = url => url.pathname === sourceUrl + '/preflight'
+    && url.searchParams.get('provider_id') === providerId && url.searchParams.get('model_id') === 'gpt-6-luna';
+  await expect(loading).toHaveCount(0);
+  result.capacityFeedbackLayout = [];
+  for (const [width, reject] of [[1400, false], [560, true]]) {
+    await page.setViewportSize({ width, height: 840 });
+    const release = Promise.withResolvers();
+    const preflight = async route => {
+      await release.promise;
+      if (reject) await route.fulfill({ status: 422, json: { detail: '容量预检失败测试' } });
+      else await route.continue();
+    };
+    await page.route(matchesPreflight, preflight);
+    try {
+      await Promise.all([
+        page.waitForRequest(request => matchesPreflight(new URL(request.url()))),
+        capacity.fill(reject ? '920000' : '921000'),
+      ]);
+      await expect(loading).toBeVisible();
+      // 延迟所选模型的预检，逐帧检查完整一圈图标动画期间的真实滚动尺寸。
+      const metrics = await loading.evaluate(icon => new Promise(resolve => {
+        const panel = icon.closest('.configuration-entity-content');
+        const started = performance.now();
+        let maxOverflow = 0, frames = 0;
+        const sample = now => {
+          frames++;
+          maxOverflow = Math.max(maxOverflow, panel.scrollWidth - panel.clientWidth);
+          if (now - started < 1050) requestAnimationFrame(sample);
+          else resolve({ frames, maxOverflow, panelWidth: panel.clientWidth,
+            verticalOverflow: panel.scrollHeight - panel.clientHeight });
+        };
+        requestAnimationFrame(sample);
+      }));
+      result.capacityFeedbackLayout.push({ width, preflight: reject ? 'injected-422' : 'delayed-real', ...metrics });
+      assert(metrics.frames > 1 && metrics.verticalOverflow > 0, JSON.stringify(metrics));
+      assert.equal(metrics.maxOverflow, 0, '预检状态不能让设置滚动区横向溢出');
+      await page.screenshot({ path: path.join(artifacts, `model-capacity-loading-${width}.png`) });
+      release.resolve();
+      await expect(loading).toHaveCount(0);
+      if (reject) {
+        await failure.click();
+        const detail = page.getByRole('dialog').filter({ hasText: '容量预检失败测试' });
+        await expect(detail).toBeVisible();
+        await detail.getByRole('button', { name: '关闭', exact: true }).click();
+      }
+    } finally {
+      release.resolve();
+      await page.unroute(matchesPreflight, preflight);
+    }
+  }
+  await page.setViewportSize({ width: 1400, height: 950 });
+  await capacity.fill('922000');
+  await expect(failure).toHaveCount(0);
+  await expect(loading).toHaveCount(0);
+  await checkContrast('provider-capability-feedback', '[data-model-id="gpt-6-luna"] .feedback-row');
   await form('providers').getByRole('navigation', { name: '模型列表', exact: true }).getByText('entities-model', { exact: true }).click();
   result.emptyProviderSavedAndRestored = true;
   result.phase = 'same-jsonc-model';
@@ -388,7 +458,7 @@ try {
   await sourceEditor.locator('.find-widget.visible .find-part textarea').fill(providerId);
   await expect(sourceEditor.locator('.view-lines')).toContainText(providerId);
   await page.keyboard.press('Escape');
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   await expect(form('providers').locator(`[data-definition-id="${providerId}"]`)).toBeVisible();
   await form('providers').locator('[data-model-id="entities-model"]').getByRole('textbox', { name: /^模型名称/ }).fill('entities-model-edited');
   await save('providers');
@@ -403,8 +473,16 @@ try {
   await page.screenshot({ path: path.join(artifacts, 'provider-simple-form.png') });
   assert.equal(localModelOptions(parse(result.writes.at(-1).jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}');
   assert.equal(localModelOptions(parse(providerSaved.jsonc), providerId).api_key, '${ENTITIES_MISSING_KEY}', '公开来源保留引用，不能展开凭据');
+  const providers = form('providers');
+  const providerSearch = providers.getByRole('searchbox', { name: '搜索已配置的服务' });
+  await providerSearch.fill(replayProviderId);
+  const filteredProviders = providers.locator('.configuration-definition-selector nav').getByRole('button');
+  await expect(filteredProviders).toHaveCount(1);
+  await filteredProviders.click();
+  await expect(providers.locator('article[data-definition-id]')).toHaveAttribute('data-definition-id', replayProviderId);
+  await providerSearch.clear();
   result.phase = 'model-plan-create-replace-fallback-and-delete';
-  await command('boxteam.settings.modelPlans', location);
+  await command('backyard.settings.modelPlans', location);
   const plansForm = form('modelPlans');
   const planName = '仅输入显示名的方案';
   await plansForm.getByRole('button', { name: '新建方案', exact: true }).click();
@@ -420,17 +498,25 @@ try {
     await picker.getByRole('searchbox', { name: '搜索模型或服务' }).fill(search);
     await picker.getByRole('button').filter({ hasText: modelName }).click();
   };
-  await pickModel('主模型', 'big-pickle', 'big-pickle');
+  await pickModel('主模型', 'mcp-plugin-model', 'mcp-plugin-model');
   await pickModel('添加备用模型', 'entities-provider entities-model-edited', 'entities-model-edited');
   await pickModel('添加备用模型', 'entities-provider entities-backup', 'entities-backup');
   await pickModel(/^entities-backup(?: · |$)/, 'entities-provider gpt-6-luna', 'gpt-6-luna');
   await expect(plansForm.locator('ol li').getByRole('button', { name: /^entities-model-edited(?: · |$)/ })).toBeVisible();
   await expect(plansForm.locator('ol li').getByRole('button', { name: /^gpt-6-luna(?: · |$)/ })).toBeVisible();
+  const memberSummary = plansForm.locator('summary').filter({ hasText: '模型请求覆盖' }).first();
+  const memberDetails = memberSummary.locator('..');
+  await memberSummary.press('Space');
+  await expect(memberDetails).toHaveAttribute('open', '');
+  await memberSummary.screenshot({ path: path.join(artifacts, 'model-plan-request-overrides.png') });
+  await checkContrast('plan-member-feedback', '.configuration-member-summary .feedback-row');
+  await memberSummary.press('Space');
+  await expect(memberDetails).not.toHaveAttribute('open');
   await save('modelPlans');
   const savedPlans = (await api(sourceUrl, fixture)).data.source_effective.llm.model_plans;
   const createdPlan = Object.entries(savedPlans).find(([, plan]) => plan.name === planName);
   assert(createdPlan);
-  assert.deepEqual(createdPlan[1].primary, { provider_id: 'primary', model_id: 'default' });
+  assert.deepEqual(createdPlan[1].primary, { provider_id: replayProviderId, model_id: 'default' });
   assert.deepEqual(createdPlan[1].fallbacks, [
     { provider_id: providerId, model_id: 'entities-model' },
     { provider_id: providerId, model_id: 'gpt-6-luna' },
@@ -448,7 +534,7 @@ try {
   assert.equal(remainingPlans[createdPlan[0]], undefined);
   result.modelPlanCreatedAndDeleted = true;
 
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   result.phase = 'secret-cancel';
   const setSecret = () => form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first().click();
   let writeCount = result.writes.length;
@@ -496,7 +582,7 @@ try {
   // 冲突保留原引用草稿；用户明确放弃该草稿、重读后才接受新基线。
   await more('providers', '打开来源 JSONC');
   await command('workbench.action.files.revert');
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   result.phase = 'secret-unknown-reload';
   let savedSecret, failedQueries = 0, dropQuery = true;
   const sourceRoute = async route => {
@@ -529,7 +615,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   const originalQuery = form('providers').getByRole('button', { name: '查询原提交', exact: true });
   await expect(originalQuery).toBeVisible();
   const [reconciled] = await Promise.all([
@@ -559,10 +645,10 @@ try {
   await command('redo');
   // 查询只确认原提交；继续编辑前，由用户显式重读来源取得新的 CAS 基线。
   await command('workbench.action.files.revert');
-  await command('boxteam.settings.modelsProviders', location, providerId);
+  await command('backyard.settings.modelsProviders', location, providerId);
   await expect(form('providers').getByRole('button', { name: '设置 API 密钥', exact: true }).first()).toBeEnabled();
   // 原Workbench存储与热退出备份只允许非秘密查询身份，不存密码正文。
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   const leaked = await page.evaluate(async needle => {
     if (Object.values(localStorage).some(value => value.includes(needle))) return true;
     for (const { name } of await indexedDB.databases()) {
@@ -641,7 +727,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-  await command('boxteam.settings.modelsProviders', location, sharedProviderId);
+  await command('backyard.settings.modelsProviders', location, sharedProviderId);
   await more('providers', '管理 API 密钥');
   await quick.locator('.monaco-list-row').filter({ hasText: '查询未确认的创建' }).filter({ hasText: lostCreation.id }).click();
   await expect(quick).toContainText('已确认密钥资源存在');
@@ -732,23 +818,23 @@ try {
   result.phase = 'agent-reload-remove';
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
-  await command('boxteam.settings.agents', location, agentId);
+  await command('backyard.settings.agents', location, agentId);
   await expect(agentName).toHaveValue('修改后的显示名');
   await removeDefinition('agents', '修改后的显示名', agentId, '移除 Agent…');
   const removed = (await api(sourceUrl, fixture)).data;
   assert.equal(removed.source_effective.agents[agentId], undefined);
-  await command('boxteam.settings.agents', location, agentId);
+  await command('backyard.settings.agents', location, agentId);
   await expect(agent.locator('article h2')).toHaveCount(0);
   result.phase = 'session-selection-links';
   const session = (await api('/api/v1/sessions', fixture, { method: 'POST', body: JSON.stringify({ title: '定义管理返回会话', agent_id: 'default' }) })).data;
   const mainThread = (await api(`/api/v1/sessions/${session.session_id}/main-thread`, fixture)).data;
   await page.getByTestId(`catalog-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}-${session.session_id}`)
     .locator(`button[data-session-id="${session.session_id}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${mainThread.thread_id}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${session.session_id}"][data-thread-id="${mainThread.thread_id}"]`);
   await expect(thread.locator('.composer-model-pill')).toBeVisible({ timeout: 30000 });
   await thread.locator('.composer-model-pill').click();
   const planSourceRead = page.waitForResponse(response => response.request().method() === 'GET' && new URL(response.url()).pathname === sourceUrl);
-  await options.getByRole('button', { name: '管理模型方案', exact: true }).click();
+  await dropdown.getByRole('button', { name: '管理模型方案', exact: true }).click();
   const planSourceResponse = await planSourceRead, planSourceDocument = await planSourceResponse.json();
   assert.equal(planSourceResponse.status(), 200);
   assert.equal(planSourceDocument.data.gateway_id, fixture.gatewayId);
@@ -778,24 +864,10 @@ try {
   await quick.locator('.monaco-list-row').filter({ hasText: '定义管理返回会话' }).click();
   await expect(thread.locator('.composer-agent-button')).toBeFocused();
   result.sessionSelection = { sessionId: session.session_id, threadId: mainThread.thread_id };
-  if (process.env.BOXTEAM_ENTITIES_CONTRAST === '1') {
-    const [port] = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
-    await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
-    for (const [name, cssClass] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
-      const selecting = command('workbench.action.selectTheme');
-      await quick.locator('input').fill(name);
-      await quick.locator('.monaco-list-row').filter({ hasText: name }).first().click();
-      await selecting;
-      await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
-      const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
-        '--cdp', `http://127.0.0.1:${port}`, '--selector', '.boxteam-react-surface >> .composer-agent-button'], { timeout: 25_000 });
-      await writeFile(path.join(artifacts, `contrast-composer-agent-${cssClass}.log`), stdout + stderr);
-      expect(stdout + stderr).not.toContain('[低对比度]');
-    }
-  }
+  await checkContrast('composer-agent', '.composer-agent-button');
   result.phase = 'workspace-session-defaults';
-  const settingsOptions = page.locator('.boxteam-search-dropdown').getByRole('listbox');
-  await command('boxteam.settings.agents', location, 'coder');
+  const settingsOptions = dropdown.getByRole('listbox');
+  await command('backyard.settings.agents', location, 'coder');
   await expect(form('agents')).toBeVisible();
   const beforeDefaults = (await api(sourceUrl, fixture)).data;
   const selectionPath = `/api/v1/sessions/${session.session_id}/threads/${mainThread.thread_id}/selection`;
@@ -814,8 +886,8 @@ try {
     if (request.method() === 'PUT' && /\/api\/v1\/agents\/(?:workspace-default|[^/]+\/workspace-default-model-plan)$/.test(new URL(request.url()).pathname)) {
       const headers = request.headers();
       defaultsWrites.push({ path: new URL(request.url()).pathname, body: request.postDataJSON(), headers: {
-        'x-boxteam-target-gateway-id': headers['x-boxteam-target-gateway-id'],
-        'x-boxteam-workspace-id': headers['x-boxteam-workspace-id'],
+        'x-backyard-target-gateway-id': headers['x-backyard-target-gateway-id'],
+        'x-backyard-workspace-id': headers['x-backyard-workspace-id'],
       } });
     }
   });
@@ -850,8 +922,8 @@ try {
   assert.deepEqual(defaultsWrites.map(write => write.body), [
     { agent_id: coder.agent_id }, { model_plan_id: planId },
   ]);
-  assert(defaultsWrites.every(write => write.headers['x-boxteam-target-gateway-id'] === fixture.gatewayId
-    && write.headers['x-boxteam-workspace-id'] === fixture.workspaceId));
+  assert(defaultsWrites.every(write => write.headers['x-backyard-target-gateway-id'] === fixture.gatewayId
+    && write.headers['x-backyard-workspace-id'] === fixture.workspaceId));
   assert.equal(result.writes.length, sourceWritesBeforeDefaults, 'SessionDefaults 不能提交未保存的来源');
   const afterDefaults = (await api(sourceUrl, fixture)).data;
   assert.equal(afterDefaults.file_digest, beforeDefaults.file_digest);
@@ -889,19 +961,22 @@ try {
   const lowerUrl = '/api/v1/config/sources/' + lowerKey;
   const lowerBefore = (await api(lowerUrl, fixture)).data;
   const lowerJsonc = parse(lowerBefore.jsonc);
-  const lowerProviderId = 'mcp-plugin-replay';
   const lowerOptions = { endpoint: 'https://inherited.example/v1',
     api_key: '${INHERITED_MISSING_KEY}', custom_llm_provider: 'openai',
     api_mode: { protocol: 'chat_completions', model_info: { supports_function_calling: true, supports_reasoning: false },
       supports_reasoning: {} } };
   const lowerProvider = { config_ref: '#/profiles/lower-provider', models: { default: {
-    model: 'inherited-model', config_ref: `context:provider/${lowerProviderId}` } } };
+    model: 'inherited-model', config_ref: `context:provider/${replayProviderId}` } } };
   lowerJsonc.profiles ??= {};
   lowerJsonc.profiles['lower-provider'] = { extends: 'context:workspace', settings: { model_options: lowerOptions } };
   lowerJsonc.settings.workspace ??= {};
   lowerJsonc.settings.workspace.llm ??= {};
   lowerJsonc.settings.workspace.llm.providers ??= {};
-  lowerJsonc.settings.workspace.llm.providers[lowerProviderId] = lowerProvider;
+  lowerJsonc.settings.workspace.llm.providers[replayProviderId] = lowerProvider;
+  lowerJsonc.settings.workspace.llm.model_plans ??= {};
+  lowerJsonc.settings.workspace.llm.model_plans.default = {
+    name: '下层模型方案', primary: { provider_id: replayProviderId, model_id: 'default' },
+  };
   lowerJsonc.settings.workspace.agents ??= {};
   lowerJsonc.settings.workspace.agents['inherited-agent'] = { name: '下层 Agent', instructions: { system_prompt: '提示词来自下层来源' },
     model_plan_id: 'default' };
@@ -916,7 +991,7 @@ try {
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId(`workspace-node-${JSON.stringify([fixture.gatewayId, fixture.workspaceId])}`)).toBeVisible({ timeout: 30000 });
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
-  await command('boxteam.settings.agents', location, 'inherited-agent');
+  await command('backyard.settings.agents', location, 'inherited-agent');
   await expect(agentName).toHaveValue('下层 Agent');
   await agentName.fill('本层覆盖 Agent');
   await openDetails(agent.locator('details').filter({ has: page.getByText('指令', { exact: true }) }));
@@ -932,7 +1007,7 @@ try {
   assert.equal(parse(agentRestored.jsonc).settings.workspace.agents?.['inherited-agent'], undefined);
   assert.equal(agentRestored.source_effective.agents['inherited-agent'].name, '下层 Agent');
   assert.equal(agentRestored.source_effective.agents['inherited-agent'].instructions.system_prompt, '提示词来自下层来源');
-  await command('boxteam.settings.agents', location, 'inherited-agent');
+  await command('backyard.settings.agents', location, 'inherited-agent');
   await expect(agentName).toHaveValue('下层 Agent');
 
   result.phase = 'provider-remove-and-restore-inheritance';
@@ -949,9 +1024,9 @@ try {
   const lowerAfterRestore = (await api(lowerUrl, fixture)).data;
   assert.equal(parse(providerRestored.jsonc).settings.workspace.llm?.providers, undefined, '仅移除当前层 Provider 对象，恢复下层定义');
   assert.deepEqual(providerRestored.source_effective.llm.providers, lowerAfterRestore.source_effective.llm.providers);
-  assert.equal(providerRestored.source_effective.llm.providers[lowerProviderId].models.default.model, lowerProvider.models.default.model);
+  assert.equal(providerRestored.source_effective.llm.providers[replayProviderId].models.default.model, lowerProvider.models.default.model);
   assert.equal(result.writes.length, writesBeforeInheritance + 4, '仅Agent覆盖/删除及Provider删除/整组恢复写入本层');
-  result.inheritance = { agentId: 'inherited-agent', providerId: lowerProviderId, lowerSource: lowerKey };
+  result.inheritance = { agentId: 'inherited-agent', providerId: replayProviderId, lowerSource: lowerKey };
   assert.equal(result.modelRequests.length, 0);
   assert(result.writes.every(write => write.gateway_id === fixture.gatewayId && write.workspace_id === fixture.workspaceId));
   assert.deepEqual(result.pageErrors, []);

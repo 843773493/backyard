@@ -21,13 +21,13 @@ async function waitForProcessExit(pid) {
 
 export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, packageVersion, nodeExecutable }) {
   if (!nodeExecutable) throw new Error("发行 Debug 验收缺少目标 Node executable");
-  const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
+  const headers = { "X-Backyard-Workspace-Id": workspaceId };
   const binding = { gatewayId, workspaceId, pluginId: "debugging", packageVersion };
   await setDeveloperPluginBinding(requestJson, { ...binding, enabled: true });
 
   const status = async () => (await requestJson("/api/gateway/service-plugins/status", {
     method: "POST", body: JSON.stringify({ gateway_id: gatewayId }),
-  })).data.plugins?.find((item) => item.binding?.package_id === "boxteam.developer-tools"
+  })).data.plugins?.find((item) => item.binding?.package_id === "backyard.developer-tools"
     && item.binding?.plugin_id === "debugging" && item.binding?.workspace_id === workspaceId);
   const readyDeadline = Date.now() + 30_000;
   let plugin;
@@ -119,7 +119,7 @@ export async function verifyDebugProduct(requestJson, { gatewayId, workspaceId, 
     throw new Error(`发行 Debug 插件重启前实例已变化: ${JSON.stringify(beforeRestart)}`);
   }
   const restart = (await requestJson("/api/gateway/service-plugins/restart", { method: "POST",
-    body: JSON.stringify({ gateway_id: gatewayId, package_id: "boxteam.developer-tools",
+    body: JSON.stringify({ gateway_id: gatewayId, package_id: "backyard.developer-tools",
       package_version: packageVersion, plugin_id: "debugging", workspace_id: workspaceId,
       revision: beforeRestart.revision }) })).data;
   if (restart.state !== "ready" || restart.instance?.instance_id === beforeRestart.instance.instance_id) {

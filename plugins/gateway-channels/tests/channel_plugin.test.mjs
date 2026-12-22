@@ -3,7 +3,7 @@ import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import { PluginChannelError } from "@boxteam/plugin-sdk/channels";
+import { PluginChannelError } from "@backyard/plugin-sdk/channels";
 import Ajv2020 from "ajv/dist/2020.js";
 
 import { ChannelProviderOwner } from "../src/accounts.mjs";

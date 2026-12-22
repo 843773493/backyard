@@ -50,7 +50,7 @@ def fetch_context(
                  "http_proxy", "https_proxy", "all_proxy", "no_proxy"):
         monkeypatch.delenv(name, raising=False)
     session_id = "ses_019bd0aa8bb2784aaadbe51563ee17f0"
-    sessions_root = tmp_path / ".boxteam/sessions"
+    sessions_root = tmp_path / ".bkyd/sessions"
     session_bundle_factory(sessions_root, session_id)
     thread_id = get_session_path_resolver(sessions_root).main_thread_id(session_id)
     invocation = ToolInvocationContext(thread_binding=ThreadRuntimeBinding(session_id, thread_id))
@@ -92,7 +92,7 @@ async def test_long_page_is_readable_from_uri_without_refetching(
     assert len(preview) <= 1_000
     assert "tail-marker" not in preview
     uri = page["full_content"]["read_path"]
-    assert uri.startswith("boxteam://")
+    assert uri.startswith("backyard://")
 
     # 新建读取 owner，证明后续读取不依赖抓取工具闭包中的临时缓存。
     store = ToolOutputStore(workspace_root=fetch_context.workspace_root)

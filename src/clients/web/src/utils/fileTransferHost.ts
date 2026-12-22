@@ -24,7 +24,7 @@ export interface FileTransferHost {
 
 declare global {
   interface Window {
-    boxteamFileTransferHost?: FileTransferHost;
+    backyardFileTransferHost?: FileTransferHost;
   }
 }
 
@@ -57,7 +57,7 @@ export const browserFileTransferHost: FileTransferHost = {
 };
 
 export function getFileTransferHost(): FileTransferHost {
-  return window.boxteamFileTransferHost ?? browserFileTransferHost;
+  return window.backyardFileTransferHost ?? browserFileTransferHost;
 }
 
 export function filesFromClipboardData(

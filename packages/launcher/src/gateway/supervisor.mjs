@@ -10,21 +10,20 @@ import {
 import { createGatewayPublicListener } from "./public-listener.mjs";
 import { closeServer, listenServer } from "./server-lifetime.mjs";
 import { spawnRuntimeProcess } from "../runtime-command.mjs";
+import { productEdition } from "../configuration/product-edition.mjs";
 
 const GATEWAY_HOST = "127.0.0.1";
-const GATEWAY_PORT = 8014;
-const RELEASE_DEFAULT_BACKEND_PORT = 8010;
 const GATEWAY_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2;
 // 管理停机总期限120秒，另给普通HTTP连接drain及常见收尾留余量。
 export const GATEWAY_SHUTDOWN_TIMEOUT_MS = 150_000;
 
 function resolveDevelopmentGatewayPort(environment) {
-  const rawValue = environment?.BOXTEAM_GATEWAY_PORT?.trim() ?? "";
-  if (rawValue === "") return GATEWAY_PORT;
+  const rawValue = environment?.BACKYARD_GATEWAY_PORT?.trim() ?? "";
+  if (rawValue === "") return productEdition().gatewayPort;
   const port = Number(rawValue);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw new Error(
-      `BOXTEAM_GATEWAY_PORT 必须是 1 到 65535 的整数，实际为 ${rawValue}`,
+      `BACKYARD_GATEWAY_PORT 必须是 1 到 65535 的整数，实际为 ${rawValue}`,
     );
   }
   return port;
@@ -36,11 +35,11 @@ function forwardedSignals(platform) {
     : ["SIGINT", "SIGTERM", "SIGHUP"];
 }
 
-export function gatewayEndpoint(distribution, environment = process.env) {
+export function gatewayEndpoint(distribution, environment = process.env, edition) {
   const port =
     distribution === "source-development"
       ? resolveDevelopmentGatewayPort(environment)
-      : GATEWAY_PORT;
+      : productEdition(edition).gatewayPort;
   return Object.freeze({
     host: GATEWAY_HOST,
     port,
@@ -51,12 +50,16 @@ export function gatewayEndpoint(distribution, environment = process.env) {
 export async function waitForGateway({
   fetchImpl = fetch,
   url,
+  expectedPid,
   timeoutMs = LAUNCHER_STARTUP_TIMEOUT_MS,
   intervalMs = 250,
   signal,
 }) {
   if (typeof url !== "string" || url.length === 0) {
     throw new TypeError("Gateway 健康检查 URL 必须是非空字符串");
+  }
+  if (!Number.isSafeInteger(expectedPid) || expectedPid <= 0) {
+    throw new TypeError("Gateway 就绪检查必须绑定已启动进程的 PID");
   }
   signal?.throwIfAborted();
   const deadlineMonotonicMs = performance.now() + timeoutMs;
@@ -65,7 +68,7 @@ export async function waitForGateway({
     signal?.throwIfAborted();
     const remainingMs = deadlineMonotonicMs - performance.now();
     if (remainingMs <= 0) break;
-    let ready = false;
+    let reportedPid;
     const requestController = new AbortController();
     const requestTimer = setTimeout(() => {
       requestController.abort(new Error("Gateway 健康请求超过就绪期限"));
@@ -76,13 +79,11 @@ export async function waitForGateway({
           ? requestController.signal
           : AbortSignal.any([signal, requestController.signal]),
       });
-      // 就绪只观察状态码；持续输出的正文也必须释放。
-      await response.body?.cancel();
-      if (performance.now() >= deadlineMonotonicMs) {
-        lastError = new Error("Gateway 健康响应超过就绪期限");
-      } else if (response.ok) {
-        ready = true;
+      if (response.ok) {
+        const health = await response.json();
+        reportedPid = health?.data?.process_id ?? null;
       } else {
+        await response.body?.cancel();
         lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
       }
     } catch (error) {
@@ -92,7 +93,16 @@ export async function waitForGateway({
       requestController.abort();
     }
     signal?.throwIfAborted();
-    if (ready) return;
+    if (reportedPid !== undefined) {
+      if (performance.now() >= deadlineMonotonicMs) {
+        lastError = new Error("Gateway 健康响应超过就绪期限");
+      } else if (reportedPid !== expectedPid) {
+        const actual = Number.isSafeInteger(reportedPid) ? reportedPid : "未知";
+        throw new Error(`Gateway 端口已由其它实例响应: ${url}，预期 PID ${expectedPid}，响应 PID ${actual}`);
+      } else {
+        return;
+      }
+    }
     const retryDelayMs = Math.min(intervalMs, Math.ceil(deadlineMonotonicMs - performance.now()));
     if (retryDelayMs > 0) {
       try {
@@ -112,30 +122,30 @@ export async function waitForGateway({
 }
 
 export function gatewayEnvironment(runtime, baseEnvironment) {
-  const endpoint = gatewayEndpoint(runtime.distribution, baseEnvironment);
+  const endpoint = gatewayEndpoint(runtime.distribution, baseEnvironment, runtime.edition);
   const startup = gatewayStartupContract(baseEnvironment);
   const defaultBackendPort =
     runtime.distribution === "source-development"
-      ? baseEnvironment.BOXTEAM_DEFAULT_BACKEND_PORT?.trim()
-      : String(RELEASE_DEFAULT_BACKEND_PORT);
+      ? baseEnvironment.BACKYARD_DEFAULT_BACKEND_PORT?.trim()
+      : String(productEdition(runtime.edition).backendPort);
   const environment = { ...baseEnvironment };
   // Gateway 输出经 Launcher 的管道转存，不继承 Launcher 文件描述符的证明。
-  delete environment.BOXTEAM_RUNTIME_LOG_SINK;
+  delete environment.BACKYARD_RUNTIME_LOG_SINK;
   return {
     ...environment,
-    BOXTEAM_DISTRIBUTION: runtime.distribution,
-    BOXTEAM_RUNTIME_MANIFEST: runtime.manifestPath,
-    BOXTEAM_PROJECT_ROOT: runtime.applicationRoot,
-    BOXTEAM_GATEWAY_URL: endpoint.url,
-    BOXTEAM_NODE_BIN: runtime.nodeExecutable,
-    BOXTEAM_PYTHON_BIN: runtime.pythonExecutable,
+    BACKYARD_DISTRIBUTION: runtime.distribution,
+    BACKYARD_RUNTIME_MANIFEST: runtime.manifestPath,
+    BACKYARD_PROJECT_ROOT: runtime.applicationRoot,
+    BACKYARD_GATEWAY_URL: endpoint.url,
+    BACKYARD_NODE_BIN: runtime.nodeExecutable,
+    BACKYARD_PYTHON_BIN: runtime.pythonExecutable,
     ...(defaultBackendPort === undefined || defaultBackendPort === ""
       ? {}
-      : { BOXTEAM_DEFAULT_BACKEND_PORT: defaultBackendPort }),
+      : { BACKYARD_DEFAULT_BACKEND_PORT: defaultBackendPort }),
     ...startup.environment,
     ...(runtime.webAssets === null
       ? {}
-      : { BOXTEAM_WEB_ASSETS: runtime.webAssets }),
+      : { BACKYARD_WEB_ASSETS: runtime.webAssets }),
     ...(runtime.chromiumExecutable === null
       ? {}
       : {
@@ -152,9 +162,9 @@ function requiredStartupValue(value, label) {
 }
 
 export function gatewayStartupContract(environment = process.env) {
-  const candidateRef = environment.BOXTEAM_CONFIG_CANDIDATE_REF?.trim() ?? "";
-  const generation = environment.BOXTEAM_CONFIG_GENERATION?.trim() ?? "";
-  const fencingToken = environment.BOXTEAM_CONFIG_FENCING_TOKEN?.trim() ?? "";
+  const candidateRef = environment.BACKYARD_CONFIG_CANDIDATE_REF?.trim() ?? "";
+  const generation = environment.BACKYARD_CONFIG_GENERATION?.trim() ?? "";
+  const fencingToken = environment.BACKYARD_CONFIG_FENCING_TOKEN?.trim() ?? "";
   if (candidateRef === "") {
     if (generation !== "" || fencingToken !== "") {
       throw new Error(
@@ -175,9 +185,9 @@ export function gatewayStartupContract(environment = process.env) {
     generation: requiredStartupValue(generation, "Gateway generation"),
     fencingToken: requiredStartupValue(fencingToken, "Gateway fencing token"),
     environment: Object.freeze({
-      BOXTEAM_CONFIG_CANDIDATE_REF: candidateRef,
-      BOXTEAM_CONFIG_GENERATION: generation,
-      BOXTEAM_CONFIG_FENCING_TOKEN: fencingToken,
+      BACKYARD_CONFIG_CANDIDATE_REF: candidateRef,
+      BACKYARD_CONFIG_GENERATION: generation,
+      BACKYARD_CONFIG_FENCING_TOKEN: fencingToken,
     }),
   });
 }
@@ -188,15 +198,15 @@ export function buildGatewayPendingEnvironment(baseEnvironment, intent) {
   }
   return {
     ...baseEnvironment,
-    BOXTEAM_CONFIG_CANDIDATE_REF: requiredStartupValue(
+    BACKYARD_CONFIG_CANDIDATE_REF: requiredStartupValue(
       intent.candidate_ref,
       "Gateway candidate_ref",
     ),
-    BOXTEAM_CONFIG_GENERATION: requiredStartupValue(
+    BACKYARD_CONFIG_GENERATION: requiredStartupValue(
       intent.target_generation,
       "Gateway generation",
     ),
-    BOXTEAM_CONFIG_FENCING_TOKEN: requiredStartupValue(
+    BACKYARD_CONFIG_FENCING_TOKEN: requiredStartupValue(
       intent.fencing_token,
       "Gateway fencing token",
     ),
@@ -210,13 +220,13 @@ export function spawnGateway({
   spawnProcess = spawnRuntimeProcess,
   platform = process.platform,
 }) {
-  const endpoint = gatewayEndpoint(runtime.distribution, environment);
+  const endpoint = gatewayEndpoint(runtime.distribution, environment, runtime.edition);
   const listenPort = port ?? endpoint.port;
   const env = gatewayEnvironment(runtime, environment);
   const allowWindowsBreakaway = platform === "win32";
-  delete env.BOXTEAM_GATEWAY_PROCESS_JOB;
+  delete env.BACKYARD_GATEWAY_PROCESS_JOB;
   // Windows 跨代接管的进程显式脱离当前 Gateway 的 Job。其它子进程仍随本代回收。
-  if (allowWindowsBreakaway) env.BOXTEAM_GATEWAY_PROCESS_JOB = "1";
+  if (allowWindowsBreakaway) env.BACKYARD_GATEWAY_PROCESS_JOB = "1";
   return spawnProcess(
     [
       runtime.pythonExecutable,
@@ -288,11 +298,11 @@ export function stopGatewayChild(childState, { timeoutMs = GATEWAY_SHUTDOWN_TIME
 }
 
 export function requestGatewayHandoff({
-  boxteamHome,
+  backyardHome,
   environment = process.env,
   timeoutMs = 120_000,
 }) {
-  const address = gatewaySupervisorControlAddress(boxteamHome);
+  const address = gatewaySupervisorControlAddress(backyardHome);
   if (address === null) return Promise.resolve({ handled: false });
   const startup = gatewayStartupContract(environment);
   if (startup.loadedSource !== "pending") {
@@ -313,9 +323,9 @@ export function requestGatewayHandoff({
 function activeGatewayEnvironment(environment) {
   const activeEnvironment = { ...environment };
   for (const variable of [
-    "BOXTEAM_CONFIG_CANDIDATE_REF",
-    "BOXTEAM_CONFIG_GENERATION",
-    "BOXTEAM_CONFIG_FENCING_TOKEN",
+    "BACKYARD_CONFIG_CANDIDATE_REF",
+    "BACKYARD_CONFIG_GENERATION",
+    "BACKYARD_CONFIG_FENCING_TOKEN",
   ]) {
     delete activeEnvironment[variable];
   }
@@ -377,16 +387,17 @@ export async function superviseGateway({
   gatewayStdout = process.stdout,
   gatewayStderr = process.stderr,
   onRuntimeLogging,
+  onNpmUpdate,
   authorizeStop,
   launcherInstance,
   processObject = process,
 }) {
-  const endpoint = gatewayEndpoint(runtime.distribution, environment);
+  const endpoint = gatewayEndpoint(runtime.distribution, environment, runtime.edition);
   // 只有源码开发需要用稳定代理完成 generation handoff；发行版让 Gateway
   // 直接占用公开端口，避免 Launcher 退出后留下不可访问的孤儿 Gateway。
   const gatewayOwnsPublicPort = runtime.distribution !== "source-development";
   logger.info(
-    `BoxTeam ${runtime.version} 正在启动 ` +
+    `Backyard ${runtime.version} 正在启动 ` +
       `(distribution=${runtime.distribution})`,
   );
   logger.info(`Gateway: ${endpoint.url}`);
@@ -402,7 +413,7 @@ export async function superviseGateway({
   if (publicListener !== null) await publicListener.listen();
 
   const activeEnvironment = activeGatewayEnvironment(environment);
-  const controlAddress = gatewaySupervisorControlAddress(environment.BOXTEAM_HOME);
+  const controlAddress = gatewaySupervisorControlAddress(environment.BACKYARD_HOME);
   const startupFinished = Promise.withResolvers();
   let currentChild = null;
   let startingChild = null;
@@ -439,11 +450,13 @@ export async function superviseGateway({
       : await allocateGatewayChildPort(endpoint.host);
     if (stopping) throw new Error("Gateway supervisor 正在停止，不再启动候选");
     const managedEnvironment = { ...childEnvironment };
-    delete managedEnvironment.BOXTEAM_LAUNCHER_CONTROL;
+    delete managedEnvironment.BACKYARD_LAUNCHER_CONTROL;
     if (controlAddress !== null) {
-      managedEnvironment.BOXTEAM_LAUNCHER_CONTROL = JSON.stringify({
+      managedEnvironment.BACKYARD_LAUNCHER_CONTROL = JSON.stringify({
         address: controlAddress, pid: process.pid,
       });
+      if (onNpmUpdate) managedEnvironment.BACKYARD_LINUX_NPM_UPDATE = "1";
+      else delete managedEnvironment.BACKYARD_LINUX_NPM_UPDATE;
     }
     const removeSignalHandlers = installSignalHandlers
       ? installSignalForwarding(stopChildren, processObject)
@@ -472,6 +485,7 @@ export async function superviseGateway({
         waitForGateway({
           fetchImpl,
           url: `http://${endpoint.host}:${childPort}/api/gateway/health`,
+          expectedPid: child.pid,
           signal: readinessController.signal,
         }),
         exitResult.then(({ code, signal, error }) => {
@@ -539,6 +553,7 @@ export async function superviseGateway({
         : createGatewaySupervisorControl({
             address: controlAddress,
             onRuntimeLogging,
+            onNpmUpdate,
             async onConnect(payload) {
               if (!launcherInstance || payload.pid !== launcherInstance.pid || payload.launcher_token !== launcherInstance.token) {
                 throw new Error("连接请求的 Launcher 实例身份不匹配");

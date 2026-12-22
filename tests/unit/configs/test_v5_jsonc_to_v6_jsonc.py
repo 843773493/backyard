@@ -34,7 +34,7 @@ def test_flat_gateway_source_reaches_real_v6_loader_and_restores_exact_original(
         "logging": {"runtime": {"level": "warning", "pretty": False}},
     })
 
-    result = commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())
+    result = commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())
 
     assert result["state"] == "completed"
     document = read_jsonc_object(path)
@@ -49,8 +49,8 @@ def test_flat_gateway_source_reaches_real_v6_loader_and_restores_exact_original(
     assert loaded.payload["logging"]["runtime"] == {"level": "warning", "pretty": False}
     assert loaded.payload["config_version"] == 6
     assert [source.layer for source in loaded.source_details] == ["inline", "user"]
-    assert commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())["state"] == "unchanged"
-    assert commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd(), restore=True)["state"] == "restored"
+    assert commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())["state"] == "unchanged"
+    assert commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd(), restore=True)["state"] == "restored"
     assert path.read_bytes() == original
 
 
@@ -63,10 +63,10 @@ def test_current_gateway_v6_startup_does_not_write_or_create_backup(tmp_path: Pa
     })
 
     assert prepare_startup_migrations(
-        boxteam_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
+        backyard_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
     ) == {}
     assert prepare_startup_migrations(
-        boxteam_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
+        backyard_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
     ) == {}
     assert path.read_bytes() == original
     assert not (home / "config/.runtime-logging-migration.json").exists()
@@ -80,7 +80,7 @@ def test_flat_local_layer_keeps_user_precedence(tmp_path: Path) -> None:
     _write(user, {"config_version": 5, "workspaces": [], "logging": {"runtime": {"level": "info", "pretty": True}}})
     _write(local, {"config_version": 5, "logging": {"runtime": {"level": "error", "pretty": False}}})
 
-    assert commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())["state"] == "completed"
+    assert commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())["state"] == "completed"
     assert read_jsonc_object(user)["extends"] == "builtin:gateway"
     assert read_jsonc_object(local)["extends"] == "user:gateway"
     loaded = load_gateway_config(
@@ -101,7 +101,7 @@ def test_inactive_old_layer_is_validated_before_backup(tmp_path: Path) -> None:
     _write(local, {"config_version": 6, "extends": "builtin:gateway", "settings": {}})
 
     with pytest.raises(ValueError, match="配置验证失败"):
-        commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())
+        commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())
     assert user.read_bytes() == original
     assert not (home / "config/.runtime-logging-migration.json").exists()
     assert not (home / "config/runtime-logging-migrations").exists()
@@ -115,7 +115,7 @@ def test_candidate_checks_real_parent_chain_before_backup(tmp_path: Path) -> Non
     _write(local, {"config_version": 6, "extends": "missing-parent.jsonc", "settings": {}})
 
     with pytest.raises(FileNotFoundError, match="声明的配置来源不存在"):
-        commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())
+        commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())
     assert user.read_bytes() == original
     assert not (home / "config/.runtime-logging-migration.json").exists()
     assert not (home / "config/runtime-logging-migrations").exists()
@@ -126,7 +126,7 @@ def test_unknown_version_and_old_active_without_sources_preserve_original(tmp_pa
     path = home / "config/gateway.jsonc"
     unknown = _write(path, {"config_version": 7, "workspaces": []})
     with pytest.raises(ValueError, match=r"实际 v7，目标 v6.*gateway\.jsonc"):
-        preview_runtime_logging_migration(boxteam_home=home)
+        preview_runtime_logging_migration(backyard_home=home)
     assert path.read_bytes() == unknown
 
     legacy = {"config_version": 5, "workspaces": [], "logging": {"runtime": {"level": "info", "pretty": True}}}
@@ -138,7 +138,7 @@ def test_unknown_version_and_old_active_without_sources_preserve_original(tmp_pa
             secret_bindings={}, schema_version=5,
         )
     with pytest.raises(ValueError, match="逐层来源文档"):
-        commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())
+        commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())
     assert path.read_bytes() == original
     assert not (home / "config/.runtime-logging-migration.json").exists()
     assert not (home / "config/runtime-logging-migrations").exists()
@@ -158,7 +158,7 @@ def test_v1_connection_identity_is_kept_in_v6_source(tmp_path: Path) -> None:
             presence="present", payload=legacy, layer_digest=sha256(original).hexdigest(),
         )
 
-    assert commit_runtime_logging_migration(boxteam_home=home, project_root=Path.cwd())["state"] == "completed"
+    assert commit_runtime_logging_migration(backyard_home=home, project_root=Path.cwd())["state"] == "completed"
     document = read_jsonc_object(path)
     assert document["settings"]["gateway"]["workspaces"][0]["connection_id"] == "connection_original"
     with GatewayStateStore(path=home / "state/gateway/gateway.sqlite") as store:
@@ -184,7 +184,7 @@ def test_absent_old_source_layer_is_upgraded_without_file(tmp_path: Path) -> Non
         )
 
     report = prepare_startup_migrations(
-        boxteam_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
+        backyard_home=home, project_root=Path.cwd(), gateway_root=home / "state/gateway",
     )
     assert report["configuration"]["state"] == "completed"
     with GatewayStateStore(path=home / "state/gateway/gateway.sqlite") as store:

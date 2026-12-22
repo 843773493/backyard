@@ -15,7 +15,7 @@ from urllib.request import Request, urlopen
 
 import commentjson
 import httpx
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.filesystem import atomic_write_private
 from app.core.workspace_identity import read_workspace_id
@@ -75,24 +75,24 @@ def _request_json(
 def test_launcher_rejects_shared_log_sink_before_rotation(tmp_path: Path) -> None:
     project_root = Path.cwd()
     contract = load_runtime_log_contract()
-    boxteam_home = tmp_path / "home"
-    log_path = contract.path_for(contract.root_for(boxteam_home), "gateway")
+    backyard_home = tmp_path / "home"
+    log_path = contract.path_for(contract.root_for(backyard_home), "gateway")
     log_path.parent.mkdir(parents=True)
     with log_path.open("wb") as stream:
         stream.truncate(contract.max_bytes)
     previous_identity = log_path.stat().st_ino
     result = subprocess.run(
-        ["node", "packages/launcher/bin/boxteam.mjs", "start", "--no-open"],
+        ["node", "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
         cwd=project_root,
         env={
             **os.environ,
-            "BOXTEAM_HOME": str(boxteam_home),
-            "BOXTEAM_RUNTIME_MANIFEST": str(write_source_launcher_manifest(
+            "BACKYARD_HOME": str(backyard_home),
+            "BACKYARD_RUNTIME_MANIFEST": str(write_source_launcher_manifest(
                 tmp_path / "runtime-manifest.json",
                 python_executable=resolve_workspace_python_executable(project_root),
             )),
-            "BOXTEAM_SERVICE_LOG_PATH": str(log_path),
-            "BOXTEAM_SERVICE_LOG_CAPTURED": "0",
+            "BACKYARD_SERVICE_LOG_PATH": str(log_path),
+            "BACKYARD_SERVICE_LOG_CAPTURED": "0",
         },
         capture_output=True, text=True, timeout=10, check=False,
     )
@@ -112,11 +112,11 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home, workspace_defaults=True)
+    backyard_home = context.backyard_home_for_node(request.node.nodeid)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home, workspace_defaults=True)
     token = "launcher-handoff-test-token"
     credential_path = (
-        boxteam_home / "state" / "gateway" / "credentials" / "local-token"
+        backyard_home / "state" / "gateway" / "credentials" / "local-token"
     )
     credential_path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_private(credential_path, f"{token}\n", sync_directory=False)
@@ -138,21 +138,21 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     stderr_path = artifacts / "launcher-handoff.stderr.log"
     environment = {
         **os.environ,
-        "BOXTEAM_HOME": str(boxteam_home),
-        "BOXTEAM_PROJECT_ROOT": str(project_root),
-        "BOXTEAM_RUNTIME_MANIFEST": str(runtime_manifest),
-        "BOXTEAM_PYTHON_BIN": str(python_executable),
-        "BOXTEAM_WEB_ASSETS": str(web_workbench_assets),
-        "BOXTEAM_NODE_BIN": node_executable,
-        "BOXTEAM_GATEWAY_PORT": str(port),
-        "BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT": str(workspace_root),
+        "BACKYARD_HOME": str(backyard_home),
+        "BACKYARD_PROJECT_ROOT": str(project_root),
+        "BACKYARD_RUNTIME_MANIFEST": str(runtime_manifest),
+        "BACKYARD_PYTHON_BIN": str(python_executable),
+        "BACKYARD_WEB_ASSETS": str(web_workbench_assets),
+        "BACKYARD_NODE_BIN": node_executable,
+        "BACKYARD_GATEWAY_PORT": str(port),
+        "BACKYARD_DEFAULT_USER_WORKSPACE_ROOT": str(workspace_root),
         "WORKSPACE_ROOT": str(workspace_root),
-        "BOXTEAM_DEVELOPMENT_RESTART_RUNNER": bun_executable,
-        "BOXTEAM_DEVELOPMENT_RESTART_SCRIPT": (
+        "BACKYARD_DEVELOPMENT_RESTART_RUNNER": bun_executable,
+        "BACKYARD_DEVELOPMENT_RESTART_SCRIPT": (
             str(project_root / "scripts" / "launch" / "dev.mjs")
         ),
-        "BOXTEAM_DEVELOPMENT_RESTART_CWD": str(project_root),
-        "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(prepare_e2e_model_stream_config(
+        "BACKYARD_DEVELOPMENT_RESTART_CWD": str(project_root),
+        "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(prepare_e2e_model_stream_config(
             project_root / "configs/tests/model_stream/model_stream_chat_basic.jsonc",
             runtime_root=context.runtime_root_for_node(request.node.nodeid),
             artifacts_dir=context.artifacts_dir,
@@ -162,7 +162,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     process = None
     stdout_file = stdout_path.open("w", encoding="utf-8")
     stderr_file = stderr_path.open("w", encoding="utf-8")
-    workspace_config_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    workspace_config_path = workspace_root / ".bkyd" / "workspace.jsonc"
     workspace_config = commentjson.loads(
         workspace_config_path.read_text(encoding="utf-8")
     )
@@ -176,10 +176,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             "custom_llm_provider": "openai",
         }
     )
-    workspace_settings["llm"]["model_plans"]["default"] = {
-        "primary": {"provider_id": "primary", "model_id": "default"},
-        "fallbacks": [],
-    }
+    workspace_settings["llm"]["model_plans"]["default"]["fallbacks"] = []
     workspace_config_path.write_text(
         json.dumps(workspace_config, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
@@ -187,7 +184,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
     environment["LAUNCHER_HANDOFF_MODEL_KEY"] = "e2e-local-model-key"
     try:
         process = subprocess.Popen(
-            [node_executable, "packages/launcher/bin/boxteam.mjs", "start", "--no-open"],
+            [node_executable, "packages/launcher/bin/bkyd.mjs", "start", "--no-open"],
             cwd=project_root,
             env=environment,
             stdout=stdout_file,
@@ -341,7 +338,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert isinstance(after_workspace_data, dict)
         assert after_workspace_data["events"] == []
 
-        workspace_config_path = workspace_root / ".boxteam" / "workspace.jsonc"
+        workspace_config_path = workspace_root / ".bkyd" / "workspace.jsonc"
         workspace_document = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
         workspace_document["settings"]["workspace"].setdefault("ui", {})["default_model"] = "integration-file-model"
         workspace_config_path.write_text(
@@ -435,13 +432,13 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
             if message["role"] == "assistant"
         ] == [(session_id, thread_id, "基础回放")]
 
-        verify_runtime_logging_reload(f"http://127.0.0.1:{port}", token, boxteam_home, artifacts=artifacts)
+        verify_runtime_logging_reload(f"http://127.0.0.1:{port}", token, backyard_home, artifacts=artifacts)
         verify_runtime_logging_diagnostics_ui(f"http://127.0.0.1:{port}", artifacts=artifacts)
         before_restart_status = read_gateway_json(status_url, token)["data"]
         assert isinstance(before_restart_status, dict)
         active_before_restart = before_restart_status["active_revision"]
         assert isinstance(active_before_restart, int)
-        config_path = boxteam_home / "config" / "gateway.jsonc"
+        config_path = backyard_home / "config" / "gateway.jsonc"
         source_document = read_gateway_json(
             f"http://127.0.0.1:{port}/api/gateway/config/sources/gateway_mutable_override", token,
         )["data"]
@@ -493,13 +490,13 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         assert isinstance(gateway_event_cursor, int)
 
         log_contract = load_runtime_log_contract()
-        log_root = log_contract.root_for(boxteam_home)
+        log_root = log_contract.root_for(backyard_home)
         gateway_log = log_contract.path_for(log_root, "gateway")
         launcher_log = log_contract.path_for(log_root, "launcher")
         gateway_log_identity = gateway_log.stat().st_ino
         assert launcher_log.is_file()
         logging_states = verify_runtime_logging_controls(
-            f"http://127.0.0.1:{port}", token, boxteam_home,
+            f"http://127.0.0.1:{port}", token, backyard_home,
             launcher_pid=process.pid, artifacts=artifacts,
         )
         # 第二个工作区在线挂载到原 Backend；Gateway 换代继续接管同一进程。
@@ -571,7 +568,7 @@ def test_launcher_handoff_keeps_public_listener_and_workspace_runtime(
         )
 
         database = sqlite3.connect(
-            boxteam_home / "state" / "gateway" / "gateway.sqlite"
+            backyard_home / "state" / "gateway" / "gateway.sqlite"
         )
         try:
             snapshot = database.execute(

@@ -169,7 +169,7 @@ def test_reference_cannot_switch_to_another_authorized_historical_owner(version_
         root = _put(version_case, build_checkpoint_config(admission.thread_id), "owner-root", {"large_version_probe": ["当前正文"]}, changed=True)
         with sqlite3.connect(index) as connection:
             binding = HistoricalNamespaceBinding(
-                SESSION_ID, "thr_00000000400070008000000000000999", "boxteam://history/source", "source-rollout", "source-snapshot",
+                SESSION_ID, "thr_00000000400070008000000000000999", "backyard://history/source", "source-rollout", "source-snapshot",
             )
             connection.execute("INSERT INTO history_namespace_bindings VALUES (?,?,?,?,?,?)", (*binding.to_dict().values(), sha256_jcs(binding.to_dict())))
             result = connection.execute(

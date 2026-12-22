@@ -17,7 +17,7 @@ terminal/
 ## 可修改内容
 
 - 可以新增或修改终端服务、传输接入与本地运行脚本。
-- 可以维护与 `.boxteam/terminal-manager/` 状态文件相关的实现。
+- 可以维护与 `.bkyd/terminal-manager/` 状态文件相关的实现。
 - 可以调整终端 attach/detach、输入输出、resize、kill 等本地终端交互逻辑。
 
 ## 不可修改内容

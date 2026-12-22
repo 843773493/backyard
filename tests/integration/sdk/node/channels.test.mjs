@@ -4,9 +4,9 @@ import net from "node:net";
 import { once } from "node:events";
 import { test } from "node:test";
 
-import { PluginChannelError, createPluginChannels } from "@boxteam/plugin-sdk/channels";
-import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
+import { PluginChannelError, createPluginChannels } from "@backyard/plugin-sdk/channels";
+import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 
 async function reservePort() {
   const reservation = net.createServer();
@@ -37,7 +37,7 @@ const credentialFields = [
 ];
 
 test("通道启动只消费运行描述，未知可选字段不影响注册", () => {
-  const previous = process.env.BOXTEAM_PLUGIN_CHANNELS;
+  const previous = process.env.BACKYARD_PLUGIN_CHANNELS;
   const declaration = {id: "fixture.mock", service_id: "channels", contract_version: 1,
     registration_methods: ["credentials"], credential_fields: credentialFields, capabilities: ["direct_text"]};
   const identity = {instance_scope: "gateway", workspace_id: null, instance_id: "instance-test",
@@ -46,7 +46,7 @@ test("通道启动只消费运行描述，未知可选字段不影响注册", ()
   const handlers = {"fixture.mock": {textLimits: {max_segment_characters: 128},
     registrationFlow: async () => ({}), reconcileAccounts: async () => [], send: async () => "sent"}};
   try {
-    process.env.BOXTEAM_PLUGIN_CHANNELS = JSON.stringify([{...declaration, future_optional: {icon: "channel"}}]);
+    process.env.BACKYARD_PLUGIN_CHANNELS = JSON.stringify([{...declaration, future_optional: {icon: "channel"}}]);
     const channels = createPluginChannels(identity, handlers, {}, {error() {}});
     const registration = channels.registrations.providers[0];
     assert.equal(registration.provider_id, declaration.id);
@@ -54,12 +54,12 @@ test("通道启动只消费运行描述，未知可选字段不影响注册", ()
     assert.equal("future_optional" in registration, false);
     for (const declarations of [[{...declaration, contract_version: 2}], [declaration, declaration],
       [{...declaration, service_id: "missing"}], [{...declaration, contract_version: "bad"}]]) {
-      process.env.BOXTEAM_PLUGIN_CHANNELS = JSON.stringify(declarations);
+      process.env.BACKYARD_PLUGIN_CHANNELS = JSON.stringify(declarations);
       assert.throws(() => createPluginChannels(identity, handlers, {}, {error() {}}));
     }
   } finally {
-    if (previous === undefined) delete process.env.BOXTEAM_PLUGIN_CHANNELS;
-    else process.env.BOXTEAM_PLUGIN_CHANNELS = previous;
+    if (previous === undefined) delete process.env.BACKYARD_PLUGIN_CHANNELS;
+    else process.env.BACKYARD_PLUGIN_CHANNELS = previous;
   }
 });
 
@@ -67,9 +67,9 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
   const port = await reservePort();
   const token = "channel-sdk-token";
   const secret = "channel-sdk-registration-secret";
-  process.env.BOXTEAM_PLUGIN_PORT = String(port);
-  process.env.BOXTEAM_RUNTIME_CONTROL_TOKEN = token;
-  process.env.BOXTEAM_PLUGIN_INSTANCE = JSON.stringify({
+  process.env.BACKYARD_PLUGIN_PORT = String(port);
+  process.env.BACKYARD_RUNTIME_CONTROL_TOKEN = token;
+  process.env.BACKYARD_PLUGIN_INSTANCE = JSON.stringify({
     gateway_id: "gateway-sdk-test",
     package_id: "proof.channel-sdk",
     plugin_id: "fixture",
@@ -81,7 +81,7 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
     extension_contract_version: 1,
     services: [{ service_id: "channels", service_type: "channel", protocol: "http" }],
   });
-  process.env.BOXTEAM_PLUGIN_CHANNELS = JSON.stringify([{
+  process.env.BACKYARD_PLUGIN_CHANNELS = JSON.stringify([{
     id: "fixture.mock",
     name: "Fixture",
     service_id: "channels",
@@ -91,8 +91,8 @@ test("channels HTTP 合同覆盖观察接管、发送结果、脱敏与 shutdown
     capabilities: ["direct_text"],
     future_optional: {icon: "channel"},
   }]);
-  process.env.BOXTEAM_PLUGIN_PARAMETERS = "{}";
-  process.env.BOXTEAM_RUNTIME_OBSERVATION = JSON.stringify({
+  process.env.BACKYARD_PLUGIN_PARAMETERS = "{}";
+  process.env.BACKYARD_RUNTIME_OBSERVATION = JSON.stringify({
     instance_id: "channel-sdk-instance",
     revision: "test",
     telemetry: { enabled: false, sample_ratio: 0, sample_buffer_limit: 64 },

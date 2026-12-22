@@ -8,8 +8,8 @@ from app.schemas.event import ModelTokenUsagePayload
 
 _CHAT_MODEL_RUN_NAMES = {
     "ChatOpenAI",
-    "BoxteamLiteLLMChatModel",
-    "BoxteamOpenAIResponsesModel",
+    "BackyardLiteLLMChatModel",
+    "BackyardOpenAIResponsesModel",
     "ChatLiteLLM",
     "ChatLiteLLMRouter",
 }

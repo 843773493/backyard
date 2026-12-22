@@ -41,6 +41,8 @@ from app.core.session_catalog_store.validators import (
     validate_storage_relative_locator,
 )
 
+_CATALOG_CHILD_ORDER = "kind != 'folder', catalog_casefold(display_name), node_id"
+
 # 根级 active session 直接可见；其它候选只有完整 active 祖先链到根才可见。
 # UNION 在损坏的环上收敛；孤儿/环与旧从根遍历行为一致，不成为列表成员。
 _SESSION_LIST_VISIBLE = """
@@ -133,7 +135,7 @@ class CatalogQueriesMixin:
             offset = page_offset(revision, total)
             rows = connection.execute(
                 f"SELECT {_NODE_COLUMNS} FROM nodes WHERE parent_node_id IS ? AND state = 'active' AND archived_at IS NULL "
-                "ORDER BY kind != 'folder', catalog_casefold(display_name), node_id LIMIT ? OFFSET ?",
+                f"ORDER BY {_CATALOG_CHILD_ORDER} LIMIT ? OFFSET ?",
                 (parent_node_id, -1 if limit is None else limit, offset),
             ).fetchall()
             result = self._catalog_range_in(connection, revision, [self._node_from_row(row) for row in rows])
@@ -238,10 +240,12 @@ class CatalogQueriesMixin:
             ).fetchone()
             return int(row[0])
 
-    def get_node(self, node_id: str) -> SessionCatalogNode:
+    def get_node(self, node_id: str, *, connection: sqlite3.Connection | None = None) -> SessionCatalogNode:
         """返回节点投影；不存在抛 KeyError。"""
-        with self.read_transaction() as connection:
+        if connection is not None:
             return self._node_from_row(self._require_node(connection, node_id))
+        with self.read_transaction() as reader:
+            return self._node_from_row(self._require_node(reader, node_id))
 
     def read_node_with_session_parent(
         self, node_id: str
@@ -332,6 +336,17 @@ class CatalogQueriesMixin:
         """按主键只访问一页节点，保留归档 Session 并让游标跨过 folder。"""
         with self.read_transaction() as connection:
             return self._active_session_node_range(connection, after=after, limit=limit)
+
+    def diagnostic_session_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, str | None]]]:
+        """按目录主键限制候选，沿原导航可见性返回可搜索 Session 的名称。"""
+        with self.read_transaction() as connection:
+            revision = _catalog_revision_in(connection, 0)
+            rows = connection.execute(
+                f"""SELECT node_id, CASE WHEN ({_SESSION_LIST_VISIBLE}) THEN display_name END
+                    FROM (SELECT * FROM nodes WHERE node_id>? ORDER BY node_id LIMIT ?) AS candidate
+                    ORDER BY node_id""", (after, limit),
+            ).fetchall()
+            return revision, [(row[0], row[1]) for row in rows]
 
     def history_source_node_range(self, *, after: str, limit: int) -> tuple[int, list[tuple[str, bool]]]:
         """历史来源分页把原导航 revision 和同一短快照中的节点一并交付。"""
@@ -603,6 +618,16 @@ def _session_list_member_fingerprint(node_id: str, created_at: str) -> bytes:
         separators=(",", ":"),
     ).encode("utf-8")
     return hashlib.sha256(encoded).digest()
+
+
+def catalog_node_insertion_index(connection: sqlite3.Connection, node: SessionCatalogNode) -> int:
+    """节点在同一可见父目录中的排序位置。"""
+    return int(connection.execute(
+        "SELECT COUNT(*) FROM nodes WHERE parent_node_id IS ? "
+        "AND state = 'active' AND archived_at IS NULL "
+        f"AND ({_CATALOG_CHILD_ORDER}) < (?, catalog_casefold(?), ?)",
+        (node.parent_node_id, int(node.kind != "folder"), node.display_name, node.node_id),
+    ).fetchone()[0])
 
 
 def _catalog_revision_in(connection: sqlite3.Connection, minimum: int) -> int:

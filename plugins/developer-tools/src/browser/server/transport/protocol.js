@@ -2,9 +2,9 @@ import {
   encodeBrowserBinaryFrame,
   encodeBrowserServerMessage,
   normalizeBrowserClientMessage,
-} from "@boxteam/plugin-sdk/browser-protocol";
-import { parseJsonInput } from "@boxteam/plugin-sdk/http";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+} from "@backyard/plugin-sdk/browser-protocol";
+import { parseJsonInput } from "@backyard/plugin-sdk/http";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { browserStreamQuality } from "./browserStreamQuality.js";
 
 const logger = createRuntimeLogger("browser", "browser.protocol");

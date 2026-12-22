@@ -30,7 +30,7 @@ pytestmark = pytest.mark.skipif(
 class WindowsGatewayCase:
     target: GatewaySshTarget
     workspace_root: Path
-    boxteam_home: Path
+    backyard_home: Path
     capture_path: Path
     gateway_port: int
     package_version: str
@@ -46,7 +46,7 @@ def windows_gateway_case(
     workspace = context.workspace_root / context.run_root.name
     repository_root = workspace / "O'Neil repository"
     remote_workspace = workspace / "O'Neil workspace"
-    boxteam_home = runtime / "O'Neil boxteam home"
+    backyard_home = runtime / "O'Neil backyard home"
     artifacts = context.artifacts_dir
     repository_root.mkdir(parents=True, exist_ok=True)
 
@@ -77,10 +77,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 port = int(sys.argv[sys.argv.index('--port') + 1])
-capture = Path(os.environ['BOXTEAM_TEST_GATEWAY_CAPTURE'])
+capture = Path(os.environ['BACKYARD_TEST_GATEWAY_CAPTURE'])
 names = (
-    'BOXTEAM_HOME', 'BOXTEAM_GATEWAY_ROOT', 'BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT',
-    'BOXTEAM_RUNTIME_MANIFEST', 'BOXTEAM_PYTHON_BIN', 'BOXTEAM_NODE_BIN',
+    'BACKYARD_HOME', 'BACKYARD_GATEWAY_ROOT', 'BACKYARD_DEFAULT_USER_WORKSPACE_ROOT',
+    'BACKYARD_RUNTIME_MANIFEST', 'BACKYARD_PYTHON_BIN', 'BACKYARD_NODE_BIN',
     'PYTHONUNBUFFERED',
 )
 capture.write_text(json.dumps({
@@ -112,7 +112,7 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
         repository_path=str(repository_root),
         python_environment=str(Path(sys.executable).parent.parent),
     )
-    monkeypatch.setenv("BOXTEAM_TEST_GATEWAY_CAPTURE", str(capture_path))
+    monkeypatch.setenv("BACKYARD_TEST_GATEWAY_CAPTURE", str(capture_path))
     monkeypatch.setenv("PYTHONPATH", str(project_root))
     monkeypatch.setattr(
         gateway_ssh,
@@ -123,7 +123,7 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
     return WindowsGatewayCase(
         target=target,
         workspace_root=remote_workspace,
-        boxteam_home=boxteam_home,
+        backyard_home=backyard_home,
         capture_path=capture_path,
         gateway_port=port_block.port(0),
         package_version=str(package["version"]),
@@ -139,7 +139,7 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
         case.target,
         remote_workspace_path=str(case.workspace_root),
         remote_gateway_port=case.gateway_port,
-        remote_boxteam_home=str(case.boxteam_home),
+        remote_backyard_home=str(case.backyard_home),
     )
     result = subprocess.run(
         command.split(),
@@ -157,10 +157,10 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
             target=case.target,
             remote_gateway_port=case.gateway_port,
             process_id=process_id,
-            remote_boxteam_home=str(case.boxteam_home),
+            remote_backyard_home=str(case.backyard_home),
         )
 
-        manifest_path = case.boxteam_home / "runtime" / "runtime-manifest.json"
+        manifest_path = case.backyard_home / "runtime" / "runtime-manifest.json"
         manifest_bytes = manifest_path.read_bytes()
         assert not manifest_bytes.startswith(b"\xef\xbb\xbf")
         manifest = json.loads(manifest_bytes.decode("utf-8"))
@@ -171,7 +171,7 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
             Path(case.target.python_environment) / "Scripts" / "python.exe"
         ).as_posix().replace("/", "\\")
 
-        config_root = case.boxteam_home / "config"
+        config_root = case.backyard_home / "config"
         for domain, version in (
             ("gateway", GATEWAY_CONFIG_VERSION), ("workspace", WORKSPACE_CONFIG_VERSION),
         ):
@@ -190,18 +190,18 @@ def test_windows_gateway_bootstrap_health_and_process_cleanup(
         runtime_environment = json.loads(case.capture_path.read_text(encoding="utf-8"))[
             "environment"
         ]
-        assert runtime_environment["BOXTEAM_HOME"] == str(case.boxteam_home)
-        assert runtime_environment["BOXTEAM_GATEWAY_ROOT"] == str(
-            case.boxteam_home / "state" / "gateway"
+        assert runtime_environment["BACKYARD_HOME"] == str(case.backyard_home)
+        assert runtime_environment["BACKYARD_GATEWAY_ROOT"] == str(
+            case.backyard_home / "state" / "gateway"
         )
-        assert runtime_environment["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] == str(
+        assert runtime_environment["BACKYARD_DEFAULT_USER_WORKSPACE_ROOT"] == str(
             case.workspace_root
         )
-        assert runtime_environment["BOXTEAM_RUNTIME_MANIFEST"] == str(manifest_path)
+        assert runtime_environment["BACKYARD_RUNTIME_MANIFEST"] == str(manifest_path)
         assert (
-            runtime_environment["BOXTEAM_PYTHON_BIN"] == manifest["python_executable"]
+            runtime_environment["BACKYARD_PYTHON_BIN"] == manifest["python_executable"]
         )
-        assert Path(runtime_environment["BOXTEAM_NODE_BIN"]).name.lower() == "node.exe"
+        assert Path(runtime_environment["BACKYARD_NODE_BIN"]).name.lower() == "node.exe"
         assert runtime_environment["PYTHONUNBUFFERED"] == "1"
     finally:
         stop_remote_gateway(case.target, process_id)

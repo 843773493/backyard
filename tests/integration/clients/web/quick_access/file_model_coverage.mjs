@@ -5,16 +5,16 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { fileSearchRequests, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { writeUserSettings } from '../../../../support/workbench/settings.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshotPath = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
-const other = process.env.BOXTEAM_COVERAGE_OTHER, stopped = process.env.BOXTEAM_COVERAGE_STOPPED;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshotPath = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
+const other = process.env.BACKYARD_COVERAGE_OTHER, stopped = process.env.BACKYARD_COVERAGE_STOPPED;
 if (!baseUrl || !resultPath || !screenshotPath || !other || !stopped) throw new Error('模型覆盖验收缺少隔离目标或产物路径');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_file_model_coverage.py');
 const result = { classification: 'Integration', phase: 'initialization', pageErrors: [], requests: [], responses: [] };
 const wireOwner = target => ({ gateway_id: target.gatewayId, workspace_id: target.workspaceId });
 const sameOwner = (left, right) => left.gateway_id === right.gateway_id && left.workspace_id === right.workspace_id;
-const ownerHeaders = owner => ({ 'X-BoxTeam-Workspace-Id': owner.workspace_id, 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id });
+const ownerHeaders = owner => ({ 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id });
 let page, failure;
 try {
   const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
@@ -68,7 +68,7 @@ try {
   result.targets = targets;
   await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'search.maxResults': 2, 'search.useIgnoreFiles': false,
     'search.exclude': { '**/node_modules': false } });
-  const resource = owner => page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+  const resource = owner => page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/a.coverage.txt` }).toString(), owner);
   result.phase = 'edit-through-real-text-editor';
   await command('_workbench.open', await resource(targets[0]), [undefined, { pinned: true }]);
@@ -262,7 +262,7 @@ try {
   result.exactLocalLimit = { probe, requests: localRequests, text: await complete.innerText() };
   result.phase = 'opened-model-in-ignored-directory';
   // 单独验证磁盘ignore；原默认search.exclude的显式glob仍应排除打开模型。
-  const dependency = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+  const dependency = await page.evaluate(owner => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
     path: `/${owner.workspaceId}/${encodeURIComponent(owner.rootUri)}/node_modules/open-dependency.txt` }).toString(), targets[0]);
   await command('_workbench.open', dependency, [undefined, { pinned: true }]);
   const dependencyEditor = page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last();

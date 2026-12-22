@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import struct
+from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
@@ -12,11 +13,29 @@ from app.core.hashing import sha256_hex
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
 )
+from app.services.infrastructure.rollout_context.storage.serialization import (
+    canonical_json_text,
+)
 
 if TYPE_CHECKING:
     from app.services.infrastructure.rollout_context.storage.service import (
         RolloutStorage,
     )
+
+
+def collect_unreferenced_checkpoint_state_values(
+    connection: sqlite3.Connection, *, candidates: AbstractSet[int] | None = None,
+) -> int:
+    """按通道绑定的 value_id 索引回收无引用值，无须解析历史视图。"""
+    if candidates is not None and not candidates:
+        return 0
+    scope = "state.value_id IN (SELECT value FROM json_each(?)) AND " if candidates is not None else ""
+    parameters = () if candidates is None else (canonical_json_text(sorted(candidates)),)
+    return connection.execute(
+        f"DELETE FROM checkpoint_state_values AS state WHERE {scope}NOT EXISTS ("
+        "SELECT 1 FROM checkpoint_channel_bindings binding WHERE binding.value_id=state.value_id)",
+        parameters,
+    ).rowcount
 
 
 def read_state_value(

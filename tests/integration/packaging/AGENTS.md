@@ -20,5 +20,5 @@
 - Linux 上的 Windows 专用 skip 不是 Windows 原生验证证据。
 - 保留准确命令、原始输出、退出码和使用的源码快照。
 - 插件发行场景从空 Home 启动正式 Launcher，以 runtime manifest 识别自带包的版本，再经实际 Gateway 及工作区验证插件运行。直接启动 Gateway 的开发装具不用于发行验收。
-- Linux 断网验收前用 `docker build -t boxteam-test-offline-chromium:ubuntu24.04 - < tests/integration/packaging/Dockerfile.offline-chromium` 准备 Chromium 系统库；可通过 `BOXTEAM_TEST_OFFLINE_IMAGE` 选择同等镜像。运行用例时禁止拉取镜像及联网，镜像不含开发解释器或编译器。
+- Linux 断网验收前用 `docker build -t backyard-test-offline-chromium:ubuntu24.04 - < tests/integration/packaging/Dockerfile.offline-chromium` 准备 Chromium 系统库；可通过 `BACKYARD_TEST_OFFLINE_IMAGE` 选择同等镜像。运行用例时禁止拉取镜像及联网，镜像不含开发解释器或编译器。
 - `test_sdk_protocol_bootstrap.py` 在独立 checkout 和标准旧 SDK 环境验证纯生成、正常安装与应用合同门；按真实构建／安装链归 Integration。`test_backend_sdk_artifact.py` 验正式 application 清单与锁定依赖组成的完整 Backend 初始化，不以开发 editable 补齐制品。

@@ -57,7 +57,7 @@ class ContextSourceControlOwnerMixin:
                         or item.turn_scope != TurnScope.AMBIENT or item.turn_id is not None
                         or item.producer_ref["producer_kind"] != "runtime"):
                     raise RuntimeError("runtime context 恢复引用不属于仅发布事件")
-                annotations = item.extensions["boxteam.checkpoint.annotations"]
+                annotations = item.extensions["backyard.checkpoint.annotations"]
                 if not isinstance(annotations, Mapping):
                     raise TypeError("runtime context annotations 必须是已知扩展对象")
                 metadata = annotations["value"]

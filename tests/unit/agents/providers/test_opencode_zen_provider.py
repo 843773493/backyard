@@ -1,4 +1,4 @@
-"""BoxteamLiteLLMChatModel 单元测试。
+"""BackyardLiteLLMChatModel 单元测试。
 
 重点验证：
 - `_convert_messages_to_dicts` 把 AIMessage.content 中的结构化 reasoning 块
@@ -17,14 +17,14 @@ from langchain_core.messages import (
 )
 
 from app.agents.providers.chat_history_projection import normalize_chat_history_content
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel, _StreamPartState
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel, _StreamPartState
 from app.runtime.network_proxy import ProxyRoutes
 
 
 @pytest.fixture
-def model() -> BoxteamLiteLLMChatModel:
+def model() -> BackyardLiteLLMChatModel:
     """构造一个不发起任何网络调用的 LiteLLM 包装实例。"""
-    return BoxteamLiteLLMChatModel(
+    return BackyardLiteLLMChatModel(
         model="openai/big-pickle",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -33,9 +33,9 @@ def model() -> BoxteamLiteLLMChatModel:
 
 
 @pytest.fixture
-def reasoning_replay_model() -> BoxteamLiteLLMChatModel:
+def reasoning_replay_model() -> BackyardLiteLLMChatModel:
     """构造启用 Chat Completions reasoning_content 回放的模型。"""
-    return BoxteamLiteLLMChatModel(
+    return BackyardLiteLLMChatModel(
         model="openai/big-pickle",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -45,7 +45,7 @@ def reasoning_replay_model() -> BoxteamLiteLLMChatModel:
 
 
 def test_convert_messages_to_dicts_passthrough_when_no_reasoning_blocks(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     messages = [
         SystemMessage(content="你是助手"),
@@ -61,7 +61,7 @@ def test_convert_messages_to_dicts_passthrough_when_no_reasoning_blocks(
 
 
 def test_convert_messages_to_dicts_strips_responses_api_reasoning_block(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """Responses reasoning 摘要投影为可见摘要，原始 reasoning 块不进入正文。"""
     ai = AIMessage(
@@ -85,7 +85,7 @@ def test_convert_messages_to_dicts_strips_responses_api_reasoning_block(
 
 
 def test_convert_messages_to_dicts_strips_multiple_reasoning_summaries(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """多个 summary 项合并为一份摘要，排在最终回答之前。"""
     ai = AIMessage(
@@ -107,7 +107,7 @@ def test_convert_messages_to_dicts_strips_multiple_reasoning_summaries(
 
 
 def test_convert_messages_to_dicts_replays_reasoning_content_when_enabled(
-    reasoning_replay_model: BoxteamLiteLLMChatModel,
+    reasoning_replay_model: BackyardLiteLLMChatModel,
 ):
     ai = AIMessage(
         content=[
@@ -126,7 +126,7 @@ def test_convert_messages_to_dicts_replays_reasoning_content_when_enabled(
 
 
 def test_convert_messages_to_dicts_replays_reasoning_summary_when_enabled(
-    reasoning_replay_model: BoxteamLiteLLMChatModel,
+    reasoning_replay_model: BackyardLiteLLMChatModel,
 ):
     ai = AIMessage(
         content=[
@@ -147,7 +147,7 @@ def test_convert_messages_to_dicts_replays_reasoning_summary_when_enabled(
 
 
 def test_convert_messages_to_dicts_returns_empty_content_when_only_reasoning(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """只有 reasoning 摘要时，纯文本模型仍收到摘要正文。"""
     ai = AIMessage(
@@ -205,7 +205,7 @@ def test_normalize_history_content_drops_repeated_reasoning_block_type():
 
 
 def test_stream_parses_reasoning_content_from_delta(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """流式响应中 delta.reasoning_content 应解析为同名 carrier。"""
 
@@ -233,7 +233,7 @@ def test_stream_parses_reasoning_content_from_delta(
 
 
 def test_stream_parses_reasoning_content_from_model_extra(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """流式响应中 delta.model_extra.reasoning_content 应解析为 carrier。"""
 
@@ -263,7 +263,7 @@ def test_stream_parses_reasoning_content_from_model_extra(
 
 
 def test_stream_deduplicates_reasoning_content_and_thinking_aliases(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """同一思考增量的 Chat Completions 两种 carrier 只能形成一个 part。"""
     part_state = _StreamPartState()
@@ -309,7 +309,7 @@ def test_stream_deduplicates_reasoning_content_and_thinking_aliases(
 
 
 def test_stream_keeps_distinct_reasoning_content_and_thinking_blocks(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     """正文不同的两个思考 carrier 仍然是两个有序 part。"""
     part_state = _StreamPartState()
@@ -336,7 +336,7 @@ def test_stream_keeps_distinct_reasoning_content_and_thinking_blocks(
 
 
 def test_stream_parses_litellm_thinking_blocks_and_reasoning_items(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     chunks = model._convert_stream_response_chunk(
         {
@@ -388,7 +388,7 @@ def test_stream_parses_litellm_thinking_blocks_and_reasoning_items(
 
 
 def test_reasoning_item_without_provider_id_gets_stable_local_key(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     first = model._delta_to_message_chunks(
@@ -409,7 +409,7 @@ def test_reasoning_item_without_provider_id_gets_stable_local_key(
 
 
 def test_split_tool_arguments_merge_into_one_structured_call(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     first = model._delta_to_message_chunks(
@@ -454,7 +454,7 @@ def test_split_tool_arguments_merge_into_one_structured_call(
 
 
 def test_streamed_plain_text_chunks_concatenate_without_injected_newlines(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     first = model._delta_to_message_chunks(
@@ -473,7 +473,7 @@ def test_streamed_plain_text_chunks_concatenate_without_injected_newlines(
 
 
 def test_reasoning_deltas_merge_as_adjacent_carrier_blocks(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     first = model._delta_to_message_chunks(
@@ -494,7 +494,7 @@ def test_reasoning_deltas_merge_as_adjacent_carrier_blocks(
 
 
 def test_reasoning_text_and_post_tool_reasoning_use_distinct_parts(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     reasoning = model._delta_to_message_chunks(
@@ -536,7 +536,7 @@ def test_reasoning_text_and_post_tool_reasoning_use_distinct_parts(
 
 
 def test_concurrent_model_streams_do_not_share_part_state(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     first_stream = _StreamPartState()
     second_stream = _StreamPartState()
@@ -555,7 +555,7 @@ def test_concurrent_model_streams_do_not_share_part_state(
 
 
 def test_stream_usage_maps_litellm_cached_tokens_to_langchain_metadata(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     chunks = model._convert_stream_response_chunk(
         {
@@ -581,7 +581,7 @@ def test_stream_usage_maps_litellm_cached_tokens_to_langchain_metadata(
 
 
 def test_stream_usage_accepts_provider_cache_hit_fallback_field(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     chunks = model._convert_stream_response_chunk(
         {
@@ -606,7 +606,7 @@ def test_stream_usage_accepts_provider_cache_hit_fallback_field(
 
 
 def test_split_malformed_arguments_become_invalid_structured_call(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     part_state = _StreamPartState()
     first = model._delta_to_message_chunks(
@@ -646,7 +646,7 @@ def test_split_malformed_arguments_become_invalid_structured_call(
 
 
 def test_malformed_tool_call_and_error_result_remain_paired_in_model_history(
-    model: BoxteamLiteLLMChatModel,
+    model: BackyardLiteLLMChatModel,
 ):
     raw_tool_call = {
         "id": "call-invalid-history",

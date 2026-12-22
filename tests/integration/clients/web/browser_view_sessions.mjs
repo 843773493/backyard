@@ -11,19 +11,19 @@ function required(name) {
   return value;
 }
 
-const baseUrl = required("BOXTEAM_BROWSER_BASE_URL");
-const workspaceId = required("BOXTEAM_BROWSER_WORKSPACE_ID");
-const gatewayId = required("BOXTEAM_BROWSER_GATEWAY_ID");
-const owner = JSON.parse(required("BOXTEAM_BROWSER_OWNER"));
-const notificationSessionId = required("BOXTEAM_BROWSER_NOTIFICATION_SESSION_ID");
-const notificationThreadId = required("BOXTEAM_BROWSER_NOTIFICATION_THREAD_ID");
+const baseUrl = required("BACKYARD_BROWSER_BASE_URL");
+const workspaceId = required("BACKYARD_BROWSER_WORKSPACE_ID");
+const gatewayId = required("BACKYARD_BROWSER_GATEWAY_ID");
+const owner = JSON.parse(required("BACKYARD_BROWSER_OWNER"));
+const notificationSessionId = required("BACKYARD_BROWSER_NOTIFICATION_SESSION_ID");
+const notificationThreadId = required("BACKYARD_BROWSER_NOTIFICATION_THREAD_ID");
 const notificationSessionPath = `/api/v1/sessions/${notificationSessionId}`;
 const notificationMessagesPath = `${notificationSessionPath}/threads/${notificationThreadId}/messages`;
 const notificationTitle = "后台回复会话";
-const resultPath = required("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = required("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const resultPath = required("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = required("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_browser_view_sessions.py");
-const threadSelector = `section.boxteam-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${owner.session_id}"][data-thread-id="${owner.thread_id}"]`;
+const threadSelector = `section.backyard-thread[data-workspace-id="${owner.workspace_id}"][data-session-id="${owner.session_id}"][data-thread-id="${owner.thread_id}"]`;
 const draftA = "仅浏览器 A 保存的草稿";
 const draftB = "仅浏览器 B 保存的草稿";
 const pageErrors = [];
@@ -43,8 +43,8 @@ async function api(page, pathname, init = {}) {
     const headers = new Headers(init.headers ?? {});
     headers.set("X-Local-Token", token);
     if (pathname.startsWith("/api/v1/")) {
-      headers.set("X-BoxTeam-Workspace-Id", workspaceId);
-      headers.set("X-BoxTeam-Target-Gateway-Id", gatewayId);
+      headers.set("X-Backyard-Workspace-Id", workspaceId);
+      headers.set("X-Backyard-Target-Gateway-Id", gatewayId);
     }
     const response = await fetch(pathname, { ...init, headers, credentials: "include" });
     const payload = await response.json();
@@ -96,7 +96,7 @@ async function openThread(page) {
 
 /** 只读 Workbench 自己生成的编辑器 memento，定位当前 Thread 的资源条目。 */
 async function readView(page) {
-  const resource = `boxteam-thread://${gatewayId}/${workspaceId}/${owner.session_id}/${owner.thread_id}`;
+  const resource = `backyard-thread://${gatewayId}/${workspaceId}/${owner.session_id}/${owner.thread_id}`;
   return page.evaluate(async resource => {
     const databases = (await indexedDB.databases()).filter(({ name }) => name?.startsWith("vscode-web-state-db-"));
     for (const { name } of databases) {
@@ -106,7 +106,7 @@ async function readView(page) {
         opening.onsuccess = () => {
           const database = opening.result;
           const transaction = database.transaction("ItemTable", "readonly");
-          const request = transaction.objectStore("ItemTable").get("memento/boxteam.editor.threadPane");
+          const request = transaction.objectStore("ItemTable").get("memento/backyard.editor.threadPane");
           transaction.oncomplete = () => { database.close(); resolve(request.result); };
           transaction.onabort = () => { database.close(); reject(transaction.error); };
         };
@@ -152,12 +152,12 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
   const released = new Promise(resolve => { release = resolve; });
   const intercept = async route => {
     const request = route.request();
-    if (request.method() !== "GET" || request.headers()["x-boxteam-workspace-id"] !== workspaceId
-      || request.headers()["x-boxteam-target-gateway-id"] !== gatewayId) {
+    if (request.method() !== "GET" || request.headers()["x-backyard-workspace-id"] !== workspaceId
+      || request.headers()["x-backyard-target-gateway-id"] !== gatewayId) {
       await route.continue();
       return;
     }
-    heldRequests.push({ url: request.url(), gatewayId: request.headers()["x-boxteam-target-gateway-id"], workspaceId: request.headers()["x-boxteam-workspace-id"],
+    heldRequests.push({ url: request.url(), gatewayId: request.headers()["x-backyard-target-gateway-id"], workspaceId: request.headers()["x-backyard-workspace-id"],
       threadId: new URL(request.url()).searchParams.get("thread_id") });
     await released;
     await route.continue();
@@ -196,7 +196,7 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
       assert.ok(cachedTurnIds.length > 0);
       assert.ok(cachedTurnIds.every(id => /^job-000[1-8]$/.test(id)), "缓存正文必须来自当前 owner 已加载的真实历史");
       assert.match(await cached.innerText(), /用户问题 [1-8]/);
-      if (process.env.BOXTEAM_BROWSER_VIEW_SCENARIO === "cached-composer") {
+      if (process.env.BACKYARD_BROWSER_VIEW_SCENARIO === "cached-composer") {
         const failure = cached.locator('.chat-turn[data-turn-id="job-0007"]');
         const failureDetails = thread.locator('[data-status-panel="system"]').getByText('该记录未保存失败详情', { exact: true });
         await expect(failureDetails).toBeHidden();
@@ -221,8 +221,8 @@ async function verifyHistoryBootstrap(page, expectCache, open) {
     const responseReady = page.waitForResponse(response => {
       const request = response.request();
       return matches(new URL(response.url())) && request.method() === "GET"
-        && request.headers()["x-boxteam-workspace-id"] === workspaceId
-        && request.headers()["x-boxteam-target-gateway-id"] === gatewayId;
+        && request.headers()["x-backyard-workspace-id"] === workspaceId
+        && request.headers()["x-backyard-target-gateway-id"] === gatewayId;
     });
     release();
     const response = await responseReady;
@@ -264,7 +264,7 @@ async function openWithColdHistory(context) {
 }
 
 async function reopenWithCachedHistory(context) {
-  await pageA.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await pageA.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await pageA.close();
   pageA = await context.newPage();
   observe(pageA, "A-reopened");
@@ -276,7 +276,7 @@ function notificationRow(page) {
 }
 
 function notificationBadge(page) {
-  return notificationRow(page).locator("..").locator(".session-activity-indicator.unread");
+  return notificationRow(page).locator("..").locator(".session-status-icon.session-status-unread");
 }
 
 async function completeNotificationJob(page, content) {
@@ -341,7 +341,7 @@ async function assertUnreadSearch(page) {
 }
 
 async function verifyUnreadReplies(pageB) {
-  const selector = `section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${notificationSessionId}"][data-thread-id="${notificationThreadId}"]`;
+  const selector = `section.backyard-thread[data-workspace-id="${workspaceId}"][data-session-id="${notificationSessionId}"][data-thread-id="${notificationThreadId}"]`;
   const userContent = "未打开会话的保密正文";
   const firstReply = "未打开时生成的回复。";
   const nextReply = "已打开会话的后台回复。";
@@ -362,14 +362,30 @@ async function verifyUnreadReplies(pageB) {
     await expect(notificationBadge(page)).toHaveCount(0);
     await expect(page.locator(selector)).toHaveCount(0);
   }
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), []);
+  assert.deepEqual(await pageA.evaluate(() => globalThis.desktopReplyNotifications), []);
+  assert.deepEqual(await pageB.evaluate(() => globalThis.browserReplyNotifications), []);
   assert.ok(!requests.some(({ method, path }) => (path === notificationSessionPath || path.startsWith(`${notificationSessionPath}/`))
     && (path !== notificationMessagesPath || method !== "POST")),
     "未打开的会话不应随工作区活动事件读取详情或历史");
   unreadReadProof.unopenedEventId = event.event_id;
 
+  // A 使用桌面桥接的 Profile；B 保持浏览器默认设置并取得站点通知权限。
+  await pageA.evaluate(async () => { await globalThis.workbench.commands.executeCommand("workbench.action.openSettings"); });
+  const settings = pageA.locator(".settings-editor.backyard-settings:visible");
+  await settings.locator(".settings-toc-container").getByText("通知", { exact: true }).click();
+  const sound = settings.getByRole("checkbox", { name: "播放通知声音", exact: true });
+  await expect(settings.getByRole("checkbox", { name: "显示新回复通知", exact: true })).toBeChecked();
+  await expect(sound).toBeChecked();
+  await sound.click();
+  await expect(sound).not.toBeChecked();
+  await pageA.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeModalEditor"));
+  await expect(settings).toBeHidden();
+  await pageB.context().grantPermissions(["notifications"], { origin: new URL(baseUrl).origin });
+
   const responseReady = pageB.waitForResponse(response => new URL(response.url()).pathname === notificationSessionPath
-    && response.request().method() === "GET" && response.request().headers()["x-boxteam-workspace-id"] === workspaceId
-    && response.request().headers()["x-boxteam-target-gateway-id"] === gatewayId);
+    && response.request().method() === "GET" && response.request().headers()["x-backyard-workspace-id"] === workspaceId
+    && response.request().headers()["x-backyard-target-gateway-id"] === gatewayId);
   await notificationRow(pageB).dblclick();
   const response = await responseReady;
   assert.equal(response.status(), 200, await response.text());
@@ -393,12 +409,24 @@ async function verifyUnreadReplies(pageB) {
     await expect(page.locator(threadSelector).getByTestId("composer-input")).toBeVisible();
     await expect(page.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "false");
   }
-  await completeNotificationJob(pageB, "已打开但在后台的测试消息");
-  for (const page of [pageA, pageB]) {
-    await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
-    await expect(notificationRow(page)).toHaveAttribute("aria-description", "有新回复");
-    await expect(page.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+  // Headless Chromium 中只模拟窗口可见性，消息和浏览器通知仍走真实入口。
+  await pageB.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }); });
+  try {
+    await completeNotificationJob(pageB, "已打开但在后台的测试消息");
+    for (const page of [pageA, pageB]) {
+      await expect(notificationBadge(page)).toBeVisible({ timeout: 30_000 });
+      await expect(notificationRow(page)).toHaveAttribute("aria-description", "有新回复");
+      await expect(page.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+    }
+    const desktop = () => pageA.evaluate(() => globalThis.desktopReplyNotifications);
+    const browser = () => pageB.evaluate(() => globalThis.browserReplyNotifications);
+    await expect.poll(desktop).toEqual([{ title: "有新回复", body: notificationTitle, sound: false }]);
+    await expect.poll(browser).toEqual([{ title: "有新回复", body: notificationTitle, silent: false }]);
+    unreadReadProof.delivery = { browserVisibility: "emulated-hidden", desktop: await desktop(), browser: await browser() };
+  } finally {
+    await pageB.evaluate(() => { delete document.visibilityState; });
   }
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), [1]);
   await pageB.bringToFront();
   await expect(notificationBadge(pageB)).toBeVisible();
   await assertUnreadSearch(pageB);
@@ -407,7 +435,14 @@ async function verifyUnreadReplies(pageB) {
   await expect(notificationBadge(pageB)).toHaveCount(0);
   await expect(pageB.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(notificationBadge(pageA)).toBeVisible();
-  await expect(pageA.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true })).toBeVisible();
+  const unreadTabA = pageA.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true });
+  await expect(unreadTabA).toBeVisible();
+  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), [1]);
+  await pageA.bringToFront();
+  await expect(unreadTabA).toBeVisible();
+  await unreadTabA.click();
+  await expect(notificationBadge(pageA)).toHaveCount(0);
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
 }
 
 async function verifyBrowserViews(contextA, contextB, threadA) {
@@ -430,7 +465,7 @@ async function verifyBrowserViews(contextA, contextB, threadA) {
     // 虚拟列表向顶部插入历史时会补偿 scrollTop，距底部的变化仍反映滚动方向。
     return position.height - position.viewport - position.top > initialBottomGap + 20;
   }, "鼠标滚轮上移");
-  await pageA.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await pageA.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const saved = await readView(pageA);
   assert.equal(saved?.follow_latest, false);
   assert.ok(saved?.reading_anchor?.node_key);
@@ -467,8 +502,29 @@ try {
   scope.addCleanup("视图 Chromium", () => browser.close());
   const contextA = await browser.newContext({ viewport: { width: 1440, height: 700 } });
   scope.addCleanup("浏览器 A", () => contextA.close());
+  await contextA.addInitScript(() => {
+    globalThis.taskbarBadgeUpdates = [];
+    globalThis.desktopReplyNotifications = [];
+    globalThis.backyardThreadAttention = {
+      setUnreadSessions: count => globalThis.taskbarBadgeUpdates.push(count),
+      notifyUnreadSession: (title, body, sound) => globalThis.desktopReplyNotifications.push({ title, body, sound }),
+    };
+  });
   const contextB = await browser.newContext({ viewport: { width: 1440, height: 700 } });
   scope.addCleanup("浏览器 B", () => contextB.close());
+  await contextB.addInitScript(() => {
+    globalThis.browserReplyNotifications = [];
+    // 保留浏览器原生构造行为，只记录 Workbench 交给浏览器的公开参数。
+    const Notification = globalThis.Notification;
+    if (!Notification) return;
+    globalThis.Notification = new Proxy(Notification, {
+      construct(target, [title, options]) {
+        const notification = new target(title, options);
+        globalThis.browserReplyNotifications.push({ title, body: options.body, silent: options.silent });
+        return notification;
+      },
+    });
+  });
   pageA = await contextA.newPage();
   observe(pageA, "A");
   await initialize(pageA);
@@ -476,7 +532,7 @@ try {
   const threadA = await openThread(pageA);
   await expect(threadA.locator('.chat-turn[data-turn-id="job-0008"]')).toBeVisible();
   await threadA.locator("#input").fill(draftA);
-  if (process.env.BOXTEAM_BROWSER_VIEW_SCENARIO === "cached-composer") {
+  if (process.env.BACKYARD_BROWSER_VIEW_SCENARIO === "cached-composer") {
     const { thread: cold } = await openWithColdHistory(contextB);
     await expect(cold.getByTestId("composer-input")).toHaveValue("");
     const warm = await reopenWithCachedHistory(contextA);

@@ -13,15 +13,25 @@
 - **WHEN** 用户选中早期的最终回复，来源已追加无引用关系的后续消息
 - **THEN** 系统完成新子会话发布，回复及必要依赖保留原字节，后续消息的正文没有被读取、校验或复制，来源两个数据库均未整库复制
 
+#### Scenario: 在同一 Turn 的工具结果处 Fork
+
+- **WHEN** 普通模型请求 A 发出工具调用并得到结果，之后同一 Turn 的请求 B 生成回复，用户选择工具结果作为精确切点
+- **THEN** 若 A 的完整请求仍可用，目标只带走 A 的精确快照及其实际引用的正文。选择 B 产生的已提交回复时只带走 B 的精确快照和它引用的正文。较早的请求只保留历史和必要的消费证据。工具配对、已采用的摘要、历史读取和独立续聊保持原语义
+
 #### Scenario: 所选消息依赖物理位置更晚的正文
 
 - **WHEN** 选中前缀的合法 typed 引用指向锚点物理 offset 之后的正文，二者之间存在无关数据
-- **THEN** 系统定点捕获该依赖并核验 owner、revision、hash 和 length，跳过中间无关正文，依赖不自动进入目标的可见成员或选集
+- **THEN** 系统定点捕获该依赖并核验 owner、revision、已提交范围和 length，跳过中间无关正文，依赖不自动进入目标的可见成员或选集
 
-#### Scenario: 精简制品独立于来源完成恢复
+#### Scenario: 跨端精简制品独立于来源完成恢复
 
-- **WHEN** 复制型前缀制品封存后来源 Thread 删除或追加，或目标持有完整冻结制品后来源服务离线，目标第一次发布中断
+- **WHEN** 跨端复制型前缀制品封存后来源 Thread 删除或追加，或目标持有完整冻结制品后来源服务离线，目标第一次发布中断
 - **THEN** 原操作沿已捕获的回执从可达的冻结制品恢复，目标发布后可从本地读取历史。若完整制品仍在不可达的远端，仅沿原操作处理不可达状态，禁止补读现行历史或提前发布
+
+#### Scenario: 本地子会话前缀物化时进程退出
+
+- **WHEN** 同一存储 owner 创建子会话，进程在会话可见前退出
+- **THEN** 启动恢复将原创建操作结算为中止，释放其资源预留并回收未发布目标。用户可重新发起。若退出时会话已经发布，同一创建请求返回已发布的会话与 Thread
 
 #### Scenario: 固定前缀不随无关历史增长扩大捕获
 
@@ -34,7 +44,7 @@
 
 捕获 SHALL 基于同一冻结范围确定必要依赖。共享封存内容与 checkpoint base/delta 的正文读取、解码、重建与物化 MUST 按唯一冻结对象计，身份由 owner、类型、对象 ID 和版本确定。各引用仍须按自身的身份、版本和用途验证。先作为审计证据遇到、随后被确认为必需正文的对象 SHALL 在同一选集中提升并保留原字节与历史 hash。目标 SHALL 消费已冻结的精确选集及 checkpoint 种子坐标来建立新 head，核验冻结身份、依赖和目标归属。复制型目标物化本地历史，共享前缀目标经持久引用读取历史。目标 MUST NOT 重跑来源选点与闭包计算，或先完整拷贝再裁剪回收。
 
-复制型入口发布前 MUST 将文件集合、长度和摘要与冻结证明核对。本地成功路径在所需写入和复制时完成校验，冷恢复和远端导入仍核验原冻结回执与采用的文件，包括首次打开才会使用的历史正文。共享前缀入口在发布前核验原 owner 对完整冻结选集的提交和保留事实，沿现有读取合同核验所读正文，不为引用发布重新遍历和哈希已有完整前缀。任一入口在发布前发现必要依赖缺失或损坏时明确失败，沿原操作处理恢复。
+复制型前缀入口发布前 MUST 核对冻结身份、所需文件、长度和已提交坐标。本地子会话前缀 SHALL 将所选正文和索引直接写入该未发布 Thread 的 `rollout/`，不得为历史建立单独的来源制品、落盘来源 marker 或复制中间 SQLite。跨端 SHALL 按冻结的已提交范围流式传输 JSONL，校验每块位置和总长度。前缀 JSONL 搬运及恢复 SHALL 复用这些边界并省去正文摘要；历史业务 hash、冻结控制及其他依赖仍沿各自合同处理。共享前缀入口在发布前核验原 owner 对冻结选集的提交和保留事实，沿现有读取合同核验所读正文。发现必要依赖缺失或范围不一致时明确失败，沿原操作处理恢复。
 
 #### Scenario: 快捷分支预检复用已验证的截止点
 
@@ -59,11 +69,11 @@
 
 ### Requirement: 跨 Session copy 必须冻结 source 后再写 target
 
-适用独立副本的 Fork SHALL 在来源端固定精确 thread/view/checkpoint revision、SQLite 一致读取范围、JSONL committed byte 上界、所需正文清单及必要资源引用。source read guard 只覆盖来源捕获；来源 snapshot 完整发布后释放，后续只消费冻结文件/manifest，不回读当前 source、隔离节点或磁盘扫描补齐。删除先关闭 source 准入时捕获失败；捕获先行时删除等待 guard 释放。同 Session 共享前缀的保留与发布按「同 Session 的用户子 Thread Fork 默认共享冻结前缀」执行。
+适用独立副本的 Fork SHALL 在来源端固定精确 thread/view/checkpoint revision、SQLite 一致读取范围、JSONL committed byte 上界、所需正文清单及必要资源引用。source read guard 覆盖来源捕获；直接写入目标的本地子会话前缀在相关历史字节和资源引用均已取得后释放，其他入口在独立制品可用后释放。后续只消费本次输出，不回读当前 source、隔离节点或磁盘扫描补齐。删除先关闭 source 准入时捕获失败；捕获先行时删除等待 guard 释放。同 Session 共享前缀的保留与发布按「同 Session 的用户子 Thread Fork 默认共享冻结前缀」执行。
 
 `full_rollout_copy` 的完整快照 MUST 使用 SQLite 一致快照及分块文件复制。来源持有共享前缀时，捕获 owner 按来源的已提交历史索引和冻结引用读取选中的原字节，写入独立制品及其实际 locator，不能复制祖先整库。两个前缀模式 MUST 按「前缀 Fork 的来源捕获只读所选范围及必要依赖」冻结所需事实和正文。三种模式均不得全量解析历史 JSON、累计全部 item、relations 或 identity mapping，或逐项重算业务 hash。允许分块字节完整性校验。正文内存 MUST 由固定缓冲区和有界批次控制，不随历史正文大小增长；target 第一次历史读取和发送也必须先按索引与输入预算选择，再读取所需正文，不能把全量加载推迟到首次发送。
 
-target 创建/发布与 source gate/guard 阶段 MUST 分离；同 Session 两个 thread 复用同一 Session gate并按阶段使用，不递归取得两个 gate。跨端由 source owner 导出冻结 artifact、target owner 流式接收并 staging/发布，复用统一 Gateway 路由，不把远端业务库真实路径或数据库连接交给调用端。source/target 任一失败按原 operation 和回执恢复，禁止双端同时持锁或事务。
+target 创建/发布与 source gate/guard 阶段 MUST 分离。本地子会话前缀在 source guard 内只写入已经创建且尚未公开的目标 Thread 文件。同 Session 两个 thread 复用同一 Session gate 并按阶段使用，不递归取得两个 gate。跨端由 source owner 导出冻结 artifact、target owner 流式接收并 staging/发布，复用统一 Gateway 路由，不把远端业务库真实路径或数据库连接交给调用端。跨端失败按原 operation 和回执恢复，禁止双端同时持锁或事务。
 
 workspace managed attachment 目录及其原件版本 MUST NOT 进入 source/thread staging 重复复制。仅当统一资源目标处理结果要求 target 保活或导入时，才由附件 owner 建立精确 operation 绑定的 claim/预留；已有独立 workspace 生命周期的可读引用不建立多余 copy claim。claim 在释放 source guard 前完成必要保活，target catalog 发布前不提前授权预留引用。
 

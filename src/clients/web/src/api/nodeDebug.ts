@@ -1,5 +1,5 @@
 import { consumeRealtimeSubscription } from "./stream/realtime";
-import type { NodeDebugThreadSummaryDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { NodeDebugThreadSummaryDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { workspaceHeader } from "./http";
 import { defineRealtimeEvent, RealtimeProtocolError } from "../../../../shared/realtime.js";
 import { validateNodeDebugThreadSummaryDTO } from "../../../../shared/sseRuntimeValidators.js";

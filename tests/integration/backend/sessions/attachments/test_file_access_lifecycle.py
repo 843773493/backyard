@@ -339,7 +339,7 @@ async def test_watch_released_attachment_uses_locator_and_only_publishes_selecte
                 pytest.fail("附件观察未就绪")
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()
         (other_directory / "derived/secret.txt").write_text("未订阅的附件结果", encoding="utf-8")
-        (service._workspace_root / ".boxteam/private-watch-secret").write_text("私有状态", encoding="utf-8")
+        (service._workspace_root / ".bkyd/private-watch-secret").write_text("私有状态", encoding="utf-8")
         for _ in range(8):
             assert json.loads(await asyncio.wait_for(anext(stream), 5))["type"] == "heartbeat"
         assert store._catalog.get_directory(aid).availability == "released" and not directory.exists()

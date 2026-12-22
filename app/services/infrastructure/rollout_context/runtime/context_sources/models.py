@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -134,6 +134,8 @@ class ContextSourceDelta:
     control_revision: int = 0
     # 没有控制行的冻结来源以调用身份区分重复的版本更新。
     update_key: str | None = None
+    # Fork 的 wire 差分可基于继承版本，目标控制态仍按 previous_revision 提交。
+    inherited_base_revision: str | None = None
 
 
 SkillLoadStatus = Literal["loaded", "already_active", "not_tracked", "rebound"]
@@ -157,7 +159,7 @@ def source_delta_id(delta: ContextSourceDelta) -> str:
     identity = f"source-update:{delta.source_id}:{delta.revision}:{delta.kind}"
     if delta.update_key is not None:
         return f"{identity}:{delta.update_key}"
-    if delta.source_kind in {"skill", "mcp_tool_catalog"}:
+    if delta.control_revision or delta.source_kind in {"skill", "mcp_tool_catalog"}:
         return f"{identity}:{delta.selection_sequence}:{delta.control_revision}"
     return identity
 
@@ -194,11 +196,24 @@ def _normalize_skill_name(name: str) -> str:
     return name.strip()
 
 
+def pending_skill_selections(
+    selections: Iterable[tuple[str, str, int, int]],
+) -> tuple[str, ...]:
+    """只有同名来源中最后一次显式选择还需要恢复其待封存正文。"""
+    rows = [(source_id, _normalize_skill_name(name), sequence, visible)
+            for source_id, name, sequence, visible in selections]
+    latest: dict[str, int] = {}
+    for _, name, sequence, _ in rows:
+        latest[name] = max(latest.get(name, 0), sequence)
+    return tuple(source_id for source_id, name, sequence, visible in rows
+                 if sequence == latest[name] and sequence > visible)
+
+
 @dataclass(frozen=True, slots=True)
 class SkillLoadReceipt:
     """skill_load 的脱敏返回值，不包含 locator、credential 或正文。
 
-    ``display_uri`` 是模型可见的 boxteam:// 虚拟资源 URI，属于
+    ``display_uri`` 是模型可见的 backyard:// 虚拟资源 URI，属于
     ResourceProvenance 而非 Skill metadata；未绑定 descriptor 的恢复
     registration 返回 None，不得伪造 URI。``revision`` 在 snapshot/tracked
     模式下是冻结 activation facet 的 JCS revision；在 untrack 模式下是被定位

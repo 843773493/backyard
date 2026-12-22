@@ -11,23 +11,26 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
+import { npmRuntimePackage } from "../../packages/launcher/src/configuration/npm-component-packages.mjs";
 
 import {
-  BOXTEAM_VERSION,
+  BACKYARD_VERSION,
 } from "./versions.mjs";
 
 const NODE_MODULES_DIRECTORY_PATH = `${path.sep}node_modules${path.sep}`;
 
-export function stampReleasePackageManifest(packageRoot, { launcher = false } = {}) {
+export function stampReleasePackageManifest(packageRoot, { launcher = false, edition = productEdition() } = {}) {
   const packageJsonPath = path.join(packageRoot, "package.json");
   const packageJson = JSON.parse(readFileSync(packageJsonPath, "utf8"));
-  packageJson.version = BOXTEAM_VERSION;
+  packageJson.version = BACKYARD_VERSION;
   if (launcher) {
     delete packageJson.scripts?.test;
-    packageJson.optionalDependencies = {
-      "@boxteam/runtime-linux-x64": BOXTEAM_VERSION,
-      "@boxteam/runtime-windows-x64": BOXTEAM_VERSION,
-    };
+    packageJson.name = edition.npmPackage;
+    packageJson.bin = { [edition.cliName]: "./bin/bkyd.mjs" };
+    packageJson.backyardEdition = edition.id;
+    packageJson.optionalDependencies = Object.fromEntries(["linux-x64", "windows-x64"]
+      .map(target => [npmRuntimePackage(target, edition.id), BACKYARD_VERSION]));
   }
   writeFileSync(
     packageJsonPath,
@@ -35,7 +38,7 @@ export function stampReleasePackageManifest(packageRoot, { launcher = false } = 
   );
 }
 
-export function stageLauncherPackage(projectRoot, launcherPackageRoot) {
+export function stageLauncherPackage(projectRoot, launcherPackageRoot, edition) {
   cpSync(path.join(projectRoot, "packages", "launcher"), launcherPackageRoot, {
     recursive: true,
     filter(source) {
@@ -48,7 +51,7 @@ export function stageLauncherPackage(projectRoot, launcherPackageRoot) {
     },
   });
   cpSync(path.join(projectRoot, "LICENSE"), path.join(launcherPackageRoot, "LICENSE"));
-  stampReleasePackageManifest(launcherPackageRoot, { launcher: true });
+  stampReleasePackageManifest(launcherPackageRoot, { launcher: true, edition });
 }
 
 export async function sha256File(filePath) {
@@ -71,10 +74,12 @@ function sumDirectoryEntryBytes(root) {
   return bytes;
 }
 
-export function writeRuntimeSizeReport({ runtimePackageRoot, outputRoot, npmTarballs, assetGroups }) {
+export function writeRuntimeSizeReport({ runtimePackageRoot, outputRoot, npmTarballs, assetGroups, unstagedBytes = {} }) {
   const components = {};
   for (const name of ["python", "node", "application", "web", "chromium"]) {
-    components[name] = sumDirectoryEntryBytes(path.join(runtimePackageRoot, name));
+    components[name] = name !== "python" && unstagedBytes[name] !== undefined
+      ? unstagedBytes[name]
+      : sumDirectoryEntryBytes(path.join(runtimePackageRoot, name)) + (unstagedBytes[name] ?? 0);
   }
   const report = {
     components,

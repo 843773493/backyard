@@ -116,7 +116,7 @@ export async function captureBrowserCheckpoint(session) {
   try {
     storageState = await session.context.storageState({ indexedDB: true });
     storageState.origins = storageState.origins.filter(value => !PREVIEW_ORIGINS.test(`${value.origin}/`));
-    storageState.cookies = storageState.cookies.filter(value => !value.domain.endsWith(".boxteam-preview.invalid"));
+    storageState.cookies = storageState.cookies.filter(value => !value.domain.endsWith(".backyard-preview.invalid"));
   } catch (cause) {
     throw browserRuntimeFailure({ browserId: session.id, stage: "capture_context", cause });
   }

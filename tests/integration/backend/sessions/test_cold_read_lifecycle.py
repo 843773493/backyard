@@ -13,7 +13,7 @@ from pathlib import Path
 import httpx
 import portalocker
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import FastAPI
 
 from app.api import sessions
@@ -55,6 +55,8 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     _session,
 )
 from tests.support.api_helpers import with_message_run_operation_id
+
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
 def _exclusive_available(path: Path) -> bool:

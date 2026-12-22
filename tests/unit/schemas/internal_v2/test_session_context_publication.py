@@ -20,7 +20,7 @@ from app.services.infrastructure.resource_platform.virtual_resources.values impo
     ResourceIdentity,
 )
 
-URI = "boxteam://workspace/context-publication/resources/files/root/%E4%B8%AD%E6%96%87%20file.txt"
+URI = "backyard://workspace/context-publication/resources/files/root/%E4%B8%AD%E6%96%87%20file.txt"
 IDENTITY = ResourceIdentity("context-publication")
 REVISION = "sha256:jcs:v1:" + "a" * 64
 NATIVE = ["/private/context-publication", r"C:\private\context-publication",
@@ -94,7 +94,7 @@ def test_copied_context_reference_cannot_publish_native_paths(
 
 
 @pytest.mark.parametrize("uri", [URI, URI.replace("file.txt", "%66ile.txt"),
-                                 "boxteam://gateway_" + "b" * 32 + "/workspace/context-publication/resources/files/root/missing.txt"])
+                                 "backyard://gateway_" + "b" * 32 + "/workspace/context-publication/resources/files/root/missing.txt"])
 def test_legal_copied_context_references_preserve_original_bytes(
     context_results: tuple[SessionContextReadResultDTO, SessionContextSearchResultDTO], uri: str,
 ) -> None:

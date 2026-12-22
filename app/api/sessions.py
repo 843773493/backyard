@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated, Literal
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
@@ -15,6 +15,7 @@ from app.abstractions.state_conflict import (
     ClientStateConflictError,
     SessionArchiveConflictError,
 )
+from app.abstractions.team import TeamCoordinationProtocol
 from app.api.deps import (
     get_config_service,
     get_context_compaction_service,
@@ -75,11 +76,10 @@ from app.schemas.internal_v2.llm_request_log import (
     LLMRequestLogMatchDTO,
     LLMRequestLogRecordDTO,
     LLMRequestLogReferenceDTO,
-    LLMRequestLogSummaryDTO,
+    LLMRequestLogSummaryPageDTO,
 )
 from app.schemas.internal_v2.session import (
     ChildThreadListDTO,
-    ChildThreadRuntimeDTO,
     SessionCompactResultDTO,
     SessionControlResultDTO,
     SessionCreatedDTO,
@@ -153,7 +153,6 @@ from app.services.business.session_service import SessionService
 from app.services.business.session_skill_untrack import (
     SessionSkillUntrackService,
 )
-from app.services.business.team.service import TeamCoordinationService
 from app.services.business.thread_deletion import ThreadDeletionService
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.infrastructure.config_service import ConfigService
@@ -163,6 +162,7 @@ from app.services.infrastructure.file_tree_shortcut_store import (
 from app.services.infrastructure.llm_request_log_reader import (
     LLMRequestLogError,
     LLMRequestLogReader,
+    LLMRequestLogUnavailable,
 )
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
@@ -557,6 +557,7 @@ async def session_control_events(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[SessionService, Depends(get_session_service)],
     thread_id: CanonicalThreadId | None = None,
+    directory: Literal["child_threads", "teams"] = "child_threads",
 ):
     if thread_id is None:
         await service.get(session_id)
@@ -566,7 +567,7 @@ async def session_control_events(
 
     async def events():
         source_events = (
-            service.session_control_changes(session_id) if thread_id is None
+            service.session_control_changes(session_id, directory=directory) if thread_id is None
             else service.thread_selection_changes(session_id, thread_id)
         )
         async with aclosing(stream_events_with_heartbeat(
@@ -598,30 +599,10 @@ async def list_session_child_threads(
     report_thread_id: CanonicalThreadId | None = None,
 ):
     try:
-        async with session_service.session_read_admission(session_id):
-            result = await session_service.list_child_threads(session_id, report_thread_id=report_thread_id)
-            if not result.items:
-                return APIResponse(data=result, request_id=request_id)
-            task_times, reports = await run_sync_shielded(
-                saver.child_thread_list_states, session_id,
-                {item.thread_id: item.report_execution_id if item.admission_state == "bound" else None
-                 for item in result.items},
-            )
-            result.items.sort(key=lambda item: (task_times.get(item.thread_id, item.created_at), item.thread_id), reverse=True)
-            for item in result.items:
-                snapshot = residency_tracker.snapshot(session_id, item.thread_id)
-                item.runtime = ChildThreadRuntimeDTO(
-                    residency=snapshot.residency, cold_eligible=snapshot.cold_eligible,
-                    execution_state=snapshot.execution_state, last_activity_at=snapshot.last_activity_at,
-                    idle_deadline=snapshot.idle_deadline,
-                    blockers=[{"kind": blocker.kind, "reason": blocker.reason} for blocker in snapshot.blockers],
-                )
-                if item.report_execution_id is not None and item.admission_state == "bound":
-                    item.report_status, item.report_turn_id = reports[item.thread_id]
-                    if item.report_status in {"completed", "completed_empty"}:
-                        item.status = "completed"
-                    elif item.report_status in {"failed", "cancelled", "interrupted", "execution_lost"}:
-                        item.status = "failed"
+        result = await session_service.list_child_threads(
+            session_id, report_thread_id=report_thread_id, read_execution_states=saver.child_thread_list_states,
+            read_residency=residency_tracker.snapshot,
+        )
     except NotFoundError as error:
         raise not_found_http_error(error) from error
     except (RuntimeError, TimeoutError) as error:
@@ -636,7 +617,7 @@ async def list_session_teams(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService | None, Depends(get_optional_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol | None, Depends(get_optional_team_service)],
     include_details: bool = False,
 ):
     try:
@@ -659,7 +640,7 @@ async def create_session_team(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         thread_id = await session_service.resolve_main_thread(session_id)
@@ -684,7 +665,7 @@ async def get_session_team_board(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         async with session_service.session_read_admission(session_id):
@@ -704,7 +685,7 @@ async def list_session_team_membership_events(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         async with session_service.session_read_admission(session_id):
@@ -727,7 +708,7 @@ async def change_session_team_membership(
     action: Literal["join", "leave"],
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         result = await team_service.change_membership(
@@ -752,7 +733,7 @@ async def control_session_team_task(
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     session_service: Annotated[SessionService, Depends(get_session_service)],
-    team_service: Annotated[TeamCoordinationService, Depends(get_team_service)],
+    team_service: Annotated[TeamCoordinationProtocol, Depends(get_team_service)],
 ):
     try:
         thread_id = await session_service.resolve_main_thread(session_id)
@@ -1014,7 +995,7 @@ async def locate_session_trace(
 
 @router.get(
     "/{session_id}/llm-request-logs",
-    response_model=APIResponse[list[LLMRequestLogSummaryDTO]],
+    response_model=APIResponse[LLMRequestLogSummaryPageDTO],
     summary="获取会话 LLM 请求响应日志目录摘要",
 )
 async def list_session_llm_request_logs(
@@ -1023,10 +1004,20 @@ async def list_session_llm_request_logs(
     request_id: Annotated[str, Depends(get_request_id)],
     llm_request_log_reader: Annotated[LLMRequestLogReader, Depends(get_llm_request_log_reader)],
     sessions: Annotated[SessionService, Depends(get_session_service)],
+    cursor: Annotated[str | None, Query(max_length=4096)] = None,
+    limit: Annotated[int, Query(ge=1, le=128)] = 128,
 ):
     try:
         async with sessions.session_read_admission(session_id):
-            result = await run_sync_shielded(llm_request_log_reader.list_session_log_summaries, session_id)
+            result = await run_sync_shielded(
+                llm_request_log_reader.list_session_log_summaries, session_id, cursor=cursor, limit=limit,
+                gateway_id=require_current_gateway_id("请求日志摘要"), workspace_id=sessions.workspace_id,
+            )
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1046,6 +1037,11 @@ async def read_session_llm_request_log(
     try:
         async with sessions.session_read_admission(session_id):
             result = await run_sync_shielded(logs.read_session_log, session_id, file_name)
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1073,6 +1069,11 @@ async def find_thread_model_request_log(
                 logs.find_item_request, session_id, model_call_id=model_call_id, message_id=None, job_id=None,
                 thread_id=thread_id,
             )
+    except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
+        raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -1095,6 +1096,9 @@ async def locate_session_llm_request_log(
         async with sessions.session_read_admission(session_id):
             result = await run_sync_shielded(logs.locate, reference)
     except LLMRequestLogError as error:
+        raise HTTPException(status_code=400 if error.code == "invalid_request_log_cursor" else 409,
+                            detail={**error.detail(), "requery": error.cursor_rejected}) from error
+    except LLMRequestLogUnavailable as error:
         raise HTTPException(status_code=409, detail=error.detail()) from error
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
@@ -1120,7 +1124,7 @@ async def session_resource_events(
                 if isinstance(change, str):
                     yield change
                 else:
-                    yield encode_event("resources_changed", {"resource_ids": None})
+                    yield encode_event("resources_changed", {"resource_ids": None if change is None else sorted(change)})
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
@@ -1131,17 +1135,17 @@ async def session_resource_events(
 )
 async def list_session_resources(
     session_id: CanonicalSessionId,
-    _: str = Depends(verify_local_token),
-    request_id: str = Depends(get_request_id),
-    include_history: bool = Query(default=True),
-    session_resource_service: SessionResourceService = Depends(
-        get_session_resource_service
-    ),
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    session_resource_service: Annotated[SessionResourceService, Depends(get_session_resource_service)],
+    include_history: bool = True,
+    resource_id: Annotated[list[str] | None, Query(max_length=128)] = None,
 ):
     try:
         result = await session_resource_service.list(
             session_id,
             include_history=include_history,
+            resource_ids=None if resource_id is None else frozenset(resource_id),
         )
     except SessionDeletionPendingError as exc:
         raise state_conflict_http_error(exc) from exc

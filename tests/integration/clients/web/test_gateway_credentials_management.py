@@ -23,16 +23,16 @@ from tests.support.paths import chromium_temporary_environment
 
 @pytest.fixture(autouse=True)
 def gateway_credentials_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_GATEWAY_MANAGEMENT_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_GATEWAY_MANAGEMENT_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_gateway_credentials_use_existing_device_owner(mcp_plugin_case: McpPluginCase) -> None:
     case = mcp_plugin_case
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "设备与凭据入口验收需要 Chromium"
-    assets = Path(os.environ["BOXTEAM_WEB_ASSETS"])
+    assets = Path(os.environ["BACKYARD_WEB_ASSETS"])
     (case.context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "main_sha256": hashlib.sha256((assets / "out/main.js").read_bytes()).hexdigest(),
     }) + "\n")
@@ -42,8 +42,8 @@ async def test_gateway_credentials_use_existing_device_owner(mcp_plugin_case: Mc
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             capture_output=True, text=True, check=False, timeout=110,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                "BOXTEAM_BROWSER_ARTIFACTS": str(case.context.artifacts_dir),
-                "BOXTEAM_GATEWAY_MANAGEMENT_FIXTURE": json.dumps({"baseUrl": str(case.client.base_url),
+                "BACKYARD_BROWSER_ARTIFACTS": str(case.context.artifacts_dir),
+                "BACKYARD_GATEWAY_MANAGEMENT_FIXTURE": json.dumps({"baseUrl": str(case.client.base_url),
                     "gatewayId": case.gateway_id, "workspaceId": case.workspace_id})})
     (case.context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout)
     (case.context.artifacts_dir / "browser.stderr.raw").write_text(result.stderr)

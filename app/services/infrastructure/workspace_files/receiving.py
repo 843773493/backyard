@@ -12,7 +12,7 @@ from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import mark_public_failure, report_failure
@@ -444,7 +444,7 @@ class WorkspaceUploadReceiver:
     def _authorize_publication(self, actor: str, transfer: dict) -> None:
         if not actor.startswith("federation:"):
             return
-        token = os.environ.get("BOXTEAM_RUNTIME_CONTROL_TOKEN")
+        token = os.environ.get("BACKYARD_RUNTIME_CONTROL_TOKEN")
         if not token:
             raise WorkspaceFileOperationConflictError("目标工作区缺少 Gateway 发布授权检查凭据")
         gateway = httpx.URL(self.owner.gateway_url())

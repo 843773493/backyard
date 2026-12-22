@@ -47,11 +47,11 @@
             "content_length": 12,
             "content_hash": "sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350",
             "availability": "available",
-            "display_uri": "boxteam://workspace/ws/resources/skills/demo/SKILL.md"
+            "display_uri": "backyard://workspace/ws/resources/skills/demo/SKILL.md"
           }
         ]
       },
-      "canonical": "{\"bindings\":[{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":\"boxteam://workspace/ws/resources/skills/demo/SKILL.md\",\"facet\":\"metadata\",\"owner_scope\":\"workspace\",\"resource_id\":\"skill:demo:metadata\",\"resource_kind\":\"skills\",\"revision\":\"semantic-1\"}],\"schema\":\"resource-activation-bindings:v1\"}",
+      "canonical": "{\"bindings\":[{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":\"backyard://workspace/ws/resources/skills/demo/SKILL.md\",\"facet\":\"metadata\",\"owner_scope\":\"workspace\",\"resource_id\":\"skill:demo:metadata\",\"resource_kind\":\"skills\",\"revision\":\"semantic-1\"}],\"schema\":\"resource-activation-bindings:v1\"}",
       "hash": "sha256:jcs:v1:22066cd6a0f26eb91f482a145df002471579f2c9e5b0ab217bd0bb479059ce5f"
     },
     {
@@ -90,7 +90,7 @@
             "content_length": 12,
             "content_hash": "sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350",
             "availability": "available",
-            "display_uri": "boxteam://workspace/ws/resources/skills/demo/SKILL.md"
+            "display_uri": "backyard://workspace/ws/resources/skills/demo/SKILL.md"
           },
           {
             "resource_id": "mcp:catalog",
@@ -105,7 +105,7 @@
           }
         ]
       },
-      "canonical": "{\"bindings\":[{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":\"boxteam://workspace/ws/resources/skills/demo/SKILL.md\",\"facet\":\"metadata\",\"owner_scope\":\"workspace\",\"resource_id\":\"skill:demo:metadata\",\"resource_kind\":\"skills\",\"revision\":\"semantic-1\"},{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":null,\"facet\":\"tool_catalog\",\"owner_scope\":\"workspace\",\"resource_id\":\"mcp:catalog\",\"resource_kind\":\"mcp_tool_catalog\",\"revision\":\"catalog-1\"}],\"schema\":\"resource-activation-bindings:v1\"}",
+      "canonical": "{\"bindings\":[{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":\"backyard://workspace/ws/resources/skills/demo/SKILL.md\",\"facet\":\"metadata\",\"owner_scope\":\"workspace\",\"resource_id\":\"skill:demo:metadata\",\"resource_kind\":\"skills\",\"revision\":\"semantic-1\"},{\"availability\":\"available\",\"content_hash\":\"sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350\",\"content_length\":12,\"display_uri\":null,\"facet\":\"tool_catalog\",\"owner_scope\":\"workspace\",\"resource_id\":\"mcp:catalog\",\"resource_kind\":\"mcp_tool_catalog\",\"revision\":\"catalog-1\"}],\"schema\":\"resource-activation-bindings:v1\"}",
       "hash": "sha256:jcs:v1:199c7f7592b12579df633bd3ce69af1d9e17a3e7229231cafc6b6577d48674f1"
     },
     {
@@ -169,7 +169,7 @@
           "content_length": 12,
           "content_hash": "sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350",
           "availability": "available",
-          "display_uri": "boxteam://workspace/ws/resources/skills/demo/SKILL.md",
+          "display_uri": "backyard://workspace/ws/resources/skills/demo/SKILL.md",
           "source_lineage_ref": {
             "lineage_id": "lineage-demo",
             "derivation_version": "derive-v1",
@@ -231,7 +231,7 @@
           "content_length": 12,
           "content_hash": "sha256:jcs:v1:e5a9ef0f5862730cfa88a7904be3321eb4acd68998cbaae1ed8eadfd22220350",
           "availability": "available",
-          "display_uri": "boxteam://workspace/ws/resources/skills/demo/SKILL.md",
+          "display_uri": "backyard://workspace/ws/resources/skills/demo/SKILL.md",
           "source_lineage_ref": {
             "lineage_id": "lineage-demo",
             "derivation_version": "derive-v1",

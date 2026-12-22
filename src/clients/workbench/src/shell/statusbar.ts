@@ -17,7 +17,7 @@ import { ThreadInput } from '../sessions/threadInput.js';
 import { PersistentTasksInput } from '../persistentTasks/input.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 
-const gatewayMenuCommand = 'boxteam.gateway.menu';
+const gatewayMenuCommand = 'backyard.gateway.menu';
 
 /** 状态栏只投影已有上下文，不发请求或维护另一份连接状态。 */
 class HarnessStatusbar extends Disposable {
@@ -53,10 +53,10 @@ class HarnessStatusbar extends Disposable {
     const entry = {
       name: t('workbench.debug.breakpointScope'), text: `$(debug-breakpoint) ${truncate(label, 30)}`,
       ariaLabel: `${label} · ${detail}`, tooltip: `${label}
-${detail}`, command: 'boxteam.debug.manage',
+${detail}`, command: 'backyard.debug.manage',
     };
     if (this.debugBreakpoints.value) this.debugBreakpoints.value.update(entry);
-    else this.debugBreakpoints.value = this.statusbar.addEntry(entry, 'boxteam.status.debugBreakpoints', StatusbarAlignment.RIGHT, 20);
+    else this.debugBreakpoints.value = this.statusbar.addEntry(entry, 'backyard.status.debugBreakpoints', StatusbarAlignment.RIGHT, 20);
   }
 
   private update(): void {
@@ -65,7 +65,7 @@ ${detail}`, command: 'boxteam.debug.manage',
     // 业务编辑器优先于导航的活动工作区；设置等全局编辑器沿用导航上下文。
     const resource = EditorResourceAccessor.getCanonicalUri(this.editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
     const hasOwner = this.editors.activeEditor instanceof ThreadInput || this.editors.activeEditor instanceof PersistentTasksInput
-      || ['boxteam-file', 'boxteam-git-comparison', 'boxteam-source'].includes(resource?.scheme ?? '');
+      || ['backyard-file', 'backyard-git-comparison', 'backyard-source'].includes(resource?.scheme ?? '');
     if (!snapshot.loading && !snapshot.error && snapshot.gatewayId && (workspace || hasOwner)) {
       const owner = captureSearchOwner(this.editors, this.editors.activeEditor);
       workspace = snapshot.workspaces.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
@@ -86,7 +86,7 @@ ${detail}`, command: 'boxteam.debug.manage',
       kind: error ? 'warning' as const : remote ? 'remote' as const : 'standard' as const,
     };
     if (this.target.value) this.target.value.update(targetEntry);
-    else this.target.value = this.statusbar.addEntry(targetEntry, 'boxteam.status.target', StatusbarAlignment.LEFT, 1000);
+    else this.target.value = this.statusbar.addEntry(targetEntry, 'backyard.status.target', StatusbarAlignment.LEFT, 1000);
 
     if (workspace) {
       const owner = { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id };
@@ -94,11 +94,11 @@ ${detail}`, command: 'boxteam.debug.manage',
         name: t('statusbar.workspace'), text: `$(folder) ${truncate(workspace.name, 28)}`,
         ariaLabel: t('statusbar.workspaceLabel', workspace.name, workspace.status),
         tooltip: t('statusbar.workspaceHint', workspace.name, workspace.status, workspace.workspace_id),
-        command: { id: 'boxteam.workspace.details', title: t('statusbar.workspace'), arguments: [owner] },
+        command: { id: 'backyard.workspace.details', title: t('statusbar.workspace'), arguments: [owner] },
         kind: workspace.status === 'ready' ? 'standard' as const : 'warning' as const,
       };
       if (this.workspace.value) this.workspace.value.update(entry);
-      else this.workspace.value = this.statusbar.addEntry(entry, 'boxteam.status.workspace', StatusbarAlignment.LEFT, 100);
+      else this.workspace.value = this.statusbar.addEntry(entry, 'backyard.status.workspace', StatusbarAlignment.LEFT, 100);
     } else this.workspace.clear();
 
     const input = this.editors.activeEditor;
@@ -110,12 +110,12 @@ ${detail}`, command: 'boxteam.debug.manage',
         role: 'status',
       };
       if (this.thread.value) this.thread.value.update(entry);
-      else this.thread.value = this.statusbar.addEntry(entry, 'boxteam.status.thread', StatusbarAlignment.RIGHT, 10);
+      else this.thread.value = this.statusbar.addEntry(entry, 'backyard.status.thread', StatusbarAlignment.RIGHT, 10);
     } else this.thread.clear();
   }
 }
 
-registerWorkbenchContribution2('boxteam.statusbar', HarnessStatusbar, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.statusbar', HarnessStatusbar, WorkbenchPhase.AfterRestored);
 
 registerAction2(class extends Action2 {
   constructor() { super({ id: gatewayMenuCommand, title: { value: t('gateway.control.connections'), original: 'Remote Connections' }, f1: false }); }
@@ -134,19 +134,19 @@ registerAction2(class extends Action2 {
         })), { title: t('statusbar.connectionRemoteHint') }, lifetime.token))?.connection;
         lifetime.check();
         if (target?.gateway_connection_id) {
-          await commands.executeCommand('boxteam.settings.openTarget', managementGateway('settings', lifetime.entryGatewayId),
+          await commands.executeCommand('backyard.settings.openTarget', managementGateway('settings', lifetime.entryGatewayId),
             { source_scope: 'gateway' }, { settingsCategory: 'connections', managementPage: 'connections',
               revealConnection: { id: target.gateway_connection_id } });
         }
         return;
       }
       const choices = [
-        { label: '$(plug) ' + t('gateway.control.connections'), command: 'boxteam.gateway.connections', target: undefined as ManagementTarget | undefined },
-        { label: '$(shield) ' + t('gateway.control.connectionsAndCredentials'), command: 'boxteam.gateway.credentials', target: undefined },
-        { label: '$(pulse) ' + t('gateway.control.runtime'), command: 'boxteam.gateway.runtime', target: undefined },
-        { label: '$(output) ' + t('gateway.control.diagnostics'), command: 'boxteam.gateway.diagnostics', target: undefined },
+        { label: '$(plug) ' + t('gateway.control.connections'), command: 'backyard.gateway.connections', target: undefined as ManagementTarget | undefined },
+        { label: '$(shield) ' + t('gateway.control.connectionsAndCredentials'), command: 'backyard.gateway.credentials', target: undefined },
+        { label: '$(pulse) ' + t('gateway.control.runtime'), command: 'backyard.gateway.runtime', target: undefined },
+        { label: '$(output) ' + t('gateway.control.diagnostics'), command: 'backyard.gateway.diagnostics', target: undefined },
         ...targets.filter(item => item.connection_kind === 'remote_gateway').map(target => ({ label: '$(remote) ' + target.name,
-          description: target.connection_error ?? '', command: 'boxteam.gateway.diagnostics', target })),
+          description: target.connection_error ?? '', command: 'backyard.gateway.diagnostics', target })),
       ];
       const selected = await quick.pick(choices, { title: t('gateway.control.connections'), placeHolder: t('gateway.control.connectionsDescription') }, lifetime.token);
       lifetime.check();

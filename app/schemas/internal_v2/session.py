@@ -598,7 +598,7 @@ class SessionSkillUntrackResultDTO(BaseModel):
     """复用生产 CSM load_skill(mode=untrack) 的同一结果合同（脱敏 DTO）。
 
     不含物理路径、locator、credential 或正文；display_uri 只能是
-    boxteam:// 虚拟资源 URI。
+    backyard:// 虚拟资源 URI。
     """
 
     model_config = ConfigDict(hide_input_in_errors=True)

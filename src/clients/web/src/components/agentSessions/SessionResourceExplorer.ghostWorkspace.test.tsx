@@ -20,7 +20,7 @@ import { installGatewayTestWindow } from "../../tests/fixtures/session/gatewayBr
 import { createDeferredResult } from "../../tests/fixtures/session/asyncControl";
 import SessionResourceExplorer, { type SessionResourceExplorerActions } from "./SessionResourceExplorer";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
-import { FederatedSearchEventDTO } from "../../types/protocol_generated/boxteam/search/v1/public";
+import { FederatedSearchEventDTO } from "../../types/protocol_generated/backyard/search/v1/public";
 import { setLocaleResources } from "../../../../shared/core/i18n/index.js";
 import chinese from "../../../../shared/core/i18n/messages/zh-cn.json";
 
@@ -211,7 +211,7 @@ async function renderExplorer(options: {
 function viewDiagnostic(tree: ReactTestRenderer, index = 0): void {
   const toggle = tree.root.findAllByProps({ className: "navigation-problems" })[0];
   if (toggle) act(() => toggle.findByType("button").props.onClick());
-  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看日志"));
+  const buttons = tree.root.findAllByType("button").filter(button => button.children.includes("查看诊断详情") || button.props["aria-label"] === "查看诊断详情");
   act(() => buttons[index].props.onClick());
 }
 
@@ -483,19 +483,22 @@ describe("会话目录更新保持树行稳定", () => {
     return { tree, pages, base, updateOutbox, refresh };
   }
 
-  test("会话图标显示展开状态，折叠与展开同步更新提示和子节点", async () => {
+  test("有子项的会话通过整行展开和折叠，两种状态均显示双气泡", async () => {
     const { tree } = await mountCatalog("session");
     const toggle = () => tree.root.findByProps({ "aria-label": "折叠会话 parent" });
-    expect(toggle().findByProps({ className: "codicon codicon-chevron-down" })).toBeDefined();
+    expect(toggle().findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
+    expect(toggle().props["aria-expanded"]).toBe(true);
+    expect(toggle().findAll(node => node.type === "span" && node.props.className?.includes("codicon-chevron"))).toHaveLength(0);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
     expect(tree.root.findByProps({ "aria-label": "stable" }).props['aria-expanded']).toBeUndefined();
     await act(async () => toggle().props.onClick());
     const collapsed = tree.root.findByProps({ "aria-label": "展开会话 parent" });
     expect(collapsed.props["aria-expanded"]).toBe(false);
-    expect(collapsed.findByProps({ className: "codicon codicon-chevron-right" })).toBeDefined();
+    expect(collapsed.findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
+    expect(collapsed.findAll(node => node.type === "span" && node.props.className?.includes("codicon-chevron"))).toHaveLength(0);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(0);
     await act(async () => collapsed.props.onClick());
-    expect(toggle().findByProps({ className: "codicon codicon-chevron-down" })).toBeDefined();
+    expect(toggle().props["aria-expanded"]).toBe(true);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
     act(() => tree.unmount());
   });
@@ -568,13 +571,15 @@ describe("会话目录更新保持树行稳定", () => {
     await act(async () => toggle.props.onClick());
     expect(toggle.props["aria-expanded"]).toBe(true);
     expect(toggle.props["aria-busy"]).toBe(true);
-    expect(toggle.findByProps({ className: "codicon codicon-loading codicon-modifier-spin" })).toBeDefined();
+    expect(toggle.findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
+    expect(toggle.findByProps({ className: "codicon codicon-loading codicon-modifier-spin session-resource-branch-loading" })).toBeDefined();
     expect(item.findAllByProps({ className: "session-resource-state" })).toHaveLength(0);
     expect(item.findAllByProps({ role: "treeitem" })).toHaveLength(1);
     expect(tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` })).toBe(stable);
     await act(async () => deferred.release(apiSuccessResponse(catalogPage("parent", []))));
     expect(toggle.props["aria-busy"]).toBeUndefined();
     expect(item.props["aria-expanded"]).toBeUndefined();
+    expect(toggle.findByProps({ className: "codicon codicon-comment" })).toBeDefined();
     expect(item.findAllByProps({ role: "group" })).toHaveLength(0);
     expect(childReads).toBe(1);
     act(() => tree.unmount());

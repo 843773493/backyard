@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -177,8 +177,8 @@ async def test_main_http_uses_backend_uuid_and_preserves_request_identity(
     assert main == TARGET_THREAD
     request = http_context.requests[0]
     assert request.url.path == f"/api/v1/sessions/{TARGET_SESSION}/main-thread"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert request.headers["X-BoxTeam-Gateway-Id"] == "gateway_3097a8378d6e2c98a52a687e4a004769"
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Gateway-Id"] == "gateway_3097a8378d6e2c98a52a687e4a004769"
     assert request.headers["X-Request-ID"] == REQUEST_ID
     assert request.extensions["timeout"] == {
         "connect": 5, "read": 5, "write": 5, "pool": 5,
@@ -241,7 +241,7 @@ async def test_business_relay_keeps_source_and_body(
         request.url.path
         == f"/api/v1/sessions/{TARGET_SESSION}/communication-observations"
     )
-    assert request.headers["X-BoxTeam-Communication-Origin"] == "gateway_source"
+    assert request.headers["X-Backyard-Communication-Origin"] == "gateway_source"
     assert request.headers["X-Request-ID"] == REQUEST_ID
     import json
 
@@ -294,8 +294,8 @@ async def test_main_http_pool_keeps_concurrent_identity_and_current_projection(
         )
         assert results == [TARGET_THREAD, TARGET_THREAD]
         assert not client.is_closed
-        assert [(request.url.host, request.headers["X-BoxTeam-Workspace-Id"],
-                 request.headers["X-Request-ID"], request.headers["X-BoxTeam-Communication-Origin"])
+        assert [(request.url.host, request.headers["X-Backyard-Workspace-Id"],
+                 request.headers["X-Request-ID"], request.headers["X-Backyard-Communication-Origin"])
                 for request in requests] == [
             ("workspace-one.test", "workspace_one", "req_pool_one", "gateway_one"),
             ("workspace-two.test", "workspace_two", "req_pool_two", "gateway_two"),
@@ -307,7 +307,7 @@ async def test_main_http_pool_keeps_concurrent_identity_and_current_projection(
         assert await resolve("workspace_one", "req_pool_new", "gateway_new") == TARGET_THREAD
         assert requests[-1].url.host == "workspace-new.test"
         assert requests[-1].headers["X-Request-ID"] == "req_pool_new"
-        assert requests[-1].headers["X-BoxTeam-Communication-Origin"] == "gateway_new"
+        assert requests[-1].headers["X-Backyard-Communication-Origin"] == "gateway_new"
 
 
 @pytest.mark.parametrize("change", ["origin", "target", "operation"])
@@ -346,7 +346,7 @@ async def test_discovery_requests_only_explicit_workspace(
     request, = http_context.requests
     assert request.url.host == "workspace.test"
     assert request.url.path == f"/api/internal/workspaces/{WORKSPACE_ID}/session-catalog/discovery/{TARGET_SESSION}"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
 
 
 @pytest.mark.parametrize("change", [
@@ -415,8 +415,8 @@ async def test_navigation_forwards_execution_budget_without_changing_query(http_
     monkeypatch.setattr(workspace_port, "time", clock)
     monkeypatch.setattr(navigation_contract, "time", clock)
     gateway_id = "gateway_3097a8378d6e2c98a52a687e4a004769"
-    uri = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
-    qualified = uri.replace("boxteam://", f"boxteam://{gateway_id}/")
+    uri = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
+    qualified = uri.replace("backyard://", f"backyard://{gateway_id}/")
     query = {"uri": qualified, "operation": "list", "timeout_ms": 1234}
     target = {"gateway_id": gateway_id, "uri": qualified}
     http_context.data = {"request_id": REQUEST_ID, "data": {"node": {
@@ -434,7 +434,7 @@ async def test_navigation_forwards_execution_budget_without_changing_query(http_
 @pytest.fixture
 def mutation_body():
     gateway = "gateway_3097a8378d6e2c98a52a687e4a004769"
-    uri = f"boxteam://{gateway}/workspace/{WORKSPACE_ID}/resources/files/root/%E6%96%87%20%E4%BB%B6.txt"
+    uri = f"backyard://{gateway}/workspace/{WORKSPACE_ID}/resources/files/root/%E6%96%87%20%E4%BB%B6.txt"
     return {
         "source_gateway_id": "gateway_source", "source_workspace_id": WORKSPACE_ID,
         "mutation_target": {"gateway_id": gateway, "uri": uri, "mutation_kind": "text"},
@@ -453,7 +453,7 @@ def mutation_response(mutation_body):
 
 @pytest.mark.parametrize("address", [
     "/private/target.txt", r"C:\private\target.txt", r"\\host\share\target.txt",
-    "relative/target.txt", "file:///private/target.txt", "boxteam://invalid",
+    "relative/target.txt", "file:///private/target.txt", "backyard://invalid",
 ])
 @pytest.mark.parametrize("location", [("receipt", "target"), ("receipt", "files", 0, "path")])
 async def test_text_mutation_rejects_invalid_output_addresses_at_target_port(

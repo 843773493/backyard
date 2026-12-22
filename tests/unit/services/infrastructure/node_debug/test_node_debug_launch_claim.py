@@ -48,7 +48,7 @@ def _create_session(resolver: object, session_id: str, *, parent_session_id: str
 def session_tree(tmp_path: Path):
     from app.core.path_utils import get_session_path_resolver
 
-    resolver = get_session_path_resolver(tmp_path / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(tmp_path / ".bkyd" / "sessions")
     resolver.initialize()
     _create_session(resolver, _PARENT_SESSION_ID)
     _create_session(resolver, _CHILD_SESSION_ID, parent_session_id=_PARENT_SESSION_ID)

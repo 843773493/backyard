@@ -6,8 +6,8 @@ import { applyEdits, modify, parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_SHARED_SOURCE_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_SHARED_SOURCE_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], modelRequests: [], writes: [], initialization: [] };
 let browser, page;
@@ -22,14 +22,14 @@ try {
     if (/\/messages(?:$|\?)|\/chat\/completions|\/responses(?:$|\?)/.test(url.pathname)) result.modelRequests.push(url.pathname);
     if (request.method() !== 'PUT' || !url.pathname.includes('/config/sources/')) return;
     const body = request.postDataJSON(), headers = request.headers();
-    result.writes.push({ path: url.pathname, gatewayId: headers['x-boxteam-target-gateway-id'],
-      workspaceId: headers['x-boxteam-workspace-id'], sourceKey: body.source_key, key: body.idempotency_key });
+    result.writes.push({ path: url.pathname, gatewayId: headers['x-backyard-target-gateway-id'],
+      workspaceId: headers['x-backyard-workspace-id'], sourceKey: body.source_key, key: body.idempotency_key });
   });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const api = (url, owner, init = {}) => page.evaluate(async ({ url, owner, init }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
     const body = await response.json();
     if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
     return { data: body.data, requestId: body.request_id };
@@ -45,7 +45,7 @@ try {
   const tab = index => groups.nth(index).locator('.tabs-container .tab.active');
   const focus = index => command(index === 0 ? 'workbench.action.focusFirstEditorGroup' : 'workbench.action.focusSecondEditorGroup');
   const open = async (owner, key, side = false) => {
-    await command('boxteam.settings.openSource', { location: location(owner, key), openToSide: side });
+    await command('backyard.settings.openSource', { location: location(owner, key), openToSide: side });
     await expect(page.locator('.editor-group-container.active .tab.active')).toContainText(key + '.jsonc');
   };
   const replace = async (index, value) => {
@@ -57,7 +57,7 @@ try {
     await focus(index);
     const response = page.waitForResponse(response => {
       const request = response.request(), pathname = new URL(response.url()).pathname;
-      return request.headers()['x-boxteam-workspace-id'] === owner.workspaceId
+      return request.headers()['x-backyard-workspace-id'] === owner.workspaceId
         && (request.method() === 'PUT' && pathname === sourceUrl(key)
           || request.method() === 'POST' && pathname === sourceUrl(key) + '/preflight' && !response.ok());
     });
@@ -92,7 +92,7 @@ try {
   result.owners = { a: { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId }, b: other };
 
   result.phase = 'navigation-workspace-directory-refresh';
-  await command('boxteam.gateway.connections');
+  await command('backyard.gateway.connections');
   const gatewayDialog = page.locator('.settings-editor:visible');
   await expect(gatewayDialog).toBeVisible();
   await gatewayDialog.locator('.settings-management-actions').getByRole('button', { name: '更多操作...', exact: true }).click();
@@ -154,7 +154,7 @@ try {
   const beforeConflict = result.writes.length;
   const conflict = page.waitForResponse(response => response.request().method() === 'POST'
     && new URL(response.url()).pathname === sourceUrl(sharedKey) + '/preflight'
-    && response.request().headers()['x-boxteam-workspace-id'] === other.workspaceId && response.status() === 409);
+    && response.request().headers()['x-backyard-workspace-id'] === other.workspaceId && response.status() === 409);
   await command('workbench.action.files.save');
   const failed = await conflict;
   await expect(page.locator('.notification-list-item-message').filter({ hasText: '草稿已保留' })).toBeVisible();
@@ -188,8 +188,8 @@ try {
   const chooseGlobalSource = async owner => {
     const listed = page.waitForResponse(response => response.request().method() === 'GET'
       && new URL(response.url()).pathname === '/api/v1/config/sources'
-      && response.request().headers()['x-boxteam-workspace-id'] === owner.workspaceId);
-    const opened = command('boxteam.settings.agents');
+      && response.request().headers()['x-backyard-workspace-id'] === owner.workspaceId);
+    const opened = command('backyard.settings.agents');
     const response = await listed;
     assert.equal(response.status(), 200);
     await opened;
@@ -204,7 +204,7 @@ try {
   const currentPrivate = await source(fixture, privateKey);
   await open(fixture, privateKey);
   await replace(0, currentPrivate.jsonc + '\n' + markerA + '\n');
-  await command('boxteam.settings.agents', location(fixture, privateKey));
+  await command('backyard.settings.agents', location(fixture, privateKey));
   await expect(form).toBeVisible();
   const writesBeforeTargetSwitch = result.writes.length;
   const workspaceSelector = () => page.locator('.settings-editor:visible').getByRole('button', { name: '配置范围', exact: true });

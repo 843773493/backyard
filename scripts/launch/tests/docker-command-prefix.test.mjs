@@ -15,13 +15,13 @@ mkdirSync(artifacts, { recursive: true });
 const target = { docker: { composeProject: "fixture-project" } };
 
 function withPrefix(raw, operation) {
-  const original = process.env.BOXTEAM_DOCKER_COMMAND;
-  if (raw === null) delete process.env.BOXTEAM_DOCKER_COMMAND;
-  else process.env.BOXTEAM_DOCKER_COMMAND = raw;
+  const original = process.env.BACKYARD_DOCKER_COMMAND;
+  if (raw === null) delete process.env.BACKYARD_DOCKER_COMMAND;
+  else process.env.BACKYARD_DOCKER_COMMAND = raw;
   try { return operation(); }
   finally {
-    if (original === undefined) delete process.env.BOXTEAM_DOCKER_COMMAND;
-    else process.env.BOXTEAM_DOCKER_COMMAND = original;
+    if (original === undefined) delete process.env.BACKYARD_DOCKER_COMMAND;
+    else process.env.BACKYARD_DOCKER_COMMAND = original;
   }
 }
 
@@ -52,9 +52,9 @@ source=json.loads(Path(sys.argv[1]).read_text())
 records=[]
 for raw in source['cases'] + [shlex.join(argv) for argv in source['arguments']]:
     if raw is None:
-        os.environ.pop('BOXTEAM_DOCKER_COMMAND', None)
+        os.environ.pop('BACKYARD_DOCKER_COMMAND', None)
     else:
-        os.environ['BOXTEAM_DOCKER_COMMAND']=raw
+        os.environ['BACKYARD_DOCKER_COMMAND']=raw
     try:
         value=docker_command_prefix()
     except ValueError:

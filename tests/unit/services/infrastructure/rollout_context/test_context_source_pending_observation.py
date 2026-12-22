@@ -26,8 +26,8 @@ def _manager(*names: str) -> ContextSourceManager:
                 source_kind="skill",
                 name=name,
                 description=f"{name} Skill",
-                internal_locator=f"/.boxteam/skills/{name}/SKILL.md",
-                resource_uri=f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
+                internal_locator=f"/.bkyd/skills/{name}/SKILL.md",
+                resource_uri=f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
             )
         )
     return manager
@@ -39,7 +39,7 @@ def _install_snapshot(manager: ContextSourceManager, name: str, body: str) -> No
         name=name,
         resource_id=f"skill-entry:test:{name}:activation",
         entry_identity=f"skill-entry:test:{name}",
-        display_uri=f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
+        display_uri=f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
         activation_revision=_revision_of(body),
         body=body,
     )

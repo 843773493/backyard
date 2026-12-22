@@ -1,6 +1,6 @@
 # 目录用途
 
-承载当前工作区文件树的目录观察、持久 operation 存储及执行 worker，由现有 WorkspaceService 唯一装配。真实文件系统保存文件事实，目录版本、操作及恢复状态由当前工作区 `.boxteam/navigation/workspace-files.sqlite` 持有；普通导航不登记逐文件长期身份。
+承载当前工作区文件树的目录观察、持久 operation 存储及执行 worker，由现有 WorkspaceService 唯一装配。真实文件系统保存文件事实，目录版本、操作及恢复状态由当前工作区 `.bkyd/navigation/workspace-files.sqlite` 持有；普通导航不登记逐文件长期身份。
 
 本目录的 operation、worker、上传 staging 和 202 结构仅适用于 `add-itemized-rollout-context` tasks 10.4b 分支①成立后的实施；本轮 navigation011 的固定量化及独立重算已满足该条件，证据归 tasks 10.7。目录说明不能代替其它范围的量化门控。精确子树失效、单目录替换和权威增量收敛持续遵守原文件树合同。
 

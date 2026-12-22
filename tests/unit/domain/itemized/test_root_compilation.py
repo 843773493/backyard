@@ -85,7 +85,7 @@ def test_compile_initial_epoch_builds_single_system_root() -> None:
     assert item.provider_profile == PROFILE
     assert item.tool_compatibility_key == KEY_A
     assert [block["body"] for block in parse_root_section(item.content, tag="context_sources")["sources"]] == ["identity 正文", "AGENTS 正文"]
-    assert item.source_protocol == 3
+    assert item.source_protocol == 4
     assert [p.source_ordinal for p in item.sources] == [0, 1]
     assert [p.source_identity for p in item.sources] == ["identity", "agents"]
     assert item.sources[0].revision == REV_2

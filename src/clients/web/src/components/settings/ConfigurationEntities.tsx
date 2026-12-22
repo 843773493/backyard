@@ -1,8 +1,9 @@
+import { definitionObject, definitionValue, localProfilePath, type DefinitionObject, type ConfigurationSelector } from './configurationDefinition.js';
 import ListFeedback from '../feedback/ListFeedback.js';
 import PanelFeedback from '../feedback/PanelFeedback.js';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
 import { ModelOptionFields } from './ModelOptionFields.js';
 import { ModelOptionsInspection, type ConfigurationOptionsReceipt } from './ModelOptionsInspection.js';
 import type { GatewayWorkspaceRequestTarget } from '../../api/workspaceIdentity.js';
@@ -29,28 +30,6 @@ function ConfigurationTextField({ id, label, path, value, suggestion, disabled, 
   </div>;
 }
 
-export type DefinitionObject = Record<string, unknown>;
-export type ConfigurationSelector = { provider_id: string; model_id?: string };
-/** 只接受本来源目录明确声明的 fragment，不能把继承来源的同名 profile 当成本地定义。 */
-export function localProfilePath(reference: unknown, sourceUri?: string): string[] | undefined {
-  if (typeof reference !== 'string') return undefined;
-  const local = sourceUri && reference.startsWith(sourceUri + '#') ? reference.slice(sourceUri.length) : reference;
-  if (!local.startsWith('#/profiles/')) return undefined;
-  let decoded: string;
-  try { decoded = decodeURIComponent(local.slice(1)); } catch { return undefined; } // 输入中的未完成转义尚不能定位节点。
-  const pointer = decoded.split('/').slice(1);
-  return pointer.length === 2 ? pointer.map(part => part.replace(/~1/g, '/').replace(/~0/g, '~')) : undefined;
-}
-export function definitionObject(value: unknown): DefinitionObject {
-  return value && typeof value === 'object' && !Array.isArray(value) ? value as DefinitionObject : {};
-}
-export function definitionValue(value: unknown, path: readonly (string | number)[]): unknown {
-  for (const key of path) {
-    if (!value || typeof value !== 'object') return undefined;
-    value = (value as Record<string | number, unknown>)[key];
-  }
-  return value;
-}
 const text = (value: unknown): string => typeof value === 'string' ? value : '';
 
 function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inline: boolean;
@@ -70,7 +49,7 @@ function AddModel({ disabled, inline, catalog, onAdd }: { disabled: boolean; inl
 }
 
 /** 只投影当前来源草稿与后端继承回执，不在客户端重建生效配置。 */
-export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onShowActions, onEdit,
+export function ConfigurationEntities({ draft, document, selectedId, selectedModelId, error, onSelect, onSelectModel, onAddModel, onRemoveModel, onShowActions, onEdit,
   onSetSecret, onEditOptions, onEditNodeParent, readPreparedConnection, submissionPending,
   onOpenSource, onConnectionCommit, renderModelProbe, draftVersion, onInspectModel, isNodeReady, onPrepareOptions, catalogTarget, catalogSignal, onProviderTemplate, credentialNames = {} }: {
   credentialNames?: Record<string, string>;
@@ -78,6 +57,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
   onSelect: (id: string) => void;
   onSelectModel?: (id: string) => void;
   onAddModel?: (providerId: string, model: string) => void;
+  onRemoveModel?: (providerId: string, modelId: string) => void;
   onShowActions?: (id: string, modelId: string | undefined, anchor: HTMLElement) => void;
   onEdit: (id: string, path: (string | number)[], value: unknown) => void;
   onEditOptions?: (selector: ConfigurationSelector, path: (string | number)[], value: unknown) => void;
@@ -340,6 +320,10 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
           <h4><TooltipText tooltip={modelTitle}>{t('configuration.catalog.selectedModel', modelTitle)}</TooltipText></h4>
           <div className="configuration-model-actions">
             {testAction}
+            {onRemoveModel && definitionValue(selected.value, modelPath) !== undefined ? <button type="button"
+              disabled={!editable || submissionPending} onClick={() => onRemoveModel(selected.id, modelId)}>
+              {t('configuration.entities.removeModel')}
+            </button> : null}
             {onShowActions ? <TooltipButton type="button" className="configuration-actions-button"
               aria-label={t('configuration.entities.modelActions', modelTitle)} tooltip={t('configuration.entities.modelActions', modelTitle)}
               aria-haspopup="menu" onClick={event => onShowActions(selected.id, modelId, event.currentTarget)}>
@@ -375,7 +359,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
     {selectedId !== undefined && !selected ? <div className="configuration-entity-feedback">
       <p role="alert">{t('configuration.entities.definitionChanged', selectedId)}</p>
     </div> : null}
-    {error ? <p className="failure-summary bt-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
+    {error ? <p className="failure-summary bkyd-error-notice" role="alert">{errorSummary(error)}</p> : <div className="configuration-entity-columns">
       <div className="configuration-definition-selector" ref={providerList}>
         <div className="configuration-directory-heading">{t('configuration.entities.providerList')} · {entries.length}</div>
         {(entries.length > 1 || providerSearch) ? <div className="configuration-entity-field configuration-provider-search">
@@ -389,8 +373,8 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
             const firstModel = entry.models[0]?.model;
             const detail = [firstModel !== name ? firstModel : undefined, t('configuration.catalog.modelCount', entry.models.length),
               peers.length > 1 ? t('configuration.modelPicker.entry', peers.indexOf(entry) + 1) : undefined].filter(Boolean).join(' · ');
-            return <TooltipButton type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
-              tooltip={`${name} · ${detail}`} onClick={() => {
+            return <button type="button" key={entry.id} aria-pressed={entry.id === selected?.id}
+              onClick={() => {
                 if (!providerHeading.current?.getClientRects().length) providerFocus.current = 'detail';
                 if (entry.id !== selected?.id && root.current) root.current.scrollTop = 0;
                 setProviderListFrom(undefined);
@@ -400,7 +384,7 @@ export function ConfigurationEntities({ draft, document, selectedId, selectedMod
               }}>
               <strong>{name}</strong><small>{detail}</small>
               <span className="codicon codicon-chevron-right" aria-hidden="true" />
-            </TooltipButton>;
+            </button>;
           }) : <ListFeedback kind="empty" icon="plug" message={t(document.writable ? 'configuration.catalog.startProvider' : 'configuration.entities.empty')} />}
           {entries.length > 0 && !visibleEntries.length ? <ListFeedback kind="empty" icon="search" message={t('configuration.catalog.noMatches')} /> : null}
         </nav>

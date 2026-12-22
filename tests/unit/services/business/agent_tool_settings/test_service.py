@@ -117,7 +117,7 @@ def _service(
     )
     return AgentToolSettingsService(
         tool_catalog=tool_catalog or _ToolCatalogStub(workspace_config_snapshots.base),
-        selection_store=ToolSelectionStore(boxteam_root=tmp_path / ".boxteam"),
+        selection_store=ToolSelectionStore(backyard_root=tmp_path / ".bkyd"),
         config_service=config_service,
         test_supported_tools={"read_file"},
     )
@@ -140,7 +140,7 @@ def published_tools_case(tmp_path: Path, empty_workspace_scope, workspace_config
             return config.get_active_snapshot(), definitions
 
     catalog = PublishedCatalog(workspace_config_snapshots.base)
-    store = ToolSelectionStore(boxteam_root=empty_workspace_scope[1] / ".boxteam")
+    store = ToolSelectionStore(backyard_root=empty_workspace_scope[1] / ".bkyd")
     service = AgentToolSettingsService(tool_catalog=catalog, config_service=config,
         selection_store=store, test_supported_tools=set())
     return SimpleNamespace(service=service, config=config, store=store, catalog=catalog, old=old, current=current)
@@ -176,7 +176,7 @@ async def test_terminal_display_group_preserves_builtin_execution_restriction(tm
     config.validate_agent_id.side_effect = lambda agent_id: agent_id
     service = AgentToolSettingsService(
         tool_catalog=SimpleNamespace(list_tool_definitions=lambda _: ("paired-snapshot", definitions)),
-        selection_store=ToolSelectionStore(boxteam_root=tmp_path / ".boxteam"),
+        selection_store=ToolSelectionStore(backyard_root=tmp_path / ".bkyd"),
         config_service=config,
         test_supported_tools=set(),
     )
@@ -190,7 +190,7 @@ async def test_terminal_display_group_preserves_builtin_execution_restriction(tm
 @pytest.fixture
 def derived_tools_policy_case(tmp_path):
     state = SimpleNamespace(confirmation=False)
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
     definitions = [{"id": "read_file", "name": "read_file", "origin": "builtin",
                     "description": "读取文件", "parameters": {"type": "object"}}]
     config = SimpleNamespace(use_snapshot=lambda _: nullcontext(), validate_agent_id=lambda name: name,
@@ -313,7 +313,7 @@ async def test_update_selection_rejects_unknown_tool_without_writing(
             )
         )
 
-    assert not (tmp_path / ".boxteam" / "settings" / "tool_selection.json").exists()
+    assert not (tmp_path / ".bkyd" / "settings" / "tool_selection.json").exists()
 
 
 async def test_unknown_tool_selection_maps_to_http_400(tmp_path: Path, workspace_config_snapshots) -> None:
@@ -459,7 +459,7 @@ async def test_update_selection_maps_unknown_agent_to_http_400(
     assert error.value.status_code == 400
     assert "agent missing 不存在" in error.value.detail
     assert not (
-        tmp_path / ".boxteam" / "settings" / "tool_selection.json"
+        tmp_path / ".bkyd" / "settings" / "tool_selection.json"
     ).exists()
 
 
@@ -488,7 +488,7 @@ async def test_update_selection_rejects_dependency_conflict_atomically(
             )
         )
 
-    assert not (tmp_path / ".boxteam" / "settings" / "tool_selection.json").exists()
+    assert not (tmp_path / ".bkyd" / "settings" / "tool_selection.json").exists()
 
 
 async def test_update_selection_accepts_consistent_dependency_changes(

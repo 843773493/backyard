@@ -12,8 +12,8 @@ from contextlib import ExitStack
 from dataclasses import asdict
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import verify_local_control_request
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.request_context import require_current_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, WebSocket
 from pydantic import FiniteFloat
 

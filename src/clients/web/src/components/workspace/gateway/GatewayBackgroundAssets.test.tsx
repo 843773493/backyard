@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import {
+  apiSuccessResponse,
   installGatewayFetch,
   restoreGatewayTestEnvironment,
 } from "../../../tests/fixtures/session/gatewayEnvironment";
@@ -12,6 +13,30 @@ const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "wi
 afterEach(() => {
   restoreGatewayTestEnvironment();
   restoreGlobalDescriptor("window", originalWindowDescriptor);
+});
+
+test("上传使用原素材回执，已有图库只读取一次", async () => {
+  const port = 49_764;
+  installWindow(port);
+  const asset = { asset_id: "imported-asset", original_filename: "lake.png", content_type: "image/png",
+    size: 1024, url: "/api/gateway/ui-assets/imported-asset", imported_at: "2026-12-16T00:00:00Z" };
+  const methods: string[] = [];
+  installGatewayFetch(({ path, method }) => {
+    if (path !== "/api/gateway/ui-assets") return undefined;
+    methods.push(method);
+    return apiSuccessResponse(method === "POST" ? asset : { items: [] });
+  });
+  let renderer!: ReactTestRenderer;
+  await act(async () => { renderer = create(<GatewayBackgroundAssets apiPort={port} gatewayId="test-gateway"
+    onUseImage={async () => undefined} />); });
+  await flush();
+  await act(async () => renderer.root.findByType("input").props.onChange({
+    target: { files: [new File(["image"], "lake.png", { type: "image/png" })], value: "lake.png" },
+  }));
+  await flush();
+  expect(methods).toEqual(["GET", "POST"]);
+  expect(renderer.root.findByProps({ className: "background-image-name" }).props.children).toBe("lake.png");
+  act(() => renderer.unmount());
 });
 
 function installWindow(port: number): void {

@@ -3,7 +3,7 @@ import PanelFeedback from '../../../feedback/PanelFeedback.js';
 import { useState } from 'react';
 import { t } from '../../../../../../shared/core/i18n/index.js';
 import { changeChannelAccount, changeChannelBinding } from '../../../../api/gateway/channels.js';
-import type { ChannelAccountDTO, ChannelBindingTarget, ChannelConfigMutation, ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/boxteam/gateway/v2/channels.js';
+import type { ChannelAccountDTO, ChannelBindingTarget, ChannelConfigMutation, ChannelGatewayTarget, ChannelProviderDTO, ChannelSnapshotDTO } from '../../../../types/protocol_generated/backyard/gateway/v2/channels.js';
 import type { GatewayWorkspace } from '../../../../types/backend.js';
 import { errorMessage } from '../../../../utils/errorMessage.js';
 import { useWarmConfirm } from '../../../shell/WarmConfirmProvider.js';

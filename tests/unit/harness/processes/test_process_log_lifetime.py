@@ -39,7 +39,7 @@ def startup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> ProcessStartup:
     workspace = tmp_path / "workspace"
-    config = workspace / ".boxteam" / "workspace.jsonc"
+    config = workspace / ".bkyd" / "workspace.jsonc"
     config.parent.mkdir(parents=True)
     config.write_text("{}", encoding="utf-8")
     module = workspace_processes if request.param == "workspace" else gateway_processes
@@ -137,15 +137,15 @@ def test_ready_handle_owns_logs_until_close(startup: ProcessStartup) -> None:
 def test_explicit_home_is_used_for_config_and_process(
     startup: ProcessStartup, tmp_path: Path,
 ) -> None:
-    isolated_home = tmp_path / "runtime/run-current/node-current/boxteam-home"
+    isolated_home = tmp_path / "runtime/run-current/node-current/backyard-home"
     artifacts = tmp_path / "runs/run-current/nodes/node-current/artifacts"
     is_workspace = startup.module is workspace_processes
     environment_key = "env_overrides" if is_workspace else "extra_env"
-    launcher_options = {environment_key: {"BOXTEAM_HOME": str(tmp_path / "another-home")}}
-    handle = startup.start(boxteam_home=isolated_home, artifacts_dir=artifacts, **launcher_options)
+    launcher_options = {environment_key: {"BACKYARD_HOME": str(tmp_path / "another-home")}}
+    handle = startup.start(backyard_home=isolated_home, artifacts_dir=artifacts, **launcher_options)
     try:
         startup.module.prepare_test_home.assert_called_once_with(isolated_home, force=is_workspace)
-        assert startup.spawn.call_args.kwargs["env"]["BOXTEAM_HOME"] == str(isolated_home)
+        assert startup.spawn.call_args.kwargs["env"]["BACKYARD_HOME"] == str(isolated_home)
         assert Path(handle.stdout_file.name).parent == artifacts
         assert Path(handle.stderr_file.name).parent == artifacts
     finally:

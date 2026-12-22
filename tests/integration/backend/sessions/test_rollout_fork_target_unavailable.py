@@ -21,7 +21,7 @@ from tests.support.processes.gateway import close_gateway_process
 
 
 def _catalog_facts(node: CommunicationNode) -> dict[str, object]:
-    database = node.workspace / ".boxteam/navigation/session-catalog.sqlite"
+    database = node.workspace / ".bkyd/navigation/session-catalog.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         connection.row_factory = sqlite3.Row
         return {

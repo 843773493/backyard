@@ -185,13 +185,13 @@ Workspace、工作区资源和会话资源的普通 metadata MUST 保持既有�
 
 ### Requirement: 原生目录根绑定必须由目标 Gateway 唯一持有
 
-未注册目录使用 `boxteam://{gateway_authority?}/gateway/{gateway_id}/resources/files/{directory_id}`；`gateway_id` 必须来自目标 Gateway 的真实身份，`directory_id` 是该 Gateway 创建的稳定不透明 UUIDv7 目录绑定 ID，不得由绝对路径、盘符、host、hash 或工作区身份编码而来。其后文件 child 段沿用中央 grammar 的 UTF-8 一次解码规则；不新增 scope、kind 或另一套 parser。工作区内目标优先使用既有 `workspace/.../files/root` URI。
+未注册目录使用 `backyard://{gateway_authority?}/gateway/{gateway_id}/resources/files/{directory_id}`；`gateway_id` 必须来自目标 Gateway 的真实身份，`directory_id` 是该 Gateway 创建的稳定不透明 UUIDv7 目录绑定 ID，不得由绝对路径、盘符、host、hash 或工作区身份编码而来。其后文件 child 段沿用中央 grammar 的 UTF-8 一次解码规则；不新增 scope、kind 或另一套 parser。工作区内目标优先使用既有 `workspace/.../files/root` URI。
 
-目标 Gateway 控制面 MUST 唯一持久化 `(gateway_id, directory_id, native_root)`，以保留用户选定目录及快捷方式跨重启重开能力。此项是唯一控制面根绑定，展示与诊断路径不能替代该绑定；Workspace、会话快捷方式、文件 operation、目录 revision、分页 cursor、SSE、模型与联邦 projection 只保存或传输规范 URI。目录绑定不得加入工作区注册表、创建 `.boxteam/`、伪造 workspace_id、启动新工作区或自动注册。Gateway 不枚举文件、不编辑正文、不另建文件执行 owner。
+目标 Gateway 控制面 MUST 唯一持久化 `(gateway_id, directory_id, native_root)`，以保留用户选定目录及快捷方式跨重启重开能力。此项是唯一控制面根绑定，展示与诊断路径不能替代该绑定；Workspace、会话快捷方式、文件 operation、目录 revision、分页 cursor、SSE、模型与联邦 projection 只保存或传输规范 URI。目录绑定不得加入工作区注册表、创建 `.bkyd/`、伪造 workspace_id、启动新工作区或自动注册。Gateway 不枚举文件、不编辑正文、不另建文件执行 owner。
 
 目录选择/路径归一入口 MUST 先固定目标 Gateway 与已有执行路由，在目标端按原生语义解释用户相对/绝对路径；相对路径以明确的工作区或目录 URI 为基准。普通目录选择只返回规范 URI、显示名与能力，不返回 native_root。创建和使用绑定沿用当前文件入口的身份认证与目标端文件权限，不从目录选择推导工作区管理授权。原生管理入口的工作区注册合同保持独立。
 
-添加工作区界面可以请求用于编辑的目录展示地址，联邦请求需要目标 Gateway 授予 `managed_workspace_admin`。展示地址由目标 Gateway 按其平台和主目录生成，仅用于地址栏及创建确认；目录引用及注册继续使用规范 URI。缺失路径可以返回最近可浏览的祖先与待确认目标的 URI，浏览本身不创建目录。用户确认后，沿现有工作区注册入口提交目标 URI 与创建目录选项。
+添加工作区界面可以请求用于编辑的目录展示地址，联邦请求由目标 Gateway 按 `multi-workspace-backend-mounting` 的工作区管理授权合同判定 `managed_workspace_admin`。展示地址由目标 Gateway 按其平台和主目录生成，仅用于地址栏及创建确认；目录引用及注册继续使用规范 URI。缺失路径可以返回最近可浏览的祖先与待确认目标的 URI，浏览本身不创建目录。用户确认后，沿现有工作区注册入口提交目标 URI 与创建目录选项。
 
 实际浏览、编辑和已有集合操作 MUST 继续由目标机器上的同一 `WorkspaceService` / `WorkspaceFileOperations` 执行。执行路由所选工作区仅承载当前操作所属服务，不是该目录的资源归属；不能因执行路由或激活工作区切换重写 URI。Gateway 仅在已认证的同机控制面调用链中将根临时交给该 owner；客户端提供的内部绑定载体必须被移除，不能覆盖控制面事实。根不得复制为浏览器、模型、联邦或 source/relay 的另一权威资源绑定。远端由其原生 Gateway 解析目录绑定；source/relay 不解释目标路径、不用自己的根代执行。
 
@@ -200,7 +200,7 @@ Workspace、工作区资源和会话资源的普通 metadata MUST 保持既有�
 #### Scenario: 未注册目录的浏览编辑与快捷方式重开
 
 - **WHEN** 用户选择工作区外的真实目录，浏览并编辑文件，保存快捷方式后重启 Gateway/Backend 再打开该快捷方式
-- **THEN** 同一目录 URI 仍访问原目录及编辑后的内容；工作区注册表和目录内 `.boxteam/` 均无新增；真实根仅由原生 Gateway 作为权威绑定持有，快捷方式、文件操作目标、cursor 和事件仍引用 URI；展示与诊断可保留目标机器路径
+- **THEN** 同一目录 URI 仍访问原目录及编辑后的内容；工作区注册表和目录内 `.bkyd/` 均无新增；真实根仅由原生 Gateway 作为权威绑定持有，快捷方式、文件操作目标、cursor 和事件仍引用 URI；展示与诊断可保留目标机器路径
 
 #### Scenario: 跨 Gateway 目录只在原生目标执行
 
@@ -289,7 +289,7 @@ Workspace、工作区资源和会话资源的普通 metadata MUST 保持既有�
 
 URI 的 scope MUST 取自**定稿闭集** `workspace` | `user` | `gateway` | `inline`（依据权威表：`builtin` 正名为 `inline`；`user` 为本次新增；`memory` 已移出）。该闭集与每个 scope 的 scope_id 取值来源 MUST 由本 capability 的**唯一一张表**规定，其它模块与 change MUST NOT 自行发明 scope 名或 scope_id 语义。该表 MUST 与 `multi-workspace-backend-mounting` 的挂载模型保持一致（其 `workspace` scope 的 scope_id 与显式 HTTP 寻址的 workspace_id 同源）；本 capability 与该 change MUST NOT 各自定义 scope_id 取值语义，取值规则一律以本表为唯一出处。
 
-`memory` 不是 URI scope，MUST NOT 出现在闭集内。解析器 MUST NOT 保留两点式 `boxteam://memory/{scope}/{name}` 特例分支或对应构造函数；该形态缺少 `resources` 固定段和 kind，MUST 以 `unknown_scope` 类拒绝码明确拒绝，不得接受或产出。
+`memory` 不是 URI scope，MUST NOT 出现在闭集内。解析器 MUST NOT 保留两点式 `backyard://memory/{scope}/{name}` 特例分支或对应构造函数；该形态缺少 `resources` 固定段和 kind，MUST 以 `unknown_scope` 类拒绝码明确拒绝，不得接受或产出。
 
 `scope_id` 段 **MUST 对所有 scope 都出现且必填**，MUST NOT 只对某个 scope 必填。`scope_id` MUST 由**真实身份推导**，MUST NOT 硬编码字面量，MUST NOT 依赖隐含上下文（依据权威表）：
 
@@ -337,7 +337,7 @@ URI 的 scope MUST 取自**定稿闭集** `workspace` | `user` | `gateway` | `in
 
 #### Scenario: memory 特例分支必须被物理移除并以 unknown_scope 拒绝
 
-- **WHEN** 调用方提交 `boxteam://memory/{scope}/{name}` 一类两点式字符串
+- **WHEN** 调用方提交 `backyard://memory/{scope}/{name}` 一类两点式字符串
 - **THEN** 解析器侧 MUST 已物理移除该两点式特例分支，并以 `unknown_scope` 类拒绝码 fail-closed 拒绝；MUST NOT 按 URI 解释该字符串，MUST NOT 为其定义 scope_id
 
 ### Requirement: inline scope 的 scope_id 由 manifest 的 distribution 与 version 定稿推导
@@ -398,11 +398,11 @@ URI 的 scope MUST 取自**定稿闭集** `workspace` | `user` | `gateway` | `in
 
 ### Requirement: gateway scope 的 scope_id 由 Gateway 身份文件按请求注入推导
 
-`gateway` scope 的 `scope_id` MUST 为**真实 gateway_id**，取值来源定稿为 `${BOXTEAM_HOME}/gateway/identity.json` 中由 `app/gateway/credentials.py:138` 的 `load_or_create_gateway_id` 生成的随机不透明 id（形如 `gateway_<32hex>`）。MUST NOT 取自 host:port、监听端口或任何瞬时通道标识（channel instance/epoch/route）。
+`gateway` scope 的 `scope_id` MUST 为**真实 gateway_id**，取值来源定稿为 `${BACKYARD_HOME}/gateway/identity.json` 中由 `app/gateway/credentials.py:138` 的 `load_or_create_gateway_id` 生成的随机不透明 id（形如 `gateway_<32hex>`）。MUST NOT 取自 host:port、监听端口或任何瞬时通道标识（channel instance/epoch/route）。
 
 `scope_id` MUST 由真实身份推导，MUST NOT 硬编码字面量；gateway 与 inline 分别消费真实 gateway_id 与 distribution_id。
 
-**注入 owner MUST 为 Gateway 侧**：Gateway 代理 `/api/v1/*` 时 MUST 附加 Gateway 身份头，workspace 后端 MUST 从请求上下文读入。头名 MUST 按既有 `X-BoxTeam-*` 约定命名，定稿为 `X-BoxTeam-Gateway-Id`（既有头为 `X-BoxTeam-Federation-Token`/`X-BoxTeam-Workspace-Id`，见 `app/gateway/auxiliary_proxy.py:91-92`、`app/gateway/registry.py:1837-1838`；仓库此前无 gateway 身份头）。MUST NOT 改写或复用 `X-Request-ID` 的语义与职责（AGENTS.md：任何一层不得补造第二个请求 ID）。
+**注入 owner MUST 为 Gateway 侧**：Gateway 代理 `/api/v1/*` 时 MUST 附加 Gateway 身份头，workspace 后端 MUST 从请求上下文读入。头名 MUST 按既有 `X-Backyard-*` 约定命名，定稿为 `X-Backyard-Gateway-Id`（既有头为 `X-Backyard-Federation-Token`/`X-Backyard-Workspace-Id`，见 `app/gateway/auxiliary_proxy.py:91-92`、`app/gateway/registry.py:1837-1838`；仓库此前无 gateway 身份头）。MUST NOT 改写或复用 `X-Request-ID` 的语义与职责（AGENTS.md：任何一层不得补造第二个请求 ID）。
 
 **架构性约束**：同一 workspace 后端可被不同 Gateway 挂载，故 gateway 身份 MUST **按请求注入并读取**，MUST NOT 用进程级单例或「当前激活」态。
 
@@ -413,7 +413,7 @@ URI 的 scope MUST 取自**定稿闭集** `workspace` | `user` | `gateway` | `in
 #### Scenario: gateway scope_id 按请求注入推导
 
 - **WHEN** Gateway 代理一个 `/api/v1/*` 请求给 workspace 后端，且 workspace 后端为 `gateway` scope 构造 URI
-- **THEN** Gateway MUST 附加 `X-BoxTeam-Gateway-Id`；后端 MUST 从请求上下文读入该值并作为 `scope_id`（即 `identity.json` 里的真实 gateway_id），MUST NOT 取 host:port、监听端口或字面量 `local`
+- **THEN** Gateway MUST 附加 `X-Backyard-Gateway-Id`；后端 MUST 从请求上下文读入该值并作为 `scope_id`（即 `identity.json` 里的真实 gateway_id），MUST NOT 取 host:port、监听端口或字面量 `local`
 
 #### Scenario: gateway 身份缺失或非法时 fail-closed
 
@@ -430,7 +430,7 @@ URI 的 scope MUST 取自**定稿闭集** `workspace` | `user` | `gateway` | `in
 统一 URI 语法 MUST 为：
 
 ```text
-boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonical path segments}
+backyard://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonical path segments}
 ```
 
 可选 authority 承载稳定 gateway_id；scope_id 对所有 scope 必填，`resources` 是固定保留段，kind 取自本规范闭集。系统 MUST 由唯一寻址 owner 根据 kind 的根模板区分结构/身份段和文件路径段，不得将整条 URI 套用同一个动态段字符表。结构关键字必须精确匹配大小写；身份段继续使用其闭合 ASCII profile（通用动态身份段为 `[A-Za-z0-9_-]`，业务 ID 同时遵守自身 profile），不得百分号解码、折叠大小写或用文件名规则放宽身份校验。
@@ -452,7 +452,7 @@ boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonical
 #### Scenario: 资源激活消费者复用文件段语法
 
 - **WHEN** 合法文件 URI 进入资源激活 provenance、serde 或历史存储恢复
-- **THEN** 合法性只由中央 grammar 判定，不先套用内部 identity 的百分号限制，也不因文件名含 `.boxteam` 或 `read_file_path` 字样而拒绝；非法输入继续保留原领域错误码及诊断边界。新引用由原构造入口规范编码，已经冻结的合法 URI 则按原字节保存和恢复，不在读取时重新规范化、查询当前文件或改投目标
+- **THEN** 合法性只由中央 grammar 判定，不先套用内部 identity 的百分号限制，也不因文件名含 `.bkyd` 或 `read_file_path` 字样而拒绝；非法输入继续保留原领域错误码及诊断边界。新引用由原构造入口规范编码，已经冻结的合法 URI 则按原字节保存和恢复，不在读取时重新规范化、查询当前文件或改投目标
 
 #### Scenario: 非法 escape 和路径穿越在访问前失败
 
@@ -471,7 +471,7 @@ boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonical
 
 ### Requirement: kind 闭集定稿且描述符闭集独立不可混用
 
-URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder`。`attachments` 只允许 workspace scope，目录根为 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。
+URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder`。`attachments` 只允许 workspace scope，目录根为 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。
 
 语法 kind 与语义来源描述符 kind MUST 分开：描述符仍只有 `agent-spec`/`skills`，普通 files 导航不会创建来源描述符。后续扩展必须先在本 owner 更新模板和能力，不存在通用未知 kind fallback；旧 memory 两点式仍拒绝。
 
@@ -492,7 +492,7 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 
 ### Requirement: 导航形态与操作能力必须由资源 owner 公布
 
-资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；通过领域 URI 访问固定修订文件或受 owner 管理的产物时，通用写工具不得绕过该 URI 的能力。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。普通文件入口 MUST 以明确的目标、访问权限和实际文件系统边界判断能力，不因目录名为 `.boxteam` 增加过滤、只读或禁止操作的规则。
+资源根 MUST 公布 `resource_shape=directory|file|domain_object` 和允许的 operations。仅 directory 根或其真实目录子节点、且公布 child path 规则时可追加相对文件段；file 节点不可追加子路径，domain_object 按 owner 给出的引用、结构化 view 和领域操作访问。导航能力不等于写权限；通过领域 URI 访问固定修订文件或受 owner 管理的产物时，通用写工具不得绕过该 URI 的能力。根定位和读取必须校验实际 containment，越界 symlink 不得成为访问另一根的后门。普通文件入口 MUST 以明确的目标、访问权限和实际文件系统边界判断能力，不因目录名为 `.bkyd` 增加过滤、只读或禁止操作的规则。
 
 技能包根为 `.../resources/skills/{name}`，name 仍是 catalog 的身份段；其后是文件路径段，可定位 SKILL.md、references、scripts 和其它真实多层文件。工作区文件树使用本 owner 登记的 files/root 根。附件目录使用本 owner 登记的 workspace attachments 根；原件为其 `original/content` child，预览和处理结果仍在同一根内。agent-spec 和 config 的现有逻辑地址是单文件引用；session/assembly 是领域对象，工具结果由原 owner 在 `session/{session_id}/tool-results/{result_id}` 模板下公布单文件引用。旧 `session/{session_id}/attachments/{attachment_id}` 模板仅保留封存历史解析，各身份段不是任意文件路径，不用于新上传；全部模板遵循统一 scope/authority 语法，不公开底层私有存储树。根名与 URI 模板由本 owner 固定登记，不运行动态插件注册。
 
@@ -508,9 +508,9 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 
 #### Scenario: 点号目录沿用普通文件操作
 
-- **WHEN** 用户或 Agent 通过普通文件入口访问名为 `.boxteam` 的目录及其文件
+- **WHEN** 用户或 Agent 通过普通文件入口访问名为 `.bkyd` 的目录及其文件
 - **THEN** 在同一目标机器使用相同的路径解析、列表、读取、编辑、搜索、观察及传输规则，不根据目录名调整能力；所有适用的权限与越界检查仍执行
-- **AND** 系统提示词的运行时信息标明 `.boxteam/` 是工作区数据目录；工具不附加专用提醒或路径规则
+- **AND** 系统提示词的运行时信息标明 `.bkyd/` 是工作区数据目录；工具不附加专用提醒或路径规则
 - **AND** 通过 skills、配置、附件或 Session 等领域 URI 操作时，仍由相应 owner 公布和校验能力
 
 #### Scenario: 读取技能入口不激活
@@ -714,7 +714,7 @@ URI SHALL 只表达由资源 owner 公布模板与访问合同的真实可寻址
 
 **`inline` 来源有 URI**：它是发行包内真实存在的 JSONC 文件（`configs/workspace_inline.jsonc` / `configs/gateway_inline.jsonc`，经 `resolve_config_resource_source` 的 `is_file()` 校验），有稳定 disk 载体。
 
-**config URI 的尾段形态（定稿）**：尾段 MUST 取该来源的**逻辑资源名**，MUST NOT 取原始文件名。尾段 MUST 是**单段**、MUST 落在动态段闭合 charset `[A-Za-z0-9_-]` 内、MUST NOT 含点号——真实文件名 `workspace_inline.jsonc` / `gateway_inline.jsonc` 的点号与扩展名不可原样入 URI（`parse_resource_uri` 对含 `.` 的尾段以 `invalid_character` fail-closed 拒绝，该 charset MUST NOT 放宽、MUST NOT 新增转义后门）。每条 `ConfigSource` 的 URI MUST 指向该记录的逻辑来源文件，并与其 `layer` 兄弟字段保持来源一致（`layer` 仍留在 URI 之外，不进 URI 字符串）；这不是 layer 与尾段的全局一对一映射，同一 `inline` layer 可以分别指向 `workspace_inline` 与 `gateway_inline`。规范形态即 `boxteam://{scope}/{scope_id}/resources/config/{logical_source_name}`，其中 `scope`/`scope_id` 按本 capability 的 scope 闭集 requirement 取值（`inline` 层取 `scope=inline` 与真实 `distribution_id`），逻辑资源名取该层可寻址载体的逻辑名（如 `workspace_inline` / `gateway_inline`）。`ConfigSourcesDTO.schema_path` 等 schema 位置字段表示独立配置文件资源地址，按同一 `config` URI 规则定位 `workspace_schema` / `gateway_schema`，不因此创建 `sources[]` 条目或伪造 layer。
+**config URI 的尾段形态（定稿）**：尾段 MUST 取该来源的**逻辑资源名**，MUST NOT 取原始文件名。尾段 MUST 是**单段**、MUST 落在动态段闭合 charset `[A-Za-z0-9_-]` 内、MUST NOT 含点号——真实文件名 `workspace_inline.jsonc` / `gateway_inline.jsonc` 的点号与扩展名不可原样入 URI（`parse_resource_uri` 对含 `.` 的尾段以 `invalid_character` fail-closed 拒绝，该 charset MUST NOT 放宽、MUST NOT 新增转义后门）。每条 `ConfigSource` 的 URI MUST 指向该记录的逻辑来源文件，并与其 `layer` 兄弟字段保持来源一致（`layer` 仍留在 URI 之外，不进 URI 字符串）；这不是 layer 与尾段的全局一对一映射，同一 `inline` layer 可以分别指向 `workspace_inline` 与 `gateway_inline`。规范形态即 `backyard://{scope}/{scope_id}/resources/config/{logical_source_name}`，其中 `scope`/`scope_id` 按本 capability 的 scope 闭集 requirement 取值（`inline` 层取 `scope=inline` 与真实 `distribution_id`），逻辑资源名取该层可寻址载体的逻辑名（如 `workspace_inline` / `gateway_inline`）。`ConfigSourcesDTO.schema_path` 等 schema 位置字段表示独立配置文件资源地址，按同一 `config` URI 规则定位 `workspace_schema` / `gateway_schema`，不因此创建 `sources[]` 条目或伪造 layer。
 
 没有稳定、可寻址来源文件的配置来源 MAY 不带 URI；`runtime_override` 在没有此类文件时 MAY 以 `uri = null` 表达。此时配置来源身份仍独立于 URI，MUST 遵循 requirement「identity 必须独立于 URI 且不跨 scope 混同」与「默认寻址政策必须以 URI 为默认形式」；`uri = null` 只表示来源元数据没有可寻址文件位置，不授权另存原生路径作为备用资源 locator。MUST NOT 将来源身份塞入 URI 或为它编造新的 `kind` / 地址形态。原生文件访问仍由原 owner 执行，展示与诊断路径不替代 config URI。
 
@@ -735,7 +735,7 @@ URI SHALL 只表达由资源 owner 公布模板与访问合同的真实可寻址
 
 ### Requirement: 离线配置诊断必须报告实际位置且保持只读
 
-`python -m configs.boxteam doctor` 与 `diagnose` MUST 共用同一只读诊断链，报告实际读取的 JSONC、schema 和 SQLite 原生位置。JSONC 与 schema 的既有 config URI 继续保留，帮助说明资源归属；物理位置属于本机诊断信息，不成为运行时 ConfigSource 或 SQLite carrier 的公开定位关系，不为 carrier 编造 URI。
+`python -m configs.bkyd doctor` 与 `diagnose` MUST 共用同一只读诊断链，报告实际读取的 JSONC、schema 和 SQLite 原生位置。JSONC 与 schema 的既有 config URI 继续保留，帮助说明资源归属；物理位置属于本机诊断信息，不成为运行时 ConfigSource 或 SQLite carrier 的公开定位关系，不为 carrier 编造 URI。
 
 身份缺失或损坏时 MUST 报告地址不可生成，URI 为空，实际位置与原文件诊断仍保留；不编造身份、不创建目录或状态库。读取使用原输入路径，同一稳定快照供元数据和有效配置合并使用，不从输出 URI 反构造路径。错误继续报告阶段、类别、系统码与解析坐标，保护凭据、配置正文及其他秘密。命令 MUST NOT 修改配置、迁移、备份、身份或状态库。
 
@@ -848,7 +848,7 @@ config `layer` MUST 只表示逻辑配置来源，其闭集与 `precedence` 唯�
 
 ### Requirement: Session 集合与 Thread 创建目标必须有正式领域 URI
 
-统一寻址 owner SHALL 在既有 `session` kind 登记 Workspace Session 集合根 `boxteam://{gateway_authority?}/workspace/{workspace_id}/resources/session`、单 Session `.../resources/session/{session_id}` 和精确 Thread `.../resources/session/{session_id}/threads/{thread_id}`。集合根、Session和Thread均为domain_object，尾段仅按登记的领域模板校验，不允许猜测其私有文件树。集合根只表示工作区会话容器，不以虚构Session ID占位；导航父节点或parent thread以并列结构化引用传递。
+统一寻址 owner SHALL 在既有 `session` kind 登记 Workspace Session 集合根 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/session`、单 Session `.../resources/session/{session_id}` 和精确 Thread `.../resources/session/{session_id}/threads/{thread_id}`。集合根、Session和Thread均为domain_object，尾段仅按登记的领域模板校验，不允许猜测其私有文件树。集合根只表示工作区会话容器，不以虚构Session ID占位；导航父节点或parent thread以并列结构化引用传递。
 
 URI的位置、revision/view/anchor的并列字段及ResourceIdentity职责 MUST 保持原合同。集合、Session和Thread分别从权威workspace/catalog/thread owner取得身份和允许操作；Thread ID必须属于URI中的Session。目标创建使用容器URI与 `new_session_main|new_child_thread` 意图，创建完成返回真实新Thread URI；不能将未创建对象的猜测地址作为已存在资源。对 fork 的 `new_child_thread`，目标 URI 若含已存在 Thread ID，只校验并定位该 Thread 所属 Session；它 MUST NOT 建立新 Thread 的 parent-thread 关系。来源 Thread 仍由独立 source URI 固定，source lineage 与目标导航/Thread parent 关系分离；不得从 source 或 target URI 推断 parent-thread。
 

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam.gateway.v2 import public_pb2
+from backyard.gateway.v2 import public_pb2
 from fastapi import FastAPI
 from google.protobuf.descriptor_pb2 import FieldDescriptorProto, FileDescriptorSet
 from google.protobuf.json_format import ParseDict
@@ -57,7 +57,7 @@ def test_configuration_target_parameters_follow_actual_routes(
     gateway_openapi: JsonSchemaValue, path: str, method: str,
 ) -> None:
     parameters = gateway_openapi["paths"]["/api/gateway/config/" + path][method]["parameters"]
-    target = next(item for item in parameters if item["name"] == "X-BoxTeam-Target-Gateway-Id")
+    target = next(item for item in parameters if item["name"] == "X-Backyard-Target-Gateway-Id")
     connection = next(item for item in parameters if item["name"] == "gateway_connection_id")
     assert target["in"] == "header" and target["required"] is False
     assert connection["in"] == "query" and connection["required"] is False

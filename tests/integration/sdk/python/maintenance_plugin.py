@@ -9,13 +9,13 @@ from contextlib import asynccontextmanager
 from importlib.resources import files
 from pathlib import Path
 
-import boxteam_plugin_sdk
+import backyard_plugin_sdk
 import uvicorn
-from boxteam_plugin_sdk.commands import plugin_command_router
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.maintenance import MaintenanceTask, start_maintenance
+from backyard_plugin_sdk.request_context import require_current_request_id
 from fastapi import FastAPI
 
 configure_application_logging(service="offline-sdk-probe")
@@ -49,8 +49,8 @@ async def inspect(arguments, context):
     request_id = require_current_request_id("inspect")
     logger.debug("SDK_DEBUG_MARKER request=%s", request_id)
     logger.warning("SDK_WARNING_MARKER request=%s", request_id)
-    return {"count": count, "request_id": request_id, "sdk": boxteam_plugin_sdk.__file__,
-        "contract": json.loads(files("boxteam_plugin_sdk").joinpath("resources/runtime-contract.json").read_text()),
+    return {"count": count, "request_id": request_id, "sdk": backyard_plugin_sdk.__file__,
+        "contract": json.loads(files("backyard_plugin_sdk").joinpath("resources/runtime-contract.json").read_text()),
         "cwd": str(Path.cwd())}
 
 
@@ -63,7 +63,7 @@ app = FastAPI(lifespan=lifespan)
 
 app.include_router(plugin_command_router({"inspect": inspect}, shutdown=shutdown))
 server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",
-    port=int(os.environ["BOXTEAM_PLUGIN_PORT"]), log_config=None))
+    port=int(os.environ["BACKYARD_PLUGIN_PORT"]), log_config=None))
 server.run()
 if not server.started or server.lifespan.shutdown_failed:
     raise SystemExit(3)

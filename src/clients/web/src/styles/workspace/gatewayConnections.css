@@ -32,13 +32,13 @@
 }
 
 .gateway-local-connection-card strong {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-local-connection-card small {
   margin-top: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-device-icon {
@@ -48,7 +48,7 @@
   height: 36px;
   border-radius: 9px;
   background: var(--gateway-panel-soft);
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 16px;
 }
 
@@ -79,15 +79,15 @@
 }
 
 .gateway-connection-section-heading h2 {
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-connection-section-heading p,
 .gateway-connection-section-heading > span {
   margin-top: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-remote-connection-list article,
@@ -116,8 +116,8 @@
 
 .gateway-device-copy strong {
   overflow: hidden;
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -126,8 +126,8 @@
 .gateway-device-copy code {
   overflow: hidden;
   margin-top: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -139,8 +139,8 @@
 }
 
 .gateway-remote-connection-meta > span {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-remote-connection-meta button,
@@ -150,14 +150,14 @@
   border: 1px solid var(--gateway-border);
   border-radius: 7px;
   background: var(--gateway-input);
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font: inherit;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   cursor: pointer;
 }
 
 .gateway-device-list article > button.danger {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 .gateway-remote-connection-meta button:disabled,
@@ -174,7 +174,7 @@
   justify-content: center;
   min-height: 128px;
   padding: 22px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   text-align: center;
 }
 
@@ -184,13 +184,13 @@
 }
 
 .gateway-connection-empty strong {
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-connection-empty p {
   margin: 5px 0 0;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-federation-peers {
@@ -199,8 +199,8 @@
 
 .gateway-federation-peers h3 {
   margin: 14px 0 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-federation-peers article {
@@ -219,44 +219,44 @@
 }
 
 .gateway-federation-peers strong {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-federation-peers small {
   margin-top: 3px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-connection-dialog {
-  --gateway-accent: var(--bt-button-background);
-  --gateway-accent-foreground: var(--bt-button-foreground);
+  --gateway-accent: var(--bkyd-button-background);
+  --gateway-accent-foreground: var(--bkyd-button-foreground);
   --gateway-accent-soft: color-mix(
     in srgb,
     var(--gateway-accent) 10%,
     transparent
   );
-  --gateway-page: var(--bt-page-background);
-  --gateway-panel: var(--bt-panel-background);
+  --gateway-page: var(--bkyd-page-background);
+  --gateway-panel: var(--bkyd-panel-background);
   --gateway-panel-soft: color-mix(
     in srgb,
     var(--gateway-page) 58%,
     var(--gateway-panel)
   );
-  --gateway-input: color-mix(in srgb, var(--gateway-panel) 82%, var(--bt-surface-raised));
+  --gateway-input: color-mix(in srgb, var(--gateway-panel) 82%, var(--bkyd-surface-raised));
   --gateway-border: var(
-    --bt-panel-border,
-    var(--bt-border)
+    --bkyd-panel-border,
+    var(--bkyd-border)
   );
   padding: 0;
   width: min(680px, calc(100% - 36px));
   max-height: calc(100vh - 36px);
   overflow: auto;
-  border: var(--boxteam-theme-dialog-border-width, 1px) solid var(--boxteam-theme-dialog-border-color, var(--gateway-border));
-  border-radius: var(--boxteam-theme-dialog-radius, 12px);
-  background: var(--bt-menu-background);
-  color: var(--bt-menu-foreground);
-  box-shadow: var(--boxteam-theme-dialog-shadow, 0 20px 60px color-mix(in srgb, var(--bt-text-primary) 28%, transparent));
+  border: var(--backyard-theme-dialog-border-width, 1px) solid var(--backyard-theme-dialog-border-color, var(--gateway-border));
+  border-radius: var(--backyard-theme-dialog-radius, 12px);
+  background: var(--bkyd-menu-background);
+  color: var(--bkyd-menu-foreground);
+  box-shadow: var(--backyard-theme-dialog-shadow, 0 20px 60px color-mix(in srgb, var(--bkyd-text-primary) 28%, transparent));
 }
 
 .gateway-connection-dialog > header {
@@ -276,7 +276,7 @@
   border: 0;
   border-radius: 7px;
   background: var(--gateway-panel-soft);
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .gateway-connection-dialog > header > button {
@@ -289,13 +289,13 @@
 }
 
 .gateway-connection-dialog > header h2 {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-connection-dialog > header p {
   margin-top: 5px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
 }
 
@@ -321,7 +321,7 @@
   border: 1px solid var(--gateway-border);
   border-radius: 9px;
   background: var(--gateway-panel);
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -329,13 +329,13 @@
 
 .gateway-connection-choice-list > button:hover,
 .gateway-connection-host-row:hover {
-  background: var(--bt-hover-background);
+  background: var(--bkyd-hover-background);
 }
 
 .gateway-connection-choice-list > button > .codicon:first-child,
 .gateway-connection-host-row > .codicon:first-child {
   font-size: 17px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .gateway-connection-choice-list strong,
@@ -347,14 +347,14 @@
 
 .gateway-connection-choice-list strong,
 .gateway-connection-host-row strong {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-connection-choice-list small,
 .gateway-connection-host-row small {
   margin-top: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-connection-selection > input,
@@ -362,17 +362,17 @@
   width: 100%;
   height: 35px;
   padding: 0 10px;
-  border: 1px solid var(--bt-input-border);
+  border: 1px solid var(--bkyd-input-border);
   border-radius: 7px;
   outline: none;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
   font: inherit;
 }
 
 .gateway-connection-selection > input:focus,
 .gateway-device-form input:focus {
-  border-color: var(--bt-focus-border);
+  border-color: var(--bkyd-focus-border);
 }
 
 .gateway-connection-host-row {
@@ -405,7 +405,7 @@
 
 .gateway-ssh-host-list .gateway-connection-state small {
   margin-top: 5px;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-ssh-picker-footer,
@@ -436,15 +436,15 @@
   border: 1px solid transparent;
   border-radius: 7px;
   background: transparent;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font: inherit;
   cursor: pointer;
 }
 
 .gateway-ssh-picker-footer button:hover:not(:disabled),
 .gateway-manual-ssh-form > footer button:hover:not(:disabled) {
-  background: var(--bt-hover-background);
-  color: var(--bt-text-primary);
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-text-primary);
 }
 
 .gateway-ssh-picker-footer button.primary,
@@ -474,24 +474,24 @@
 .gateway-manual-ssh-form label > span {
   display: block;
   margin-bottom: 5px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-manual-ssh-form input {
   width: 100%;
   height: 35px;
   padding: 0 10px;
-  border: 1px solid var(--bt-input-border);
+  border: 1px solid var(--bkyd-input-border);
   border-radius: 7px;
   outline: none;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
   font: inherit;
 }
 
 .gateway-manual-ssh-form input:focus {
-  border-color: var(--bt-focus-border);
+  border-color: var(--bkyd-focus-border);
 }
 
 .gateway-device-form {
@@ -502,8 +502,8 @@
 .gateway-device-form label > span {
   display: block;
   margin-bottom: 5px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-device-addresses {
@@ -517,8 +517,8 @@
 
 .gateway-device-addresses legend {
   margin-bottom: 5px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-device-addresses > button {
@@ -531,7 +531,7 @@
   border: 1px solid var(--gateway-border);
   border-radius: 8px;
   background: var(--gateway-panel);
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -548,13 +548,13 @@
 }
 
 .gateway-device-addresses strong {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .gateway-device-addresses small {
   margin-top: 3px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .gateway-device-addresses > button > .codicon:last-child {
@@ -570,13 +570,13 @@
   padding: 10px 11px;
   border-radius: 8px;
   background: var(--gateway-panel-soft);
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size);
   line-height: 1.5;
 }
 
 .gateway-device-address-warning {
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
 }
 
 .gateway-device-permission-note p,
@@ -615,7 +615,7 @@
 }
 
 .gateway-device-created {
-  color: var(--bt-status-success);
+  color: var(--bkyd-status-success);
 }
 
 .gateway-device-info pre {
@@ -625,10 +625,10 @@
   padding: 12px;
   border: 1px solid var(--gateway-border);
   border-radius: 8px;
-  background: var(--bt-code-background);
-  color: var(--bt-text-primary);
-  font-family: var(--bt-font-family-mono);
-  font-size: var(--bt-font-size);
+  background: var(--bkyd-code-background);
+  color: var(--bkyd-text-primary);
+  font-family: var(--bkyd-font-family-mono);
+  font-size: var(--bkyd-font-size);
   line-height: 1.5;
   white-space: pre-wrap;
   word-break: break-all;

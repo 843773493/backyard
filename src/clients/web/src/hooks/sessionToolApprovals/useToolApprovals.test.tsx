@@ -76,3 +76,16 @@ test("等待结束先移除表单时，已发出的审批继续收取原 Job 回
   expect(read).toHaveBeenCalledTimes(1);
   expect(state.receipt).toBeNull();
 });
+
+test("已接受和已消费的审批均直接显示回执", async () => {
+  read.mockResolvedValue([]);
+  await act(async () => { renderer = create(<Probe />); });
+  for (const status of ["accepted", "consumed"] as const) {
+    const payload = { command_id: `command-${status}`, checkpoint_id: "checkpoint-original", responses: [] };
+    const receipt = { command_id: payload.command_id, checkpoint_id: payload.checkpoint_id, status };
+    submit.mockResolvedValueOnce(receipt);
+    await act(async () => { await state.submit("job-original", payload); });
+    expect(state.receipt).toEqual(receipt);
+  }
+  expect(read).toHaveBeenCalledTimes(1);
+});

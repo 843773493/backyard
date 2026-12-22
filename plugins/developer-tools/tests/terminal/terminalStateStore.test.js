@@ -108,7 +108,7 @@ test("旧JSON不会自动读写；显式导入后只读SQLite，重复导入不�
   assert.deepEqual(await readdir(store.stateDir), ["terminals.json"]);
   await store.close();
   const workspaceRoot = path.dirname(path.dirname(store.stateDir));
-  await writeFile(path.join(workspaceRoot, ".boxteam/workspace-identity.json"), JSON.stringify({ workspace_id: store.workspaceId }));
+  await writeFile(path.join(workspaceRoot, ".bkyd/workspace-identity.json"), JSON.stringify({ workspace_id: store.workspaceId }));
   const args = [path.resolve(import.meta.dirname, "../../src/terminal/server/storage/migrations/v3_json_to_v1_sqlite.mjs"), "--workspace", workspaceRoot];
   await assert.rejects(runNode(process.execPath, [...args, "--workspace-id", "00000000-0000-4000-8000-000000000002"]), /工作区 UUID 与权威身份文件不一致/);
   const preview = await runNode(process.execPath, [...args, "--workspace-id", store.workspaceId, "--preview"]);

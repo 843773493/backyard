@@ -62,11 +62,11 @@ export class WorkspacePanel extends ViewPane {
 
   private registerTerminalDrop(): void {
     const document = this.element.ownerDocument;
-    const clear = () => this.element.style.removeProperty('--bt-terminal-frame-pointer-events');
+    const clear = () => this.element.style.removeProperty('--bkyd-terminal-frame-pointer-events');
     // iframe 的拖放事件不冒泡到工作台。仅在拖动终端标签期间让面板接收命中。
     this._register(addDisposableListener(document, 'dragstart', (event: DragEvent) => {
       if (event.dataTransfer?.types.includes(terminalDragType) && draggedTerminalEditor()) {
-        this.element.style.setProperty('--bt-terminal-frame-pointer-events', 'none');
+        this.element.style.setProperty('--bkyd-terminal-frame-pointer-events', 'none');
       }
     }));
     this._register(addDisposableListener(document, 'dragend', clear, true));
@@ -118,8 +118,8 @@ export class WorkspacePanel extends ViewPane {
 
 registerAction2(class extends Action2 {
   constructor() {
-    super({ id: 'boxteam.terminal.moveToPanel', title: { value: t('bottom.terminal.moveToPanel'), original: 'Move Terminal into Panel' },
-      menu: { id: MenuId.EditorTitleContext, group: '2_boxteam_terminal', when: ContextKeyExpr.equals('resourceScheme', terminalScheme) } });
+    super({ id: 'backyard.terminal.moveToPanel', title: { value: t('bottom.terminal.moveToPanel'), original: 'Move Terminal into Panel' },
+      menu: { id: MenuId.EditorTitleContext, group: '2_backyard_terminal', when: ContextKeyExpr.equals('resourceScheme', terminalScheme) } });
   }
 
   async run(accessor: ServicesAccessor, ...args: unknown[]): Promise<void> {

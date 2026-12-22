@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from deepagents.middleware.permissions import FilesystemPermission
 from langchain.agents.middleware import InterruptOnConfig
 from langchain.agents.middleware.types import AgentMiddleware
@@ -205,6 +205,7 @@ def assemble_deep_agent(
     custom_tool_specs: Sequence[ParsedCustomToolSpec] = (),
     tools: Sequence[ToolDefinitionLike] | None = None,
     middleware: Sequence[AgentMiddleware] | None = None,
+    model_logs: LLMLoggingMiddleware | None = None,
     response_format: ResponseFormat[Any] | type | dict[str, Any] | None = None,
     skill_catalog: PublishedSkillCatalog | None = None,
     permissions: list[FilesystemPermission] | None = None,
@@ -752,7 +753,7 @@ def assemble_deep_agent(
         context=f"agent {agent_id} 的运行时工具策略",
     )
     runtime_middleware: list[AgentMiddleware] = (
-        list(middleware) if middleware is not None else [LLMLoggingMiddleware()]
+        list(middleware) if middleware is not None else ([model_logs] if model_logs is not None else [])
     )
     if enabled_runtime_middleware_names is not None:
         runtime_middleware = [
@@ -901,7 +902,6 @@ def assemble_deep_agent(
                                lambda: job_service.notify_execution_input_changed(session_id, thread_id)),
         prepare_debug_context=prepare_debug_context if node_debug_service is not None else None,
         agent_id=agent_id,
-        extension_policy_resolver=resolve_extension_capabilities,
         extension_call_scope=extension_call_scope,
         resource_activation=resource_activation,
         context_read_admission=lambda: session_service.session_read_admission(session_id),

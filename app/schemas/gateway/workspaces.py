@@ -181,6 +181,7 @@ class WorkspaceCopySourceBinding(BaseModel):
 class GatewayWorkspaceListDTO(BaseModel):
     active_workspace: GatewaySearchWorkspaceOwnerDTO | None = None
     items: list[GatewayWorkspaceDTO] = Field(default_factory=list)
+    directory_cursor: str | None = None
 
 
 class AddLocalWorkspaceRequest(BaseModel):

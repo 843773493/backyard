@@ -8,14 +8,14 @@ from collections.abc import Callable
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingConflictError,
     RuntimeLoggingHttpService,
 )
 from pydantic import ValidationError
 
-from app.gateway.runtime import logging_control as logging_control_module
+from app.gateway.runtime import launcher_control
 from app.gateway.runtime.logging_control import RuntimeLoggingProcessControl
 
 
@@ -56,7 +56,7 @@ async def test_status_uses_private_process_channel(
     def respond(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET" and request.url.path == path
         assert request.headers["X-Local-Token"] == "private-control-token"
-        assert "X-BoxTeam-Workspace-Id" not in request.headers
+        assert "X-Backyard-Workspace-Id" not in request.headers
         return httpx.Response(200, json={"data": logging_state, "request_id": "request-a"})
 
     async with control_client(respond) as client:
@@ -151,7 +151,7 @@ async def test_apply_requires_complete_actual_confirmation(
 @pytest.mark.parametrize(("reply", "error_type", "message"), [
     (b'{"ok": true}', RuntimeError, "完整响应前结束"),
     (b'{"ok": "true", "data": {}}\n', ValueError, "明确结果"),
-    (b'{"ok": true}\n', ValueError, "缺少状态"),
+    (b'{"ok": true}\n', ValueError, "缺少结果"),
     ('{"ok": false, "error": "目标进程已退出 😀"}\n'.encode(), RuntimeError, "目标进程已退出 😀"),
     (b'x' * (64 * 1024 + 1) + b'\n', ValueError, "limit"),
     (None, TimeoutError, "^$"),
@@ -182,7 +182,7 @@ async def test_launcher_control_rejects_incomplete_invalid_and_timed_out_respons
             assert address == "/explicit/launcher.sock"
             return await asyncio.open_connection("127.0.0.1", port, limit=64 * 1024)
 
-        monkeypatch.setattr(logging_control_module, "_open_launcher_control", connect)
+        monkeypatch.setattr(launcher_control, "_open_launcher_control", connect)
         async with httpx.AsyncClient(trust_env=False) as client:
             with pytest.raises(error_type, match=message):
                 await RuntimeLoggingProcessControl(client=client, token="private-token").launcher_status(

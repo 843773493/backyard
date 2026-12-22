@@ -64,13 +64,13 @@ async def test_patch_filename_failure_does_not_echo_native_path(
         "windows_drive": r"C:\Users\patch-path-marker\private.txt",
         "windows_unc": r"\\private-host\patch-path-marker\private.txt",
         "traversal": "../patch-path-marker/private.txt",
-        "uri": "boxteam://workspace/patch-path-marker/files/root/private.txt",
+        "uri": "backyard://workspace/patch-path-marker/files/root/private.txt",
         "root": ".",
         "empty": "",
         "nul": "patch-path-marker\x00.txt",
     }[input_form]
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))
-    journal_root = root / ".boxteam/cache/text_mutations"
+    journal_root = root / ".bkyd/cache/text_mutations"
     journals = set(journal_root.glob("*.json"))
     outside = root.parent / "patch-path-marker/private.txt"
     assert not outside.exists()
@@ -474,7 +474,7 @@ def test_apply_patch_tool_returns_json_result(text_mutations_factory,
 
     result = json.loads(result_text)
     assert result["status"] == "success"
-    assert not (workspace_root / ".boxteam/cache/text_mutations").exists()
+    assert not (workspace_root / ".bkyd/cache/text_mutations").exists()
     published, = result["files"]
     assert published == {
         "path": result["target"] + "/tool.txt", "operation": "add", "state": "published",
@@ -733,7 +733,7 @@ def test_lock_release_failure_does_not_erase_confirmed_publication(empty_workspa
     assert (empty_workspace_scope[1] / "confirmed.txt").read_bytes() == b"published"
 
 
-@pytest.mark.parametrize("target", ["boxteam://workspace/bad/resources/files/root", "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
+@pytest.mark.parametrize("target", ["backyard://workspace/bad/resources/files/root", "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/skills/demo"])
 def test_patch_invalid_root_fails_before_publication(text_mutations_factory, empty_workspace_scope, target):
     root = empty_workspace_scope[1]
     tool = create_apply_patch_tool(text_mutations=text_mutations_factory(root))

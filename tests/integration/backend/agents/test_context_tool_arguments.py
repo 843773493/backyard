@@ -90,7 +90,7 @@ async def test_context_tools_publish_closed_schema_and_pair_argument_errors(
     assert any(marker in match["preview"] for match in search_result["matches"])
 
     # 只冷读产品实际生成的 canonical 与 assembly，不替产品补建执行状态。
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:
         items = cold._storage.storage.read_items(session, thread)
         attempts = [item for item in items if item.semantic_kind == "tool_result"
                     and item.projection_identity is not None

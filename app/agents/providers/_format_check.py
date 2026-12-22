@@ -364,7 +364,7 @@ def check_tool_call_arguments_complete(chunks: Sequence[ChatGenerationChunk]) ->
     return FormatCheckItem(
         name="完成流的工具参数必须是完整 JSON 对象", passed=not invalid,
         detail=f"不完整调用: {invalid}" if invalid else "",
-        remediation="Responses added 参数仅作快照；delta 从头累积，done 核快照并补齐未投递后缀，不能重复拼接或把空参数解释为 {}。",
+        remediation="Responses added 登记调用身份；delta 从头累积，done 校验完整 JSON 对象并补齐未投递后缀。",
     )
 
 

@@ -35,9 +35,9 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
     evidence: dict[str, object] = {}
     artifacts = case.context.artifacts_dir
     definitions = artifacts / "definitions.json"
-    receipts = case.workspace_root / ".boxteam/mcp-tool-receipts.jsonl"
-    home = case.context.boxteam_home_for_node(request.node.nodeid)
-    package_root = home / "plugins/packages/boxteam.mcp-stdio" / case.package_version
+    receipts = case.workspace_root / ".bkyd/mcp-tool-receipts.jsonl"
+    home = case.context.backyard_home_for_node(request.node.nodeid)
+    package_root = home / "plugins/packages/backyard.mcp-stdio" / case.package_version
 
     def installed_content() -> dict[str, str]:
         return {path.relative_to(package_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
@@ -55,7 +55,7 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
     archive = _skill_package(artifacts / "mcp-bridge.zip", prepared_mcp_stdio_package)
     package_digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     tool_source: dict[str, object] = {
-        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id, "package_id": "boxteam.mcp-stdio",
+        "gateway_id": case.gateway_id, "workspace_id": case.workspace_id, "package_id": "backyard.mcp-stdio",
         "plugin_id": "stdio", "package_version": case.package_version, "package_digest": package_digest,
         "service_id": "mcp", "contract_version": 1,
     }
@@ -69,8 +69,8 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         original_content = installed_content()
         assert "guides/probe/SKILL.md" in original_content
         await _publish(case, {"plugins": {
-            "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True}]},
-            "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+            "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True}]},
+            "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
                 "command": sys.executable, "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"), str(definitions), str(receipts), "--page-size", "1"],
                 "cwd": str(Path.cwd()),
             }}}},
@@ -80,7 +80,7 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         await _publish(case, {"mcp": {"servers": {"probe": {
             "enabled": True, "transport": "plugin", "service": {
                 "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-                "package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
+                "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
             },
         }}}}, "mcp-plugin-connect")
         before = await _catalog(case)
@@ -94,9 +94,9 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         children = {process.pid for process in child_processes}
         assert children, "stdio Server 必须实际由插件进程持有"
         evidence.update(plugin_before=plugin, catalog_before=before, stdio_children_before=sorted(children))
-        case.client.headers.pop("X-BoxTeam-Target-Gateway-Id", None)
-        case.client.headers.pop("X-BoxTeam-Gateway-Id", None)
-        case.client.headers.pop("X-BoxTeam-Workspace-Id", None)
+        case.client.headers.pop("X-Backyard-Target-Gateway-Id", None)
+        case.client.headers.pop("X-Backyard-Gateway-Id", None)
+        case.client.headers.pop("X-Backyard-Workspace-Id", None)
         case.restart_gateway()
         _, old_alive = await asyncio.to_thread(
             psutil.wait_procs, [plugin_process, *child_processes], timeout=5,
@@ -107,9 +107,9 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         active = response.json()["data"]["active_workspace"]
         assert active["workspace_id"] == case.workspace_id
         case.client.headers.update({
-            "X-BoxTeam-Target-Gateway-Id": active["gateway_id"],
-            "X-BoxTeam-Gateway-Id": active["gateway_id"],
-            "X-BoxTeam-Workspace-Id": active["workspace_id"],
+            "X-Backyard-Target-Gateway-Id": active["gateway_id"],
+            "X-Backyard-Gateway-Id": active["gateway_id"],
+            "X-Backyard-Workspace-Id": active["workspace_id"],
         })
         cold_plugin = await _plugin(case, state="ready")
         assert cold_plugin["instance"]["instance_id"] != instance["instance_id"]
@@ -151,7 +151,7 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         # 显式重启只替换原插件实例；原 MCP owner 必须显式重连后再执行。
         response = await case.client.post("/api/gateway/service-plugins/restart", json={
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
+            "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
             "revision": after_plugin["revision"],
         })
         response.raise_for_status()
@@ -224,11 +224,11 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
             # 先沿产品入口结清连接，再关闭外部 HTTP 资产。
             await _publish(case, {"mcp": {"servers": {}}}, "mcp-disconnect-external")
         await _publish(case, {"plugins": {
-            "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": False}]},
+            "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": False}]},
         }, "mcp": {"servers": {"probe": {
             "enabled": False, "transport": "plugin", "service": {
                 "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-                "package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
+                "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "service_id": "mcp",
             },
         }}}}, "mcp-disabled-offline-config")
         stopped = await _plugin(case, state="stopped")
@@ -239,20 +239,20 @@ async def test_stdio_plugin_preserves_results_and_survives_backend_restart(
         response.raise_for_status()
         disabled, = response.json()["data"]
         assert disabled["status"] != "ready" and disabled["tools"] == []
-        old_route = (f"/api/gateway/service-plugins/boxteam.mcp-stdio/stdio/instances/{instance['instance_id']}/services/mcp/"
+        old_route = (f"/api/gateway/service-plugins/backyard.mcp-stdio/stdio/instances/{instance['instance_id']}/services/mcp/"
                      f"?package_version={case.package_version}&workspace_id={case.workspace_id}")
         response = await case.client.post(old_route, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
         assert response.status_code == 409, response.text
         assert (await _plugin(case))["instance"] is None, "普通读取和失效调用不得重新启动插件"
         assert installed_content() == original_content, "运行、Skill加载、工具调用及重启不能改写安装内容"
-        assert not (case.workspace_root / ".boxteam/plugins").exists(), "工作区不安装插件副本"
+        assert not (case.workspace_root / ".bkyd/plugins").exists(), "工作区不安装插件副本"
         blocked = await case.client.post("/api/gateway/service-plugins/uninstall", json={
-            "gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+            "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
         })
         assert blocked.status_code == 409 and "configuration" in blocked.text
         await _publish(case, {"plugins": {"runtime": {"entries": []}}, "mcp": {"servers": {}}}, "mcp-plugin-unbind")
         response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
-            "gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+            "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
         })
         response.raise_for_status()
         assert not package_root.exists() and receipts.is_file()

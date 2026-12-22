@@ -73,7 +73,7 @@ async def history(case: CommunicationCase, session: str, thread: str) -> TurnHis
 
 
 def associations(case: CommunicationCase) -> tuple[tuple[str, ...], ...]:
-    database = case.workspace / ".boxteam/attachments/catalog.sqlite"
+    database = case.workspace / ".bkyd/attachments/catalog.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
         return tuple(connection.execute(
             "SELECT attachment_id,session_id,thread_id,binding_token,state "
@@ -115,7 +115,7 @@ async def test_parallel_threads_keep_fifo_context_and_upload_identity_through_re
     child = SessionForkResultDTO.model_validate(response.json()["data"])
     assert child.session.session_id == session and child.thread_id != initial.thread_id
     threads = (initial.thread_id, child.thread_id)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in threads}
     assert roots[threads[0]] != roots[threads[1]]
     baseline = {thread: await history(case, session, thread) for thread in threads}

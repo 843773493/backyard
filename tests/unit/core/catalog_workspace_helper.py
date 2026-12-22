@@ -144,14 +144,14 @@ def build_catalog_workspace(
     workspace_id: str | None = None,
     sessions_dirname: str = "sessions",
 ) -> CatalogWorkspaceContext:
-    """构造新形态工作区：标准 ``<root>/.boxteam/sessions`` 布局 + 全新链。
+    """构造新形态工作区：标准 ``<root>/.bkyd/sessions`` 布局 + 全新链。
 
     ``workspace_id`` 缺省使用固定测试 UUID（可传 ``generate_workspace_id()``
     换取独立标识）。store 直接构造（空 catalog 起步），不经
     path_utils 工厂。
     """
     resolved_workspace_root = tmp_path / "workspace"
-    sessions_root = resolved_workspace_root / ".boxteam" / sessions_dirname
+    sessions_root = resolved_workspace_root / ".bkyd" / sessions_dirname
     navigation_root = sessions_root.parent / "navigation"
     store = SessionCatalogStore(
         navigation_root / "session-catalog.sqlite",

@@ -14,13 +14,13 @@ PYTHON_COMMAND_SOURCE = '''
 import os, asyncio, json
 from fastapi import FastAPI
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
-from boxteam_plugin_sdk.commands import plugin_command_router
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.request_context import require_current_request_id
 configure_application_logging(service='command-proof')
 # 模拟同协议新增的可选展示字段，不改变执行合同。
-commands = json.loads(os.environ['BOXTEAM_PLUGIN_COMMANDS'])
-os.environ['BOXTEAM_PLUGIN_COMMANDS'] = json.dumps([{**command, 'future_optional': {'icon': 'inspect'}} for command in commands])
+commands = json.loads(os.environ['BACKYARD_PLUGIN_COMMANDS'])
+os.environ['BACKYARD_PLUGIN_COMMANDS'] = json.dumps([{**command, 'future_optional': {'icon': 'inspect'}} for command in commands])
 async def execute(arguments, context):
     await context.progress(1, 2, require_current_request_id('execute') + ':' + context.call.call_id)
     if arguments['mode'] == 'wait': await asyncio.Event().wait()
@@ -32,19 +32,19 @@ async def execute(arguments, context):
 async def shutdown(): server.should_exit = True
 app = FastAPI()
 app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']),
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']),
     log_config=None))
 asyncio.run(server.serve())
 '''
 
 NODE_COMMAND_SOURCE = '''
 import http from 'node:http';
-import { createPluginRuntimeManagement } from '@boxteam/plugin-sdk/runtime';
-import { createRuntimeLogger } from '@boxteam/plugin-sdk/logging';
+import { createPluginRuntimeManagement } from '@backyard/plugin-sdk/runtime';
+import { createRuntimeLogger } from '@backyard/plugin-sdk/logging';
 const logger = createRuntimeLogger('command-proof');
 const readJson = async req => { let text=''; for await (const part of req) text+=part; return text ? JSON.parse(text) : {}; };
 // 模拟同协议新增的可选展示字段，不改变执行合同。
-process.env.BOXTEAM_PLUGIN_COMMANDS = JSON.stringify(JSON.parse(process.env.BOXTEAM_PLUGIN_COMMANDS)
+process.env.BACKYARD_PLUGIN_COMMANDS = JSON.stringify(JSON.parse(process.env.BACKYARD_PLUGIN_COMMANDS)
   .map(command => ({...command, future_optional: {icon: 'inspect'}})));
 const management = createPluginRuntimeManagement({service:'command-proof', logger, readJson,
   shutdown: () => new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())),

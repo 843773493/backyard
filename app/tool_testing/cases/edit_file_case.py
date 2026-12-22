@@ -90,7 +90,7 @@ def create_edit_file_cases() -> list[EditFileScenarioCase]:
             old_string='status = "draft"\nowner = "local-agent"',
             new_string='status = "ready"\nowner = "tool-test"',
             expected_content=(
-                'project = "BoxTeam"\nstatus = "ready"\nowner = "tool-test"\n'
+                'project = "Backyard"\nstatus = "ready"\nowner = "tool-test"\n'
                 'mode = "local"\n'
             ),
         ),

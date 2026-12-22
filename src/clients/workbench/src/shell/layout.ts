@@ -52,4 +52,4 @@ class CompactWorkbench extends Disposable {
   }
 }
 
-registerWorkbenchContribution2('boxteam.compactWorkbench', CompactWorkbench, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.compactWorkbench', CompactWorkbench, WorkbenchPhase.AfterRestored);

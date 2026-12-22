@@ -17,14 +17,14 @@ const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "wi
 const originalFetch = globalThis.fetch;
 const OWNER = { gatewayId: "gateway-tree-menu", workspaceId: "00000000-0000-4000-8000-000000000068" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const workspaceRootUri = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
+const workspaceRootUri = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
 const renderers: ReactTestRenderer[] = [];
 const intentMocks: ReturnType<typeof installWorkspaceFileIntentStoreMock>[] = [];
 
 function assertOwner(init?: RequestInit): void {
   const headers = new Headers(init?.headers);
-  expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-  expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+  expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+  expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
 }
 const treePath = (path: string): string => path ? `${workspaceRootUri}/${path}` : workspaceRootUri;
 

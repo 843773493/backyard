@@ -27,14 +27,15 @@ def iter_catalog_matches(
 
 def catalog_search_terms(
     nodes: Mapping[str, SessionCatalogNodeDTO],
-    *, check: Callable[[], None] = lambda: None,
+    *, check: Callable[[], None] = lambda: None, node_ids: Iterable[str] | None = None,
 ) -> dict[str, CatalogSearchTerms]:
+    selected = nodes.keys() if node_ids is None else tuple(node_ids)
     paths: dict[str, str] = {}
-    for node in nodes.values():
+    for node_id in selected:
         check()
         chain: list[SessionCatalogNodeDTO] = []
         visited: set[str] = set()
-        current = node
+        current = nodes[node_id]
         while current.node_id not in paths:
             check()
             if current.node_id in visited:
@@ -49,8 +50,9 @@ def catalog_search_terms(
             path = f"{path}/{item.name}" if path else item.name
             paths[item.node_id] = path
     terms = {}
-    for node in nodes.values():
+    for node_id in selected:
         check()
+        node = nodes[node_id]
         terms[node.node_id] = (
             node.name.casefold(),
             node.node_id.casefold(),

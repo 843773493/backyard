@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 from starlette.types import ASGIApp
 
 from tests.harness.python.run_context import TestRunContext
@@ -51,7 +51,7 @@ def remote_model_environment(
     request: pytest.FixtureRequest, file_search_web_assets: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[ModelStreamReplay]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(file_search_web_assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(file_search_web_assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
     def start_observed_gateway(*, asgi_app: str, **arguments: object) -> GatewayProcess:
@@ -102,7 +102,7 @@ def test_remote_model_coverage_precedes_quota_and_keeps_query_generation(
                "screenshotPath": str(context.artifacts_dir / "remote-model-coverage.png")}
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         process = subprocess.run(command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_MODEL_COVERAGE_FIXTURE": json.dumps(fixture),
+            env={**os.environ, **temporary, "BACKYARD_MODEL_COVERAGE_FIXTURE": json.dumps(fixture),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, capture_output=True, timeout=255, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_bytes(process.stdout)
     (context.artifacts_dir / "browser.stderr.raw").write_bytes(process.stderr)

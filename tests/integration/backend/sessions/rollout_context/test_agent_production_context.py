@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain.agents.factory import _chain_model_call_handlers
 from langchain.agents.middleware import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, SystemMessage
@@ -89,7 +89,7 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     saver, session, connection, accepted = registry_db
     thread = saver._storage.storage.main_thread_id(session)
     workspace = TestRunContext.from_test_file(Path(request.node.path)).workspace_root
-    skill_file = workspace / ".boxteam" / "skills" / "example" / "SKILL.md"
+    skill_file = workspace / ".bkyd" / "skills" / "example" / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(f"---\nname: example\ndescription: 集成测试 Skill\n---\n{_SKILL_BODY}\n")
     event_service = EventChannelService()
@@ -116,7 +116,7 @@ def factory_context(text_mutations_factory, registry_db, request, monkeypatch):
     config.get_tool_policy_resolver.return_value = ToolPolicyResolver(
         policy_defaults={}, policy_rules={}, restrictions={},
     )
-    selection = ToolSelectionStore(boxteam_root=workspace / ".boxteam")
+    selection = ToolSelectionStore(backyard_root=workspace / ".bkyd")
     captured = {}
     original_create = agent_factory.create_model_call_agent
 
@@ -259,7 +259,7 @@ def test_real_factory_bridge_registers_all_seven_sources_and_uses_sealed_request
         "instruction:compact-tool-usage",
     }
     assert "集成测试 Skill" in outbound.messages[0].content
-    assert "/.boxteam/skills/" not in outbound.messages[0].content
+    assert "/.bkyd/skills/" not in outbound.messages[0].content
     assert manager.prepare_pending() is None
     assert {schema["function"]["name"] for schema in outbound.tools} == set(registered)
     assert connection.execute("SELECT count(*) FROM context_assemblies").fetchone() == (1,)
@@ -337,7 +337,7 @@ def test_factory_skill_graph_blocks_required_capture_and_recovers_without_semant
     assert spec.source_ids == ("skill-source:workspace:example",)
     assert resource_id in registry.descriptor(catalog_id).dependency_resource_ids
     original = registry.snapshot(resource_id)
-    source = files.workspace_root / ".boxteam/skills/example/SKILL.md"
+    source = files.workspace_root / ".bkyd/skills/example/SKILL.md"
     valid = source.read_bytes()
     source.write_bytes(b"---\nname: example\n---\ninvalid\n")
     assert spec.display_uri is not None
@@ -385,7 +385,7 @@ def test_frozen_skill_tool_uses_durable_body_after_live_catalog_changes(
     assert frozen is not None
     original_body = frozen.entries["example"].body
     workspace = TestRunContext.from_test_file(Path(request.node.path)).workspace_root
-    source = workspace / ".boxteam" / "skills" / "example" / "SKILL.md"
+    source = workspace / ".bkyd" / "skills" / "example" / "SKILL.md"
     source.write_text("---\nname: example\ndescription: 当前已更新目录\n---\n新的 live 正文\n")
     bridge = captured["execution"]
     activation_descriptor = bridge._resource_activation._registry.descriptor(

@@ -1,10 +1,10 @@
-# BoxTeam 本地工作区后端接口文档
+# Backyard 本地工作区后端接口文档
 
 > **历史设计。** 下文的路由、事件格式、存储布局和装配示例记录早期方案。当前 Workspace 接口见实际实例的 `/api/v1/docs`，源码定位见[本目录指引](AGENTS.md)。当前常驻事件由领域 HTTP 入口以 NDJSON 交付，页面经 Gateway 的共享 WebSocket 订阅。[页面实时订阅](../architecture/runtime-distribution.md#页面实时订阅)
 
 ## 1. 文档范围
 
-下文记录 BoxTeam 本地工作区 Python 后端接口的早期设计。
+下文记录 Backyard 本地工作区 Python 后端接口的早期设计。
 
 运行方式如下：
 
@@ -34,12 +34,12 @@
 
 ### 2.2 存储位置
 
-本地状态、日志、产物、缓存统一存储于传入工作区下的 `./boxteam` 目录。
+本地状态、日志、产物、缓存统一存储于传入工作区下的 `./backyard` 目录。
 
 目录结构如下：
 
 ```text
-./boxteam/
+./backyard/
 ├── logs/
 ├── artifacts/
 ├── cache/
@@ -678,10 +678,10 @@ Job 事件总线只向在途订阅者投递，不在内存保留历史；无人�
 ```yaml
 openapi: 3.1.0
 info:
-  title: BoxTeam Local Workspace API
+  title: Backyard Local Workspace API
   version: 1.0.0
   description: |
-    BoxTeam 本地工作区异步多智能体 Python 后端接口。
+    Backyard 本地工作区异步多智能体 Python 后端接口。
 servers:
   - url: /api/v1
 security:
@@ -1439,7 +1439,7 @@ from app.api.tools import router as tools_router
 from app.api.workspace import router as workspace_router
 
 app = FastAPI(
-    title="BoxTeam Local Workspace API",
+    title="Backyard Local Workspace API",
     version="1.0.0",
     openapi_url="/api/v1/openapi.json",
     docs_url="/api/v1/docs",
@@ -1495,7 +1495,7 @@ app.include_router(config_router, prefix="/api/v1")
 
 ## 26. 文档结论
 
-本接口文档定义 BoxTeam 的本地工作区异步多智能体后端。
+本接口文档定义 Backyard 的本地工作区异步多智能体后端。
 
 后端具有以下特征：
 
@@ -1507,4 +1507,4 @@ app.include_router(config_router, prefix="/api/v1")
 - 统一使用 Job 控制接口实现暂停、恢复、取消、插话与跳步
 - 多智能体编排由运行时内部实现
 
-该文档作为 BoxTeam 本地后端接口与代码实现的标准契约。
+该文档作为 Backyard 本地后端接口与代码实现的标准契约。

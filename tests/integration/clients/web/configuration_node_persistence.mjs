@@ -5,8 +5,8 @@ import { parse } from 'jsonc-parser';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_NODE_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_NODE_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], consoleErrors: [], initialization: [], writes: [], saves: [], inspections: [] };
 let browser, context, page, failure;
@@ -31,7 +31,7 @@ try {
   const api = url => page.evaluate(async ({ url, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch(url, { headers: { 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
     const envelope = await response.json();
     if (!response.ok || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(envelope));
     return { data: envelope.data, status: response.status, requestId: envelope.request_id };
@@ -54,7 +54,7 @@ try {
   const model = id => article.locator(`[data-model-id="${id}"]`);
   const modelNode = id => model(id).locator('.configuration-node-reference');
   const openProvider = async id => {
-    await command('boxteam.settings.modelsProviders', location, id);
+    await command('backyard.settings.modelsProviders', location, id);
     await expect(article).toHaveAttribute('data-definition-id', id);
     await openDetails(article.locator('.configuration-provider-connection'));
     await openDetails(providerNode);

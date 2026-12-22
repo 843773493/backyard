@@ -11,7 +11,7 @@ import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
-import { installComposerTestGlobals } from "./composerTestFixtures";
+import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import * as executionApi from "../../api/jobs";
 import * as transfers from "../../api/workspaceFileTransfers";
 
@@ -89,7 +89,7 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
   } as unknown as Actions;
 }
 
-function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactTestRenderer {
+async function mountComposer(actions: Actions, sessionId: string = SESSION_ID): Promise<ReactTestRenderer> {
   const state = appState(sessionId);
   function Boundary(): React.ReactElement {
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -119,6 +119,7 @@ function mountComposer(actions: Actions, sessionId: string = SESSION_ID): ReactT
   if (!renderer) {
     throw new Error("Composer 未渲染");
   }
+  await settleComposerDraftReads();
   return renderer;
 }
 
@@ -147,11 +148,11 @@ function setInputValue(renderer: ReactTestRenderer, value: string): void {
   });
 }
 
-describe("Composer 发送失败回填：不得覆盖在途期间新输入的草稿", () => {
+describe("Composer 草稿保留：提交只释放已接纳的版本", () => {
   test("提交冻结写入失败时恢复输入，阻止发送前丢失草稿", async () => {
     installComposerEnvironment();
     let attempts = 0;
-    const renderer = mountComposer(baseActions({
+    const renderer = await mountComposer(baseActions({
       sendMessage: async () => {
         attempts += 1;
         throw new DOMException("本地提交记录写入失败", "QuotaExceededError");
@@ -161,8 +162,8 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
 
     await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
     expect(attempts).toBe(1);
@@ -171,35 +172,36 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
     act(() => renderer.unmount());
   });
 
-  test("在途失败回填只补空白输入，不覆盖用户新输入内容", async () => {
+  test("在途失败保留默认草稿的新文字", async () => {
     installComposerEnvironment();
     let rejectSend: (error: unknown) => void = () => undefined;
-    const renderer = mountComposer(baseActions({
+    const renderer = await mountComposer(baseActions({
       sendMessage: () => new Promise<void>((_resolve, reject) => {
         rejectSend = reject;
       }),
     }), "session_rollback_input");
 
     setInputValue(renderer, "第一条");
-    act(() => {
+    await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await flushComposerPersistence();
     });
-    expect(inputValue(renderer)).toBe("");
+    expect(inputValue(renderer)).toBe("第一条");
 
     // 第一条仍在途，用户已经输入了下一条（合支持的排队语义，输入框可继续用）。
     setInputValue(renderer, "第二条");
 
     await act(async () => {
       rejectSend(new Error("网络中断"));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
     expect(inputValue(renderer)).toBe("第二条");
     act(() => renderer.unmount());
   });
 
-  test("在途失败回填只补空白附件，不覆盖用户新添加的附件", async () => {
+  test("在途失败保留默认草稿新加的附件和原引用", async () => {
     installComposerEnvironment();
     const committed = new Map<string, transfers.AttachmentTransferReceipt>();
     const upload = spyOn(transfers, "sendAttachmentTransfer").mockImplementation(async (
@@ -229,7 +231,7 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
     };
     let rejectSend: (error: unknown) => void = () => undefined;
     const sentAttachmentNames: (string | null | undefined)[] = [];
-    const renderer = mountComposer(baseActions({
+    const renderer = await mountComposer(baseActions({
       sendMessage: (_content, attachments) => new Promise<void>((_resolve, reject) => {
         sentAttachmentNames.push(...(attachments ?? []).map(attachment => attachment.name));
         rejectSend = reject;
@@ -244,32 +246,32 @@ describe("Composer 发送失败回填：不得覆盖在途期间新输入的草�
           },
           preventDefault: () => undefined,
         });
-        await Promise.resolve();
-        await Promise.resolve();
+        await flushComposerPersistence();
+        await flushComposerPersistence();
       });
     };
 
     await pasteFile("a.txt");
     expect(JSON.stringify(renderer.toJSON())).toContain("a.txt");
     expect(renderer.root.findByProps({ id: "sendButton" }).props["aria-disabled"]).toBe(false);
-    act(() => {
+    await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await flushComposerPersistence();
     });
     expect(sentAttachmentNames).toEqual(["a.txt"]);
-    // 发送后附件托盘已清空。
-    expect(JSON.stringify(renderer.toJSON())).not.toContain("a.txt");
+    expect(JSON.stringify(renderer.toJSON())).toContain("a.txt");
 
     await pasteFile("b.txt");
 
     await act(async () => {
       rejectSend(new Error("网络中断"));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
     const rendered = JSON.stringify(renderer.toJSON());
     expect(rendered).toContain("b.txt");
-    expect(rendered).not.toContain("a.txt");
+    expect(rendered).toContain("a.txt");
     act(() => renderer.unmount());
   });
 });

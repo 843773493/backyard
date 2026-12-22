@@ -98,16 +98,16 @@ const navigationActions = [
 for (const [order, [action, titleKey, icon, group]] of navigationActions.entries()) {
   registerAction2(class extends Action2 {
     constructor() {
-      super({ id: `boxteam.sessions.${action}`, title: t(titleKey), icon,
+      super({ id: `backyard.sessions.${action}`, title: t(titleKey), icon,
         menu: group ? [MenuId.ViewTitle, MenuId.ViewTitleContext].map(id => ({ id,
-          when: ContextKeyExpr.equals('view', 'boxteam.sessions'),
+          when: ContextKeyExpr.equals('view', 'backyard.sessions'),
           group: id === MenuId.ViewTitle ? group : '1_sessions',
           order,
         })) : undefined,
       });
     }
     async run(accessor: ServicesAccessor): Promise<void> {
-      const view = await accessor.get(IViewsService).openView<SessionNavigation>('boxteam.sessions', false);
+      const view = await accessor.get(IViewsService).openView<SessionNavigation>('backyard.sessions', false);
       if (!view) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
       await view.runNavigationAction(action);
     }

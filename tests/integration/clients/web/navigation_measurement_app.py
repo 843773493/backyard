@@ -26,9 +26,9 @@ _trace_dropped = 0
 _trace_capacity = 16_000
 _trace_directory_state: dict[str, dict[str, object]] = {}
 _scan_state = local()
-_kind = os.environ["BOXTEAM_MEASUREMENT_RUNTIME"]
-_trace_enabled = _kind == "backend" and os.environ.get("BOXTEAM_NAVIGATION_TRACE") == "concurrent"
-_roots = tuple(json.loads(os.environ["BOXTEAM_MEASUREMENT_READ_ROOTS"]))
+_kind = os.environ["BACKYARD_MEASUREMENT_RUNTIME"]
+_trace_enabled = _kind == "backend" and os.environ.get("BACKYARD_NAVIGATION_TRACE") == "concurrent"
+_roots = tuple(json.loads(os.environ["BACKYARD_MEASUREMENT_READ_ROOTS"]))
 
 
 def _record(kind: str, path: str | bytes | os.PathLike[str]) -> None:

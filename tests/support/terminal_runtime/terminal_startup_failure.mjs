@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-const controlRoot = process.env.BOXTEAM_TEST_TERMINAL_CONTROL;
+const controlRoot = process.env.BACKYARD_TEST_TERMINAL_CONTROL;
 // 原诊断writer制造真实ENOTDIR；观察日志尝试，不接管状态写入或资源结算。
 if (path.basename(process.argv[1] || "") === "entry.js") {
   const write = process.stderr.write.bind(process.stderr);
@@ -23,7 +23,7 @@ if (path.basename(process.argv[1] || "") === "entry.js") {
   const entry = pathToFileURL(process.argv[1]);
   // 注入实际执行包中的同一模块，不能修改仓库副本却让安装包实例绕过故障屏障。
   const { IsolatedPtyProcess } = await import(new URL("./processes/isolatedPtyProcess.js", entry));
-  const { readProcessStat } = await import(pathToFileURL(createRequire(entry).resolve("@boxteam/plugin-sdk/process-lifecycle")));
+  const { readProcessStat } = await import(pathToFileURL(createRequire(entry).resolve("@backyard/plugin-sdk/process-lifecycle")));
   const start = IsolatedPtyProcess.prototype.start;
 
   IsolatedPtyProcess.prototype.start = async function (options) {
@@ -62,7 +62,7 @@ if (path.basename(process.argv[1] || "") === "entry.js") {
       this.stop = async () => {
         this.stop = stop;
         const db = new DatabaseSync(path.join(process.env.WORKSPACE_ROOT,
-          ".boxteam/terminal-manager/terminals.sqlite"), { readOnly: true });
+          ".bkyd/terminal-manager/terminals.sqlite"), { readOnly: true });
         const records = db.prepare("SELECT payload FROM terminal_records ORDER BY position").all();
         db.close();
         const state = { terminals: records.map(row => JSON.parse(row.payload)) };

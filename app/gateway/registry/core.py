@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal
+from uuid import uuid4
 
 from app.core.identifier import validate_gateway_id
 from app.core.workspace_identity import validate_workspace_id
@@ -22,8 +23,8 @@ if TYPE_CHECKING:
 
 _REGISTRY_SCHEMA_VERSION: Annotated[
     int,
-    "boxteam.version:gateway.workspace-registry",
-    "boxteam.contract-files:/configs/maintenance/workspace_identity_*.py",
+    "backyard.version:gateway.workspace-registry",
+    "backyard.contract-files:/configs/maintenance/workspace_identity_*.py",
 ] = 14
 WorkspaceKey = tuple[str, str]
 WorkspaceSelector = str | WorkspaceKey
@@ -196,6 +197,8 @@ class RegistryCoreMixin:
         self._targets: dict[WorkspaceKey, WorkspaceTarget] = {}
         self._active_workspace: WorkspaceKey | None = None
         self._registry_revision = 0
+        self._directory_epoch = uuid4().hex
+        self._directory_sequence = 0
         self._order_customized = False
         self._runtimes: dict[str, WorkspaceRuntime] = {}
         self._backend_owners: dict[str, ManagedBackendOwner] = {}
@@ -207,7 +210,8 @@ class RegistryCoreMixin:
         self._runtime_generation: str | None = None
         self._route_revisions: dict[WorkspaceKey, int] = {}
         self._route_change_events: dict[WorkspaceKey, asyncio.Event] = {}
-        self._route_reference_counts: dict[WorkspaceKey, tuple[int, int]] = {}
+        # 普通请求、专用长流、可重连的实时观察。
+        self._route_reference_counts: dict[WorkspaceKey, tuple[int, int, int]] = {}
         self._remote_gateway_reference_counts: dict[tuple[str, int], tuple[int, int]] = {}
         self._route_signatures: dict[WorkspaceKey, tuple[object, ...]] = {}
         self._commit_observers: list[Callable[[], None]] = []

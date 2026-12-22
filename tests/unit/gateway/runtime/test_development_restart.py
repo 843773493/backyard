@@ -16,9 +16,9 @@ def test_restart_command_is_unavailable_without_development_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     for name in (
-        "BOXTEAM_DEVELOPMENT_RESTART_RUNNER",
-        "BOXTEAM_DEVELOPMENT_RESTART_SCRIPT",
-        "BOXTEAM_DEVELOPMENT_RESTART_CWD",
+        "BACKYARD_DEVELOPMENT_RESTART_RUNNER",
+        "BACKYARD_DEVELOPMENT_RESTART_SCRIPT",
+        "BACKYARD_DEVELOPMENT_RESTART_CWD",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -30,10 +30,10 @@ def test_restart_command_requires_complete_development_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv(
-        "BOXTEAM_DEVELOPMENT_RESTART_RUNNER", str(tmp_path / "bun")
+        "BACKYARD_DEVELOPMENT_RESTART_RUNNER", str(tmp_path / "bun")
     )
-    monkeypatch.delenv("BOXTEAM_DEVELOPMENT_RESTART_SCRIPT", raising=False)
-    monkeypatch.delenv("BOXTEAM_DEVELOPMENT_RESTART_CWD", raising=False)
+    monkeypatch.delenv("BACKYARD_DEVELOPMENT_RESTART_SCRIPT", raising=False)
+    monkeypatch.delenv("BACKYARD_DEVELOPMENT_RESTART_CWD", raising=False)
 
     with pytest.raises(RuntimeError, match="重启配置不完整"):
         resolve_development_restart_command()
@@ -49,9 +49,9 @@ def test_restart_process_uses_validated_command_and_platform_options(
     script = tmp_path / "dev.mjs"
     runner.touch()
     script.touch()
-    monkeypatch.setenv("BOXTEAM_DEVELOPMENT_RESTART_RUNNER", str(runner))
-    monkeypatch.setenv("BOXTEAM_DEVELOPMENT_RESTART_SCRIPT", str(script))
-    monkeypatch.setenv("BOXTEAM_DEVELOPMENT_RESTART_CWD", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_DEVELOPMENT_RESTART_RUNNER", str(runner))
+    monkeypatch.setenv("BACKYARD_DEVELOPMENT_RESTART_SCRIPT", str(script))
+    monkeypatch.setenv("BACKYARD_DEVELOPMENT_RESTART_CWD", str(tmp_path))
     command = resolve_development_restart_command()
     assert command is not None
 
@@ -105,7 +105,7 @@ def test_restart_process_uses_validated_command_and_platform_options(
     assert options["stdin"] == subprocess.DEVNULL
     assert options["stderr"] is options["stdout"]
     assert options["stdout"].closed
-    assert options["env"]["BOXTEAM_RUNTIME_LOG_SINK"]
+    assert options["env"]["BACKYARD_RUNTIME_LOG_SINK"]
     if platform_name == "nt":
         expected_flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200) | getattr(
             subprocess, "DETACHED_PROCESS", 0x8

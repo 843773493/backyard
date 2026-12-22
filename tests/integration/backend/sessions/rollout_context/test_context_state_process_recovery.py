@@ -28,7 +28,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.harness.python.run_context import TestRunContext
@@ -64,7 +66,7 @@ with fixture_catalog_scope() as catalog_owner:
         snapshot = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
         states = saver.load_context_source_control_states(ContextSourceOwnerKey(session, thread))
         desired_tools = ToolSelectionStore(
-            boxteam_root=Path(workspace_root) / ".boxteam"
+            backyard_root=Path(workspace_root) / ".bkyd"
         ).snapshot("default")
         frames = snapshot.seal_binding.prefix.state.frames
         print(json.dumps({
@@ -94,7 +96,7 @@ with fixture_catalog_scope() as catalog_owner:
 def _skill_descriptor(name: str) -> ContextSourceDescriptor:
     return ContextSourceDescriptor(
         source_id=f"skill:{name}", source_kind="skill", name=name,
-        description=f"{name} instructions", internal_locator=f"/.boxteam/skills/{name}/SKILL.md",
+        description=f"{name} instructions", internal_locator=f"/.bkyd/skills/{name}/SKILL.md",
     )
 
 
@@ -103,8 +105,8 @@ def _install_skill_snapshot(manager: ContextSourceManager, bodies: dict[str, str
         catalog_revision="sha256:process-recovery-catalog",
         entries={name: SkillCatalogBinding(
             name=name, resource_id=f"skill-entry:{name}", entry_identity=f"skill-entry:{name}",
-            display_uri=f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
-            activation_revision=_revision(body), body=body,
+            display_uri=f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
+            activation_revision=source_content_hash(body), body=body,
         ) for name, body in bodies.items()},
     ))
 
@@ -121,7 +123,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
     request, session_bundle_factory, frozen_provider_wire, frozen_provider_activation,
 ):
     run = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = run.workspace_root / ".boxteam" / "sessions"
+    sessions = run.workspace_root / ".bkyd" / "sessions"
     session = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session)
     saver = RolloutCheckpointSaver(sessions)
@@ -141,7 +143,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
     manager.load_skill("tracked", mode="tracked")
     manager.load_skill("later-untracked", mode="tracked")
 
-    selection_store = ToolSelectionStore(boxteam_root=run.workspace_root / ".boxteam")
+    selection_store = ToolSelectionStore(backyard_root=run.workspace_root / ".bkyd")
     selection_store.apply_changes(agent_id="default", changes={"read_file": (True, True)})
     initial_selection = selection_store.snapshot("default")
     tool_set = ToolSetSnapshot(
@@ -200,7 +202,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
 
     # 正式 CSM API 更新当前来源：一个 source 解除 tracking，另一个形成未封存 pending candidate。
     assert manager.load_skill("later-untracked", mode="untrack").tracked is False
-    assert manager.observe("skill:tracked", "父进程中新观察的 source revision\n").status == "accepted"
+    assert manager.observe("skill:tracked", "父进程中新观察的 source revision\n", revision=source_content_hash("父进程中新观察的 source revision\n")).status == "accepted"
     pending = manager.prepare_pending()
     assert pending is not None
     assert pending.deltas[0].source_id == "skill:tracked"
@@ -222,8 +224,8 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
             sealed.assembly_id, workspace_id, str(run.workspace_root),
             checkpoint["id"]]
     artifact = run.artifacts_dir / "process-recovery-child.json"
-    boxteam = run.workspace_root / ".boxteam"
-    before_child = _directory_bytes(boxteam)
+    backyard = run.workspace_root / ".bkyd"
+    before_child = _directory_bytes(backyard)
     child = subprocess.run(argv, cwd=run.project_root, capture_output=True, text=True, timeout=30, check=False)
     artifact.write_text(json.dumps({
         "argv": argv, "returncode": child.returncode, "stdout": child.stdout,
@@ -252,7 +254,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
     assert sealed.seal_binding.applied_toolset_revision == tool_set.revision
     assert restored_states["skill:tracked"]["latest_revision"] == pending.deltas[0].revision
     assert restored_states["skill:tracked"]["latest_visible_committed_revision"] != pending.deltas[0].revision
-    assert _directory_bytes(boxteam) == before_child
+    assert _directory_bytes(backyard) == before_child
     assert saver.get_context_assembly(session, thread, assembly_id=sealed.assembly_id) == sealed
     states = {state.source_id: state for state in saver.load_context_source_control_states(owner)}
     assert states["skill:tracked"].latest_revision == pending.deltas[0].revision

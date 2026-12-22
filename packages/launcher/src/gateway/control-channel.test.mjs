@@ -18,7 +18,7 @@ async function observeControlFilesystem(transport, controlUrl) {
   const listenerAddresses = [];
   const platform = transport === "pipe" ? "win32" : "linux";
   const address = transport === "pipe"
-    ? gatewaySupervisorControlAddress("C:\\工作区\\Box Team", { platform })
+    ? gatewaySupervisorControlAddress("C:\\工作区\\Backyard", { platform })
     : "fixture-control.sock";
   const server = new EventEmitter();
   server.listening = false;
@@ -59,15 +59,15 @@ describe("Gateway控制端点的平台与路径归属", () => {
   });
   test("POSIX短home保持原state socket位置", () => {
     for (const platform of ["linux", "darwin"]) {
-      expect(gatewaySupervisorControlAddress("/boxteam", { platform }))
-        .toBe("/boxteam/state/gateway-supervisor.sock");
+      expect(gatewaySupervisorControlAddress("/backyard", { platform }))
+        .toBe("/backyard/state/gateway-supervisor.sock");
     }
   });
   test("长home按规范化归属使用同一有界临时socket", () => {
     const options = { platform: process.platform === "win32" ? "darwin" : process.platform, temporaryDirectory: "/ipc" };
     const home = path.posix.resolve("/", fixtureRoot.replaceAll("\\", "/"), "long-home-".repeat(10));
     const address = gatewaySupervisorControlAddress(home, options);
-    expect(address).toMatch(/^\/ipc\/boxteam-gateway-supervisor-[a-f0-9]{32}\.sock$/);
+    expect(address).toMatch(/^\/ipc\/backyard-gateway-supervisor-[a-f0-9]{32}\.sock$/);
     expect(Buffer.byteLength(address)).toBeLessThanOrEqual(100);
     expect(gatewaySupervisorControlAddress(home + "/.", options)).toBe(address);
     expect(gatewaySupervisorControlAddress(home + "-other", options)).not.toBe(address);
@@ -79,9 +79,9 @@ describe("Gateway控制端点的平台与路径归属", () => {
   });
   test("Windows使用按home稳定区分的命名管道", () => {
     const options = { platform: "win32" };
-    const home = "C:\\工作区\\Box Team";
+    const home = "C:\\工作区\\Backyard";
     const address = gatewaySupervisorControlAddress(home, options);
-    expect(address.startsWith("\\\\.\\pipe\\boxteam-gateway-supervisor-")).toBe(true);
+    expect(address.startsWith("\\\\.\\pipe\\backyard-gateway-supervisor-")).toBe(true);
     expect(gatewaySupervisorControlAddress(home + "\\.", options)).toBe(address);
     expect(gatewaySupervisorControlAddress(home + "-other", options)).not.toBe(address);
   });

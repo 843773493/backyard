@@ -10,8 +10,8 @@ function runDoctor(runtime, home) {
   // 发行入口在 Node 中执行；子进程流语义也由同一运行时交付。
   const script = `
     import { buildDoctorReport } from ${JSON.stringify(doctorModule)};
-    const [runtime, boxteamHome] = process.argv.slice(1);
-    const report = await buildDoctorReport({ runtime: JSON.parse(runtime), boxteamHome });
+    const [runtime, backyardHome] = process.argv.slice(1);
+    const report = await buildDoctorReport({ runtime: JSON.parse(runtime), backyardHome });
     process.stdout.write(JSON.stringify(report));
   `;
   return JSON.parse(execFileSync(node, ["--input-type=module", "-e", script, JSON.stringify(runtime), home], {

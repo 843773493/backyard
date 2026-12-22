@@ -23,7 +23,7 @@ GATEWAY_ID = "gateway_" + "a" * 32
 
 @pytest.fixture
 def identity_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path))
     return tmp_path / "identity.json"
 
 

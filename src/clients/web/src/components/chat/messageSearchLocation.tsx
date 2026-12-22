@@ -1,7 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React from "react";
 import type { ConversationView } from "../../types/frontend";
-import type { TurnMessageLocationDTO, TurnToolResultDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TurnMessageLocationDTO, TurnToolResultDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
 export const MessageSearchLocationContext = React.createContext<{

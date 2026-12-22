@@ -98,6 +98,11 @@ Workspace API MUST（必须）在启动时对账已持久化的执行状态，�
 
 Gateway SHALL（必须）管理服务进程组，并 SHALL（必须）在优雅关闭超时后终止完整进程组。共享 Backend 的清理 MUST 按唯一 owner 执行一次；移除最后成员时 MUST 关闭该 Backend 并释放 owner，成员辅助服务继续按其所属工作区清理。所有失败 MUST 可观察，MUST NOT 以其它成员仍持有的重复句柄伪报关闭成功。
 
+#### Scenario: Backend 接受正常关闭
+
+- **WHEN** 受管 Backend 接受针对原进程和运行代际的关闭请求
+- **THEN** Backend MUST 在回执中返回实际 HTTP 排空期限与应用收尾期限之和。Gateway MUST 在该期限和进程退出余量内等待原进程组实际退出，且 MUST NOT 仅凭关闭回执或 HTTP runner 的完成日志认定进程组已退出
+
 #### Scenario: 子工具忽略关闭请求
 
 - **WHEN** 托管子进程在优雅关闭期限后仍存活

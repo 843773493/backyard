@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -39,7 +39,7 @@ async def test_discover_and_open_workspace_agents(
     assert chromium, "来源入口验收需要 Chromium"
     other = prepare_default_test_workspace(workspace_root=workspace.with_name("resource-B"),
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
-    install_test_workspace_config(workspace_root=other, config_path=workspace / ".boxteam/workspace.jsonc",
+    install_test_workspace_config(workspace_root=other, config_path=workspace / ".bkyd/workspace.jsonc",
                                  schema_path=context.project_root / "configs/workspace_schema.jsonc")
     (workspace / "AGENTS.md").write_text("# 来源 A\nAGENTS-OWNER-A 😀\n", encoding="utf-8")
     (other / "AGENTS.md").write_text("# 来源 B\nAGENTS-OWNER-B 😀\n", encoding="utf-8")
@@ -48,9 +48,9 @@ async def test_discover_and_open_workspace_agents(
                "node", "tests/integration/clients/web/quick_access/resources/agent_spec.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_SOURCE_OTHER_WORKSPACE": str(other),
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "agent-spec.png"),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_SOURCE_OTHER_WORKSPACE": str(other),
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "agent-spec.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

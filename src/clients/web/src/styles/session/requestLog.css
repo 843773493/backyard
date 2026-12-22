@@ -1,8 +1,8 @@
 .request-log-load-older {
   flex: 0 0 auto;
   padding: 2px 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   text-align: center;
 }
 
@@ -16,8 +16,8 @@
 .request-log-card {
   border-color: color-mix(
     in srgb,
-    var(--bt-button-background) 38%,
-    var(--bt-border)
+    var(--bkyd-button-background) 38%,
+    var(--bkyd-border)
   );
 }
 
@@ -63,13 +63,13 @@
 
 .request-log-card-heading > :last-child {
   margin-left: auto;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-card-stats {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-card-stats > span,
@@ -80,10 +80,10 @@
 .request-replay-component > .request-log-collapse-summary > span:not(:first-child),
 .request-replay-tools > .request-log-collapse-summary > span:not(:first-child),
 .request-replay-tool > .request-log-collapse-summary > span {
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 999px;
   padding: 1px 6px;
-  background: color-mix(in srgb, var(--bt-surface-background) 82%, transparent);
+  background: color-mix(in srgb, var(--bkyd-surface-background) 82%, transparent);
   line-height: 1.5;
 }
 
@@ -91,12 +91,21 @@
   display: grid;
   gap: 8px;
   padding: 9px 10px 10px;
-  border-top: var(--bt-surface-border);
+  border-top: var(--bkyd-surface-border);
 }
 
 .request-log-key-flow {
-  border: 1px solid color-mix(in srgb, var(--bt-focus-border) 42%, var(--bt-border));
-  background: color-mix(in srgb, var(--bt-hover-background) 64%, transparent);
+  border: 1px solid color-mix(in srgb, var(--bkyd-focus-border) 42%, var(--bkyd-border));
+  background: color-mix(in srgb, var(--bkyd-hover-background) 64%, transparent);
+}
+
+.request-log-chain-action:hover:enabled {
+  background: var(--bkyd-toolbar-hover-background);
+}
+
+.request-log-chain-action:disabled {
+  color: var(--bkyd-text-disabled);
+  cursor: default;
 }
 
 .request-log-key-flow > .request-log-collapse-summary,
@@ -109,7 +118,7 @@
 .request-log-summary-title,
 .request-replay-component-title {
   min-width: 0;
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font-weight: 700;
 }
 
@@ -132,10 +141,10 @@
   align-items: start;
   gap: 8px;
   min-width: 0;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
   padding: 8px;
-  background: var(--bt-surface-background);
+  background: var(--bkyd-surface-background);
 }
 
 .request-log-flow-index {
@@ -145,9 +154,9 @@
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  color: var(--bt-badge-foreground);
-  background: var(--bt-badge-background);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-badge-foreground);
+  background: var(--bkyd-badge-background);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
 }
 
@@ -165,24 +174,24 @@
 
 .request-log-key-flow-list li > div > span {
   margin-bottom: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-key-flow-list strong {
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
   line-height: 1.45;
   white-space: pre-wrap;
 }
 
 .request-log-summary {
   min-width: 0;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
   padding: 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -190,8 +199,8 @@
 
 .request-log-summary-label {
   margin-bottom: 4px;
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
 }
 
@@ -200,9 +209,9 @@
 .request-log-upstream {
   min-width: 0;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--bt-focus-border) 42%, var(--bt-border));
+  border: 1px solid color-mix(in srgb, var(--bkyd-focus-border) 42%, var(--bkyd-border));
   border-radius: 7px;
-  background: color-mix(in srgb, var(--bt-hover-background) 62%, transparent);
+  background: color-mix(in srgb, var(--bkyd-hover-background) 62%, transparent);
 }
 
 .request-log-called-tools > .request-log-collapse-summary,
@@ -212,8 +221,8 @@
 .request-replay-component > .request-log-collapse-summary,
 .request-replay-tools > .request-log-collapse-summary,
 .request-replay-tool > .request-log-collapse-summary {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-tool-list,
@@ -230,25 +239,25 @@
 
 .request-log-tool-chip {
   min-width: 0;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
   padding: 4px 6px;
-  background: var(--bt-surface-background);
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
+  background: var(--bkyd-surface-background);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
+  line-height: var(--bkyd-line-height-small);
   overflow-wrap: anywhere;
 }
 
 .request-log-tool-chip.called {
-  border-color: color-mix(in srgb, var(--bt-focus-border) 48%, var(--bt-border));
-  background: color-mix(in srgb, var(--bt-button-background) 18%, var(--bt-surface-background));
+  border-color: color-mix(in srgb, var(--bkyd-focus-border) 48%, var(--bkyd-border));
+  background: color-mix(in srgb, var(--bkyd-button-background) 18%, var(--bkyd-surface-background));
 }
 
 .request-log-tool-empty {
   padding: 0 8px 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-replay > .request-log-collapse-summary > .request-log-summary-title {
@@ -269,19 +278,19 @@
 .request-log-upstream-attempt {
   min-width: 0;
   overflow: hidden;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
-  background: var(--bt-surface-background);
+  background: var(--bkyd-surface-background);
 }
 
 .request-log-upstream-attempt > .request-log-collapse-summary {
   padding: 7px 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .request-log-upstream-attempt > .request-log-collapse-summary > :not(:first-child) {
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 999px;
   padding: 1px 6px;
 }
@@ -293,7 +302,7 @@
 .request-log-upstream-payloads strong {
   display: block;
   margin-bottom: 4px;
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
 }
 
 .request-log-upstream-payloads pre {
@@ -305,11 +314,11 @@
 }
 
 .request-log-upstream-error {
-  color: var(--bt-status-danger);
+  color: var(--bkyd-status-danger);
 }
 
 .request-log-legacy {
-  color: var(--bt-status-warning);
+  color: var(--bkyd-text-primary);
 }
 
 .request-replay-list {
@@ -321,9 +330,9 @@
 .request-replay-tool {
   min-width: 0;
   overflow: hidden;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
-  background: var(--bt-surface-background);
+  background: var(--bkyd-surface-background);
 }
 
 .request-replay-component > .request-log-collapse-summary,
@@ -348,7 +357,7 @@
   max-height: min(56vh, 640px);
   margin: 0;
   overflow: auto;
-  border-top: var(--bt-surface-border);
+  border-top: var(--bkyd-surface-border);
   border-radius: 0;
   padding: 8px;
   white-space: pre-wrap;

@@ -12,7 +12,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.model_stream.config import ModelStreamReplay
@@ -68,7 +68,7 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
                  "fetch": {"protocol": "http", "url": f"{base}/{label}/{source_id}/SKILL.md"}, "updates": {"mode": "manual"}}
                 for source_id, priority in (("first", 0), ("higher", 7))]
 
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text())
     workspace_settings = config["settings"]["workspace"]
     workspace_settings.setdefault("runtime", {}).setdefault("gateway", {})["connection"] = {
@@ -86,11 +86,11 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
     (workspace / "AGENTS.md").write_text("# 工作区 A 根来源\n", encoding="utf-8")
     (other / "AGENTS.md").write_text("# 工作区 B 根来源\n", encoding="utf-8")
     for root, label in ((workspace, "A"), (other, "B")):
-        local_skill = root / ".boxteam/skills/network-demo/SKILL.md"
+        local_skill = root / ".bkyd/skills/network-demo/SKILL.md"
         local_skill.parent.mkdir(parents=True, exist_ok=True)
         local_skill.write_text(f"---\nname: different-runtime-name\n---\nLOCAL-SKILL-{label} Ω\n", encoding="utf-8")
-        (root / ".boxteam/skills/missing-entry/nested").mkdir(parents=True)
-        (root / ".boxteam/skills/missing-entry/nested/SKILL.md").write_text("不是顶层入口", encoding="utf-8")
+        (root / ".bkyd/skills/missing-entry/nested").mkdir(parents=True)
+        (root / ".bkyd/skills/missing-entry/nested/SKILL.md").write_text("不是顶层入口", encoding="utf-8")
     registered = await client.post("/api/gateway/managed-workspaces", json={"root_path": str(other), "name": "Skill B"})
     assert registered.status_code == 200, registered.text
     assert len(source.requests) == 4
@@ -110,17 +110,17 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
                "node", "tests/integration/clients/web/quick_access/resources/skill_sources.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
         task = asyncio.create_task(asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_SKILL_FAULT_READY": str(fault_ready),
-                 "BOXTEAM_LOCAL_SKILL_FAULT_READY": str(local_fault_ready), "BOXTEAM_PLUGIN_SKILL_NAME": PLUGIN_SKILL_NAME,
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "skill-sources.png"),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_SKILL_FAULT_READY": str(fault_ready),
+                 "BACKYARD_LOCAL_SKILL_FAULT_READY": str(local_fault_ready), "BACKYARD_PLUGIN_SKILL_NAME": PLUGIN_SKILL_NAME,
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "skill-sources.png"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=195, check=False))
         async with asyncio.timeout(185):
             while not task.done():
                 if local_fault_ready.with_name(local_fault_ready.name + ".request").is_file() and not local_fault_ready.exists():
-                    (other / ".boxteam/skills/network-demo/SKILL.md").unlink()
-                    added = other / ".boxteam/skills/local-new/SKILL.md"
+                    (other / ".bkyd/skills/network-demo/SKILL.md").unlink()
+                    added = other / ".bkyd/skills/local-new/SKILL.md"
                     added.parent.mkdir()
                     added.write_text("LOCAL-NEW-SKILL-B\n", encoding="utf-8")
                     local_fault_ready.touch()
@@ -150,5 +150,5 @@ async def test_local_and_http_skills_discover_open_and_fail_without_runtime_or_r
     with provider.control._condition:
         calls = {key: count for key, count in provider.control._counters.items() if key.startswith("model_call/")}
     assert calls == {}, "Skill 来源浏览与只读打开不得触发模型调用"
-    assert not list((workspace / ".boxteam/sessions").rglob("session.json"))
-    assert not list((other / ".boxteam/sessions").rglob("session.json")), "没有 Thread，不得启动 Agent runtime 编译"
+    assert not list((workspace / ".bkyd/sessions").rglob("session.json"))
+    assert not list((other / ".bkyd/sessions").rglob("session.json")), "没有 Thread，不得启动 Agent runtime 编译"

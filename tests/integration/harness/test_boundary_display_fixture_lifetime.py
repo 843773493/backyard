@@ -123,18 +123,18 @@ def test_boundary_display_failure_releases_resources_and_preserves_errors(
         **os.environ,
         **{name: str(tmp_path) for name in ("TMPDIR", "TMP", "TEMP")},
         # 所有故障均在业务访问前触发，不连接用户服务或构造历史业务数据。
-        "BOXTEAM_BROWSER_BASE_URL": "http://127.0.0.1:1",
-        "BOXTEAM_BROWSER_WORKSPACE_ID": "unused",
-        "BOXTEAM_BROWSER_GATEWAY_ID": "unused",
-        "BOXTEAM_BROWSER_SESSION_ID": "unused",
-        "BOXTEAM_BROWSER_TURN_ID": "unused",
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps({"nativeDirectory": {"sessionId": "unused"}}),
+        "BACKYARD_BROWSER_BASE_URL": "http://127.0.0.1:1",
+        "BACKYARD_BROWSER_WORKSPACE_ID": "unused",
+        "BACKYARD_BROWSER_GATEWAY_ID": "unused",
+        "BACKYARD_BROWSER_SESSION_ID": "unused",
+        "BACKYARD_BROWSER_TURN_ID": "unused",
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({"nativeDirectory": {"sessionId": "unused"}}),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
         or shutil.which("chromium") or shutil.which("chromium-browser"),
-        "BOXTEAM_BROWSER_RESULT_PATH": str(
+        "BACKYARD_BROWSER_RESULT_PATH": str(
             tmp_path / "missing/result.json" if failure_stage == "result-write" else tmp_path / "result.json"
         ),
-        "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(tmp_path / "failure.png"),
+        "BACKYARD_BROWSER_SCREENSHOT_PATH": str(tmp_path / "failure.png"),
     }
     assert environment["PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH"], "装具资源验收需要真实 Chromium"
     with chromium_temporary_environment(tmp_path / "chromium-tmp") as temporary_environment:

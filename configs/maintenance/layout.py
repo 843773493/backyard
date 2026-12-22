@@ -47,7 +47,7 @@ def _validate_candidate(
 ) -> None:
     try:
         schema = _load_schema(schema_path)
-        is_workspace = schema.get("x-boxteam-config-domain") == "workspace"
+        is_workspace = schema.get("x-backyard-config-domain") == "workspace"
         if is_workspace:
             raise ValueError("Workspace 旧布局缺少已验收升级基线，保留原件并阻断升级")
         else:
@@ -131,10 +131,9 @@ def plan_legacy_user_configuration(
     config_root: Path,
     gateway_schema_path: Path,
     workspace_schema_path: Path,
-    legacy_path: Path | None = None,
 ) -> LayoutMigration | None:
     resolved_root = config_root.expanduser().resolve()
-    legacy_path = legacy_path or resolved_root / "boxteam.jsonc"
+    legacy_path = resolved_root / "backyard.jsonc"
     snapshot = read_stable_config_file(legacy_path)
     if snapshot.raw_bytes is None:
         return None
@@ -181,8 +180,8 @@ def plan_legacy_workspace_configuration(
     workspace_root: Path,
     workspace_schema_path: Path,
 ) -> LayoutMigration | None:
-    config_root = workspace_root.expanduser().resolve() / ".boxteam"
-    legacy_path = config_root / "boxteam.jsonc"
+    config_root = workspace_root.expanduser().resolve() / ".bkyd"
+    legacy_path = config_root / "backyard.jsonc"
     snapshot = read_stable_config_file(legacy_path)
     if snapshot.raw_bytes is None:
         return None
@@ -192,7 +191,7 @@ def plan_legacy_workspace_configuration(
     if "gateway" in legacy:
         raise ValueError(
             "工作区级旧配置包含 gateway 字段；Gateway 配置只能迁移到 "
-            f"BOXTEAM_HOME/config/gateway.jsonc: {legacy_path}"
+            f"BACKYARD_HOME/config/gateway.jsonc: {legacy_path}"
         )
     legacy.pop("$schema", None)
     legacy.pop("config_version", None)

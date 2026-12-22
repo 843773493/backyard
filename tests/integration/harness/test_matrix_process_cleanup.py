@@ -121,7 +121,7 @@ def matrix_case(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Matr
         stderr = lifetime.enter_context((artifacts / "stderr.log").open("wb"))
         runner = subprocess.Popen(
             ["bun", str(root / "tests/runner/run-tests.mjs"), "--suite=owned-process"],
-            cwd=tmp_path, env={**os.environ, "BOXTEAM_PROJECT_ROOT": str(tmp_path)},
+            cwd=tmp_path, env={**os.environ, "BACKYARD_PROJECT_ROOT": str(tmp_path)},
             stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True,
         )
         # 两个释放动作独立登记，断言失败也不留下本用例的隔离进程。

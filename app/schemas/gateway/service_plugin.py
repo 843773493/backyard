@@ -8,8 +8,8 @@ from importlib.resources import files
 from pathlib import PurePosixPath
 from typing import Annotated, Literal, get_args
 
-import boxteam_plugin_sdk.commands as _plugin_commands
-from boxteam_plugin_sdk.tool_ui import PluginServiceUi
+import backyard_plugin_sdk.commands as _plugin_commands
+from backyard_plugin_sdk.tool_ui import PluginServiceUi
 from pydantic import (
     AfterValidator,
     BaseModel,
@@ -74,6 +74,9 @@ class RestartPluginRequest(PluginVersionRequest):
     plugin_id: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     revision: str = Field(min_length=1)
     workspace_id: CanonicalWorkspaceId | None = None
+    workspace_attempt_id: str | None = Field(default=None, min_length=1, max_length=64)
+    workspace_config_revision: str | None = Field(default=None, min_length=1, max_length=32)
+    operation_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class PluginToolBinding(_PluginValue):
@@ -293,13 +296,6 @@ class PluginContributions(_PluginValue):
     themes: list[PluginThemeContribution] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def at_least_one_contribution(self) -> PluginContributions:
-        if not any((self.commands, self.menus, self.keybindings, self.configuration is not None,
-                    self.services, self.debuggers, self.skills, self.channels, self.themes)):
-            raise ValueError("插件必须声明至少一种已开放贡献")
-        return self
-
-    @model_validator(mode="after")
     def contribution_ids_are_unique(self) -> PluginContributions:
         for point, field in (("commands", "id"), ("menus", "id"), ("keybindings", "id"),
                              ("services", "service_id"), ("debuggers", "type"), ("skills", "id"), ("channels", "id"), ("themes", "id")):
@@ -318,6 +314,7 @@ class ServicePluginManifest(_PluginValue):
     runtime: PluginRuntime | None = None
     entrypoint: list[str] | None = None
     management_protocol_version: Literal[1] | None = None
+    workspace_host_contract_version: Literal[1] | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def runtime_fields_match(self) -> ServicePluginManifest:
@@ -332,6 +329,8 @@ class ServicePluginManifest(_PluginValue):
             if (getattr(self.contributes, name) is not None if name == "configuration"
                 else bool(getattr(self.contributes, name)))
         }
+        if not contribution_points and self.workspace_host_contract_version is None:
+            raise ValueError("插件必须声明至少一种已开放贡献")
         if set(requirements) != contribution_points:
             raise ValueError("requires 必须与实际声明的贡献逐项一致")
         command_ids = {item.id for item in self.contributes.commands}
@@ -360,13 +359,21 @@ class ServicePluginManifest(_PluginValue):
             for binding in skill.tool_bindings:
                 if binding.service_id is not None and binding.service_id not in service_ids:
                     raise ValueError(f"Skill 工具关联引用了本插件未导出的服务: {binding.service_id}")
-        if self.runtime is None:
+        if self.workspace_host_contract_version is not None:
+            if (self.instance_scope != "workspace" or self.runtime is not None
+                    or self.management_protocol_version is not None):
+                raise ValueError("随附进程内插件须使用 Workspace 范围和宿主合同")
+            if self.entrypoint is None or len(self.entrypoint) != 1:
+                raise ValueError("随附 Workspace 插件必须声明单个包内 Python 入口")
+            if self.contributes.commands or self.contributes.services or self.contributes.debuggers:
+                raise ValueError("随附 Workspace 插件通过宿主接口贡献运行能力")
+        elif self.runtime is None:
             if self.entrypoint is not None or self.management_protocol_version is not None:
                 raise ValueError("纯声明插件不能声明 entrypoint 或管理协议版本")
             if self.contributes.commands or self.contributes.services or self.contributes.debuggers:
                 raise ValueError("命令、服务和调试器贡献必须由代码插件提供")
             return self
-        if self.entrypoint is None or not self.entrypoint or self.management_protocol_version is None:
+        elif self.entrypoint is None or not self.entrypoint or self.management_protocol_version is None:
             raise ValueError("代码插件必须声明 runtime、entrypoint 和 management_protocol_version")
         entry = self.entrypoint[0]
         path = PurePosixPath(entry)
@@ -465,6 +472,9 @@ class PluginSlotStatusDTO(_PluginValue):
     error: str | None = None
     declarative: bool
     instance: PluginInstanceView | None = None
+    workspace_instance_id: str | None = Field(default=None, min_length=1, exclude_if=lambda value: value is None)
+    workspace_attempt_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    workspace_config_revision: str | None = Field(default=None, exclude_if=lambda value: value is None)
     log_id: str | None = None
 
 

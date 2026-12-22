@@ -24,7 +24,7 @@
 
 ### Requirement: 移除控制面注册必须保持原生命周期及数据边界
 
-工作区移除 SHALL 沿原 Gateway 注册及生命周期 owner，不删除磁盘工作区或 `.boxteam`，不等于关闭 Tab、删除会话或停止远端机器。连接移除遵守原 config／manual owner。共享 Backend 操作 SHALL 展示原 generation、完整成员及影响，遵守阻塞和安全／强制动作合同；不逐工作区循环 stop／restart，不把 blocked 回执当成功或自动转为强制。移除后的详情及脏草稿保留原 owner 与不可达原因，不重绑同名目标或自动重新注册。
+工作区移除 SHALL 沿原 Gateway 注册及生命周期 owner，不删除磁盘工作区或 `.bkyd`，不等于关闭 Tab、删除会话或停止远端机器。连接移除遵守原 config／manual owner。共享 Backend 操作 SHALL 展示原 generation、完整成员及影响，遵守阻塞和安全／强制动作合同；不逐工作区循环 stop／restart，不把 blocked 回执当成功或自动转为强制。移除后的详情及脏草稿保留原 owner 与不可达原因，不重绑同名目标或自动重新注册。
 
 #### Scenario: 移除共享 Backend 的工作区成员
 - **WHEN** 用户移除与其他工作区共用 Backend 的工作区，原 owner 返回 blocked 或成员已变化
@@ -48,7 +48,7 @@
 
 ### Requirement: 缓存和存储维护必须区分展示数据与业务数据
 
-缓存入口 SHALL 展示原缓存 owner 已有信息并支持其已有精确清理操作，清除浏览器历史镜像不删除后端历史。工作区数据、Gateway 控制面及产品日志的存储位置与保留配置分别展示；删除、备份、修复等操作只有原 owner 明确提供合同后才可开放，不能新增浏览器扫盘、全库一致性检查、跨目标自动清理或一键删除 .boxteam。客户端展示档案不能创建或恢复旧 Gateway 用户目录。
+缓存入口 SHALL 展示原缓存 owner 已有信息并支持其已有精确清理操作，清除浏览器历史镜像不删除后端历史。工作区数据、Gateway 控制面及产品日志的存储位置与保留配置分别展示；删除、备份、修复等操作只有原 owner 明确提供合同后才可开放，不能新增浏览器扫盘、全库一致性检查、跨目标自动清理或一键删除 .bkyd。客户端展示档案不能创建或恢复旧 Gateway 用户目录。
 
 #### Scenario: 清理当前 Thread 缓存
 - **WHEN** 用户清理 B Thread 的客户端缓存，同时另一组打开 A Thread

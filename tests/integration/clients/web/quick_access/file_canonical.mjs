@@ -12,14 +12,14 @@ async function launchChromium({ run, observe, usePage }) {
   run.addCleanup('canonical-context', () => observe('context.close', () => context.close()));
   const page = await observe('context.newPage', () => context.newPage());
   usePage(page);
-  const baseUrl = required('BOXTEAM_BROWSER_BASE_URL');
+  const baseUrl = required('BACKYARD_BROWSER_BASE_URL');
   const leave = async () => {
-    await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+    await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
     await page.goto(new URL('/api/gateway/health', baseUrl).href);
   };
   return { baseUrl, leave,
     async reload() {
-      await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+      await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
       await page.reload({ waitUntil: 'domcontentloaded' });
     },
     async restore() { await page.goto(baseUrl, { waitUntil: 'domcontentloaded' }); },

@@ -50,7 +50,7 @@ class CatalogNetwork:
 
     def start(self):
         return start_gateway_process(workspace_root=self.workspace, default_backend_url=f"http://127.0.0.1:{self.backends[0].port}",
-                                     port=self.port, boxteam_home=self.home, artifacts_dir=self.artifacts)
+                                     port=self.port, backyard_home=self.home, artifacts_dir=self.artifacts)
 
 
 @pytest.fixture
@@ -61,10 +61,10 @@ def catalog_network(request: pytest.FixtureRequest, integration_workspace_root_p
     workspace = Path(integration_workspace_root_path)
     secondary = workspace / "catalog-secondary"
     prepare_default_test_workspace(workspace_root=secondary, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
-    install_test_workspace_config(workspace_root=secondary, config_path=workspace / ".boxteam/workspace.jsonc",
-                                  schema_path=workspace / ".boxteam/workspace_schema.jsonc")
+    install_test_workspace_config(workspace_root=secondary, config_path=workspace / ".bkyd/workspace.jsonc",
+                                  schema_path=workspace / ".bkyd/workspace_schema.jsonc")
     ports = integration_ports_for_file(Path(request.node.path))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
+    monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{ports.port(20)}")
     home = runtime / "gateway-home"
     root = home / "state/gateway"
     token = root / "credentials/local-token"
@@ -78,7 +78,7 @@ def catalog_network(request: pytest.FixtureRequest, integration_workspace_root_p
         backends = []
         for index, target_root in enumerate((workspace, secondary)):
             backend = start_backend_process(workspace_root=str(target_root), port=ports.port(index), log_name=f"catalog-backend-{index}",
-                                            boxteam_home=home, artifacts_dir=context.artifacts_dir)
+                                            backyard_home=home, artifacts_dir=context.artifacts_dir)
             cleanup.callback(close_backend_process, backend)
             backends.append(backend)
         state = GatewayStateStore(path=root / "gateway.sqlite")
@@ -102,8 +102,8 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
     # 关键目录必须经产品入口建立，不能把镜像或测试预写当作产品成功。
     for index, backend in enumerate(network.backends):
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{backend.port}", headers={**LOCAL_TOKEN_HEADERS,
-            "X-BoxTeam-Workspace-Id": backend.workspace_id, "X-BoxTeam-Gateway-Id": network.gateway_id,
-            "X-BoxTeam-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as client:
+            "X-Backyard-Workspace-Id": backend.workspace_id, "X-Backyard-Gateway-Id": network.gateway_id,
+            "X-Backyard-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as client:
             folder = await submit_navigation_operation(client, "create_folder", name=f"目录报告 {index}")
             assert folder["state"] == "committed"
             folders[backend.workspace_id] = folder["created_node_id"]
@@ -157,7 +157,7 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             assert all(item["schema_version"] == 5 and item["catalog_revision"] >= 1 for item in cached)
             # 普通浏览经真实 Gateway 使用原镜像；写后范围只向目标请求所需页。
             owner = owners[0]
-            headers = {"X-BoxTeam-Workspace-Id": owner["workspace_id"], "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]}
+            headers = {"X-Backyard-Workspace-Id": owner["workspace_id"], "X-Backyard-Target-Gateway-Id": owner["gateway_id"]}
             folder_id = folders[owner["workspace_id"]]
             original_cache = {path: path.stat().st_mtime_ns for path in cache.glob("*.json")}
             samples = []
@@ -187,8 +187,8 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             old_cursor = old_page.json()["data"]["cursor"]
             assert old_cursor
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.backends[0].port}",
-                headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": owner["workspace_id"],
-                    "X-BoxTeam-Gateway-Id": owner["gateway_id"], "X-BoxTeam-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as authoritative:
+                headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": owner["workspace_id"],
+                    "X-Backyard-Gateway-Id": owner["gateway_id"], "X-Backyard-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as authoritative:
                 receipt = await submit_navigation_operation(authoritative, "rename_node", target_node_id=folder_id, name="写后目录")
                 minimum = receipt["committed_catalog_revision"]
                 assert minimum > page["catalog_revision"]
@@ -221,8 +221,8 @@ async def test_gateway_catalog_owner_and_offline_mirror_share_original_pages(cat
             offline_owner = owners[1]
             offline_revision = next(item["catalog_revision"] for item in cached if item["owner"]["workspace_id"] == offline_owner["workspace_id"])
             offline_headers = {
-                "X-BoxTeam-Workspace-Id": offline_owner["workspace_id"],
-                "X-BoxTeam-Target-Gateway-Id": offline_owner["gateway_id"],
+                "X-Backyard-Workspace-Id": offline_owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": offline_owner["gateway_id"],
             }
             offline_scope = {"parent_node_id": folders[offline_owner["workspace_id"]]}
             response = await client.get("/api/v1/session-catalog/children",
@@ -275,14 +275,14 @@ async def test_unreadable_catalog_mirror_does_not_block_gateway_startup_or_autho
 ) -> None:
     network = catalog_network
     primary, secondary = network.backends
-    catalog_headers = {"X-BoxTeam-Target-Gateway-Id": network.gateway_id, "X-BoxTeam-Workspace-Id": secondary.workspace_id}
+    catalog_headers = {"X-Backyard-Target-Gateway-Id": network.gateway_id, "X-Backyard-Workspace-Id": secondary.workspace_id}
     cache_key = hashlib.sha256(f"{network.gateway_id}\n{secondary.workspace_id}".encode()).hexdigest()
     broken = network.home / f"state/gateway/indexes/session-catalogs/owner-v5/{cache_key}.json"
     # 用目录阻断读取与原子替换，直到故障解除，避免启动同步抢先掩盖问题。
     broken.mkdir(parents=True)
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{secondary.port}", headers={**LOCAL_TOKEN_HEADERS,
-        "X-BoxTeam-Workspace-Id": secondary.workspace_id, "X-BoxTeam-Gateway-Id": network.gateway_id,
-        "X-BoxTeam-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as backend:
+        "X-Backyard-Workspace-Id": secondary.workspace_id, "X-Backyard-Gateway-Id": network.gateway_id,
+        "X-Backyard-Navigation-Actor": "guest"}, timeout=25, trust_env=False) as backend:
         created = await submit_navigation_operation(backend, "create_folder", name="镜像故障时仍可读的目录")
         folder_id = created["created_node_id"]
 
@@ -292,7 +292,7 @@ async def test_unreadable_catalog_mirror_does_not_block_gateway_startup_or_autho
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{network.port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=25, trust_env=False) as client:
             roots = "/api/v1/session-catalog/roots"
-            healthy = await client.get(roots, headers={**catalog_headers, "X-BoxTeam-Workspace-Id": primary.workspace_id})
+            healthy = await client.get(roots, headers={**catalog_headers, "X-Backyard-Workspace-Id": primary.workspace_id})
             assert healthy.status_code == 200, healthy.text
             assert healthy.json()["data"]["sync"]["workspace_id"] == primary.workspace_id
             online = await client.get(roots, headers=catalog_headers)
@@ -313,7 +313,7 @@ async def test_unreadable_catalog_mirror_does_not_block_gateway_startup_or_autho
             broken.rmdir()
             recovered = await asyncio.to_thread(start_backend_process,
                 workspace_root=secondary.workspace_root, port=secondary.port, log_name="catalog-secondary-recovered",
-                boxteam_home=network.home, artifacts_dir=network.artifacts)
+                backyard_home=network.home, artifacts_dir=network.artifacts)
             cleanup.callback(close_backend_process, recovered)
             async with asyncio.timeout(25):
                 while True:

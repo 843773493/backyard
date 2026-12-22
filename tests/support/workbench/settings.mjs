@@ -4,7 +4,7 @@ import { pasteEditorText } from './file-preview.mjs';
 
 export async function chooseConfigurationScope(page, trigger, label) {
   await trigger.click();
-  const list = page.locator('.boxteam-search-dropdown').getByRole('listbox');
+  const list = page.locator('.backyard-search-dropdown').getByRole('listbox');
   await list.getByRole('option', { name: label, exact: true }).click();
   await expect(list).toBeHidden();
 }

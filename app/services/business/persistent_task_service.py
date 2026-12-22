@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import asdict
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.execution_identity import get_current_gateway_id

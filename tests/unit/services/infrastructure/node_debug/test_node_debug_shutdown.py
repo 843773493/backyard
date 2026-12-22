@@ -222,8 +222,8 @@ async def test_dap_receives_exit_published_during_websocket_handshake(
               "session_id": runtime.session_id, "thread_id": runtime.thread_id}
     socket = WebSocket({
         "type": "websocket", "query_string": urlencode(target).encode(),
-        "headers": [(b"x-boxteam-gateway-id", binding.gateway_id.encode()),
-                    (b"x-boxteam-workspace-id", binding.workspace_id.encode())],
+        "headers": [(b"x-backyard-gateway-id", binding.gateway_id.encode()),
+                    (b"x-backyard-workspace-id", binding.workspace_id.encode())],
     }, receive, send)
     async with asyncio.timeout(2):
         await node_debug.node_debug_dap(socket, runtime.run_id, service)

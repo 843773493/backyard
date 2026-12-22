@@ -10,7 +10,7 @@ afterEach(() => { globalThis.fetch = originalFetch; });
 
 const sessions = Array.from({ length: 21 }, (_, index): Session => ({
   session_id: `ses_page_${index}`, workspace_id: "backend-workspace",
-  resource_identity: `fixture-${index}`, uri: `boxteam://fixture/${index}`,
+  resource_identity: `fixture-${index}`, uri: `backyard://fixture/${index}`,
   scope: "workspace", title: `第 ${index + 1} 条会话`, title_source: "user",
   parent_session_id: null,
   archived_at: undefined,

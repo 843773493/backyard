@@ -8,7 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
-from boxteam_plugin_sdk.tool_ui import ToolUi
+from backyard_plugin_sdk.tool_ui import ToolUi
 from langchain_core.tools import BaseTool
 
 from app.agents.model_tool_schema import (
@@ -132,8 +132,15 @@ class SkillToolSource:
     effective: bool = True
 
 
+_DEFINITION_RESOURCE_PREFIX = "extension-tool-definition:v1:"
+
+
 def definition_resource_id(tool_id: str) -> str:
-    return "extension-tool-definition:v1:" + sha256_jcs(tool_id).rsplit(":", 1)[1]
+    return _DEFINITION_RESOURCE_PREFIX + sha256_jcs(tool_id).rsplit(":", 1)[1]
+
+
+def is_definition_resource_id(resource_id: str | None) -> bool:
+    return resource_id is not None and resource_id.startswith(_DEFINITION_RESOURCE_PREFIX)
 
 
 @dataclass(frozen=True, slots=True)

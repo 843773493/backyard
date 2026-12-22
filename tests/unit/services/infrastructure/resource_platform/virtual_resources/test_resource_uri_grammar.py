@@ -46,7 +46,7 @@ def resolver_and_bindings() -> tuple[ResourceUriResolver, _RecordingBindings]:
 
 
 def test_parse_workspace_agent_spec() -> None:
-    parsed = parse_resource_uri("boxteam://workspace/ws-1/resources/agent-spec/root/AGENTS.md")
+    parsed = parse_resource_uri("backyard://workspace/ws-1/resources/agent-spec/root/AGENTS.md")
     assert parsed.scope == "workspace"
     assert parsed.scope_id == "ws-1"
     assert parsed.kind == "agent-spec"
@@ -61,7 +61,7 @@ def test_parse_skill_three_scopes() -> None:
         ("inline", "dist-1"),
     ):
         parsed = parse_resource_uri(
-            f"boxteam://{scope}/{scope_id}/resources/skills/code-review/SKILL.md"
+            f"backyard://{scope}/{scope_id}/resources/skills/code-review/SKILL.md"
         )
         assert parsed.scope == scope
         assert parsed.scope_id == scope_id
@@ -72,23 +72,23 @@ def test_parse_skill_three_scopes() -> None:
 def test_parse_config_and_session_kinds() -> None:
     # config/session 为本次新增 kind：规范形态为 .../resources/{kind}/{...canonical
     # path segments}，logical_name 即尾段逐段拼接结果，且解析回自身。
-    parsed = parse_resource_uri("boxteam://inline/source-development-0_0_2/resources/config/workspace_inline")
+    parsed = parse_resource_uri("backyard://inline/source-development-0_0_2/resources/config/workspace_inline")
     assert parsed.scope == "inline"
     assert parsed.scope_id == "source-development-0_0_2"
     assert parsed.kind == "config"
     assert parsed.logical_name == "workspace_inline"
     assert parsed.tail_segments == ("workspace_inline",)
-    assert parsed.display_uri == "boxteam://inline/source-development-0_0_2/resources/config/workspace_inline"
+    assert parsed.display_uri == "backyard://inline/source-development-0_0_2/resources/config/workspace_inline"
 
-    parsed = parse_resource_uri("boxteam://workspace/ws-1/resources/session/sess-1/child")
+    parsed = parse_resource_uri("backyard://workspace/ws-1/resources/session/sess-1/child")
     assert parsed.scope == "workspace"
     assert parsed.scope_id == "ws-1"
     assert parsed.kind == "session"
     assert parsed.logical_name == "sess-1/child"
     assert parsed.tail_segments == ("sess-1", "child")
-    assert parsed.display_uri == "boxteam://workspace/ws-1/resources/session/sess-1/child"
+    assert parsed.display_uri == "backyard://workspace/ws-1/resources/session/sess-1/child"
 
-    collection = parse_resource_uri("boxteam://workspace/ws-1/resources/session")
+    collection = parse_resource_uri("backyard://workspace/ws-1/resources/session")
     assert collection.scope == "workspace"
     assert collection.scope_id == "ws-1"
     assert collection.kind == "session"
@@ -125,7 +125,7 @@ def test_user_scope_is_in_closed_set() -> None:
         kind="config",
         tail_segments=("workspace_mutable_override",),
     )
-    assert uri == "boxteam://user/local/resources/config/workspace_mutable_override"
+    assert uri == "backyard://user/local/resources/config/workspace_mutable_override"
     parsed = parse_resource_uri(uri)
     assert parsed.scope == "user"
     assert parsed.scope_id == "local"
@@ -149,20 +149,20 @@ def test_resource_display_uri_rejects_unregistered_kind_and_scope() -> None:
 
 def test_config_requires_canonical_tail_but_session_allows_collection_root() -> None:
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        parse_resource_uri("boxteam://workspace/ws-1/resources/config")
+        parse_resource_uri("backyard://workspace/ws-1/resources/config")
     assert excinfo.value.reason_code == "malformed_path"
-    assert parse_resource_uri("boxteam://workspace/ws-1/resources/session").tail_segments == ()
+    assert parse_resource_uri("backyard://workspace/ws-1/resources/session").tail_segments == ()
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        parse_resource_uri("boxteam://gateway/gw-1/resources/session")
+        parse_resource_uri("backyard://gateway/gw-1/resources/session")
     assert excinfo.value.reason_code == "malformed_path"
 
 
 def test_session_thread_template_rejects_collection_root() -> None:
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        parse_session_thread_uri("boxteam://workspace/ws-1/resources/session")
+        parse_session_thread_uri("backyard://workspace/ws-1/resources/session")
     assert excinfo.value.reason_code == "malformed_path"
 
-    session_uri = "boxteam://workspace/ws-1/resources/session/ses_00000000400070008000000000000001"
+    session_uri = "backyard://workspace/ws-1/resources/session/ses_00000000400070008000000000000001"
     parsed, session_id, thread_id = parse_session_thread_uri(session_uri)
     assert parsed.display_uri == session_uri
     assert session_id == "ses_00000000400070008000000000000001"
@@ -180,8 +180,8 @@ def test_descriptor_closure_excludes_config_and_session() -> None:
     # config/session 是可寻址的语法 kind，但不在描述符闭集内，故不得用其中之一去
     # 校验另一个的输入。
     for kind, uri in (
-        ("config", "boxteam://inline/source-development-0_0_2/resources/config/workspace_inline"),
-        ("session", "boxteam://workspace/ws-1/resources/session/sess-1"),
+        ("config", "backyard://inline/source-development-0_0_2/resources/config/workspace_inline"),
+        ("session", "backyard://workspace/ws-1/resources/session/sess-1"),
     ):
         parse_resource_uri(uri)  # 语法闭集接受
         with pytest.raises(ValueError) as excinfo:
@@ -197,9 +197,9 @@ def test_descriptor_closure_excludes_config_and_session() -> None:
 
 
 def test_memory_scope_is_rejected_fail_closed() -> None:
-    # memory 不是 URI scope；任何 boxteam://memory/ URI 必须在解析层 fail-closed。
+    # memory 不是 URI scope；任何 backyard://memory/ URI 必须在解析层 fail-closed。
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        parse_resource_uri("boxteam://memory/session/preference")
+        parse_resource_uri("backyard://memory/session/preference")
     assert excinfo.value.reason_code == "unknown_scope"
 
 
@@ -210,75 +210,75 @@ def test_memory_scope_is_rejected_fail_closed() -> None:
         ("file:///etc/passwd", "unknown_scheme"),
         ("https://workspace/ws-1/resources/skills/s/SKILL.md", "unknown_scheme"),
         (
-            "Boxteam://workspace/ws-1/resources/skills/s/SKILL.md",
+            "Backyard://workspace/ws-1/resources/skills/s/SKILL.md",
             "scheme_case_error",
         ),
         (
-            "boxteam://user@workspace/ws-1/resources/skills/s/SKILL.md",
+            "backyard://user@workspace/ws-1/resources/skills/s/SKILL.md",
             "userinfo_rejected",
         ),
         (
-            "boxteam://workspace/ws-1/resources/skills/s/SKILL.md?x=1",
+            "backyard://workspace/ws-1/resources/skills/s/SKILL.md?x=1",
             "query_rejected",
         ),
         (
-            "boxteam://workspace/ws-1/resources/skills/s/SKILL.md#frag",
+            "backyard://workspace/ws-1/resources/skills/s/SKILL.md#frag",
             "fragment_rejected",
         ),
         (
-            "boxteam://workspace/ws-1\\evil/resources/skills/s/SKILL.md",
+            "backyard://workspace/ws-1\\evil/resources/skills/s/SKILL.md",
             "backslash_rejected",
         ),
         (
-            "boxteam://workspace/ws-1/resources/skills/s%2f../SKILL.md",
+            "backyard://workspace/ws-1/resources/skills/s%2f../SKILL.md",
             "invalid_percent_encoding",
         ),
         (
-            "boxteam://workspace/ws%252f/resources/skills/s/SKILL.md",
+            "backyard://workspace/ws%252f/resources/skills/s/SKILL.md",
             "invalid_percent_encoding",
         ),
         (
-            "boxteam://workspace/%2e%2e/resources/skills/s/SKILL.md",
+            "backyard://workspace/%2e%2e/resources/skills/s/SKILL.md",
             "invalid_percent_encoding",
         ),
         (
-            "boxteam://workspace/../resources/skills/s/SKILL.md",
+            "backyard://workspace/../resources/skills/s/SKILL.md",
             "dot_segment",
         ),
         (
-            "boxteam://workspace/./resources/skills/s/SKILL.md",
+            "backyard://workspace/./resources/skills/s/SKILL.md",
             "dot_segment",
         ),
         (
-            "boxteam://workspace/ws-1/resources/skills/技能/SKILL.md",
+            "backyard://workspace/ws-1/resources/skills/技能/SKILL.md",
             "non_ascii_rejected",
         ),
         (
-            "boxteam://workspace/ws-1\tx/resources/skills/s/SKILL.md",
+            "backyard://workspace/ws-1\tx/resources/skills/s/SKILL.md",
             "control_char_rejected",
         ),
         (
-            "boxteam://workspace//resources/skills/s/SKILL.md",
+            "backyard://workspace//resources/skills/s/SKILL.md",
             "empty_segment",
         ),
         (
-            "boxteam://workspace/ws-1/resources/skills/s/SKILL.md/",
+            "backyard://workspace/ws-1/resources/skills/s/SKILL.md/",
             "empty_segment",
         ),
         (
-            "boxteam://Workspace/ws-1/resources/skills/s/SKILL.md",
+            "backyard://Workspace/ws-1/resources/skills/s/SKILL.md",
             "case_error",
         ),
         (
-            "boxteam://workspace/ws-1/resources/Skills/s/SKILL.md",
+            "backyard://workspace/ws-1/resources/Skills/s/SKILL.md",
             "case_error",
         ),
-        ("boxteam://gateway2/gw-1/resources/skills/s/SKILL.md", "unknown_scope"),
+        ("backyard://gateway2/gw-1/resources/skills/s/SKILL.md", "unknown_scope"),
         (
-            "boxteam://workspace/ws-1/resources/plugins/x",
+            "backyard://workspace/ws-1/resources/plugins/x",
             "unknown_resource_kind",
         ),
-        ("boxteam://workspace/ws-1/resources/skills", "malformed_path"),
+        ("backyard://workspace/ws-1/resources/skills", "malformed_path"),
     ],
 )
 def test_grammar_rejects(uri: str, reason_code: str) -> None:
@@ -331,7 +331,7 @@ def test_skill_root_and_file_children_round_trip(
     uri = resource_display_uri(
         scope=scope, scope_id=scope_id, kind="skills", tail_segments=("review", *children),
     )
-    assert uri == f"boxteam://{scope}/{scope_id}/resources/skills/review{encoded_path}"
+    assert uri == f"backyard://{scope}/{scope_id}/resources/skills/review{encoded_path}"
     parsed = parse_resource_uri(uri)
     assert parsed.tail_segments == ("review", *children)
     assert parsed.logical_name == "review"
@@ -356,7 +356,7 @@ def test_file_escape_normalization_reaches_canonical_catalog_key(
     wire_child: str, filename: str, canonical_child: str,
     resolver_and_bindings: tuple[ResourceUriResolver, _RecordingBindings],
 ) -> None:
-    prefix = "boxteam://workspace/ws-1/resources/skills/review/"
+    prefix = "backyard://workspace/ws-1/resources/skills/review/"
     parsed = parse_resource_uri(prefix + wire_child)
     canonical_uri = prefix + canonical_child
     assert parsed.display_uri == canonical_uri
@@ -416,7 +416,7 @@ def test_invalid_file_child_rejected_before_catalog_access(
     child: str, reason_code: str,
     resolver_and_bindings: tuple[ResourceUriResolver, _RecordingBindings],
 ) -> None:
-    uri = "boxteam://workspace/ws-1/resources/skills/review/" + child
+    uri = "backyard://workspace/ws-1/resources/skills/review/" + child
     with pytest.raises(ResourceUriGrammarError) as excinfo:
         parse_resource_uri(uri)
     assert excinfo.value.reason_code == reason_code
@@ -432,19 +432,19 @@ def test_invalid_file_child_rejected_before_catalog_access(
 @pytest.mark.parametrize(
     "uri",
     [
-        "boxteam://gw%2D1/workspace/ws-1/resources/skills/review/SKILL.md",
-        "boxteam://%77orkspace/ws-1/resources/skills/review/SKILL.md",
-        "boxteam://workspace/ws%2D1/resources/skills/review/SKILL.md",
-        "boxteam://workspace/ws-1/res%6Furces/skills/review/SKILL.md",
-        "boxteam://workspace/ws-1/resources/%73kills/review/SKILL.md",
-        "boxteam://workspace/ws-1/resources/skills/%72eview/SKILL.md",
-        "boxteam://workspace/ws-1/resources/agent-spec/root/%41GENTS.md",
-        "boxteam://inline/dist-1/resources/config/workspace%5Finline",
-        "boxteam://workspace/ws-1/resources/session/sess%2D1",
-        "boxteam://workspace/ws-1/resources/session/sess-1/assemblies/assembly%2D1",
-        "boxteam://workspace/ws-1/resources/session/sess-1/attachments/attachment%2D1",
-        "boxteam://workspace/ws-1/resources/session/sess-1/tool-results/result%2D1",
-        "boxteam://workspace/ws-1/resources/folder/folder%2D1",
+        "backyard://gw%2D1/workspace/ws-1/resources/skills/review/SKILL.md",
+        "backyard://%77orkspace/ws-1/resources/skills/review/SKILL.md",
+        "backyard://workspace/ws%2D1/resources/skills/review/SKILL.md",
+        "backyard://workspace/ws-1/res%6Furces/skills/review/SKILL.md",
+        "backyard://workspace/ws-1/resources/%73kills/review/SKILL.md",
+        "backyard://workspace/ws-1/resources/skills/%72eview/SKILL.md",
+        "backyard://workspace/ws-1/resources/agent-spec/root/%41GENTS.md",
+        "backyard://inline/dist-1/resources/config/workspace%5Finline",
+        "backyard://workspace/ws-1/resources/session/sess%2D1",
+        "backyard://workspace/ws-1/resources/session/sess-1/assemblies/assembly%2D1",
+        "backyard://workspace/ws-1/resources/session/sess-1/attachments/attachment%2D1",
+        "backyard://workspace/ws-1/resources/session/sess-1/tool-results/result%2D1",
+        "backyard://workspace/ws-1/resources/folder/folder%2D1",
     ],
 )
 def test_identity_and_structure_escapes_are_never_decoded(uri: str) -> None:
@@ -456,12 +456,12 @@ def test_identity_and_structure_escapes_are_never_decoded(uri: str) -> None:
 @pytest.mark.parametrize(
     "uri",
     [
-        "boxteam://网关/workspace/ws-1/resources/skills/review/SKILL.md",
-        "boxteam://workspace/工作区/resources/skills/review/SKILL.md",
-        "boxteam://workspace/ws-1/resources/skills/技能/SKILL.md",
-        "boxteam://inline/dist-1/resources/config/配置",
-        "boxteam://workspace/ws-1/resources/session/会话",
-        "boxteam://workspace/ws-1/resources/session/sess-1/assemblies/装配",
+        "backyard://网关/workspace/ws-1/resources/skills/review/SKILL.md",
+        "backyard://workspace/工作区/resources/skills/review/SKILL.md",
+        "backyard://workspace/ws-1/resources/skills/技能/SKILL.md",
+        "backyard://inline/dist-1/resources/config/配置",
+        "backyard://workspace/ws-1/resources/session/会话",
+        "backyard://workspace/ws-1/resources/session/sess-1/assemblies/装配",
     ],
 )
 def test_wire_identity_segments_remain_ascii(uri: str) -> None:
@@ -488,12 +488,12 @@ def test_file_canonicalization_preserves_authority_and_scope() -> None:
         scope="workspace", scope_id="ws-1", kind="skills", tail_segments=("review", "中文.md"),
         gateway_authority="gw-1",
     )
-    assert uri == "boxteam://gw-1/workspace/ws-1/resources/skills/review/%E4%B8%AD%E6%96%87.md"
+    assert uri == "backyard://gw-1/workspace/ws-1/resources/skills/review/%E4%B8%AD%E6%96%87.md"
     parsed = parse_resource_uri(uri)
     assert (parsed.gateway_authority, parsed.scope, parsed.scope_id) == ("gw-1", "workspace", "ws-1")
     local = parse_resource_uri(uri, local_gateway_id="gw-1")
     assert local.gateway_authority is None
-    assert local.display_uri == "boxteam://workspace/ws-1/resources/skills/review/%E4%B8%AD%E6%96%87.md"
+    assert local.display_uri == "backyard://workspace/ws-1/resources/skills/review/%E4%B8%AD%E6%96%87.md"
     assert local.tail_segments == ("review", "中文.md")
 
 
@@ -513,7 +513,7 @@ def test_builder_rejects_invalid_unencoded_file_segments(filename: str, reason_c
         )
     assert excinfo.value.reason_code == reason_code
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        file_uri_child("boxteam://workspace/ws-1/resources/files/root", filename)
+        file_uri_child("backyard://workspace/ws-1/resources/files/root", filename)
     assert excinfo.value.reason_code == reason_code
 
 
@@ -543,7 +543,7 @@ def test_file_directory_roots_use_same_file_segment_profile(kind: str, root: str
 @pytest.mark.parametrize("scope", ["gateway", "user", "inline"])
 def test_attachment_directory_rejects_non_workspace_scope(scope: str) -> None:
     for operation in (
-        lambda: parse_resource_uri(f"boxteam://{scope}/test/resources/attachments/att_{'a' * 32}"),
+        lambda: parse_resource_uri(f"backyard://{scope}/test/resources/attachments/att_{'a' * 32}"),
         lambda: resource_display_uri(scope=scope, scope_id="test", kind="attachments", tail_segments=("att_" + "a" * 32,)),
     ):
         with pytest.raises(ResourceUriGrammarError) as excinfo:
@@ -559,14 +559,14 @@ def test_attachment_directory_rejects_non_workspace_scope(scope: str) -> None:
     ("att_" + "a" * 32 + "/derived/%FF", "invalid_path_encoding"),
 ])
 def test_attachment_directory_rejects_invalid_identity_and_child(tail: str, reason: str) -> None:
-    uri = "boxteam://workspace/ws-1/resources/attachments" + ("/" + tail if tail else "")
+    uri = "backyard://workspace/ws-1/resources/attachments" + ("/" + tail if tail else "")
     with pytest.raises(ResourceUriGrammarError) as excinfo:
         parse_resource_uri(uri)
     assert excinfo.value.reason_code == reason
 
 
 def test_attachment_child_canonicalization_preserves_root_and_target() -> None:
-    root = "boxteam://gw-1/workspace/ws-1/resources/attachments/att_" + "a" * 32
+    root = "backyard://gw-1/workspace/ws-1/resources/attachments/att_" + "a" * 32
     uri = file_uri_child(root, "derived", "中文 %2e.txt")
     assert uri == root + "/derived/%E4%B8%AD%E6%96%87%20%252e.txt"
     parsed = parse_resource_uri(uri, local_gateway_id="gw-1")
@@ -580,7 +580,7 @@ def test_attachment_child_canonicalization_preserves_root_and_target() -> None:
 @pytest.mark.parametrize("scope", ["user", "inline"])
 def test_files_root_rejects_non_workspace_scope(scope: str) -> None:
     with pytest.raises(ResourceUriGrammarError) as excinfo:
-        parse_resource_uri(f"boxteam://{scope}/test/resources/files/root")
+        parse_resource_uri(f"backyard://{scope}/test/resources/files/root")
     assert excinfo.value.reason_code == "malformed_path"
 
 
@@ -591,7 +591,7 @@ def test_files_root_rejects_non_workspace_scope(scope: str) -> None:
      ("root/a%2fb", "invalid_character"), ("root/%FF", "invalid_path_encoding")],
 )
 def test_files_root_rejects_unknown_root_or_invalid_child(tail: str, reason: str) -> None:
-    uri = "boxteam://workspace/ws-1/resources/files" + ("/" + tail if tail else "")
+    uri = "backyard://workspace/ws-1/resources/files" + ("/" + tail if tail else "")
     with pytest.raises(ResourceUriGrammarError) as excinfo:
         parse_resource_uri(uri)
     assert excinfo.value.reason_code == reason
@@ -613,7 +613,7 @@ def test_session_artifact_templates_preserve_owner_ids(
         scope="workspace", scope_id="ws-1", kind="session",
         tail_segments=(session_id, collection, artifact_id), gateway_authority=authority,
     )
-    prefix = "boxteam://" + (f"{authority}/" if authority is not None else "")
+    prefix = "backyard://" + (f"{authority}/" if authority is not None else "")
     assert uri == f"{prefix}workspace/ws-1/resources/session/{session_id}/{collection}/{artifact_id}"
     parsed = parse_resource_uri(uri)
     assert parsed.session_artifact_kind == collection
@@ -662,7 +662,7 @@ def test_session_artifact_templates_reject_before_catalog_access(
     scope: str, tail: str, reason: str,
     resolver_and_bindings: tuple[ResourceUriResolver, _RecordingBindings],
 ) -> None:
-    uri = f"boxteam://{scope}/ws-1/resources/session/{tail}"
+    uri = f"backyard://{scope}/ws-1/resources/session/{tail}"
     with pytest.raises(ResourceUriGrammarError) as excinfo:
         parse_resource_uri(uri)
     assert excinfo.value.reason_code == reason
@@ -710,21 +710,21 @@ def test_gateway_files_requires_v7_directory_and_real_gateway_identity():
     (r"C:\native-uri-marker\secret", "backslash_rejected"),
     (r"\\native-uri-marker\share\secret", "backslash_rejected"),
     ("file:///private/native-uri-marker/secret", "unknown_scheme"),
-    ("boxteam://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
-    ("boxteam://workspace/root/resources/files/root/x#native-uri-marker", "fragment_rejected"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker\n", "control_char_rejected"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker 中", "non_ascii_rejected"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker x", "invalid_character"),
-    ("BOXTEAM://workspace/native-uri-marker/resources/files/root", "scheme_case_error"),
-    ("boxteam://native-uri-marker@host/resources/files/root", "userinfo_rejected"),
-    ("boxteam://workspace/native-uri-marker//files/root", "empty_segment"),
-    ("boxteam://native-uri-marker/id/resources/config/root", "unknown_scope"),
-    ("boxteam://workspace/native-uri-marker/resources/unknown/root", "unknown_resource_kind"),
-    ("boxteam://workspace/native-uri-marker/resources/files", "malformed_path"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker%ZZ", "invalid_percent_encoding"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker%FF", "invalid_path_encoding"),
-    ("boxteam://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
-    ("boxteam://workspace/root/resources/session/native-uri-marker/attachments/att_" + "a" * 32, "invalid_character"),
+    ("backyard://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
+    ("backyard://workspace/root/resources/files/root/x#native-uri-marker", "fragment_rejected"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker\n", "control_char_rejected"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker 中", "non_ascii_rejected"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker x", "invalid_character"),
+    ("BACKYARD://workspace/native-uri-marker/resources/files/root", "scheme_case_error"),
+    ("backyard://native-uri-marker@host/resources/files/root", "userinfo_rejected"),
+    ("backyard://workspace/native-uri-marker//files/root", "empty_segment"),
+    ("backyard://native-uri-marker/id/resources/config/root", "unknown_scope"),
+    ("backyard://workspace/native-uri-marker/resources/unknown/root", "unknown_resource_kind"),
+    ("backyard://workspace/native-uri-marker/resources/files", "malformed_path"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker%ZZ", "invalid_percent_encoding"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker%FF", "invalid_path_encoding"),
+    ("backyard://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
+    ("backyard://workspace/root/resources/session/native-uri-marker/attachments/att_" + "a" * 32, "invalid_character"),
 ])
 def test_uri_grammar_rejections_do_not_echo_input(uri: str, reason: str) -> None:
     with pytest.raises(ResourceUriGrammarError) as captured:
@@ -750,7 +750,7 @@ def test_uri_constructor_rejection_does_not_publish_native_input(field: str, rea
 
 @pytest.mark.parametrize("path", ["", "/original/content", "/derived/%E4%B8%AD%E6%96%87%20%E6%96%87%E4%BB%B6.txt"])
 def test_attachment_identity_uses_the_shared_grammar(path):
-    root = "boxteam://gw-1/workspace/ws-1/resources/attachments/att_" + "1" * 32
+    root = "backyard://gw-1/workspace/ws-1/resources/attachments/att_" + "1" * 32
     parsed = parse_attachment_uri(root + path, local_gateway_id="gw-1")
     assert parsed.attachment_id == "att_" + "1" * 32
     assert parsed.gateway_authority is None
@@ -763,9 +763,9 @@ def test_attachment_identity_uses_the_shared_grammar(path):
 
 
 def test_attachment_identity_keeps_legacy_history_and_rejects_other_kinds():
-    legacy = "boxteam://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "2" * 32
+    legacy = "backyard://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "2" * 32
     assert parse_attachment_uri(legacy, require_file=True).attachment_id == "att_" + "2" * 32
-    for uri in ("boxteam://workspace/ws-1/resources/files/root/original/content",
+    for uri in ("backyard://workspace/ws-1/resources/files/root/original/content",
                 legacy.rsplit("/attachments/", 1)[0] + "/tool-results/tool_" + "2" * 24 + ".txt"):
         with pytest.raises(ResourceUriGrammarError):
             parse_attachment_uri(uri)
@@ -773,7 +773,7 @@ def test_attachment_identity_keeps_legacy_history_and_rejects_other_kinds():
 
 @pytest.mark.parametrize("name", ["line\nbreak.txt", "carriage\rreturn.txt"])
 def test_file_child_percent_encodes_native_line_breaks(name):
-    root = "boxteam://workspace/ws-1/resources/files/root"
+    root = "backyard://workspace/ws-1/resources/files/root"
     uri = file_uri_child(root, name)
     assert "\n" not in uri and "\r" not in uri
     assert parse_resource_uri(uri).tail_segments[-1] == name

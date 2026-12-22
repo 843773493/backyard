@@ -9,8 +9,8 @@ if (!configPath || !artifacts) throw new Error("必须显式提供正式配置�
 if (mode && !["--observation-only", "--minimal-samples"].includes(mode)) throw new Error(`未知量化模式: ${mode}`);
 const observationOnly = mode === "--observation-only";
 const minimalSamples = mode === "--minimal-samples";
-const focusConcurrent = process.env.BOXTEAM_NAVIGATION_FOCUS === "concurrent";
-const traceConcurrent = process.env.BOXTEAM_NAVIGATION_TRACE === "concurrent";
+const focusConcurrent = process.env.BACKYARD_NAVIGATION_FOCUS === "concurrent";
+const traceConcurrent = process.env.BACKYARD_NAVIGATION_TRACE === "concurrent";
 const measurementConfig = JSON.parse(await readFile(configPath, "utf8"));
 const { observationHeaders, ...browserConfig } = measurementConfig;
 const bundleDirectory = path.join(artifacts, "bundle");
@@ -270,8 +270,8 @@ async function captureActualMutationRequest(request, url) {
     proxy_node_phase_times: { time_origin_ms: performance.timeOrigin, request_body_observed: null,
       proxy_dispatch_started: null, upstream_response_headers: null, upstream_response_body_end: null },
     upstream_dispatch_started: false,
-    workspace_id_header: request.headers["x-boxteam-workspace-id"] ?? null,
-    gateway_id_header: request.headers["x-boxteam-target-gateway-id"] ?? null,
+    workspace_id_header: request.headers["x-backyard-workspace-id"] ?? null,
+    gateway_id_header: request.headers["x-backyard-target-gateway-id"] ?? null,
     has_local_token: Boolean(request.headers["x-local-token"]), content_type: contentType, body_bytes: 0,
     request_body_complete: false, request_aborted: false, request_error: null,
     auth_headers_present: [...new Set(request.rawHeaders.filter((_, index) => index % 2 === 0 && isSecretHeader(request.rawHeaders[index])))],
@@ -334,8 +334,8 @@ async function saveBackendConcurrentObservation() {
     const response = await context.request.get(new URL(
       "/api/v1/test/navigation-measurements/concurrent-trace", measurementConfig.gatewayUrl,
     ).href, { timeout: 30_000, headers: { ...observationHeaders,
-      "X-BoxTeam-Workspace-Id": measurementConfig.workspaceId,
-      "X-BoxTeam-Target-Gateway-Id": measurementConfig.gatewayId } });
+      "X-Backyard-Workspace-Id": measurementConfig.workspaceId,
+      "X-Backyard-Target-Gateway-Id": measurementConfig.gatewayId } });
     let responseBody;
     try {
       responseBody = await response.text();
@@ -659,7 +659,7 @@ function encodeFileTreeSegment(segment) {
 }
 function workspaceFileUri(treePath) {
   const rootUri = measurementConfig.workspaceUri;
-  if (typeof rootUri !== "string" || !rootUri.startsWith("boxteam://workspace/")) {
+  if (typeof rootUri !== "string" || !rootUri.startsWith("backyard://workspace/")) {
     throw new Error("量化配置缺少工作区文件树 URI 根");
   }
   const segments = treePath.split(/[\\/]+/).filter(Boolean);
@@ -845,7 +845,7 @@ async function prepareFileMutationMenu(page, directory) {
   const row = await positionTreeRowAtTop(page, directory);
   // 在统计窗口前把目标目录放到视口顶部，发布后的 locator 等待不再滚动或展开祖先。
   await waitForTreePaint(page);
-  const actionTraceKey = "__boxteamNavigationMenuActionTrace";
+  const actionTraceKey = "__backyardNavigationMenuActionTrace";
   await page.evaluate((key) => {
     const trace = { events: [], listeners: [] };
     for (const type of ["pointerdown", "mousedown", "contextmenu", "mouseup", "pointerup", "click"]) {
@@ -956,8 +956,8 @@ async function readCounters(page, runtime) {
   traceProbe(probe, "client_start", { target_url: probe.target_url });
   try {
     const response = await page.request.get(probe.target_url, {
-      headers: { ...observationHeaders, "X-BoxTeam-Workspace-Id": measurementConfig.workspaceId,
-        "X-BoxTeam-Target-Gateway-Id": measurementConfig.gatewayId,
+      headers: { ...observationHeaders, "X-Backyard-Workspace-Id": measurementConfig.workspaceId,
+        "X-Backyard-Target-Gateway-Id": measurementConfig.gatewayId,
         "X-Test-Navigation-Probe-Id": probe.probe_id },
     });
     traceProbe(probe, "client_response", { status: response.status() });

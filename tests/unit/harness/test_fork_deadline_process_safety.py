@@ -426,8 +426,8 @@ def test_windows_watchdog_starts_in_its_own_process_group(
     monkeypatch.setattr(fork_deadline.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
     monkeypatch.setattr(fork_deadline.subprocess, "Popen", popen)
     monkeypatch.setattr(fork_deadline.psutil, "Process", lambda _pid: test_process)
-    monkeypatch.setenv("BOXTEAM_TEST_SUITE", "unit-harness")
-    monkeypatch.setenv("BOXTEAM_TEST_RUN_ID", "windows-watchdog-probe")
+    monkeypatch.setenv("BACKYARD_TEST_SUITE", "unit-harness")
+    monkeypatch.setenv("BACKYARD_TEST_RUN_ID", "windows-watchdog-probe")
 
     artifacts_dir = fork_deadline_test_context.artifacts_dir
     watchdog = fork_deadline.ForkDeadlineWatchdog(artifacts_dir)

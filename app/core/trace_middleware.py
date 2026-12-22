@@ -4,7 +4,7 @@ import time
 from collections.abc import Callable
 from uuid import UUID
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -51,7 +51,7 @@ def http_failure_headers(request: HTTPConnection, error: BaseException | None = 
         if backend_id is not None:
             source["backend_id"] = backend_id
         registry = getattr(state, "workspace_container_registry", None)
-        workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
+        workspace_id = request.headers.get("X-Backyard-Workspace-Id")
         if registry is not None and workspace_id is not None and workspace_id in registry.workspace_ids:
             source["workspace_id"] = workspace_id
     context.setdefault("source", source)

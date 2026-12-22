@@ -29,7 +29,7 @@ async def defaults_error_target(
         response = await integration_client.put(url, json=payload)
         assert response.status_code == 200, response.text
     root = Path(integration_workspace_root_path)
-    path = root / ".boxteam/settings/session_defaults.json"
+    path = root / ".bkyd/settings/session_defaults.json"
     original = path.read_bytes()
     try:
         yield root, path, original, agent_payload, provider_payload
@@ -70,7 +70,7 @@ async def test_session_defaults_errors_preserve_original_and_recover(
         path.parent.chmod(0o555)
     request_id = f"req_defaults_{failure}"
     headers = {"X-Request-ID": request_id}
-    log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+    log_path = root / ".bkyd/logs/integration-backend.stderr.log"
     log_offset = log_path.stat().st_size
     response = (
         await integration_client.put("/api/v1/agents/workspace-default", json=agent_payload, headers=headers)

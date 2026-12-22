@@ -40,7 +40,7 @@ async def test_two_terminal_mounts_require_identity_for_empty_lists_http_and_web
             assert empty.status_code == 200 and empty.json()["data"] == []
         for header, expected in (("", 400), ("not-a-uuid", 400), (owner_b, 404)):
             response = await client_a.get(
-                "/api/terminals", headers={"X-BoxTeam-Workspace-Id": header}
+                "/api/terminals", headers={"X-Backyard-Workspace-Id": header}
             )
             assert response.status_code == expected, response.text
         async with httpx.AsyncClient(base_url=service_a.http_url) as unscoped:

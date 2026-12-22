@@ -7,9 +7,9 @@ import { searchRequest, searchReceipt } from '../../../support/workbench/search-
 import { writeUserSettings } from '../../../support/workbench/settings.mjs';
 import { verifyNestedSearchRoots } from './quick_access_nested_roots.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const workspaceB = process.env.BOXTEAM_COVERAGE_WORKSPACE_B;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const workspaceB = process.env.BACKYARD_COVERAGE_WORKSPACE_B;
 if (!baseUrl || !resultPath || !workspaceB) throw new Error('文件覆盖验收缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_quick_access_file_coverage.py');
 const result = { classification: 'E2E', phase: 'initialize', pageErrors: [], requests: [], receipts: [],
@@ -61,7 +61,7 @@ try {
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const ownerA = workspaces.data.active_workspace;
-  const headers = { 'X-BoxTeam-Workspace-Id': ownerA.workspace_id, 'X-BoxTeam-Target-Gateway-Id': ownerA.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': ownerA.workspace_id, 'X-Backyard-Target-Gateway-Id': ownerA.gateway_id };
   const workspace = await api('/api/v1/workspace', { headers });
   const roots = await api('/api/v1/workspace/files/roots', { headers });
   const b = workspaces.data.items.find(item => item.name === '覆盖隔离 B');
@@ -72,7 +72,7 @@ try {
   result.owners = [ownerA, ownerB];
   const root = roots.data.workspace_uri;
   await writeUserSettings({ page, command }, { 'files.autoSave': 'off', 'search.useIgnoreFiles': false, 'search.maxResults': 2 });
-  const file = await page.evaluate(({ ownerA, root }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file',
+  const file = await page.evaluate(({ ownerA, root }) => globalThis.workbench.URI.from({ scheme: 'backyard-file',
     authority: ownerA.gateway_id, path: `/${ownerA.workspace_id}/${encodeURIComponent(root)}/00-dirty.txt` }).toString(), { ownerA, root });
   await command('_workbench.open', file, [undefined, { pinned: true }]);
   const editor = page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last();

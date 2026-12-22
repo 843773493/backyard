@@ -11,6 +11,7 @@ from typing import Literal
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
     BLOCKS_PER_PAGE,
+    EFFECTIVE_PREFIX_BLOCKS_SQL,
     page_in_set_sql,
     publish_block_pages,
     update_block_pages,
@@ -30,11 +31,10 @@ _SOURCE_VALUES = {"canonical": b"\x01", "display_only": b"\x02"}
 # 以冻结 view 和 context 上界定位所需成员块，逻辑坐标只用于展示。
 EFFECTIVE_PREFIX_SQL = (
     "SELECT member.item_id,member.logical_item_ordinal,member.context_ordinal "
-    "FROM (SELECT ? AS view_id,? AS last_context_ordinal) cutoff "
-    "CROSS JOIN context_view_item_blocks refs "
-    "ON refs.view_id=cutoff.view_id AND refs.first_context_ordinal<=cutoff.last_context_ordinal "
-    "CROSS JOIN context_membership_item_ids member ON member.block_id=refs.block_id "
-    "WHERE member.visible=1 AND member.context_selected=1 AND member.context_ordinal<=cutoff.last_context_ordinal"
+    f"FROM ({EFFECTIVE_PREFIX_BLOCKS_SQL.format(view_id='?', cutoff='?')}) refs "
+    "CROSS JOIN context_membership_item_ids member USING(block_id) "
+    "WHERE member.visible=1 AND member.context_selected=1 "
+    "AND member.context_ordinal<=refs.upper_bound"
 )
 
 
@@ -68,10 +68,10 @@ def read_members(
 
 def find_selected_member(
     connection: sqlite3.Connection, view_id: str, item_id: str,
-) -> tuple[int, str, str] | None:
+) -> tuple[int, str, str, str] | None:
     """从成员反查块和页，再按页与选集点查归属。"""
     return connection.execute(
-        "SELECT member.context_ordinal,view.branch_id,view.view_kind FROM context_views view "
+        "SELECT member.context_ordinal,view.branch_id,view.view_kind,item.semantic_kind FROM context_views view "
         "CROSS JOIN item_catalog item ON item.item_id=? "
         "CROSS JOIN context_membership_items member ON member.item_sequence=item.item_sequence "
         "CROSS JOIN context_block_page_entries entry ON entry.block_id=member.block_id "

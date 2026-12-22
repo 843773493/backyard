@@ -37,9 +37,9 @@ from app.services.infrastructure.rollout_context.runtime.composer import (
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
-    detail_relative_path,
 )
 from tests.integration.backend.sessions.itemized_dispatch_helpers import EMPTY_TOOL_SET
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     copy_rollout_snapshot,
 )
@@ -61,11 +61,9 @@ def fork_workspace(integration_workspace_root_path, request):
     return root
 
 
-
-
 @pytest.fixture
 def protected_source(fork_workspace, session_bundle_factory):
-    sessions = fork_workspace / ".boxteam" / "sessions"
+    sessions = fork_workspace / ".bkyd" / "sessions"
     for session in (SOURCE_SESSION_ID, TARGET_SESSION_ID):
         session_bundle_factory(sessions, session)
     with RolloutCheckpointSaver(sessions) as saver:
@@ -171,11 +169,19 @@ def protected_source(fork_workspace, session_bundle_factory):
 
 
 def _artifacts(root):
-    return {
-        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-        for path in root.rglob("*")
-        if path.is_file()
-    }
+    artifacts = {}
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(root).as_posix()
+        # 只读 WAL 连接也可能创建共享内存和空 WAL；有实际帧的 WAL 仍须逐字节核对。
+        if relative == "index.sqlite-shm":
+            continue
+        raw = path.read_bytes()
+        if relative == "index.sqlite-wal" and not raw:
+            continue
+        artifacts[relative] = hashlib.sha256(raw).hexdigest()
+    return artifacts
 
 
 @pytest.mark.asyncio
@@ -186,9 +192,7 @@ async def test_full_copy_protected_detached_restarts_without_source(
     source_thread_id = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
     source = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread_id)
     original = _artifacts(source)
-    source_blob = (
-        source.parent / detail_relative_path(source_record.detail_ref)
-    ).read_bytes()
+    source_blob = DetailPayload(source.parent, source_record.detail_ref).read()
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     assert _artifacts(source) == original
 
@@ -240,9 +244,7 @@ async def test_full_copy_protected_detached_restarts_without_source(
     assert target_record.visibility == source_record.visibility
     assert snapshot.plan_hash == sealed.plan_hash
     snapshot.validate_hashes()
-    target_blob = (
-        target.parent / detail_relative_path(target_record.detail_ref)
-    ).read_bytes()
+    target_blob = DetailPayload(target.parent, target_record.detail_ref).read()
     assert json.loads(target_blob)["detail"] == body
     assert target_blob == source_blob
     assert json.loads(target_blob)["detail_content_hash"] == sha256_jcs(body)
@@ -296,21 +298,21 @@ async def test_full_copy_preserves_corrupt_detail_bytes_and_reader_rejects(
     saver, _, record, body = protected_source
     source_thread_id = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
     source = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread_id)
-    path = source.parent / detail_relative_path(record.detail_ref)
+    path = DetailPayload(source.parent, record.detail_ref)
     if failure == "invalid_json":
-        path.write_bytes(b"{")
+        path.replace(b"{")
     elif failure == "body_tamper":
-        payload = json.loads(path.read_bytes())
+        payload = json.loads(path.read())
         payload["detail"] = [{"type": "text", "text": "different body"}]
-        path.write_bytes(canonical_json_bytes(payload))
-    source_blob = path.read_bytes()
+        path.replace(canonical_json_bytes(payload))
+    source_blob = path.read()
     original = _artifacts(source)
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     target_thread_id = saver._storage.storage.main_thread_id(TARGET_SESSION_ID)
     target_root = saver._storage.storage.root(
         TARGET_SESSION_ID, thread_id=target_thread_id,
     )
-    assert (target_root.parent / detail_relative_path(record.detail_ref)).read_bytes() == source_blob
+    assert DetailPayload(target_root.parent, record.detail_ref).read() == source_blob
     assert not tuple(target_root.parent.glob(".fork-staging-*"))
     assert _artifacts(source) == original
     source.rename(source.with_name("source-preserved"))
@@ -330,7 +332,7 @@ async def test_full_copy_missing_required_detail_never_installs_target(protected
     saver, _, record, body = protected_source
     source_thread_id = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
     source = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread_id)
-    (source.parent / detail_relative_path(record.detail_ref)).unlink()
+    DetailPayload(source.parent, record.detail_ref).replace(None)
     original = _artifacts(source)
     with pytest.raises(FileNotFoundError, match="context_required_resource_unavailable") as error:
         await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
@@ -349,8 +351,8 @@ async def test_pinned_protected_copy_retains_lineage_not_shared_body(protected_s
     source_thread_id = saver._storage.storage.main_thread_id(SOURCE_SESSION_ID)
     source_root = saver._storage.storage.root(SOURCE_SESSION_ID, thread_id=source_thread_id)
     original_body = (
-        source_root.parent / detail_relative_path(record.detail_ref)
-    ).read_bytes()
+        DetailPayload(source_root.parent, record.detail_ref)
+    ).read()
     generation = saver._storage.forks._source_lifecycle_generation(SOURCE_SESSION_ID)
     result = await copy_rollout_snapshot(
         saver, SOURCE_SESSION_ID, TARGET_SESSION_ID,
@@ -371,8 +373,8 @@ async def test_pinned_protected_copy_retains_lineage_not_shared_body(protected_s
     assert claim.state == "active"
     assert claim.source_lifecycle_generation == generation
     assert (
-        source_root.parent / detail_relative_path(record.detail_ref)
-    ).read_bytes() == original_body
+        DetailPayload(source_root.parent, record.detail_ref)
+    ).read() == original_body
 
 
 @pytest.mark.asyncio
@@ -401,22 +403,12 @@ async def test_failure_before_install_has_no_publication(protected_source, monke
         await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     assert body[0]["text"] not in str(error.value)
     if initialized:
-        # WAL 模式的只读连接也可能创建 sidecar；既有目标不得多出任何已写入的帧。
-        current = _artifacts(target)
-        assert {key: current[key] for key in original_target} == original_target
-        wal = target / "index.sqlite-wal"
-        assert not wal.exists() or wal.stat().st_size == 0
+        assert _artifacts(target) == original_target
     else:
         assert not target.exists()
     assert not tuple(target.parent.glob(".fork-*.rollout"))
     assert not tuple(target.parent.glob(".fork-*.rollback"))
     assert _artifacts(source) == original
-
-
-
-
-
-
 
 
 @pytest.fixture
@@ -488,14 +480,7 @@ async def test_optional_header_preserves_explicit_availability(
     saver, record = optional_header
     if not available:
         with saver._storage.storage._connect(saver._storage.storage.main_thread_id(SOURCE_SESSION_ID), "", session_id=SOURCE_SESSION_ID) as connection:
-            connection.execute("UPDATE context_plan_details SET status='unavailable',availability='unavailable' WHERE detail_ref=?", (detail_ref_key(record.detail_ref),))
-        (
-            saver._storage.storage.root(
-                SOURCE_SESSION_ID,
-                thread_id=saver._storage.storage.main_thread_id(SOURCE_SESSION_ID),
-            ).parent
-            / detail_relative_path(record.detail_ref)
-        ).unlink()
+            connection.execute("UPDATE context_plan_details SET status='unavailable',availability='unavailable',payload=NULL WHERE detail_ref=?", (detail_ref_key(record.detail_ref),))
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     target_thread_id = saver._storage.storage.main_thread_id(TARGET_SESSION_ID)
     with saver._storage.storage._connect(
@@ -632,6 +617,7 @@ async def test_fork_does_not_copy_unregistered_detail_orphans(protected_source, 
         / record.assembly_id
         / "unregistered-detail"
     )
+    orphan.parent.mkdir(parents=True, exist_ok=True)
     orphan.write_bytes(b"private orphan must not be copied")
     await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
     assert orphan.read_bytes() == b"private orphan must not be copied"
@@ -654,12 +640,8 @@ async def test_source_schema_error_in_wal_is_rejected_without_source_mutation(pr
         connection.commit()
         assert (source / "index.sqlite-wal").stat().st_size > 0
         original = _artifacts(source)
-        # mode=ro 读取有效 WAL 可更新 SQLite 的共享 read-mark；SHM 不是持久事实。
-        original.pop("index.sqlite-shm")
         with pytest.raises(RuntimeError, match=r"^schema-incompatible:.*current=1, target=\d+$"):
             await copy_rollout_snapshot(saver, SOURCE_SESSION_ID, TARGET_SESSION_ID, fork_deadlines=fork_deadlines)
-        actual = _artifacts(source)
-        actual.pop("index.sqlite-shm")
-        assert actual == original
+        assert _artifacts(source) == original
         assert connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone() == (1,)
         assert not saver._storage.storage.root(TARGET_SESSION_ID).exists()

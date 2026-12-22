@@ -11,7 +11,7 @@ from uuid import UUID
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.http import verify_local_control_request
 from fastapi import FastAPI, Request
 from pydantic import SecretStr, ValidationError
 
@@ -58,7 +58,7 @@ def test_private_header_recovers_exact_version_and_rotates_without_overwriting(p
     restarted = McpPrivateInputStore(workspace_root=root)
     assert restarted.resolve(reference, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == SECRET
     assert restarted.resolve(second, server_id="secure", header_name=HEADER, endpoint=ENDPOINT) == "Bearer rotated"
-    files = list((root / ".boxteam/credentials/mcp-headers").glob("*.json"))
+    files = list((root / ".bkyd/credentials/mcp-headers").glob("*.json"))
     assert len(files) == 2
     assert SECRET not in reference.model_dump_json()
     if os.name != "nt":
@@ -121,7 +121,7 @@ def test_handwritten_reference_rejects_public_endpoint_credentials_and_fragments
 @pytest.mark.parametrize("invalid_value", [SECRET + "\r\ninvalid", " " + SECRET, SECRET + " "])
 def test_tampered_private_identity_and_value_fail_without_disclosing_input(private_header, caplog, invalid_value):
     root, store, reference = private_header
-    path, = (root / ".boxteam/credentials/mcp-headers").glob("*.json")
+    path, = (root / ".bkyd/credentials/mcp-headers").glob("*.json")
     document = json.loads(path.read_text())
     document["reference"]["endpoint"] = "https://other.test/mcp"
     path.write_text(json.dumps(document))
@@ -224,7 +224,7 @@ async def test_production_session_sends_private_header_through_gateway_without_l
     assert all(str(request.url) == ENDPOINT for request in upstream_requests)
     assert all(request.headers["authorization"] == SECRET for request in upstream_requests)
     assert all("x-local-token" not in request.headers for request in upstream_requests)
-    assert all("x-boxteam-mcp-endpoint" not in request.headers for request in upstream_requests)
+    assert all("x-backyard-mcp-endpoint" not in request.headers for request in upstream_requests)
     assert all(request.headers.get("x-request-id") for request in upstream_requests)
 
 

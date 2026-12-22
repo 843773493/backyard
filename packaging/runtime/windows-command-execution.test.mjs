@@ -22,15 +22,15 @@ async function observeCommands(projectRoot, mode) {
   const callsPath = path.join(workspace, "calls.jsonl");
   const fixtureScript = path.join(bin, "npm-fixture.mjs");
   fs.writeFileSync(fixtureScript, `import { appendFileSync } from 'node:fs';
-    appendFileSync(process.env.BOXTEAM_NPM_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
+    appendFileSync(process.env.BACKYARD_NPM_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
     console.log(process.argv[2] === 'pack' ? 'fixture.tgz' : 'installed');`);
   const environment = {
     ...process.env, PATH: bin, PATHEXT: ".CMD;.EXE",
-    BOXTEAM_NPM_CALLS: callsPath, BOXTEAM_NODE_FIXTURE: process.execPath,
-    BOXTEAM_NPM_FIXTURE: fixtureScript,
+    BACKYARD_NPM_CALLS: callsPath, BACKYARD_NODE_FIXTURE: process.execPath,
+    BACKYARD_NPM_FIXTURE: fixtureScript,
   };
   if (process.platform === "win32") {
-    fs.writeFileSync(path.join(bin, "npm.cmd"), '@"%BOXTEAM_NODE_FIXTURE%" "%BOXTEAM_NPM_FIXTURE%" %*\r\n');
+    fs.writeFileSync(path.join(bin, "npm.cmd"), '@"%BACKYARD_NODE_FIXTURE%" "%BACKYARD_NPM_FIXTURE%" %*\r\n');
   } else {
     fs.writeFileSync(path.join(bin, "npm"), `#!${process.execPath}\n${fs.readFileSync(fixtureScript, "utf8")}`, { mode: 0o700 });
   }

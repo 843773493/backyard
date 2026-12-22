@@ -1,4 +1,4 @@
-import type { WorkspaceFileReferencesDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import type {
   APIResponse,
   FileTreeShortcut,
@@ -49,8 +49,8 @@ export interface WorkspaceFileLocation {
 
 // 原生路径只作为输入原样交给固定目标；URI 的完整解析归后端唯一 grammar。
 export function decodeFileTreePath(path: string): WorkspaceFileLocation {
-  const scope = path.startsWith("boxteam://workspace/") ? "workspace"
-    : path.startsWith("boxteam://gateway/") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) ? "filesystem" : "workspace";
+  const scope = path.startsWith("backyard://workspace/") ? "workspace"
+    : path.startsWith("backyard://gateway/") || path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) ? "filesystem" : "workspace";
   return { path, scope };
 }
 
@@ -85,9 +85,9 @@ function validateWorkspaceFileList(
     || workspaceFileList.directory_revision < 1) {
     throw new Error("工作区文件列表响应缺少配对的目录键和 revision");
   }
-  if (!workspaceFileList.path.startsWith("boxteam://")
-    || !directoryKey.root.startsWith("boxteam://")
-    || workspaceFileList.items.some((node) => !node.path.startsWith("boxteam://"))) {
+  if (!workspaceFileList.path.startsWith("backyard://")
+    || !directoryKey.root.startsWith("backyard://")
+    || workspaceFileList.items.some((node) => !node.path.startsWith("backyard://"))) {
     throw new Error("文件列表响应必须使用资源 URI");
   }
   return workspaceFileList;
@@ -288,8 +288,8 @@ function validateWorkspaceFileContent(
   if (typeof workspaceFileContent.path !== "string") {
     throw new Error("工作区文件内容响应 path 必须是字符串");
   }
-  if (!workspaceFileContent.path.startsWith("boxteam://")
-    || !workspaceFileContent.root_path.startsWith("boxteam://")) {
+  if (!workspaceFileContent.path.startsWith("backyard://")
+    || !workspaceFileContent.root_path.startsWith("backyard://")) {
     throw new Error("文件内容响应必须使用资源 URI");
   }
   return workspaceFileContent;
@@ -498,8 +498,15 @@ export async function resolveWorkspaceFileReferences(port: number, paths: string
       method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ paths }),
     },
   ));
-  if (result.uris.length !== paths.length || result.uris.some((uri) => !uri.startsWith("boxteam://"))) {
+  if (result.uris.length !== paths.length || result.uris.some((uri) => !uri.startsWith("backyard://"))) {
     throw new Error("目标文件 owner 未返回配对的资源 URI");
   }
   return result.uris;
+}
+
+export async function getWorkspaceFileReferenceTarget(port: number, path: string, workspaceId: string, previewText: boolean): Promise<WorkspaceFileReferenceTargetDTO> {
+  const query = new URLSearchParams({ path, preview_text: String(previewText) });
+  return unwrapApiData(await requestJson<APIResponse<WorkspaceFileReferenceTargetDTO>>(
+    port, "/api/v1/workspace/files/reference-target?" + query, { headers: workspaceHeader(workspaceId) },
+  ));
 }

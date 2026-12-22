@@ -102,8 +102,8 @@ export function registerRuntimeLogSink(writer: RuntimeLogWriter): void {
 }
 
 function readRuntimeLogSink(): RuntimeLogSink | null {
-  if (process.env.BOXTEAM_RUNTIME_LOG_SINK === undefined) return null;
-  const sink = JSON.parse(process.env.BOXTEAM_RUNTIME_LOG_SINK);
+  if (process.env.BACKYARD_RUNTIME_LOG_SINK === undefined) return null;
+  const sink = JSON.parse(process.env.BACKYARD_RUNTIME_LOG_SINK);
   const fields = ["path", "owner_id", "role", "source", "device", "inode"];
   if (sink === null || typeof sink !== "object" || Array.isArray(sink)
       || Object.keys(sink).length !== fields.length
@@ -181,7 +181,7 @@ export function runtimeLoggingState(service: string, contract: RuntimeLogContrac
 
 function initializeRuntimeLogging(contract: RuntimeLogContract) {
   if (settings !== null) return;
-  const serialized = process.env.BOXTEAM_RUNTIME_LOGGING;
+  const serialized = process.env.BACKYARD_RUNTIME_LOGGING;
   if (serialized === undefined) {
     configureRuntimeLogging({}, contract);
     return;

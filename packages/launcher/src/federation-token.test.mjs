@@ -8,7 +8,7 @@ const fixtureRoot = path.resolve(
 );
 const fixturePythonExecutable = path.join(fixtureRoot, "runtime", "python");
 const fixtureApplicationRoot = path.join(fixtureRoot, "application");
-const fixtureBoxteamHome = path.join(fixtureRoot, "boxteams");
+const fixtureBackyardHome = path.join(fixtureRoot, "backyards");
 
 describe("federation token", () => {
   test("使用内置 Python 签发令牌", async () => {
@@ -19,7 +19,7 @@ describe("federation token", () => {
         applicationRoot: fixtureApplicationRoot,
       },
       environment: {
-        BOXTEAM_HOME: fixtureBoxteamHome,
+        BACKYARD_HOME: fixtureBackyardHome,
       },
       args: [
         "--connection-id",
@@ -37,7 +37,7 @@ describe("federation token", () => {
     expect(calls[0].command).toBe(fixturePythonExecutable);
     expect(calls[0].args[0]).toBe("-m");
     expect(calls[0].args[1]).toBe("app.gateway.federation_pairing");
-    expect(calls[0].options.env.BOXTEAM_HOME).toBe(fixtureBoxteamHome);
+    expect(calls[0].options.env.BACKYARD_HOME).toBe(fixtureBackyardHome);
     expect(output).toBe('{"token":"secret"}');
   });
 
@@ -67,7 +67,7 @@ describe("federation token", () => {
             pythonExecutable: fixturePythonExecutable,
             applicationRoot: fixtureApplicationRoot,
           },
-          environment: { BOXTEAM_HOME: fixtureBoxteamHome },
+          environment: { BACKYARD_HOME: fixtureBackyardHome },
           args: [],
           async captureCommand() {
             throw failure;

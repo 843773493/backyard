@@ -20,12 +20,12 @@ def _connection_id_record(
     if record.config_version != _CONNECTION_ID_RECORD_VERSION:
         raise ConfigConflictError(
             "Gateway connection_id 旧维护记录需要显式运行 "
-            "`python -m configs.boxteam migrate-runtime-config`"
+            "`python -m configs.backyard migrate-runtime-config`"
         )
     if record.payload.get("migration") is not None:
         raise ConfigConflictError(
             "Gateway connection_id 存在旧维护记录；请显式运行 "
-            "`python -m configs.boxteam migrate-runtime-config`"
+            "`python -m configs.backyard migrate-runtime-config`"
         )
     return record
 
@@ -69,7 +69,7 @@ def _normalize_connection_ids(
     ):
         raise ValueError(
             "Gateway v1 workspaces 缺少 connection_id；普通配置加载不会自动迁移。"
-            "请显式运行 `python -m configs.boxteam migrate-runtime-config`"
+            "请显式运行 `python -m configs.backyard migrate-runtime-config`"
         )
 
     previous_entries = list(previous_entries or ())

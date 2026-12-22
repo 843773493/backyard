@@ -8,7 +8,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import HTTPException
 from starlette.requests import HTTPConnection, Request
 
@@ -93,8 +93,8 @@ def management_gateway_route(request: HTTPConnection, *, gateway_id: str,
             route.stopped.set()
     try:
         route = GatewayManagementRoute(reference.base_url, True, {"X-Request-ID": get_request_id(request),
-            "X-BoxTeam-Federation-Token": credential.token, "X-BoxTeam-Target-Gateway-Id": gateway_id,
-            "X-BoxTeam-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
+            "X-Backyard-Federation-Token": credential.token, "X-Backyard-Target-Gateway-Id": gateway_id,
+            "X-Backyard-Gateway-Id": registry.gateway_id}, [], connection.connection_id, identity, credential=credential)
         check_management_route(request, route)
         registry.add_commit_observer(check)
         try:

@@ -10,16 +10,16 @@ from tests.harness.python.run_context import observe_test_path
 
 
 def prepare_test_home(
-    boxteam_home: Path,
+    backyard_home: Path,
     *,
     force: bool = False,
     workspace_root: Path | None = None,
     gateway_template: bytes | None = None,
 ) -> Path:
     """只在新建配置或显式重置时建立源码测试的插件基线。"""
-    boxteam_home = boxteam_home.resolve()
-    observe_test_path(boxteam_home, "workspace")
-    config_root = boxteam_home / "config"
+    backyard_home = backyard_home.resolve()
+    observe_test_path(backyard_home, "workspace")
+    config_root = backyard_home / "config"
     installed = install_user_configuration(
         config_root=config_root,
         profile="default",

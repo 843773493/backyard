@@ -41,6 +41,7 @@ class BackgroundTaskResourceProvider:
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]:
         summaries = await run_sync_shielded(self._task_registry.list_summaries, session_id, include_history=include_history)
         return [self._to_resource(summary) for summary in summaries]
@@ -133,9 +134,10 @@ class TerminalResourceProvider:
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]:
         try:
-            terminal_resources = await self._owner.list_resources(session_id=session_id)
+            terminal_resources = await self._owner.list_resources(session_id=session_id, resource_ids=resource_ids)
         except TerminalPluginDisabled:
             if self._owner.has_session_records(session_id):
                 raise
@@ -232,9 +234,10 @@ class BrowserResourceProvider:
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]:
         try:
-            browser_resources = await self._owner.list_resources(session_id=session_id)
+            browser_resources = await self._owner.list_resources(session_id=session_id, resource_ids=resource_ids)
         except BrowserPluginDisabled:
             if self._owner.has_session_records(session_id):
                 raise

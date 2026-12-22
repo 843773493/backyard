@@ -12,7 +12,7 @@ import {
   type CompactionCatalogMutationDTO as GeneratedCompactionCatalogMutation,
   type CompactionCatalogPreviewDTO as CompactionCatalogPreview,
   type CompactionCatalogStatusDTO as GeneratedCompactionCatalogStatus,
-} from "../types/protocol_generated/boxteam/workspace/v2/public";
+} from "../types/protocol_generated/backyard/workspace/v2/public";
 import {
   gatewayWorkspaceRequestHeaders,
   requestJson,

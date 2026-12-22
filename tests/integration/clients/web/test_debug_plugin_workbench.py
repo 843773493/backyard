@@ -16,7 +16,7 @@ from zipfile import ZIP_STORED, ZipFile
 import commentjson
 import psutil
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -113,7 +113,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "Debug Workbench 验收需要真实 Chromium"
-    web_workbench_assets = source_workbench_assets(request, os.environ.get("BOXTEAM_TEST_WEB_ASSETS"))
+    web_workbench_assets = source_workbench_assets(request, os.environ.get("BACKYARD_TEST_WEB_ASSETS"))
     port = debug_gateway_port
     base_url = f"http://127.0.0.1:{port}"
     workspace = prepare_test_workspace(workspace_root=context.workspace_root,
@@ -121,7 +121,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
     install_test_workspace_config(workspace_root=workspace,
         config_path=context.project_root / "configs/tests/workspace/default.jsonc",
         schema_path=context.project_root / "configs/workspace_schema.jsonc")
-    configuration = workspace / ".boxteam/workspace.jsonc"
+    configuration = workspace / ".bkyd/workspace.jsonc"
     source = commentjson.loads(configuration.read_text(encoding="utf-8"))
     workspace_settings = source["settings"]["workspace"]
     workspace_settings["llm"]["providers"] = {"debug-ui": {
@@ -163,12 +163,12 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
     install_test_workspace_config(workspace_root=sibling_workspace,
         config_path=context.project_root / "configs/tests/workspace/default.jsonc",
         schema_path=context.project_root / "configs/workspace_schema.jsonc")
-    (sibling_workspace / ".boxteam/workspace.jsonc").write_text(json.dumps(source), encoding="utf-8")
+    (sibling_workspace / ".bkyd/workspace.jsonc").write_text(json.dumps(source), encoding="utf-8")
     (sibling_workspace / "debug-ui.mjs").write_text(
         (workspace / "debug-ui.mjs").read_text(encoding="utf-8").replace("setInterval(() => {}, 1000);\n", ""),
         encoding="utf-8",
     )
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     # 复用已准备原件构造确切新版，不重新下载／编译；安装与换绑仍走产品入口。
     upgraded_archive = context.artifacts_dir / "developer-tools-0.2.0.zip"
@@ -182,19 +182,19 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             archive.writestr("plugin.jsonc", json.dumps(upgraded_manifest))
             for path in sorted(prepared_developer_tools_package.rglob("*")):
                 relative = path.relative_to(prepared_developer_tools_package).as_posix()
-                if path.is_file() and relative not in {"plugin.jsonc", ".boxteam-plugin.json"}:
+                if path.is_file() and relative not in {"plugin.jsonc", ".backyard-plugin.json"}:
                     archive.write(path, relative)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
+        backyard_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
         asgi_app="tests.support.e2e_control.gateway_app:app",
-        extra_env={**debug_model.environment, "BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        extra_env={**debug_model.environment, "BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     try:
         command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "180", "--",
             "bun", "tests/integration/clients/web/debug_plugin_workbench.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = subprocess.run(command, cwd=context.project_root, timeout=195, check=False, capture_output=True, text=True,
                 env={**os.environ, **debug_model.environment, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                    "BOXTEAM_DEBUG_UI_INPUT": json.dumps({"baseUrl": base_url, "artifacts": str(context.artifacts_dir),
+                    "BACKYARD_DEBUG_UI_INPUT": json.dumps({"baseUrl": base_url, "artifacts": str(context.artifacts_dir),
                         "modelInteractions": _model_interactions(), "upgradedPackage": str(upgraded_archive),
                         "scenario": scenario,
                         "cdpPort": integration_ports_for_file(Path(request.node.path)).port(21)
@@ -215,7 +215,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
             assert any(stage["step"] == "删除后禁止写入，显式重新选择恢复" for stage in stages)
             assert stages[-1]["step"] == "配置切换后旧条件断点草稿不得改写新配置"
             assert receipt["ux"]["largeList"]["pinAfterReload"]
-            claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
+            claim = json.loads((workspace / ".bkyd/debug/node/launch-claims"
                 / f"{stopped['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == stopped["runId"] and claim["phase"] == "settled"
             assert not psutil.pid_exists(claim["pid"])
@@ -243,7 +243,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
                 "source": "node_debug_human_control", "action": "stop", "outcome": "success",
             }
             assert debug_notices(captures["unchanged"]) == first_notices
-            claim = json.loads((workspace / ".boxteam/debug/node/launch-claims"
+            claim = json.loads((workspace / ".bkyd/debug/node/launch-claims"
                 / f"{receipt['workspaceRun']['configurationId']}.json").read_text(encoding="utf-8"))
             assert claim["run_id"] == receipt["workspaceRun"]["runId"] and claim["phase"] == "settled"
             assert not psutil.pid_exists(claim["pid"])
@@ -262,7 +262,7 @@ def test_workbench_debug_ui_and_agent_share_plugin_run(
         assert not psutil.pid_exists(receipt["instance"]["process_id"])
         assert len(receipt["uninstalled"]) == 2
         for version in (prepared_developer_tools_package.name, "0.2.0"):
-            assert not (gateway_home / "plugins/packages/boxteam.developer-tools" / version).exists()
+            assert not (gateway_home / "plugins/packages/backyard.developer-tools" / version).exists()
         assert isinstance(receipt["pid"], int) and not psutil.pid_exists(receipt["pid"]), receipt
         assert not psutil.pid_exists(receipt["parallelThread"]["pid"]), receipt
         assert not psutil.pid_exists(receipt["siblingAfterUnbind"]["pid"]), receipt

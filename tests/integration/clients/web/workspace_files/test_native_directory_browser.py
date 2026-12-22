@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -44,10 +45,10 @@ from tests.support.workspaces import (
 def local_model_metadata(request, monkeypatch):
     # 本场景不使用外部模型；避免 LiteLLM 首次导入联网更新价格表阻塞页面初始化。
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     context = TestRunContext.from_test_file(Path(request.node.path))
-    monkeypatch.setenv("BOXTEAM_BROWSER_RUNTIME_PATH", str(context.runtime_root_for_node(request.node.nodeid) / "browser"))
+    monkeypatch.setenv("BACKYARD_BROWSER_RUNTIME_PATH", str(context.runtime_root_for_node(request.node.nodeid) / "browser"))
 
 
 async def _browse(case, fixture: dict, artifacts: Path) -> dict:
@@ -58,12 +59,12 @@ async def _browse(case, fixture: dict, artifacts: Path) -> dict:
     script = "gateway_directory_selection.mjs" if fixture.get("directory_selection") else "native_directory_browser.mjs"
     process = await asyncio.to_thread(subprocess.run, ["bun",
         "tests/integration/clients/web/workspace_files/" + script],
-        env={**os.environ, "BOXTEAM_BROWSER_BASE_URL": str(case.client.base_url),
-             "BOXTEAM_BROWSER_FIXTURE": json.dumps({**fixture, "cookies": [
+        env={**os.environ, "BACKYARD_BROWSER_BASE_URL": str(case.client.base_url),
+             "BACKYARD_BROWSER_FIXTURE": json.dumps({**fixture, "cookies": [
                  {"name": cookie.name, "value": cookie.value, "url": str(case.client.base_url)}
                  for cookie in case.client.cookies.jar]}, ensure_ascii=False),
-             "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-             "BOXTEAM_BROWSER_RUNTIME_PATH": os.environ["BOXTEAM_BROWSER_RUNTIME_PATH"],
+             "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+             "BACKYARD_BROWSER_RUNTIME_PATH": os.environ["BACKYARD_BROWSER_RUNTIME_PATH"],
              "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable},
         cwd=Path.cwd(), capture_output=True, text=True, timeout=240, check=False)
     (artifacts / "playwright.log").write_text(process.stdout + process.stderr)
@@ -72,7 +73,7 @@ async def _browse(case, fixture: dict, artifacts: Path) -> dict:
 
 
 def _registry(workspace: Path) -> list[tuple]:
-    database = workspace.parent / "boxteam-home/state/gateway/gateway.sqlite"
+    database = workspace.parent / "backyard-home/state/gateway/gateway.sqlite"
     with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as connection:
         return connection.execute(
             "SELECT workspace_id, position, active, payload_json FROM gateway_workspace_registry ORDER BY workspace_id",
@@ -139,7 +140,7 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     assert file.read_text(encoding="utf-8") == edited
     assert result["reopened_content"] == edited
     assert result["page_errors"] == []
-    assert not (external / ".boxteam").exists()
+    assert not (external / ".bkyd").exists()
     after = await case.client.get("/api/gateway/workspaces")
     case.record("workspace-list-before-and-after", {"before": before.json(), "after": after.json()})
     assert initial_state == _workspace_state(after)
@@ -162,7 +163,7 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     case.gateway = await asyncio.to_thread(
         start_gateway_process, workspace_root=case.workspace, port=previous_gateway.port,
         default_backend_url=f"http://127.0.0.1:{case.backend.port}",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     assert case.gateway.process.pid != previous_gateway.process.pid
     health = await case.client.get("/api/gateway/health")
@@ -176,10 +177,11 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
     assert after_restart.status_code == 200, after_restart.text
     assert initial_state == _workspace_state(after_restart)
     assert initial_registry == _registry(case.workspace)
-    assert not (external / ".boxteam").exists()
+    assert not (external / ".bkyd").exists()
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("communication_case", [{"resources": True}], indirect=True)
 async def test_chat_file_references_preserve_native_and_uri_targets(communication_case):
     case = communication_case
     local = case.workspace / "debug" / "参考 %2F" / "reference-target.ts"
@@ -202,16 +204,16 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     workspace = next(item for item in listing.json()["data"]["items"]
                      if item["workspace_id"] == parse_resource_uri(local_uri).scope_id)
     workspace_name = workspace["name"]
-    dot_file = case.workspace / ".boxteam/cache/editor-boundary.txt"
+    dot_file = case.workspace / ".bkyd/cache/editor-boundary.txt"
     dot_file.parent.mkdir(parents=True, exist_ok=True)
     dot_file.write_text("original editor content", encoding="utf-8")
-    dot_uri = file_uri_child(file_uri_root(local_uri), ".boxteam", "cache", dot_file.name)
+    dot_uri = file_uri_child(file_uri_root(local_uri), ".bkyd", "cache", dot_file.name)
     downloaded = await case.client.get("/api/v1/workspace/files/download", params={"path": dot_uri})
     assert downloaded.status_code == 200, downloaded.text
     assert downloaded.content == dot_file.read_bytes()
     public_tree = await case.client.get("/api/v1/workspace/files")
     assert public_tree.status_code == 200, public_tree.text
-    assert ".boxteam" in {item["name"] for item in public_tree.json()["data"]["items"]}
+    assert ".bkyd" in {item["name"] for item in public_tree.json()["data"]["items"]}
     references = [
         {"label": "相对文件", "target": local.relative_to(case.workspace).as_posix(), "uri": local_uri,
          "content": local.read_text(), "breadcrumbs": [workspace_name, "debug", local.parent.name, local.name]},
@@ -222,8 +224,30 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
         {"label": "文件URL", "target": native.as_uri(), "uri": native_uri, "content": native.read_text()},
     ]
     missing = str(external / "不存在" / local.name)
+    bound_directory = external / "单独挂载下的子目录"
+    bound_directory.mkdir(exist_ok=True)
+    (bound_directory / "条目.txt").write_text("目录树定位", encoding="utf-8")
+    directories = [
+        {"label": str(local.parent), "target": str(local.parent), "child": local.name},
+        {"label": str(external), "target": str(external), "child": native.name},
+        {"label": file_uri_child(file_uri_root(native_uri), bound_directory.name),
+         "target": file_uri_child(file_uri_root(native_uri), bound_directory.name), "child": "条目.txt"},
+    ]
     markdown = "\n\n".join(f'[{item["label"]}](<{item["target"]}#L2>)' for item in references)
     markdown += f"\n\n[缺失绝对](<{missing}>)\n\n`{local_uri}`"
+    markdown += "".join(f'\n\n`{item["target"]}`' for item in directories)
+    binary = case.workspace / "交付 报告.pdf"
+    binary.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+    menu_file = local.parent / "menu-download.txt"
+    menu_file.write_text("下载时必须沿用唯一匹配", encoding="utf-8")
+    menu_uri = file_uri_child(file_uri_root(local_uri), *menu_file.relative_to(case.workspace).parts)
+    browser_url = f"{str(case.client.base_url).rstrip('/')}/api/gateway/health"
+    markdown += (
+        f"\n\n[交付报告](<{binary.name}>)"
+        f"\n\n[工作区根]({file_uri_root(local_uri)})"
+        f"\n\n[简写菜单文件]({menu_file.name}#L1) [跳到标题](#定位示例) [本机网页]({browser_url})"
+        "\n\n## 定位示例"
+    )
     title = "文件链接统一目标"
     session_id = await create_session(case.client, title)
     # 受控 Provider 回显用户给定目标以验证 Markdown 文件入口；不代表系统引用生成策略。
@@ -235,14 +259,23 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     await _completed(case.client, response.json()["data"]["job_id"])
     wire = case.request(call)
     system, = (message for message in wire["messages"] if message["role"] == "system")
-    assert "workspace_runtime_directory" in system["content"] and ".boxteam/" in system["content"]
-    assert ".boxteam" not in json.dumps(wire["tools"], ensure_ascii=False)
+    assert "workspace_runtime_directory" in system["content"] and ".bkyd/" in system["content"]
+    assert ".bkyd" not in json.dumps(wire["tools"], ensure_ascii=False)
+    artifacts = case.artifacts / f"run-{os.getpid()}/references"
     result = await _browse(case, {"session_id": session_id, "session_title": title,
-        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"],
+        "references": references, "directories": directories, "missing": missing, "directory": str(external),
+        "binary": {"name": binary.name, "uri": file_uri_child(file_uri_root(local_uri), binary.name),
+                   "bytes": list(binary.read_bytes())},
+        "menu_file": {"uri": menu_uri, "content": menu_file.read_text(encoding="utf-8")},
+        "browser_url": browser_url,
+        "gateway_id": workspace["gateway_id"],
         "dot_file": {"uri": dot_uri, "content": dot_file.read_text(encoding="utf-8"), "edited": "saved from Workbench"}},
-        case.artifacts / f"run-{os.getpid()}/references")
+        artifacts)
+    with ZipFile(artifacts / "directory-download.zip") as archive:
+        assert archive.read(f"{local.parent.name}/{local.name}") == local.read_bytes()
     assert dot_file.read_text(encoding="utf-8") == "saved from Workbench"
     assert result["references"] == [item["uri"] for item in references]
+    assert len(result["directories"]) == len(directories)
     assert result["page_errors"] == []
     assert native.read_text() == "外部原件\n独立第二行\n"
     assert decoy.read_text() == "不得打开的旧回退对照\n"
@@ -264,8 +297,8 @@ async def test_gateway_directory_selector_registers_uri_after_native_input_and_r
     missing = directory / "新建项目" / "子 工程%"
     assert not missing.parent.exists()
     install_test_workspace_config(
-        workspace_root=target, config_path=case.workspace / ".boxteam/workspace.jsonc",
-        schema_path=case.workspace / ".boxteam/workspace_schema.jsonc",
+        workspace_root=target, config_path=case.workspace / ".bkyd/workspace.jsonc",
+        schema_path=case.workspace / ".bkyd/workspace_schema.jsonc",
     )
     for path in ("/api/gateway/health", "/api/gateway/workspaces", "/api/v1/workspace"):
         response = await case.client.get(path)
@@ -353,14 +386,14 @@ async def test_remote_directory_selection_resolves_only_on_fixed_gateway(communi
     with closing(sqlite3.connect(target.gateway_root / "gateway.sqlite")) as connection:
         assert connection.execute("SELECT native_root FROM native_directory_roots WHERE gateway_id=? AND directory_id=?",
             (target.gateway_id, parse_resource_uri(data["path"]).tail_segments[0])).fetchone() == (str(directory),)
-    assert not (directory / ".boxteam").exists()
+    assert not (directory / ".bkyd").exists()
     (artifacts / "directory-owner.json").write_text(json.dumps({
         "listing": response.json(), "reopened": cold.json(), "relative": child.json(),
         "source_gateway": source.gateway_id, "target_gateway": target.gateway_id,
     }, ensure_ascii=False, indent=2))
 
 
-@pytest.mark.parametrize("parent_parts", [(), (".boxteam", "relocation-fixture")], ids=["root", "dot-directory"])
+@pytest.mark.parametrize("parent_parts", [(), (".bkyd", "relocation-fixture")], ids=["root", "dot-directory"])
 async def test_file_tree_rename_cut_move_and_delete(communication_case, parent_parts):
     case = communication_case
     parent = case.workspace.joinpath(*parent_parts)

@@ -130,7 +130,7 @@ class HtmlSnapshotStore:
 
     async def prune_html_snapshots(self) -> int:
         removed = await run_sync_shielded(
-            _prune_snapshot_files, self._workspace_root / ".boxteam/logs/webview",
+            _prune_snapshot_files, self._workspace_root / ".bkyd/logs/webview",
             self._path_resolver.workspace_id, None,
         )
         nodes = await run_sync_shielded(self._path_resolver.list_nodes, kind="session")
@@ -149,7 +149,7 @@ class HtmlSnapshotStore:
     @asynccontextmanager
     async def _snapshot_directory(self, session_id: str | None) -> AsyncIterator[Path]:
         if session_id is None:
-            yield self._workspace_root / ".boxteam" / "logs" / "webview"
+            yield self._workspace_root / ".bkyd" / "logs" / "webview"
         else:
             async with self._lifecycle_gate.shared(session_id):
                 node = self._path_resolver.resolve_session_node_for_runtime(session_id)

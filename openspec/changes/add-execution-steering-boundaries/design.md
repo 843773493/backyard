@@ -56,7 +56,7 @@
 | `tool_result_available` 及相关回退／等待文案 | 连同失效分支删除，不改成另一个布尔补丁 |
 | `deliveryPolicyPresentation.ts`／`nextDeliveryPolicy`／`DELIVERY_POLICY_LABELS`／`DELIVERY_POLICIES` | `queueDispatchPolicyPresentation.ts`／`nextQueueDispatchPolicy`／`QUEUE_DISPATCH_POLICY_LABELS`／`QUEUE_DISPATCH_POLICIES`；两项策略轮换，不保留第三个空选项 |
 
-用户明确授权迁移既有浏览器偏好：`boxteam-browser-views` v1→v2 由原 IndexedDB versionchange owner 调用 `uiSettings/migrations/v1_indexeddb_to_v2_indexeddb.ts`，仅转换具名 Gateway settings 行的 layout 字段。`after_turn`→`after_execution`、`after_interrupt`→`after_execution_interrupt`，null／未设置保留原语义；备份原设置、删除旧字段、目标校验及更新同事务提交。原设置备份保存在同一 views store 的独立 settings-backup key，草稿、历史及其它设置不变；当前版本重开不重复转换。旧 `after_tool_result`、未知值和新旧策略冲突需要用户决定，升级原子回滚并保留 v1；普通归一化仍拒绝旧字段，不保留运行时别名。这是用户指定的开发来源支持，不推定为 release 基线，也不升级 JSONC 或后端 SQLite 版本。
+用户明确授权迁移既有浏览器偏好：`backyard-browser-views` v1→v2 由原 IndexedDB versionchange owner 调用 `uiSettings/migrations/v1_indexeddb_to_v2_indexeddb.ts`，仅转换具名 Gateway settings 行的 layout 字段。`after_turn`→`after_execution`、`after_interrupt`→`after_execution_interrupt`，null／未设置保留原语义；备份原设置、删除旧字段、目标校验及更新同事务提交。原设置备份保存在同一 views store 的独立 settings-backup key，草稿、历史及其它设置不变；当前版本重开不重复转换。旧 `after_tool_result`、未知值和新旧策略冲突需要用户决定，升级原子回滚并保留 v1；普通归一化仍拒绝旧字段，不保留运行时别名。这是用户指定的开发来源支持，不推定为 release 基线，也不升级 JSONC 或后端 SQLite 版本。
 
 `execution_interrupted` 必须是整个执行的打断完成；steer 造成的 model call interrupted 不发该队列边界。`after_execution` 允许正常／失败／取消等原终态，执行打断也满足它；`after_execution_interrupt` 在执行自然结束时保持等待，在显式执行打断完成或真正的空闲首项准入时派发。Thread 当前没有活动槽，不足以把已在等待的队首重解释为空闲新准入。不把暂停或单个工具完成当执行终态。
 
@@ -183,7 +183,7 @@ pending 快照不是新增输入的完整发现来源：操作可能在两次快
 
 队列切片当时将 rollout SQLite 从开发版34提升为35，覆盖空闲资格、普通队列及 runtime wakeup 的 queue dispatch 字段；SessionControlStore 从开发版20提升为21，覆盖通信 inbox／outbox 的同名持久列。新库沿各原 owner 初始化当前结构，旧版本的支持范围以对应 owner 的维护入口为准。历史迁移 SQL、冻结 payload 和 hash 保持原值，各迁移步骤输出其登记的目标版本。终端库的目标版本由终端 owner 确定。
 
-当前 `refs/boxteam/releases/` 无可核验发布记录，34的开发队列也无法还原当时空闲资格，因此不新增猜测回填或34→35、20→21自动迁移。现有有序迁移保留原来源、目标与结构校验；旧离线入口输出的历史格式仍须由其原后续链处理，不能直接冒充当前可运行数据。
+当前 `refs/backyard/releases/` 无可核验发布记录，34的开发队列也无法还原当时空闲资格，因此不新增猜测回填或34→35、20→21自动迁移。现有有序迁移保留原来源、目标与结构校验；旧离线入口输出的历史格式仍须由其原后续链处理，不能直接冒充当前可运行数据。
 
 冻结边界也适用于旧 pending v5 的输入 DTO：不能继承本次改名后的当前 DTO，使同一个 version=5 悄然改读新字段。迁移用例须使用来源实际字段与枚举，不能通过当前 `_control` 导出值冒充旧格式。保留迁移入口不等于 v5 是当前目标的受支持来源；沿原迁移 owner 核对其启动调用方及目标合同，启动检查不能隐式执行离线导入。没有登记到当前目标的受支持转换时，在写入前明确拒绝并保留原件，不新增猜测映射或删除既有迁移。
 

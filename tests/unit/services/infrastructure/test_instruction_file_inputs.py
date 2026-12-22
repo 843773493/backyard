@@ -44,7 +44,7 @@ class FileCase:
 def file_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FileCase:
     monkeypatch.setenv("TEST_API_KEY", "unused-key")
     workspace = tmp_path / "workspace"
-    (workspace / ".boxteam").mkdir(parents=True)
+    (workspace / ".bkyd").mkdir(parents=True)
     paths = WorkspaceFilePaths(
         workspace=workspace,
         workspace_id=load_or_create_workspace_id(workspace),
@@ -74,7 +74,7 @@ async def test_file_replaces_inline_and_null_clears_lower_selector(
     before = case.config.get_snapshot()
     key = "system_prompt" if producer == "R01" else "runtime_identity_description"
     assert case.config.get_agent_runtime_config("default")[key] == "文件中的唯一正文"
-    higher = case.workspace / ".boxteam/workspace.jsonc"
+    higher = case.workspace / ".bkyd/workspace.jsonc"
     fields = (
         {"system_prompt_file": None}
         if producer == "R01"

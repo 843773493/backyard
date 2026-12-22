@@ -13,7 +13,7 @@ from typing import cast
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id
 from app.testing.model_stream import build_cassette, chat_completion_frames
@@ -42,7 +42,7 @@ from tests.support.processes.workspace import (
 
 @pytest.fixture
 def change_document_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     return assets
@@ -64,7 +64,7 @@ def change_document_backend(
     provider = workspace_settings["llm"]["providers"]["primary"]
     config["profiles"]["provider.primary"]["settings"]["model_options"].update({
         "endpoint": f"http://127.0.0.1:{port_block.port(10)}/v1",
-        "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
         "custom_llm_provider": "openai",
     })
     provider["models"]["default"]["model"] = "browser-chat-tool-loop-stub"
@@ -74,7 +74,7 @@ def change_document_backend(
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.run_root / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
-    boxteam_home = context.runtime_root_for_node(request.node.nodeid) / "boxteam-home"
+    backyard_home = context.runtime_root_for_node(request.node.nodeid) / "backyard-home"
     with model_stream_replay(
         context.run_root / "artifacts",
         runtime_root=context.runtime_root_for_node(request.node.nodeid),
@@ -84,14 +84,14 @@ def change_document_backend(
             port_block.port(offset)
         backend = start_backend_process(
             workspace_root=str(workspace),
-            boxteam_home=boxteam_home,
+            backyard_home=backyard_home,
             port=port_block.port(0),
             log_name="change-documents-backend",
             asgi_app="tests.support.e2e_control.backend_app:app",
             artifacts_dir=artifacts,
             env_overrides={
-                "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
-                "BOXTEAM_GATEWAY_URL": gateway_url,
+                "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key",
+                "BACKYARD_GATEWAY_URL": gateway_url,
                 **replay.environment,
             },
         )
@@ -104,7 +104,7 @@ def change_document_backend(
                 backend_closed = True
 
         services.callback(close_backend)
-        yield f"http://127.0.0.1:{backend.port}", workspace, replay, boxteam_home, close_backend
+        yield f"http://127.0.0.1:{backend.port}", workspace, replay, backyard_home, close_backend
 
 
 async def test_diff_and_source_models_share_references_and_restore(
@@ -113,7 +113,7 @@ async def test_diff_and_source_models_share_references_and_restore(
     change_document_web_assets: Path,
     prepared_developer_tools_package: Path,
 ) -> None:
-    backend, workspace, replay, boxteam_home, close_backend = change_document_backend
+    backend, workspace, replay, backyard_home, close_backend = change_document_backend
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "只读模型验收需要 Chromium"
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -136,10 +136,10 @@ async def test_diff_and_source_models_share_references_and_restore(
         frames=chat_completion_frames(response_id=f"change-documents-{index}", model="browser-chat-tool-loop-stub",
             deltas=[{"role": "assistant", **reply}], finish_reason="tool_calls" if "tool_calls" in reply else "stop"),
     ).raw["interactions"])[0] for index, reply in enumerate(replies)]
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace, default_backend_url=backend,
-        port=ports.port(20), boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(change_document_web_assets)})
+        port=ports.port(20), backyard_home=backyard_home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(change_document_web_assets)})
     command = ["node", "tests/integration/clients/web/quick_access/change_documents.mjs"]
     supervised_command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                           "--timeout-seconds", "240", "--", *command]
@@ -152,8 +152,8 @@ async def test_diff_and_source_models_share_references_and_restore(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, supervised_command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_CHANGE_INTERACTIONS": json.dumps(interactions), "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")},
+                    "BACKYARD_CHANGE_INTERACTIONS": json.dumps(interactions), "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "failure.png")},
                 capture_output=True, text=True, timeout=270, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(completed.stderr)

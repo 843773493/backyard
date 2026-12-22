@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from boxteam.gateway.v2 import channels_pb2
+from backyard.gateway.v2 import channels_pb2
 
 from app.gateway.channels.runtime import (
     ChannelPluginRuntimeBridge,

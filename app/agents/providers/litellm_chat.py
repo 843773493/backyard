@@ -119,7 +119,7 @@ from app.runtime.provider_errors import classify_provider_failure
 logger = logging.getLogger(__name__)
 
 
-class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
+class BackyardLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
     """LiteLLM 模型包装层，统一输出 LangChain 标准 content blocks。"""
 
     invocation_purpose: ProviderInvocationPurpose = "agent"
@@ -354,7 +354,7 @@ class BoxteamLiteLLMChatModel(LiteLLMHistoryProjectionMixin, ChatLiteLLM):
         if self.custom_llm_provider == "opencode_go":
             # 仅交给 SDK 的连接路由层；不改变封存正文或 prompt_cache_key。
             kwargs["litellm_session_id"] = (
-                uuid5(NAMESPACE_URL, f"boxteam:opencode-go:{binding.reference.session_id}:{binding.reference.thread_id}").hex
+                uuid5(NAMESPACE_URL, f"backyard:opencode-go:{binding.reference.session_id}:{binding.reference.thread_id}").hex
                 if binding else uuid4().hex
             )
             if extra_headers := kwargs.get("extra_headers"):
@@ -1244,7 +1244,7 @@ def build_litellm_chat_model(
     extra_headers: dict[str, str],
     prompt_cache_key: str | None = None,
     invocation_purpose: ProviderInvocationPurpose = "agent",
-) -> BoxteamLiteLLMChatModel:
+) -> BackyardLiteLLMChatModel:
     model_name = provider["model"]
 
     api_mode = parse_provider_api_mode(provider)
@@ -1273,4 +1273,4 @@ def build_litellm_chat_model(
         kwargs["api_base"] = provider["endpoint"]
     if extra_headers:
         kwargs["extra_headers"] = extra_headers
-    return BoxteamLiteLLMChatModel(**kwargs)
+    return BackyardLiteLLMChatModel(**kwargs)

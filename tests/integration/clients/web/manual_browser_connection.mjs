@@ -16,10 +16,10 @@ function assertCondition(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-let baseUrl = requiredEnvironment("BOXTEAM_E2E_BASE_URL");
-const fixture = JSON.parse(requiredEnvironment("BOXTEAM_E2E_FIXTURE"));
-const resultPath = requiredEnvironment("BOXTEAM_E2E_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_E2E_SCREENSHOT_PATH");
+let baseUrl = requiredEnvironment("BACKYARD_E2E_BASE_URL");
+const fixture = JSON.parse(requiredEnvironment("BACKYARD_E2E_FIXTURE"));
+const resultPath = requiredEnvironment("BACKYARD_E2E_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_E2E_SCREENSHOT_PATH");
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
 const runContext = TestRunContext.fromTestFile("tests/integration/clients/web/test_manual_browser_connection.py");
@@ -174,7 +174,7 @@ try {
     if (await toggleWorkspace.getAttribute("aria-expanded") !== "true") await toggleWorkspace.click();
   }
   await page.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   await expect(thread).toBeVisible();
   const toggle = thread.getByRole("button", { name: "切换会话资源", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
@@ -197,8 +197,8 @@ try {
   result.browser_id = browserId;
   const creation = createResponse.request().postDataJSON();
   const creationHeaders = await createResponse.request().allHeaders();
-  result.creation_owner = { gatewayId: creationHeaders["x-boxteam-target-gateway-id"],
-    workspaceId: creationHeaders["x-boxteam-workspace-id"],
+  result.creation_owner = { gatewayId: creationHeaders["x-backyard-target-gateway-id"],
+    workspaceId: creationHeaders["x-backyard-workspace-id"],
     sessionId: creation.session_id, threadId: creation.thread_id };
   assertCondition(result.creation_owner.gatewayId === fixture.gatewayId
     && result.creation_owner.workspaceId === fixture.workspaceId
@@ -465,7 +465,7 @@ try {
   const activate = id => page.locator(`button[data-session-id="${id}"]`).dblclick();
   const conversationTab = threadId => page.locator(`.tabs-container .tab[data-resource-name="${threadId}"]`);
   const otherComposer = fixture.otherThread && page.locator(
-    `section.boxteam-thread[data-thread-id="${fixture.otherThread.threadId}"]`).getByTestId("composer-input");
+    `section.backyard-thread[data-thread-id="${fixture.otherThread.threadId}"]`).getByTestId("composer-input");
   const ensureAttached = async () => {
     if (!await iframe.isVisible()) {
       await thread.getByRole("tab", { name: "运行与连接", exact: true }).click();
@@ -597,8 +597,8 @@ try {
     await openHtml();
     const resourceEndpoint = new URL(`/api/v1/resources/${browserId}`, target);
     const ownerHeaders = {
-      "x-boxteam-workspace-id": fixture.workspaceId,
-      "x-boxteam-target-gateway-id": fixture.gatewayId,
+      "x-backyard-workspace-id": fixture.workspaceId,
+      "x-backyard-target-gateway-id": fixture.gatewayId,
       ...(creationHeaders["x-local-token"] && { "x-local-token": creationHeaders["x-local-token"] }),
     };
     await attachedPage.getByLabel("浏览器操作", { exact: true }).click();
@@ -665,7 +665,7 @@ try {
       .not.toHaveText("未明确打开的预览文件");
     result.html.redirectDenied = true;
     await openHtml();
-    const downloadText = "boxteam-browser-session-download";
+    const downloadText = "backyard-browser-session-download";
     await address.fill("data:text/html," + encodeURIComponent(
       `<title>Session download</title><a download="session-download.txt" href="data:text/plain,${downloadText}"
         style="position:fixed;inset:0">Download session file</a>`));
@@ -710,7 +710,7 @@ try {
     await alternatePage.getByRole("button", { name: "保存到设备", exact: true }).click();
     const read = await downloadReply;
     assertCondition(read.ok(), `第二条连接下载失败: ${read.status()}`);
-    assertCondition(await read.request().headerValue("x-boxteam-gateway-connection-id") === alternate.gateway_connection_id,
+    assertCondition(await read.request().headerValue("x-backyard-gateway-connection-id") === alternate.gateway_connection_id,
       "HTTP 下载没有使用第二条连接");
     const selectedDownload = new URL(read.url());
     assertCondition(selectedDownload.pathname.includes(`/instances/${grant.download_service.instance_id}/services/http/`)
@@ -918,7 +918,7 @@ try {
   trafficPhase = "second-initialization";
   await other.goto(target.href, { waitUntil: "domcontentloaded" });
   await other.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
-  const secondary = other.locator(`section.boxteam-thread[data-thread-id="${fixture.threadId}"]`);
+  const secondary = other.locator(`section.backyard-thread[data-thread-id="${fixture.threadId}"]`);
   await expect(secondary).toBeVisible();
   const secondaryToggle = secondary.getByRole("button", { name: "切换会话资源", exact: true });
   if (await secondaryToggle.getAttribute("aria-expanded") !== "true") await secondaryToggle.click();
@@ -1074,7 +1074,7 @@ try {
   result.random_uuid_unavailable = {
     randomUuidType: await randomUuidUnavailablePage.evaluate(() => typeof crypto.randomUUID),
     ready: await randomUuidUnavailablePage.evaluate(
-      () => window.BOXTEAM_BROWSER_CLIENT_READY === true,
+      () => window.BACKYARD_BROWSER_CLIENT_READY === true,
     ),
     attached: await randomUuidUnavailablePage.locator("#attach-toggle").getAttribute("data-mode") === "attached",
   };
@@ -1144,7 +1144,7 @@ try {
         attachMode: frame.contentDocument?.querySelector("#attach-toggle")?.dataset.mode ?? null,
         status: frame.contentDocument?.querySelector("#status-line")?.textContent ?? null,
         overlay: frame.contentDocument?.querySelector("#screen-overlay")?.textContent ?? null,
-        clientReady: frame.contentWindow?.BOXTEAM_BROWSER_CLIENT_READY ?? null,
+        clientReady: frame.contentWindow?.BACKYARD_BROWSER_CLIENT_READY ?? null,
       })));
     } catch (stateError) {
       entry.error = String(stateError);

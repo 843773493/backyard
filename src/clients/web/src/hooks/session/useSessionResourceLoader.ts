@@ -18,6 +18,7 @@ import type { RefreshOptions, SetAppState } from "../contentViewLoaderTypes";
 import { errorMessage } from "../../utils/errorMessage";
 
 export type SessionResourceRefreshResult = "loaded" | "failed" | "stale";
+type SessionResourceRefreshOptions = RefreshOptions & { resourceIds?: ReadonlySet<string> };
 
 /** 可见资源面板只观察 owner 提交，清单通过原读取链刷新。 */
 export function useSessionResourceObservation({ apiPort, active, workspaceRequestKey, sessionId, refresh, onStatusChange }: {
@@ -25,25 +26,36 @@ export function useSessionResourceObservation({ apiPort, active, workspaceReques
   active: boolean;
   workspaceRequestKey: string | null;
   sessionId: string | null;
-  refresh: (sessionId: string, options?: RefreshOptions) => Promise<SessionResourceRefreshResult>;
+  refresh: (sessionId: string, options?: SessionResourceRefreshOptions) => Promise<SessionResourceRefreshResult>;
   onStatusChange: (message: string) => void;
 }): void {
   useEffect(() => {
     if (!active || !sessionId || !workspaceRequestKey) return;
     const controller = new AbortController();
-    let reading = false, dirty = false;
-    const changed = async () => {
-      if (reading) { dirty = true; return; }
+    let reading = false;
+    let needsSnapshot = true;
+    let pending: Set<string> | null | undefined;
+    const changed = async (ids: string[] | null) => {
+      if (ids?.length === 0) return;
+      if (ids === null) pending = null;
+      else if (pending !== null) {
+        pending ??= new Set();
+        for (const id of ids) pending.add(id);
+        if (pending.size > 128) pending = null;
+      }
+      if (reading) return;
       reading = true;
       try {
         do {
-          dirty = false;
-          const result = await refresh(sessionId, { silent: true });
+          const resourceIds = needsSnapshot ? undefined : pending ?? undefined;
+          pending = undefined;
+          const result = await refresh(sessionId, { silent: true, resourceIds });
+          needsSnapshot = result !== "loaded";
           if (result === "failed") onStatusChange("后台连接刷新失败，请查看运行与连接中的错误详情");
-        } while (dirty && !controller.signal.aborted);
+        } while (pending !== undefined && !controller.signal.aborted);
       } finally { reading = false; }
     };
-    void observeSessionResources(apiPort, workspaceRequestKey, sessionId, controller.signal, () => void changed()).catch(error => {
+    void observeSessionResources(apiPort, workspaceRequestKey, sessionId, controller.signal, ids => void changed(ids)).catch(error => {
       if (!controller.signal.aborted) onStatusChange(errorMessage(error));
     });
     return () => controller.abort();
@@ -86,14 +98,19 @@ export function useSessionResourceLoader({
   }, []);
 
   const readSessionResources = useCallback(
-    async (sessionId: string, options: RefreshOptions, failureStatus: string | null) => {
+    async (sessionId: string, options: SessionResourceRefreshOptions, failureStatus: string | null) => {
       const owner = ownerRef.current;
       if (owner.sessionId !== sessionId || owner.apiPort !== apiPort || owner.workspaceRequestKey !== workspaceRequestKey) return "stale" as const;
-      const requestKey = `${workspaceRequestKey ?? ""}:${sessionId}`;
+      const { resourceIds } = options;
+      const requestKey = JSON.stringify([workspaceRequestKey, sessionId, resourceIds ? [...resourceIds].sort() : null]);
       const existing = inFlightRefreshRef.current;
       // 控制失败必须新读 owner，不能复用动作之前已经在途的旧结果。
       if (failureStatus === null && !options.force && existing?.key === requestKey) {
         return existing.promise;
+      }
+      if (resourceIds && existing) {
+        await existing.promise;
+        if (ownerRef.current !== owner) return "stale";
       }
       const silent = options.silent === true;
       const requestId = requestIdRef.current + 1;
@@ -111,7 +128,7 @@ export function useSessionResourceLoader({
         });
 
         try {
-          const resources = await getSessionResources(apiPort, sessionId, workspaceRequestKey);
+          const resources = await getSessionResources(apiPort, sessionId, workspaceRequestKey, resourceIds);
           if (ownerRef.current !== owner || requestId !== requestIdRef.current) return "stale";
           setState((prev) => {
             if (
@@ -122,7 +139,9 @@ export function useSessionResourceLoader({
               return prev;
             }
             const previousCount = prev.sessionResources.length;
-            const nextCount = resources.items.length;
+            const items = resourceIds ? [...prev.sessionResources.filter(item => item.kind === "background_task"
+              || !resourceIds.has(item.resource_id)), ...resources.items].sort((left, right) => right.created_at.localeCompare(left.created_at)) : resources.items;
+            const nextCount = items.length;
             const status =
               silent && previousCount === nextCount
                 ? prev.status
@@ -131,7 +150,7 @@ export function useSessionResourceLoader({
                   : `后台连接已加载 (${nextCount} 个)`;
             return {
               ...prev,
-              sessionResources: resources.items,
+              sessionResources: items,
               sessionResourcesLoadedAt: new Date().toISOString(),
               sessionResourcesLoading: false,
               sessionResourcesError: null,
@@ -173,7 +192,7 @@ export function useSessionResourceLoader({
   );
 
   const refreshSessionResources = useCallback(
-    (sessionId: string, options: RefreshOptions = {}) => readSessionResources(sessionId, options, null),
+    (sessionId: string, options: SessionResourceRefreshOptions = {}) => readSessionResources(sessionId, options, null),
     [readSessionResources],
   );
 

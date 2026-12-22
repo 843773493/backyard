@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -115,8 +115,8 @@ async def test_context_relay_delivers_owner_events_and_only_resumes_explicit_bra
         body = json.loads(request.content)
         assert request.url.path == "/api/v1/search" and request.headers["X-Request-ID"] == "req_context_relay"
         expected_owner = OWNERS[0] if request.url.host == "owner-0.test" else OWNERS[1]
-        assert request.headers["X-BoxTeam-Gateway-Id"] == expected_owner["gateway_id"]
-        assert request.headers["X-BoxTeam-Workspace-Id"] == body["workspace_id"] == expected_owner["workspace_id"]
+        assert request.headers["X-Backyard-Gateway-Id"] == expected_owner["gateway_id"]
+        assert request.headers["X-Backyard-Workspace-Id"] == body["workspace_id"] == expected_owner["workspace_id"]
         assert body["context"]["sources"] == ["session_information"] and body["context"]["max_chars"] == 2048
     resumed = relay.query(scope={"mode": "resume", "scope": events[0].scope.scope},
                            continuations=[{"branch": branches[1].branch, "cursor": branches[1].cursor}])

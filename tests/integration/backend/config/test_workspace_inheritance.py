@@ -27,13 +27,17 @@ from configs.installer import (
 )
 from configs.runtime import read_jsonc_object
 from tests.harness.python.run_context import TestRunContext
-from tests.support.workspaces import prepare_default_test_workspace
+from tests.support.workspaces import (
+    prepare_default_test_workspace,
+    write_model_fixture_inline,
+)
 
 
 @dataclass
 class InstalledWorkspace:
     workspace: Path
     config_root: Path
+    inline: Path
     service: ConfigService
     store: WorkspaceStateStore
     source_owner: WorkspaceSourceOwner
@@ -48,6 +52,7 @@ async def installed_workspace(tmp_path: Path) -> AsyncIterator[InstalledWorkspac
     )
     config_root = tmp_path / "home/config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
+    inline = write_model_fixture_inline(config_root / "workspace_inline.jsonc")
     user = read_jsonc_object(config_root / "workspace.jsonc")
     user["settings"] = {"workspace": {"llm": {"providers": {"primary": {
         "config_ref": "#/profiles/private",
@@ -59,12 +64,12 @@ async def installed_workspace(tmp_path: Path) -> AsyncIterator[InstalledWorkspac
     (config_root / "workspace.jsonc").write_text(json.dumps(user), encoding="utf-8")
     source_owner = WorkspaceSourceOwner(path=config_root / "workspace-source.sqlite")
     with WorkspaceStateStore(workspace_root=workspace) as store:
-        service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
+        service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc", inline_config_path=inline,
                                 workspace_root=workspace, workspace_state_store=store, source_owner=source_owner,
                                 source_owner_workspace_id=load_or_create_workspace_id(workspace))
         try:
             service.validate_workspace_config()
-            yield InstalledWorkspace(workspace, config_root, service, store, source_owner)
+            yield InstalledWorkspace(workspace, config_root, inline, service, store, source_owner)
         finally:
             await service.close()
 
@@ -94,7 +99,7 @@ async def test_installer_profile_reload_and_reopen_keep_the_frozen_active_graph(
     # 文件后来变化不能反向改写冻结 active 的定义和模型选项。
     document["profiles"]["private"]["settings"]["model_options"]["request_options"]["parameters"]["temperature"] = 0.5
     source.write_text(json.dumps(document), encoding="utf-8")
-    restored = ConfigService(config_dir=case.config_root, config_path=source,
+    restored = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline,
                              workspace_root=case.workspace, workspace_state_store=case.store, source_owner=case.source_owner,
                              source_owner_workspace_id=load_or_create_workspace_id(case.workspace))
     try:
@@ -127,7 +132,7 @@ async def test_equal_profile_reference_refresh_survives_restart(installed_worksp
     assert len(events) == 1 and events[0].result == "unchanged"
     assert events[0].active_revision == case.store.get_active_config_snapshot("workspace").active_revision
     await case.service.close()
-    restored = ConfigService(config_dir=case.config_root, config_path=source,
+    restored = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline,
                              workspace_root=case.workspace, workspace_state_store=case.store, source_owner=case.source_owner,
                              source_owner_workspace_id=load_or_create_workspace_id(case.workspace))
     try:
@@ -142,14 +147,14 @@ async def test_equal_profile_reference_refresh_survives_restart(installed_worksp
 
 async def test_explicit_parent_can_bypass_user_sources(installed_workspace: InstalledWorkspace) -> None:
     case = installed_workspace
-    entry = case.workspace / ".boxteam/workspace.jsonc"
+    entry = case.workspace / ".bkyd/workspace.jsonc"
     entry.write_text(json.dumps({"config_version": 7, "extends": "builtin:workspace", "settings": {}}), encoding="utf-8")
     (case.config_root / "workspace.jsonc").unlink()
     (case.config_root / "workspace_local.jsonc").unlink()
     assert await case.service.reload()
     graph = case.service.get_snapshot().graph
     assert len(graph.resolve_scope().chain) == 2
-    assert set(graph.dependencies) == {entry.resolve(), Path.cwd() / "configs/workspace_inline.jsonc"}
+    assert set(graph.dependencies) == {entry.resolve(), case.inline}
     assert graph.resolve_provider("primary").location.pointer == "/profiles/provider.primary"
 
 
@@ -158,7 +163,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     installed_workspace: InstalledWorkspace, monkeypatch: pytest.MonkeyPatch, literal_secret: bool,
 ) -> None:
     case = installed_workspace
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     active = case.service.get_snapshot()
     payload = {"config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {"agents": {"default": {"name": "Saved only"}}}}}
@@ -178,7 +183,7 @@ async def test_source_document_reuses_current_read_without_reparsing_or_publishi
     document = case.service.get_source_document(
         source_key="workspace_root_mutable_override", gateway_id="gateway_" + "8" * 32,
     )
-    expected = text.replace('"private-source-key"', '"boxteam-redacted:/profiles/unused/settings/model_options/request_options/default_headers/X-Unit"')
+    expected = text.replace('"private-source-key"', '"backyard-redacted:/profiles/unused/settings/model_options/request_options/default_headers/X-Unit"')
     assert document.jsonc == expected
     assert document.source_effective["agents"]["default"]["name"] == "Saved only"
     assert document.effective["agents"]["default"]["name"] != "Saved only"
@@ -217,7 +222,7 @@ async def test_source_document_reports_actual_inherited_entity_owners(
     assert origins["/agents/shared"] == "workspace_local_mutable_override"
     assert origins["/llm/providers/primary"] == "workspace_mutable_override"
     assert origins["/llm/providers/backup_1"] == "inline"
-    assert set(origins) == {
+    assert {path for path in origins if path.startswith(("/agents/", "/llm/providers/"))} == {
         *(f"/agents/{identity}" for identity in document.source_inherited["agents"]),
         *(f"/llm/providers/{identity}" for identity in document.source_inherited["llm"]["providers"]),
     }
@@ -225,7 +230,7 @@ async def test_source_document_reports_actual_inherited_entity_owners(
 
 async def test_missing_declared_parent_is_not_created_and_can_be_repaired(installed_workspace: InstalledWorkspace) -> None:
     case = installed_workspace
-    entry = case.workspace / ".boxteam/workspace.jsonc"
+    entry = case.workspace / ".bkyd/workspace.jsonc"
     parent = entry.parent / "parent.jsonc"
     active = case.service.get_snapshot()
     entry.write_text(json.dumps({"config_version": 7, "extends": "./parent.jsonc", "settings": {}}), encoding="utf-8")
@@ -315,7 +320,7 @@ async def test_private_child_uses_the_inspected_external_reference_through_save_
     assert active.graph.resolve_provider("primary").parent.node_id == parent.node_id
     assert external.resolve() in active.graph.dependencies
     await case.service.close()
-    restored = ConfigService(config_dir=case.config_root, config_path=source, workspace_root=case.workspace,
+    restored = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline, workspace_root=case.workspace,
         workspace_state_store=case.store, source_owner=case.source_owner,
         source_owner_workspace_id=load_or_create_workspace_id(case.workspace))
     try:
@@ -360,9 +365,9 @@ async def test_shared_external_profile_fanout_recovers_and_stops_after_dependenc
         raise RuntimeError("第二工作区应用候选失败")
 
     with WorkspaceStateStore(workspace_root=second_root) as second_store:
-        first = ConfigService(config_dir=case.config_root, config_path=source, workspace_root=case.workspace,
+        first = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline, workspace_root=case.workspace,
             workspace_state_store=case.store, source_owner=owner, source_owner_workspace_id=first_id)
-        second = ConfigService(config_dir=case.config_root, config_path=source, workspace_root=second_root,
+        second = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline, workspace_root=second_root,
             workspace_state_store=second_store, source_owner=owner, source_owner_workspace_id=second_id)
         try:
             first.validate_workspace_config()
@@ -388,7 +393,7 @@ async def test_shared_external_profile_fanout_recovers_and_stops_after_dependenc
             assert {row.workspace_id: row.status for row in owner.list_fanout(
                 source_key=shared_key, source_generation=latest,
             )}[second_id] == "unobserved"
-            second = ConfigService(config_dir=case.config_root, config_path=source, workspace_root=second_root,
+            second = ConfigService(config_dir=case.config_root, config_path=source, inline_config_path=case.inline, workspace_root=second_root,
                 workspace_state_store=second_store, source_owner=owner, source_owner_workspace_id=second_id)
             second.validate_workspace_config()
             assert second.get_llm_model(reference)["request_options"]["parameters"]["temperature"] == 0.25

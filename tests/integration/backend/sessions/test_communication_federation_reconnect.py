@@ -122,7 +122,7 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         remote, = [item for item in workspaces.json()["data"]["items"]
                    if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
         reconnected = await hub.client.post(f"/api/gateway/workspaces/{remote['workspace_id']}/reconnect", headers={
-            "X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id,
+            "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id,
         })
         assert reconnected.status_code == 200, reconnected.text
         async with asyncio.timeout(20):
@@ -172,12 +172,12 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     finally:
         control.release(operation_id, phase)
-        control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": target_barrier,
         })
     await _completed(target.client, inbox.job_id)
     assert "reconnect-pinned-message" in json.dumps(case.request(target_call)["messages"], ensure_ascii=False)
-    database = get_session_path_resolver(target.workspace / ".boxteam/sessions").resolve_thread_node(
+    database = get_session_path_resolver(target.workspace / ".bkyd/sessions").resolve_thread_node(
         target_session, inbox.target_thread_id,
     ) / "rollout/index.sqlite"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:

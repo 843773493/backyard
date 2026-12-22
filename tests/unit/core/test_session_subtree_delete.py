@@ -182,13 +182,13 @@ class DeleteTree:
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    return tmp_path / ".boxteam" / "sessions"
+    return tmp_path / ".bkyd" / "sessions"
 
 
 @pytest.fixture
 def store(tmp_path: Path, sessions_root: Path) -> SessionCatalogStore:
     catalog = SessionCatalogStore(
-        tmp_path / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        tmp_path / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     yield catalog

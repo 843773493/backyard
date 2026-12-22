@@ -10,8 +10,9 @@ import commentjson
 import httpx
 import pytest
 
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.core.path_utils import get_session_path_resolver
+from configs.installer import install_bundled_plugins
+from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.support.api_helpers import with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.ports import e2e_ports_for_file
@@ -23,6 +24,16 @@ from tests.support.processes.gateway import (
 )
 from tests.support.trace import get_trace_payload
 from tests.support.workspaces import install_test_workspace_config
+
+
+@pytest.fixture(scope="module")
+def e2e_backend_composition(
+    e2e_workspace_root_path: str, team_runtime_manifest_path: Path, team_bundled_package: dict[str, str],
+) -> tuple[str, dict[str, str]]:
+    # 模块级 Backend 在各测试的环境装具前启动，使用与外接 Gateway 相同的隔离 Home。
+    home = Path(e2e_workspace_root_path).resolve().parent / "backyard-home"
+    install_bundled_plugins(backyard_home=home, packages=[team_bundled_package])
+    return "app.main:app", {"BACKYARD_RUNTIME_MANIFEST": str(team_runtime_manifest_path)}
 
 
 @pytest.fixture(scope="module")
@@ -50,6 +61,7 @@ def team_gateway(
     e2e_backend_process: object,
     e2e_workspace_root_path: str,
     client_base_url: str,
+    team_runtime_manifest_path: Path,
 ) -> Generator[GatewayProcess, None, None]:
     """本文件通过真实 Gateway 代理独立 Workspace 后端。"""
     port = e2e_ports_for_file(Path(request.node.fspath)).port(1)
@@ -57,6 +69,7 @@ def team_gateway(
         workspace_root=Path(e2e_workspace_root_path),
         default_backend_url=client_base_url,
         port=port,
+        extra_env={"BACKYARD_RUNTIME_MANIFEST": str(team_runtime_manifest_path)},
     )
     try:
         yield gateway
@@ -181,7 +194,7 @@ async def _run_required_tool_turn(
 
 def _team_control_path(workspace_root: Path, session_id: str) -> Path:
     session_node = get_session_path_resolver(
-        workspace_root / ".boxteam" / "sessions"
+        workspace_root / ".bkyd" / "sessions"
     ).resolve_session_node(session_id)
     path = session_node / "session-control.sqlite"
     assert path.is_file(), path

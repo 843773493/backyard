@@ -16,17 +16,20 @@ from datetime import UTC, datetime, timedelta
 from typing import TypeAlias, TypeVar, cast
 from uuid import uuid4
 
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import LifetimeScope, run_cleanup_shielded
 
 from app.core.failures import report_failure
 from app.core.phase_observer import observe_phase_sync
-from app.core.thread_residency_contracts import ResidencyBlocker, ResidencyBlockerSource
+from app.core.thread_residency_contracts import (
+    ResidencyBlocker,
+    ResidencyBlockerSource,
+    ThreadResidencySnapshot,
+    ThreadResidencyStateName,
+)
 from app.domain.itemized.execution_admission import ExecutionAdmission
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.orchestration.thread_residency_state import (
     RuntimeValue_co,
-    ThreadResidencySnapshot,
-    ThreadResidencyStateName,
     ThreadRuntimeBuilder,
     ThreadRuntimeLease,
     _ThreadResidencyState,
@@ -738,7 +741,6 @@ class ThreadResidencyTracker:
 __all__ = [
     "THREAD_IDLE_UNLOAD_SECONDS",
     "ResidencyClock",
-    "ThreadResidencySnapshot",
     "ThreadResidencyTracker",
     "ThreadRuntimeBuilder",
     "ThreadRuntimeLease",

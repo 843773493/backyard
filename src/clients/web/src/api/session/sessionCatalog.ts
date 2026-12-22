@@ -7,14 +7,14 @@ import type {
 } from "../../types/backend";
 import { gatewayWorkspaceRequestHeaders, requestJson, unwrapApiData } from "../http";
 import type { GatewayWorkspaceRequestTarget } from "../workspaceIdentity";
-import type { SessionNameSuggestionDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public.js";
+import type { SessionNameSuggestionDTO, SessionNameSuggestionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public.js";
 
 type CatalogReadOptions = { signal?: AbortSignal; minimumCatalogRevision?: number; knownRevision?: string; requireCurrent?: boolean };
 
 function readHeaders(target: GatewayWorkspaceRequestTarget, options: CatalogReadOptions): Record<string, string> {
   return {
     ...gatewayWorkspaceRequestHeaders(target),
-    ...(options.knownRevision ? { "X-BoxTeam-Catalog-Revision": options.knownRevision } : {}),
+    ...(options.knownRevision ? { "X-Backyard-Catalog-Revision": options.knownRevision } : {}),
     ...(options.requireCurrent ? { "Cache-Control": "no-cache" } : {}),
   };
 }

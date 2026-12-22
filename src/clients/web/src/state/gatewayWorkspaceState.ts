@@ -14,6 +14,7 @@ interface GatewayWorkspaceRemovalState {
 
 interface GatewayWorkspaceListSlice {
   gatewayWorkspaces: GatewayWorkspaceList["items"];
+  gatewayWorkspaceDirectoryCursor?: string | null;
   gatewayWorkspacesStale?: boolean;
 }
 
@@ -21,8 +22,17 @@ interface GatewayWorkspaceListSlice {
  * 保证 gatewayWorkspacesStale 只反映最近一次读取结果，不会残留成假阳性。 */
 export function withFreshGatewayWorkspaceList<
   State extends GatewayWorkspaceListSlice,
->(state: State, items: GatewayWorkspaceList["items"]): State {
-  return { ...state, gatewayWorkspaces: items, gatewayWorkspacesStale: false };
+>(state: State, directory: GatewayWorkspaceList): State {
+  return { ...state, gatewayWorkspaces: directory.items, gatewayWorkspaceDirectoryCursor: directory.directory_cursor,
+    gatewayWorkspacesStale: false };
+}
+
+/** 只比较同一 Gateway 运行实例的目录版本。 */
+export function olderGatewayWorkspaceDirectory(incoming?: string | null, current?: string | null): boolean {
+  if (!incoming || !current) return false;
+  const [epoch, sequence] = incoming.split(":");
+  const [currentEpoch, currentSequence] = current.split(":");
+  return epoch === currentEpoch && Number(sequence) < Number(currentSequence);
 }
 
 export function applyGatewayWorkspaceListAfterRemoval<
@@ -47,7 +57,7 @@ export function applyGatewayWorkspaceListAfterRemoval<
   removingGatewayWorkspaceIds.delete(removedWorkspaceId);
 
   return {
-    ...withFreshGatewayWorkspaceList(state, workspaceList.items),
+    ...withFreshGatewayWorkspaceList(state, workspaceList),
     ...(applySelection ? { activeGatewayWorkspaceId: nullableGatewayWorkspaceKey(workspaceList.active_workspace) } : {}),
     sessionsByWorkspace,
     sessionGatewayWorkspaceById,

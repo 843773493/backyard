@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import cast
 
-from boxteam_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.failures import failure_message
 
 from app.core.failures import failure_detail
 from app.core.resource_uri import file_uri_root, parse_resource_uri

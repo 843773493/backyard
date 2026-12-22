@@ -42,14 +42,14 @@ describe("工作区设备选项", () => {
     const choices = buildWorkspaceAddGatewayChoices([
       createWorkspace({
         connection_kind: "remote_gateway",
-        remote_gateways: [{ gateway_connection_id: "connection-1", gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "boxteam", ssh_config_host: "boxteam-gateway-e2e", remote_gateway_port: 8014, restart_required: false }],
+        remote_gateways: [{ gateway_connection_id: "connection-1", gateway_id: "gateway-1", name: "127.0.0.1", host: "127.0.0.1", port: 22222, username: "backyard", ssh_config_host: "backyard-gateway-e2e", remote_gateway_port: 8014, restart_required: false }],
       }),
     ]);
 
     expect(choices[1]).toMatchObject({
       kind: "remote",
-      name: "boxteam-gateway-e2e",
-      detail: "boxteam@127.0.0.1:22222",
+      name: "backyard-gateway-e2e",
+      detail: "backyard@127.0.0.1:22222",
       statusLabel: "SSH 已连接",
     });
   });

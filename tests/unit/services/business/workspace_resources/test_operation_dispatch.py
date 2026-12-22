@@ -9,6 +9,7 @@ from threading import Event
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.terminal_resources.operations import TerminalOperations
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -51,7 +52,7 @@ async def test_unknown_write_failure_keeps_original_dispatch_through_all_cleanup
     dispatched = False
     calls = 0
     replace = Path.replace
-    store_path = owner._store.path
+    store_path = native_io_path(owner._store.path)
 
     async def lost(*args, **kwargs):
         nonlocal dispatched, calls

@@ -450,7 +450,7 @@ def test_final_convergence_matches_checkpoint_typed_identity_and_extensions(
     assert item.source_manifest.source_revision == "context_revision_1"
     assert [relation.to_dict() for relation in item.provenance_relations] == [provenance]
     assert item.extensions["example.provider_fact"] == extension
-    assert item.extensions["boxteam.checkpoint.annotations"]["value"]["token_usage"] == {
+    assert item.extensions["backyard.checkpoint.annotations"]["value"]["token_usage"] == {
         "total_tokens": 17
     }
     assert item.producer_ref["invocation_id"] == "execution_1"

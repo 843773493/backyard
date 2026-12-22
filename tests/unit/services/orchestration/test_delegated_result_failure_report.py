@@ -23,7 +23,7 @@ class _SaverProbe:
 
 def _service(saver: _SaverProbe) -> DelegatedResultDelivery:
     return DelegatedResultDelivery(
-        factory=object(), saver=saver, dispatcher=object(),
+        open_control=object(), saver=saver, dispatcher=object(), communication=object(),
     )
 
 

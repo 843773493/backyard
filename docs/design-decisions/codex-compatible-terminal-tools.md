@@ -166,7 +166,7 @@ exec_command(
 }
 ```
 
-其中 `terminal_id` 是 BoxTeam 扩展字段；模型继续使用 `session_id` 调用 `write_stdin`。
+其中 `terminal_id` 是 Backyard 扩展字段；模型继续使用 `session_id` 调用 `write_stdin`。
 
 ### 5.2 `write_stdin`
 
@@ -240,7 +240,7 @@ write_stdin(
 | `chunk_id` | 每次响应新生成的短 ID |
 | `wall_time_seconds` | 本次工具调用等待输出的墙钟时间 |
 | `session_id` | 仅当 execution 仍可继续交互时返回 |
-| `terminal_id` | BoxTeam 扩展资源 ID；可在完成响应中保留用于历史关联 |
+| `terminal_id` | Backyard 扩展资源 ID；可在完成响应中保留用于历史关联 |
 | `exit_code` | 本次调用观察到 execution 完成时返回 |
 | `original_token_count` | 截断前输出 token 数；无论是否截断都返回 |
 | `output` | 本次消费的输出，按 `max_output_tokens` 截断 |
@@ -636,7 +636,7 @@ dispatch_mode="steering"
 
 ### 11.3 Gateway
 
-只负责工作区注册、目标选择、生命周期和透明代理。Gateway 不实现终端模型工具语义，不读取工作区 `.boxteam/` 终端业务状态。
+只负责工作区注册、目标选择、生命周期和透明代理。Gateway 不实现终端模型工具语义，不读取工作区 `.bkyd/` 终端业务状态。
 
 ### 11.4 前端
 
@@ -699,7 +699,7 @@ Terminal Execution 的最小权威字段：
 存储于当前工作区：
 
 ```text
-${workspace_abs_path}/.boxteam/terminal-manager/
+${workspace_abs_path}/.bkyd/terminal-manager/
 ```
 
 这里可以保存：

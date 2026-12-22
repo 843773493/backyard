@@ -37,7 +37,7 @@ async def test_native_cursor_input_stays_in_diagnostics_and_original_page_can_co
     try:
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}", timeout=30,
-            headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": backend.workspace_id},
+            headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": backend.workspace_id},
         ) as client:
             response = await client.get("/api/v1/workspace/files", params={"path": "cursor-case", "limit": 1})
             assert response.status_code == 200, response.text
@@ -45,7 +45,7 @@ async def test_native_cursor_input_stays_in_diagnostics_and_original_page_can_co
             cursor = first["next_cursor"]
             assert cursor is not None
             original = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-            database = workspace / ".boxteam/navigation/workspace-files.sqlite"
+            database = workspace / ".bkyd/navigation/workspace-files.sqlite"
 
             def rows():
                 with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as db:
@@ -86,7 +86,7 @@ async def test_native_cursor_input_stays_in_diagnostics_and_original_page_can_co
             assert cursor is None
             assert names == ["a.txt", "B.txt", "中文 %.txt"]
             assert {name: (directory / name).read_bytes() for name in originals} == originals
-        logs = (workspace / ".boxteam/logs/cursor-backend.stderr.log").read_text()
+        logs = (workspace / ".bkyd/logs/cursor-backend.stderr.log").read_text()
         assert "private-cursor" in logs
         (context.artifacts_dir / "cursor-errors.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",

@@ -14,9 +14,9 @@ const required = name => {
   if (!process.env[name]) throw new Error(`Session 分支验收缺少 ${name}`);
   return process.env[name];
 };
-const base = required('BOXTEAM_BROWSER_BASE_URL');
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
-const screenshot = required('BOXTEAM_BROWSER_SCREENSHOT_PATH');
+const base = required('BACKYARD_BROWSER_BASE_URL');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
+const screenshot = required('BACKYARD_BROWSER_SCREENSHOT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_session_fork_actions.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], requests: [], sourcePointReceipts: [],
   forkWrites: [], messageWrites: [], threadCandidateCancel: false, sessionCandidateCancel: false, navigationCancel: false,
@@ -26,7 +26,7 @@ const pendingReceipts = [], receiptErrors = [], requestRecords = new WeakMap();
 let page, browser, failure;
 
 try {
-  const contrast = process.env.BOXTEAM_FORK_CONTRAST === '1';
+  const contrast = process.env.BACKYARD_FORK_CONTRAST === '1';
   const profile = await mkdtemp(join(tmpdir(), 'session-fork-'));
   browser = await chromium.launchPersistentContext(profile, {
     executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'), headless: true,
@@ -70,7 +70,7 @@ try {
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST',
       body: body === undefined ? undefined : JSON.stringify(body),
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id,
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id,
       } : {}) } });
     const payload = await response.json(), header = response.headers.get('X-Request-ID');
     if (!response.ok || !payload.request_id || payload.request_id !== header) {
@@ -86,7 +86,7 @@ try {
   expect(owner.gateway_id).toBe(health.gateway_id);
   expect((await api('/api/v1/workspace', owner)).workspace_id).toBe(owner.workspace_id);
   result.owner = owner;
-  const interactions = JSON.parse(required('BOXTEAM_THREAD_FORK_INTERACTIONS'));
+  const interactions = JSON.parse(required('BACKYARD_THREAD_FORK_INTERACTIONS'));
 
   result.phase = 'create-sessions';
   const alpha = await api('/api/v1/sessions', owner, { title: 'Quick Session Alpha' });
@@ -96,7 +96,7 @@ try {
   result.alphaSessionId = alpha.session_id; result.betaSessionId = beta.session_id;
   result.alphaMainThreadId = alphaMain.thread_id; result.mainThreadId = betaMain.thread_id;
   const publicThreadUri = (sessionId, threadId) =>
-    `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessionId}/threads/${threadId}`;
+    `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessionId}/threads/${threadId}`;
   result.phase = 'create-history';
   await testControl({ action: 'plan_model', session_id: beta.session_id,
     thread_id: betaMain.thread_id, interactions });
@@ -122,7 +122,7 @@ try {
     },
   });
   await command('_workbench.open', publicThreadUri(alpha.session_id, alphaMain.thread_id));
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${alpha.session_id}"][data-thread-id="${alphaMain.thread_id}"] textarea[data-testid="composer-input"]`))
+  await expect(page.locator(`section.backyard-thread[data-session-id="${alpha.session_id}"][data-thread-id="${alphaMain.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
 
   const quick = page.locator('.quick-input-widget'), input = quick.locator('input').first();
@@ -168,7 +168,7 @@ try {
   await destination.locator('summary').click();
   const workspaceTrigger = destination.getByRole('button', { name: /^工作区 · / });
   await workspaceTrigger.click();
-  const workspaceMenu = dialog.locator('.boxteam-search-dropdown');
+  const workspaceMenu = dialog.locator('.backyard-search-dropdown');
   await expect(workspaceMenu.getByRole('listbox')).toBeFocused();
   await expect(workspaceMenu.getByRole('option', { selected: true })).toBeVisible();
   await page.screenshot({ path: join(dirname(output), 'session-fork-workspace-menu.png') });
@@ -256,7 +256,7 @@ try {
   const taskWrites = result.requests.filter(item => item.path === tasksPath && item.phase === result.phase && item.method === 'POST');
   expect(taskWrites).toHaveLength(0);
   result.childThreadId = child.thread_id;
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
+  await expect(page.locator(`section.backyard-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
   await expect(page.getByRole('tab', { name: /Fork for progress check/ })).toBeVisible();
   expect(sourcePointCount).toBeGreaterThan(0);
@@ -291,7 +291,7 @@ try {
 
   result.phase = 'child-thread-f1';
   await command('_workbench.open', publicThreadUri(beta.session_id, child.thread_id));
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
+  await expect(page.locator(`section.backyard-thread[data-session-id="${beta.session_id}"][data-thread-id="${child.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
   await command('workbench.action.showCommands');
   await input.fill('>创建上下文分支');
@@ -309,10 +309,10 @@ try {
 
   result.phase = 'jump-to-fork-source';
   await page.getByRole('button', { name: '跳转到来源', exact: true }).click();
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"] textarea[data-testid="composer-input"]`))
+  await expect(page.locator(`section.backyard-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"] textarea[data-testid="composer-input"]`))
     .toBeEnabled({ timeout: 30_000 });
 
-  const sourcePane = page.locator(`section.boxteam-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"]`);
+  const sourcePane = page.locator(`section.backyard-thread[data-session-id="${beta.session_id}"][data-thread-id="${betaMain.thread_id}"]`);
   result.phase = 'code-toolbar';
   const codeBlock = sourcePane.locator('.chat-code-block');
   await expect(codeBlock).toContainText('python');
@@ -338,7 +338,7 @@ try {
   expect(quickChild.title).toBe('Quick Session Beta-2');
   expect(quickChild.session.session_id).toBe(beta.session_id);
   expect(quickChild.thread_id).not.toBe(betaMain.thread_id);
-  await expect(page.locator(`section.boxteam-thread[data-thread-id="${quickChild.thread_id}"]`)
+  await expect(page.locator(`section.backyard-thread[data-thread-id="${quickChild.thread_id}"]`)
     .getByTestId('composer-input')).toBeEditable();
   await command('_workbench.open', publicThreadUri(beta.session_id, betaMain.thread_id));
   await expect(sourcePane.getByTestId('composer-input')).toBeEditable();
@@ -354,7 +354,7 @@ try {
   expect(childSession.session.title).toBe('Quick Session Beta-3');
   expect(childSession.session.session_id).not.toBe(beta.session_id);
   expect(childSession.session.parent_session_id).toBe(beta.session_id);
-  const childSessionPane = page.locator(`section.boxteam-thread[data-session-id="${childSession.session.session_id}"][data-thread-id="${childSession.thread_id}"]`);
+  const childSessionPane = page.locator(`section.backyard-thread[data-session-id="${childSession.session.session_id}"][data-thread-id="${childSession.thread_id}"]`);
   await expect(childSessionPane.getByTestId('composer-input')).toBeEditable();
   result.quickForkTiming = {
     confirmedToPublishedMs: forkWrites()[0].receipt.finishedAtMs - confirmedAt,
@@ -452,7 +452,7 @@ try {
   });
   expect(forkWrites()[0].body).not.toHaveProperty('relationship');
   const childId = forkWrites()[0].receipt.data.thread_id;
-  const exactChild = page.locator(`section.boxteam-thread[data-thread-id="${childId}"]`);
+  const exactChild = page.locator(`section.backyard-thread[data-thread-id="${childId}"]`);
   await expect(exactChild.getByTestId('composer-input')).toBeEditable();
   await expect(exactChild).toContainText(sourceMessage);
   await expect(exactChild).not.toContainText('用于分支验收的来源消息。');

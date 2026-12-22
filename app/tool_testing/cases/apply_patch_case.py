@@ -129,11 +129,11 @@ def create_apply_patch_cases() -> list[ApplyPatchScenarioCase]:
                 "notes.txt，内容为 migrated。路径不能以 / 开头。"
             ),
             initial_files={
-                "config.txt": "name=boxteam\nenabled=false\n",
+                "config.txt": "name=backyard\nenabled=false\n",
                 "legacy.txt": "remove me\n",
             },
             expected_files={
-                "config.txt": "name=boxteam\nenabled=true\n",
+                "config.txt": "name=backyard\nenabled=true\n",
                 "legacy.txt": None,
                 "notes.txt": "migrated\n",
             },

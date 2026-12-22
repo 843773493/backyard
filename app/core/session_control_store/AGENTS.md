@@ -13,6 +13,8 @@ collaboration成员账本（`collaboration.py`）及同ledger的board/event/fano
 值对象（`contracts.py`）。`background_work.py` 承载精确Thread的版本化后台任务、领取token和checkpoint，`background_mailbox.py`承载同一Thread的持久消息、去重和消费回执；两族仍由本Store同一事务入口读写。thread catalog/fence、operation lease、
 owner binding 与跨 Session 通信 ledger 各自已在同名兄弟子包中承载，不在本包重复实现。
 
+`access.py` 经 Session resolver 定位已发布控制库，并为写连接绑定协作提交通知。
+
 # 可修改内容
 
 - 可以维护 facade `__init__.py` 中的 `SessionControlStore` 类声明、连接生命周期方法、

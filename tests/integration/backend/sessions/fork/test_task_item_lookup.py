@@ -91,7 +91,7 @@ async def _model_task_prefix(
         assert inherited == expected
         child_call, = await case.plan(session, [{"content": "lookup-child-result-" + label}], thread_id=child)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": barrier})
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": barrier})
     await _job(case, accepted["job_id"])
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
         intents = [intent for intent in owner.control_store.list_initial_execution_intents() if intent.thread_id == child]

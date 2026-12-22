@@ -6,7 +6,7 @@ import type { IEditorService } from '../../upstream/src/vs/workbench/services/ed
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, workspaceRequestTargetFromKey, type GatewayWorkspaceRequestTarget, type WorkspaceOwner, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
-import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceFileRootsDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { gateway } from '../workspace/agentApi.js';
 import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { ThreadInput } from '../sessions/threadInput.js';
@@ -79,7 +79,7 @@ export function captureSearchOwner(editors: IEditorService, input: IEditorServic
   if (input instanceof PersistentTasksInput) return { ...input.owner };
   if (input instanceof ThreadInput) return { gatewayId: input.owner.gatewayId, workspaceId: input.owner.workspaceId, gatewayConnectionId: input.owner.gatewayConnectionId };
   const resource = EditorResourceAccessor.getCanonicalUri(input ?? undefined, { supportSideBySide: SideBySideEditor.PRIMARY });
-  if (resource?.scheme === 'boxteam-file') {
+  if (resource?.scheme === 'backyard-file') {
     const { gatewayId, workspaceId } = workspaceFileSource(resource);
     return captureFileSearchOwner(gatewayId, workspaceId, resource);
   }
@@ -87,7 +87,7 @@ export function captureSearchOwner(editors: IEditorService, input: IEditorServic
     const { gatewayId, workspaceId } = gitComparisonSource(resource);
     return captureFileSearchOwner(gatewayId, workspaceId, resource);
   }
-  if (resource?.scheme === 'boxteam-source') {
+  if (resource?.scheme === 'backyard-source') {
     const { gatewayId, workspaceId } = sourceDocumentSource(resource);
     return captureFileSearchOwner(gatewayId, workspaceId, resource);
   }

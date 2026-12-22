@@ -24,7 +24,7 @@ Ssh_text_attach/
 │       └── staticFiles.js   前端静态资源和 Gateway 运行配置
 ├── ssh/                     本地演示用密钥
 ├── tests/                   浏览器状态、存储、代理、隧道和跨平台进程测试
-└── .boxteam/                后端首次启动时生成的运行时 txt 文件（Git 忽略）
+└── .bkyd/                后端首次启动时生成的运行时 txt 文件（Git 忽略）
 ```
 
 请求和生命周期沿这棵树流动：
@@ -32,7 +32,7 @@ Ssh_text_attach/
 ```text
 package.json start
 └── scripts/roles-up.mjs
-    ├── backend  ──> server.js ──> TextFileStore ──> 本地 .boxteam/*.txt
+    ├── backend  ──> server.js ──> TextFileStore ──> 本地 .bkyd/*.txt
     ├── gateway  ──> server.js ──> TargetFileClient
     │                            ├── local target ──> backend HTTP
     │                            └── SSH target ──> SshTunnelManager ──> remote backend
@@ -59,7 +59,7 @@ SIGINT/SIGTERM
 
 - 不要修改主应用 `app/`、`src/` 的生产代码
 - 不要把此 demo 的依赖提升到仓库根目录
-- 不要在 `.boxteam/` 之外写入运行时 txt 数据
+- 不要在 `.bkyd/` 之外写入运行时 txt 数据
 
 # 规范
 

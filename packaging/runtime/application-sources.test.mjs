@@ -9,6 +9,7 @@ import {
 import path from "node:path";
 
 import { copyApplicationSources } from "./application-sources.mjs";
+import { productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
 const runId = randomUUID();
 const outputRoot = path.resolve("out/tests/packaging/runtime/application-sources");
@@ -46,22 +47,31 @@ function snapshotFileTree(root) {
   return files.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存", () => {
-  const directories = createScenarioDirectories("source-integrity-and-bytecode-filter");
+test.each(["stable", "insiders"])("复制 %s 应用源码时仅交付所选品牌图标，并过滤 Python 字节码", (id) => {
+  const directories = createScenarioDirectories(`source-integrity-${id}`);
   const projectRoot = path.join(directories.workspace, "源项目 space");
   const applicationRoot = path.join(directories.workspace, "应用 输出 space");
+  const icons = ["icon.png", "favicon.png", "icon.ico", "icon.icns"];
   const files = [
-    ["LICENSE", Buffer.from("BoxTeam MIT License")],
+    ["LICENSE", Buffer.from("Backyard MIT License")],
     ["app/agent.py", Buffer.from("Agent 中文正文\n")],
-    ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
+    ["packages/process-runtime/bindings/python/backyard_process_runtime.py", Buffer.from("# 用户侧进程绑定\n")],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", Buffer.from("// Node 进程绑定\n")],
     ["app/nested/运行逻辑 文件.py", Buffer.from([0, 1, 254, 255])],
     ["app/nested/compiled.pyc", Buffer.from("ignored app bytecode")],
     ["app/nested/__pycache__/cached.pyc", Buffer.from("ignored app cache")],
     ["configs/工作区 config.jsonc", Buffer.from('{"enabled": true}\n')],
+    ["configs/workspace_inline.jsonc", Buffer.from('{"settings":{"workspace":{"llm":{"providers":{}}}}}\n')],
+    ["configs/workspace_dev.jsonc", Buffer.from("开发模型配置")],
+    ["configs/tests/workspace/default.jsonc", Buffer.from("测试模型配置")],
     ["configs/__pycache__/cached.pyc", Buffer.from("ignored config cache")],
     ["resources/模板目录/资源 文件.json", Buffer.from("资源 bytes")],
     ["resources/cache.pyc", Buffer.from("ignored resource bytecode")],
+    ["resources/branding/icon-source.png", Buffer.from("原图")],
+    ...icons.flatMap((name) => [
+      [`resources/branding/${name}`, Buffer.from(`绿色 ${name}`)],
+      [`resources/branding/insiders/${name}`, Buffer.from(`黄色 ${name}`)],
+    ]),
     ["src/shared/realtime.js", Buffer.from("shared transport")],
     ["src/clients/shared/web-ui/attach/terminal/index.html", Buffer.from("terminal attach")],
     ["plugins/developer-tools/src/terminal/server/终端 server.js", Buffer.from("terminal")],
@@ -100,7 +110,7 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const sourceBefore = snapshotFileTree(projectRoot);
   writeFileSync(path.join(directories.artifacts, "source-before.json"), `${JSON.stringify(sourceBefore, null, 2)}\n`, { flag: "wx" });
 
-  copyApplicationSources(projectRoot, applicationRoot);
+  copyApplicationSources(projectRoot, applicationRoot, { edition: productEdition(id) });
 
   const stagedFiles = snapshotFileTree(applicationRoot);
   const sourceAfter = snapshotFileTree(projectRoot);
@@ -110,11 +120,14 @@ test("复制清单保留内容与源树，并过滤全部 Python 字节码缓存
   const expected = files
     .filter(([relative]) =>
       !relative.split("/").includes("__pycache__") && !relative.endsWith(".pyc") &&
-      !relative.startsWith("plugins/") && !relative.endsWith(".test.js"),
+      !relative.startsWith("plugins/") && !relative.endsWith(".test.js") &&
+      relative !== "configs/workspace_dev.jsonc" && !relative.startsWith("configs/tests/") &&
+      !relative.startsWith("resources/branding/"),
     )
+    .concat(icons.map((name) => [`resources/branding/${name}`, Buffer.from(`${id === "insiders" ? "黄色" : "绿色"} ${name}`)]))
     .map(([relative, contents]) => ({
-      path: relative === "packages/process-runtime/bindings/python/boxteam_process_runtime.py"
-        ? "boxteam_process_runtime.py" : relative,
+      path: relative === "packages/process-runtime/bindings/python/backyard_process_runtime.py"
+        ? "backyard_process_runtime.py" : relative,
       contents: Buffer.from(contents).toString("base64"),
     }))
     .sort((left, right) => left.path.localeCompare(right.path));

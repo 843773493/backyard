@@ -12,7 +12,7 @@ import WarmConfirmProvider from "../shell/WarmConfirmProvider";
 import type { AppState } from "../../types/frontend";
 import type { Agent } from "../../types/backend";
 import Composer from "./Composer";
-import { installComposerTestGlobals } from "./composerTestFixtures";
+import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 
 const WORKSPACE_UUID = "00000000-0000-0000-0000-000000000001";
@@ -90,10 +90,10 @@ function baseActions(overrides: Partial<Actions> = {}): Actions {
   } as unknown as Actions;
 }
 
-function mountComposer(
+async function mountComposer(
   readState: () => AppState,
   actions: Actions,
-): { renderer: ReactTestRenderer; element: () => React.ReactElement } {
+): Promise<{ renderer: ReactTestRenderer; element: () => React.ReactElement }> {
   function Boundary(): React.ReactElement {
     const state = readState();
     const ref = useRef<ComposerStateSnapshot | null>(null);
@@ -124,6 +124,7 @@ function mountComposer(
   if (!renderer) {
     throw new Error("Composer 未渲染");
   }
+  await settleComposerDraftReads();
   return { renderer, element };
 }
 
@@ -160,13 +161,13 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
     });
     const control = spyOn(executionApi, "controlThreadExecution").mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));
     executionMocks.push(() => observe.mockRestore(), () => control.mockRestore());
-    const { renderer, element } = mountComposer(() => state, baseActions());
-    await act(async () => { await Promise.resolve(); });
+    const { renderer, element } = await mountComposer(() => state, baseActions());
+    await act(async () => { await flushComposerPersistence(); });
     try {
       act(() => renderer.root.findByProps({ id: "interruptButton" }).props.onClick());
       state = appState(SESSION_B);
       act(() => renderer.update(element()));
-      await act(async () => { reject(new Error("A 的停止被拒绝")); await Promise.resolve(); });
+      await act(async () => { reject(new Error("A 的停止被拒绝")); await flushComposerPersistence(); });
       expect(JSON.stringify(renderer.toJSON())).not.toContain("A 的停止被拒绝");
       expect(renderer.root.findAllByProps({ role: "alert" })).toHaveLength(0);
     } finally {
@@ -177,7 +178,7 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
     installComposerEnvironment();
     let rejectSend: (error: unknown) => void = () => undefined;
     let current = appState(SESSION_A);
-    const { renderer, element } = mountComposer(() => current, baseActions({
+    const { renderer, element } = await mountComposer(() => current, baseActions({
       sendMessage: () => new Promise<void>((_resolve, reject) => {
         rejectSend = reject;
       }),
@@ -188,10 +189,11 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
         target: { value: "会话A内容" },
       });
     });
-    act(() => {
+    await act(async () => {
       renderer.root.findByProps({ id: "sendButton" }).props.onClick();
+      await flushComposerPersistence();
     });
-    expect(inputValue(renderer)).toBe("");
+    expect(inputValue(renderer)).toBe("会话A内容");
 
     // 用户切到另一个会话：B 的草稿是空的。
     current = appState(SESSION_B);
@@ -203,8 +205,8 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
     // A 的发送此时才失败。失败回填必须留在 A，不能污染 B。
     await act(async () => {
       rejectSend(new Error("网络中断"));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushComposerPersistence();
+      await flushComposerPersistence();
     });
 
     expect(inputValue(renderer)).toBe("");

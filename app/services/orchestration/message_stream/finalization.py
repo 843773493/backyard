@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from app.domain.itemized.enums import CanonicalItemStatus
+from app.domain.itemized.enums import CanonicalItemStatus, SemanticKind
 from app.domain.itemized.records import CanonicalItemRecord
 
 
@@ -77,7 +77,11 @@ class MessageStreamFinalizationMixin:
             )
             items = accumulator.finalize(first_item_sequence=1, status=status)
             if items:
-                await self._canonical_item_sink(items)
+                # 未采用的工具响应整组保留为历史，避免正文和工具声明被拆开重放。
+                context_selected = completion_reason != "provider_failed" or all(
+                    item.semantic_kind != SemanticKind.TOOL_CALL for item in items
+                )
+                await self._canonical_item_sink(items, context_selected=context_selected)
         if model_call_id is not None:
             # 这是 canonical storage 的不可变 terminal 边界。之后即使 provider
             # callback 迟到，也只能进入消息流/trace，不能再创建同一 item_id。
@@ -206,6 +210,10 @@ class MessageStreamFinalizationMixin:
                     **({"completion_reason": completion_reason} if completion_reason is not None else {}),
                 },
                 model_call_id=self.current_model_call_id,
+            )
+        if outcome == "upstream_error":
+            await self._close_unexecuted_tool_calls(
+                completion_reason="provider_failed", model_call_id=self.current_model_call_id,
             )
         if self._model_call_outcome_sink is not None:
             await self._model_call_outcome_sink(

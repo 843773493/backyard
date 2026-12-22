@@ -99,7 +99,7 @@ test("保存和刷新响应不会覆盖请求期间继续编辑的草稿", async
   const deferredRequests = [];
   let managedFileReads = 0;
   const initialFile = {
-    path: ".boxteam/note.txt",
+    path: ".bkyd/note.txt",
     content: "initial content",
     updatedAt: "2026-10-22T12:00:00.000Z",
   };

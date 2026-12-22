@@ -7,12 +7,14 @@ import type { IQuickInputService } from '../../../upstream/src/vs/platform/quick
 import type { INotificationService } from '../../../upstream/src/vs/platform/notification/common/notification.js';
 import { DEFAULT_API_REQUEST_TIMEOUT_MS } from '../../../../web/src/api/http.js';
 import { watchPluginRuntimeStatus } from '../../../../web/src/api/pluginRuntimeStatus.js';
-import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { watchConfigChanges } from '../../../../web/src/api/configSources.js';
+import type { PluginBinding, PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import { createManagementTargetLifecycle, managementGateway } from '../../workspace/managementTarget.js';
 import type { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { gateway } from '../../workspace/agentApi.js';
-import { manageConfig, readPluginBindings, writeOnlyFields, type Scope } from '../../settings/sources/pluginConfiguration.js';
+import { manageConfig, readPluginBindingState, writeOnlyFields, type Scope } from '../../settings/sources/pluginConfiguration.js';
+import { generateUuid } from '../../../upstream/src/vs/base/common/uuid.js';
 import { errorDiagnostic, errorMessage } from '../../../../web/src/utils/errorMessage.js';
 import { copyTextToClipboard } from '../../../../web/src/utils/clipboard.js';
 
@@ -77,6 +79,19 @@ export class PluginScope extends Disposable {
   }
   async load(): Promise<void> {
     if (this.scope === 'defaults') return this.refreshBindings();
+    const refresh = () => void this.refreshBindings().catch(error => {
+      if (!this.controller.signal.aborted) { this.error = error; this.changed.fire(); }
+    });
+    if (this.workspace) {
+      let connected = false;
+      void watchConfigChanges(this.workspace, this.controller.signal, event => {
+        if (!event && !connected) { connected = true; return; }
+        if (!event || event.changed_paths.some(path => path === '/plugins' || path.startsWith('/plugins/'))
+          || this.restartRequired) refresh();
+      }).catch(error => {
+        if (!this.controller.signal.aborted) { this.error = error; this.changed.fire(); }
+      });
+    }
     const first = new DeferredPromise<void>();
     this.controller.signal.addEventListener('abort', () => void first.cancel(), { once: true });
     const observe = (async () => {
@@ -84,11 +99,9 @@ export class PluginScope extends Disposable {
         if (this.controller.signal.aborted) return;
         const previous = this.runtime;
         this.runtime = snapshot;
-        if (previous && JSON.stringify(previous.configured_bindings.filter(binding => binding.workspace_id === this.workspace?.workspace_id))
-          !== JSON.stringify(snapshot.configured_bindings.filter(binding => binding.workspace_id === this.workspace?.workspace_id))) {
-          void this.refreshBindings().catch(error => {
-            if (!this.controller.signal.aborted) { this.error = error; this.changed.fire(); }
-          });
+        if (!this.workspace && previous && JSON.stringify(previous.configured_bindings.filter(binding => !binding.workspace_id))
+          !== JSON.stringify(snapshot.configured_bindings.filter(binding => !binding.workspace_id))) {
+          refresh();
         }
         this.changed.fire();
         void first.complete();
@@ -106,9 +119,11 @@ export class PluginScope extends Disposable {
   }
   async refreshBindings(): Promise<void> {
     const revision = ++this.revision;
-    const bindings = await readPluginBindings(this.scope, this.workspace ?? this.target);
+    const state = await readPluginBindingState(this.scope, this.workspace ?? this.target, this.controller.signal);
     if (revision !== this.revision || this.controller.signal.aborted) return;
-    this.bindings = bindings;
+    this.bindings = state.desired;
+    this.activeBindings = state.active;
+    this.restartRequired = state.restartRequired;
     this.changed.fire();
   }
   observeInventory(inventory: PluginInventoryResultDTO): void {
@@ -127,15 +142,28 @@ export class PluginScope extends Disposable {
   binding(packageId: string, pluginId: string): PluginBinding | undefined {
     return this.bindings.find(item => item.package_id === packageId && item.plugin_id === pluginId && (item.workspace_id ?? undefined) === this.workspace?.workspace_id);
   }
+  private activeBindings: PluginBinding[] = [];
+  private restartRequired = false;
+  pendingToggle(packageId: string, pluginId: string): boolean | undefined {
+    if (this.scope !== 'workspace' || !this.restartRequired) return;
+    const active = this.activeBindings.find(item => item.package_id === packageId && item.plugin_id === pluginId);
+    const desired = this.binding(packageId, pluginId);
+    return desired && active?.enabled !== desired.enabled ? desired.enabled : undefined;
+  }
   slot(packageId: string, pluginId: string): PluginRuntimeStatusDTO['plugins'][number] | undefined {
     return this.runtime?.plugins.find(item => item.binding?.package_id === packageId && item.binding.plugin_id === pluginId
       && (item.binding.workspace_id ?? undefined) === this.workspace?.workspace_id);
   }
   configurationLabel(packageId: string, pluginId: string): string {
     const binding = this.binding(packageId, pluginId);
+    const pending = this.pendingToggle(packageId, pluginId);
+    if (pending !== undefined) return t(pending ? 'plugins.pendingEnable' : 'plugins.pendingDisable');
     return binding ? `${binding.enabled ? t('plugins.enabled') : t('plugins.disabled')} @${binding.package_version}${binding.pinned ? ` · ${t('plugins.versionPinned')}` : ''}` : t('plugins.unbound');
   }
   actualLabel(status: ReturnType<PluginScope['slot']>, runtime: boolean): string {
+    if (status?.binding && !status.declarative && status.state === 'ready') {
+      return t('plugins.actualVersion', pluginStateLabel(status.state), status.binding.package_version);
+    }
     return status?.instance ? t('plugins.actualVersion', pluginStateLabel(status.state), status.instance.package_version)
       : runtime ? t('plugins.actualNotReady', status ? pluginStateLabel(status.state) : t('plugins.notRunning')) : t('plugins.declarative');
   }
@@ -155,6 +183,11 @@ export class PluginScope extends Disposable {
     }
     const binding = this.binding(packageId, pluginId), status = this.slot(packageId, pluginId);
     if (this.scope === 'defaults') return t(binding ? binding.enabled ? 'plugins.enabledOnCreate' : 'plugins.disabledOnCreate' : 'plugins.notInDefaults');
+    const pending = this.pendingToggle(packageId, pluginId);
+    if (pending !== undefined) {
+      const saved = t(pending ? 'plugins.pendingEnable' : 'plugins.pendingDisable');
+      return runtime ? `${saved} · ${status ? pluginStateLabel(status.state) : t('plugins.notRunning')}` : saved;
+    }
     const configuration = t(binding ? binding.enabled ? 'plugins.enabledState' : 'plugins.disabledState' : 'plugins.notEnabled');
     const mismatch = binding && status?.instance && binding.package_version !== status.instance.package_version;
     if (!runtime || (binding?.enabled && status?.state === 'ready' && !mismatch)) return configuration;
@@ -169,7 +202,11 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   const { scope, target, workspace, lifecycle } = state;
   const binding = state.binding(manifest.package_id, plugin.id), status = state.slot(manifest.package_id, plugin.id);
   const otherVersion = binding && binding.package_version !== manifest.version;
-  const value = { package_id: manifest.package_id, plugin_id: plugin.id, package_version: manifest.version, enabled: true };
+  const workspaceHosted = plugin.workspace_host_contract_version !== undefined;
+  const currentRelease = state.inventory?.packages.some(item => item.bundled_state === 'current'
+    && item.manifest?.package_id === manifest.package_id && item.manifest.version === manifest.version);
+  const value = { package_id: manifest.package_id, plugin_id: plugin.id, package_version: manifest.version,
+    enabled: true, followBundled: workspaceHosted || undefined };
   const actions: Action[] = [];
   const action = (id: string, label: string, run: () => Promise<unknown>, refreshBindings = true) => {
     const item = new Action(id, label, undefined, true, async () => {
@@ -200,6 +237,25 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   }
   const configure = (enabled: boolean | null | 'preserve', parameters = false, secret?: ReturnType<typeof writeOnlyFields>[number]) =>
     manageConfig(scope, target, workspace, quickInput, notifications, value, enabled, parameters, secret, lifecycle.check, lifecycle.token, lifecycle.signal);
+  if (workspaceHosted) {
+    const reason = new Action('plugin.followsApplication', t('plugins.followsApplication'), undefined, false);
+    actions.push(reason);
+    if (currentRelease) {
+      action('plugin.toggle', t(scope === 'defaults'
+        ? binding?.enabled ? 'plugins.disableOnCreate' : 'plugins.enableOnCreate'
+        : binding?.enabled ? 'plugins.disableScope' : 'plugins.enableScope'), () => configure(!binding?.enabled));
+      if (workspace && status?.state === 'failed' && status.binding?.package_version === manifest.version
+        && status.workspace_attempt_id && status.workspace_config_revision) {
+        const envelope = { ...target, package_id: manifest.package_id, package_version: manifest.version,
+          plugin_id: plugin.id, workspace_id: workspace.workspace_id, revision: status.revision,
+          workspace_attempt_id: status.workspace_attempt_id, workspace_config_revision: status.workspace_config_revision,
+          operation_id: generateUuid() };
+        action('plugin.recover', t(status.binding.enabled ? 'plugins.retryStart' : 'plugins.retryStop'), () =>
+          gateway.request('/api/gateway/service-plugins/restart', { method: 'POST', body: JSON.stringify(envelope) }), false);
+      }
+    }
+    return actions;
+  }
   // 纯声明主题只使用 profile 选择；已有范围绑定仍可由原配置入口解除。
   if (!themes.length || plugin.runtime) action('plugin.toggle', otherVersion ? t('plugins.switchVersion') : scope === 'defaults'
     ? binding?.enabled ? t('plugins.disableOnCreate') : t('plugins.enableOnCreate')
@@ -219,7 +275,7 @@ export function pluginActions(state: PluginScope, manifest: PackageManifest, plu
   if (themes.length && !plugin.runtime && !configuration) return actions;
   if (canEditParameters) {
     if (configuration) {
-      action('plugin.settings', t('plugins.openSettings'), () => commands.executeCommand('boxteam.settings.openTarget',
+      action('plugin.settings', t('plugins.openSettings'), () => commands.executeCommand('backyard.settings.openTarget',
         { ...managementGateway('extensions', target.gateway_id), ...target },
         { source_scope: scope, workspace_id: workspace?.workspace_id },
         { settingsCategory: 'plugins', query: `@ext:${manifest.package_id}/${plugin.id}` }), false);

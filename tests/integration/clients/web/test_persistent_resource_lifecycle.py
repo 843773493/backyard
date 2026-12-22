@@ -13,7 +13,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
@@ -55,14 +55,14 @@ async def test_persistent_resources_through_real_workbench(
     workspace = Path(integration_workspace_root_path)
     artifacts = scope.artifacts_dir
     runtime = scope.runtime_root_for_node(request.node.nodeid)
-    prepared_assets = os.getenv("BOXTEAM_RESOURCE_WEB_ASSETS")
+    prepared_assets = os.getenv("BACKYARD_RESOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared_assets)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if chromium is None:
         pytest.fail("持久资源 Web Integration 需要真实 Chromium")
     ports = integration_ports_for_file(Path(request.node.path))
-    workspace_config_path = workspace / ".boxteam" / "workspace.jsonc"
+    workspace_config_path = workspace / ".bkyd" / "workspace.jsonc"
     workspace_config = commentjson.loads(workspace_config_path.read_text(encoding="utf-8"))
     workspace_config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
         "url"
@@ -75,14 +75,14 @@ async def test_persistent_resources_through_real_workbench(
         replay = lifetime.enter_context(model_stream_replay(
             artifacts, runtime_root=runtime, business_assertion="persistent-resource-lifecycle",
         ))
-        gateway_home = scope.boxteam_home_for_node(request.node.nodeid)
+        gateway_home = scope.backyard_home_for_node(request.node.nodeid)
         seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None, port=ports.port(21),
-            boxteam_home=gateway_home, artifacts_dir=artifacts / "gateway",
+            backyard_home=gateway_home, artifacts_dir=artifacts / "gateway",
             extra_env=temporary_environment | replay.environment | {
-                "BOXTEAM_WEB_ASSETS": str(assets),
-                "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(10)),
+                "BACKYARD_WEB_ASSETS": str(assets),
+                "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(10)),
             },
             asgi_app="tests.support.e2e_control.gateway_app:app",
         )
@@ -120,14 +120,14 @@ async def test_persistent_resources_through_real_workbench(
                     package_version=prepared_developer_tools_package.name, plugin_ids=("terminal",),
                 )
         environment = os.environ | temporary_environment | replay.environment | {
-            "BOXTEAM_BROWSER_BASE_URL": base_url, "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-            "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
-            "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(artifacts), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+            "BACKYARD_BROWSER_BASE_URL": base_url, "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+            "BACKYARD_BROWSER_GATEWAY_ID": gateway_id,
+            "BACKYARD_BROWSER_ARTIFACT_ROOT": str(artifacts), "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }
         if panel_workspace_id:
-            environment["BOXTEAM_BROWSER_PANEL_WORKSPACE_ID"] = panel_workspace_id
+            environment["BACKYARD_BROWSER_PANEL_WORKSPACE_ID"] = panel_workspace_id
         if phases in (("terminal-drag",), ("management-open",)):
-            environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
+            environment["BACKYARD_BROWSER_CONTRAST_PORT"] = str(ports.port(22))
         for phase in phases:
             command = ["bun", "tests/integration/clients/web/persistent_resource_lifecycle.mjs", phase]
             supervised_command = [*bounded_command_args(project), "--memory-limit-kb", "4194304",
@@ -148,8 +148,8 @@ async def test_persistent_resources_through_real_workbench(
             assert result.returncode == 0, f"{phase}: {result.stdout}\n{result.stderr}\n{details}"
             if phase == "before-unload":
                 async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=120) as client:
-                    client.headers.update({"X-BoxTeam-Target-Gateway-Id": gateway_id,
-                                           "X-BoxTeam-Workspace-Id": workspace_id})
+                    client.headers.update({"X-Backyard-Target-Gateway-Id": gateway_id,
+                                           "X-Backyard-Workspace-Id": workspace_id})
                     health_before = await client.get("/api/v1/health")
                     assert health_before.status_code == 200, health_before.text
                     restarted = await client.post(f"/api/gateway/workspaces/{workspace_id}/runtime/restart-safe")

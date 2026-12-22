@@ -54,7 +54,7 @@ def startup_shell(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("SHELL", str(shell))
     preload = Path.cwd() / "tests/support/terminal_runtime/terminal_startup_failure.mjs"
     monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-    monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
+    monkeypatch.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(control))
 
 
 @pytest.mark.parametrize("cold", [False, True], ids=["same-node", "restarted-node"])
@@ -76,12 +76,12 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
     control.mkdir(parents=True, exist_ok=True)
     (control / "drop-stop-proof").touch()
     (control / "mode").write_text("stop-receipt")
-    home = run.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
+    home = run.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
     async with (
         developer_tools_gateway_for_workspace(
             workspace_root=root, artifacts_dir=run.artifacts_dir,
-            gateway_port=integration_service_ports.port(48), boxteam_home=home,
+            gateway_port=integration_service_ports.port(48), backyard_home=home,
             plugin_id="terminal",
             prepared_package_root=prepared_developer_tools_package,
         ) as plugin,
@@ -116,7 +116,7 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         observed = await wait_observed(control)
         assert all(not is_executing(identity) for identity in observed.values())
         original_workload = (control / "workload.json").read_bytes()
-        state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+        state_file = root / ".bkyd/terminal-manager/terminals.sqlite"
         native, = read_terminal_state(state_file)["terminals"]
         assert native["status"] == "created" and native["reconciliation_status"] == "unknown"
         assert native["os_pid"] == observed["root"]["pid"]
@@ -158,7 +158,7 @@ async def test_unverified_startup_keeps_directory_until_original_management_stop
         for field in ("os_pid", "process_group_id", "process_session_id", "process_start_time", "created_at"):
             assert final_native[field] == native[field]
         assert not leases.leases_for_resource(rid) and not leases.leases_for_resource(attachment_id)
-        cold_ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
+        cold_ledger = ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite")
         for lease in (operation_lease, directory_lease):
             settled = cold_ledger.get_lease(lease.lease_id)
             assert settled is not None and settled.status == "settled"

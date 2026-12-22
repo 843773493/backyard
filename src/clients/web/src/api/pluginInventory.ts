@@ -1,7 +1,7 @@
 import { consumeRealtimeSubscription } from './stream/realtime.js';
 import { defineRealtimeEvent } from '../../../../shared/realtime.js';
 import { validatePluginInventoryResultDTO } from '../../../../shared/sseRuntimeValidators.js';
-import { PluginInventoryResultDTO, type PluginTarget } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { PluginInventoryResultDTO, type PluginTarget } from '../types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 
 /** 安装 owner 发布完整库存，重连沿同一订阅取得最新快照。 */
 export async function watchPluginInventory(target: PluginTarget, signal: AbortSignal,

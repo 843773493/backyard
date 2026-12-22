@@ -16,16 +16,16 @@ import portalocker
 from app.core.config_sources import parse_stable_config_file, read_stable_config_file
 from app.core.identifier import validate_thread_id
 from app.core.session_catalog_store.migrations.v12_sqlite_to_v13_sqlite import (
-    # boxteam.migrations:session.catalog.sqlite:12:13
-    # boxteam.plan:model-plans
-    # boxteam.source:_SOURCE_COMMIT
+    # backyard.migrations:session.catalog.sqlite:12:13
+    # backyard.plan:model-plans
+    # backyard.source:_SOURCE_COMMIT
     upgrade_catalog_v12,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
 from app.core.session_control_store.migrations.v21_sqlite_to_v22_sqlite import (
-    # boxteam.migrations:session.control.sqlite:21:22
-    # boxteam.plan:model-plans
-    # boxteam.source:_SOURCE_COMMIT
+    # backyard.migrations:session.control.sqlite:21:22
+    # backyard.plan:model-plans
+    # backyard.source:_SOURCE_COMMIT
     upgrade_control_v21,
 )
 from app.core.workspace_identity import read_workspace_id
@@ -50,27 +50,40 @@ from configs.maintenance.runtime_logging_commit import (
 from configs.maintenance.session_history import _checkpoint, _readonly
 from configs.maintenance.startup import _registry
 from configs.migrations.workspace.v4_jsonc_to_v5_jsonc import (
-    # boxteam.migrations:workspace.config:4:5
-    # boxteam.plan:model-plans
-    # boxteam.source:_SOURCE_COMMIT
-    # boxteam.artifact:jsonc
+    # backyard.migrations:workspace.config:4:5
+    # backyard.plan:model-plans
+    # backyard.source:_SOURCE_COMMIT
+    # backyard.artifact:jsonc
     migrate_workspace_document,
 )
 from configs.migrations.workspace.v4_sqlite_to_v5_sqlite import (
     document_bytes,
-    # boxteam.migrations:workspace.config:4:5
-    # boxteam.plan:model-plans
-    # boxteam.source:_SOURCE_COMMIT
-    # boxteam.artifact:sqlite-snapshot
+    # backyard.migrations:workspace.config:4:5
+    # backyard.plan:model-plans
+    # backyard.source:_SOURCE_COMMIT
+    # backyard.artifact:sqlite-snapshot
     upgrade_workspace_snapshot,
 )
 from configs.runtime import read_jsonc_object, validate_config_document_payload
 
 _SOURCE_COMMIT = "436395bfd48c5558ea8acdd14d7cfdeb11292f69"
+# 候选顺序和身份来自固定 v4 来源，当前开发模板可独立调整。
+_SOURCE_DEFAULT_PLAN = {
+    "name": "通用方案",
+    "primary": {"provider_id": "primary", "model_id": "default"},
+    "fallbacks": [
+        {"provider_id": "backup_1", "model_id": "default"},
+        {"provider_id": "backup_2", "model_id": "default"},
+        {"provider_id": "backup_3", "model_id": "default"},
+        {"provider_id": "backup_4", "model_id": "default"},
+        {"provider_id": "newapi_deepseek", "model_id": "default"},
+        {"provider_id": "DeepSeek-V4.1-Flash", "model_id": "default"},
+    ],
+}
 ROLLOUT_MIGRATIONS: Annotated[
     dict[tuple[int, int], Callable[..., None]],
-    "boxteam.migrations:rollout.schema",
-    "boxteam.plan:model-plans", "boxteam.source:_SOURCE_COMMIT",
+    "backyard.migrations:rollout.schema",
+    "backyard.plan:model-plans", "backyard.source:_SOURCE_COMMIT",
 ] = {
     (35, 36): upgrade_rollout_v35,
 }
@@ -96,7 +109,7 @@ def _require_settled_source_fanout(connection: sqlite3.Connection) -> None:
 
 
 def _history(root: Path, primary: dict) -> list[tuple[Path, Callable[[sqlite3.Connection], None]]]:
-    box = root / ".boxteam"
+    box = root / ".bkyd"
     catalog = box / "navigation/session-catalog.sqlite"
     if not catalog.exists():
         return []
@@ -131,10 +144,10 @@ def _prepare(home: Path, project: Path, workspaces: list[Path], backup: Path, *,
     inline = project / "configs/workspace_inline.jsonc"
     schema_file = project / "configs/workspace_schema.jsonc"
     schema = read_jsonc_object(schema_file)
-    default = read_jsonc_object(inline)["settings"]["workspace"]["llm"]["model_plans"]["default"]
+    default = _SOURCE_DEFAULT_PLAN
     user = home / "config/workspace.jsonc"
     local = home / "config/workspace_local.jsonc"
-    files = [user, local, *(root / ".boxteam/workspace.jsonc" for root in workspaces)]
+    files = [user, local, *(root / ".bkyd/workspace.jsonc" for root in workspaces)]
     assets: list[MigrationAsset] = []
     frozen: dict[Path, tuple[bytes, bytes]] = {}
     backup.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -161,21 +174,21 @@ def _prepare(home: Path, project: Path, workspaces: list[Path], backup: Path, *,
         record(path, before, after, "file", _digest(before), _digest(after))
 
     for root in workspaces:
-        if (root / ".boxteam/settings/session_defaults.json").exists():
+        if (root / ".bkyd/settings/session_defaults.json").exists():
             raise ValueError(f"此 dev 来源未登记 SessionDefaults 转换，保留原件: {root}")
         read_workspace_id(root)
         service = ConfigService(config_path=user, workspace_root=root, inline_config_path=inline)
         service._schema = schema
         documents = {service._source_uri_for_path(path): json.loads(frozen[path][1])
-                     for path in (user, local, root / ".boxteam/workspace.jsonc")}
+                     for path in (user, local, root / ".bkyd/workspace.jsonc")}
         documents[service._source_uri_for_path(inline)] = read_jsonc_object(inline)
         graph = service._build_source_graph(source_documents=documents)
         for agent in graph.resolve_scope().settings["workspace"]["agents"].values():
-            if agent["model_plan_id"] != "default":
+            if agent.get("model_plan_id") != "default":
                 raise ValueError(f"dev 配置的 Agent 指向未登记迁移方案: {root}")
         service._llm_resolution.list_models(graph)
 
-        path = root / ".boxteam/state/workspace.sqlite"
+        path = root / ".bkyd/state/workspace.sqlite"
         before, after = backup / f"{len(assets)}.before.sqlite", backup / f"{len(assets)}.after.sqlite"
         _backup_database(path, before)
         atomic_write(after, before.read_bytes(), 0o600)
@@ -232,7 +245,7 @@ def migrate(home: Path, project: Path, *, preview: Path | None = None, restore: 
             raise ValueError("没有待恢复的迁移，已回退数据不会自动重新转换")
         if journal is None:
             workspaces = registered_workspaces()
-            paths = [gateway_root / "gateway.sqlite", *(root / ".boxteam/state/workspace.sqlite" for root in workspaces)]
+            paths = [gateway_root / "gateway.sqlite", *(root / ".bkyd/state/workspace.sqlite" for root in workspaces)]
         else:
             paths = [Path(path) for path in journal["databases"]]
         connections = _lock_databases(paths, stack)

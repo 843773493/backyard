@@ -27,13 +27,13 @@ const methods = ['preflight', 'showValidation', 'clearValidation', 'observeDraft
 const Files = new Function('parseTree', 'findNodeAtLocation', 'MarkerSeverity', 'HttpRequestError', 'validationMarkerOwner', 't',
   'DisposableStore', 'RunOnceScheduler', 'Severity', 'COMPARE_WITH_SAVED_COMMAND_ID',
   ts.transpile(`class Files { ${methods} }`, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }) + '\nreturn Files;')(
-  parseTree, findNodeAtLocation, MarkerSeverity, HttpRequestError, 'boxteam.configSourceValidation', (...args) => args,
+  parseTree, findNodeAtLocation, MarkerSeverity, HttpRequestError, 'backyard.configSourceValidation', (...args) => args,
   DisposableStore, RunOnceScheduler, Severity, COMPARE_WITH_SAVED_COMMAND_ID);
 afterAll(() => writeFile(join(run.artifactsDir, 'source-fingerprint.json'), JSON.stringify({ path,
   sha256: createHash('sha256').update(source).digest('hex') }, null, 2) + '\n'));
 
 function fixture() {
-  const resource = {}, uri = 'boxteam://user/local/resources/config/workspace';
+  const resource = {}, uri = 'backyard://user/local/resources/config/workspace';
   let jsonc = '{\n  "emoji": "😀",\n  "field.with.dot": [{"value": false}, {"value": 7}]\n}', version = 3;
   const publications = [], removals = [];
   const model = { getVersionId: () => version, getValue: () => jsonc, getPositionAt(offset) {
@@ -72,7 +72,7 @@ test('脱敏或未声明精确、union伪段和缺失字段不猜位置；错误
 
 test('其他来源的精确路径不绑定到当前文档，数组重排后的迟到诊断也不定位', () => {
   const f = fixture(), original = f.jsonc, version = f.version;
-  f.files.showValidation(f.resource, original, f.model, version, f.error([issue(['field.with.dot', 1, 'value'])], 'boxteam://user/other/resources/config/workspace'));
+  f.files.showValidation(f.resource, original, f.model, version, f.error([issue(['field.with.dot', 1, 'value'])], 'backyard://user/other/resources/config/workspace'));
   f.change(original.replace('[{"value": false}, {"value": 7}]', '[{"value": 7}, {"value": false}]'));
   f.files.showValidation(f.resource, original, f.model, version, f.error([issue(['field.with.dot', 1, 'value'])]));
   expect(f.publications).toHaveLength(0);

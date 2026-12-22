@@ -13,15 +13,15 @@
 
 Workspace navigation SQLite MUST是Session/Folder关系的唯一权威，MUST启用foreign key、node/locator唯一约束、schema version和启动完整性检查。切换旧树前 MUST保留可校验的旧索引/目录/SQLite一致性备份；新catalog的受控备份 MUST使用SQLite online backup或等价一致性快照并记录generation/checksum，不得直接复制活动WAL文件。catalog损坏或备份generation落后时 MUST进入维护/人工核对状态，保留未登记目录与原数据供审计，不得扫描日期桶重建父子关系、自动吸收Session、默认标active或把未知目录交给GC删除。
 
-Session物理节点 MUST位于`${workspace_abs_path}/.boxteam/sessions/YYYY/MM/DD/{session_id}/`，日期从创建intent冻结的UTC`created_at`取得；叶名严格等于canonical ID，正常移动/重命名不得改变locator，不得以当前日期、显示名或导航父链猜路径。Workspace `navigation/session-catalog.sqlite` MUST以唯一node表保存Session/Folder的stable ID、kind、parent_node_id、显示名、状态及revision；Session行额外保存不可变created_at、受检相对locator及唯一main_thread_id，Folder不对应任何物理目录/manifest。SQLite父链 MUST拒绝缺失parent、跨workspace引用、自环/循环和deleting节点下新建/移动；最近祖先Session和breadcrumb只从该父链派生，`parent_session_id`若投影到DTO不得再作为`session.json`里的第二可变事实。fork/delegation/context source等业务lineage MUST与导航父链分离，移动Folder/Session不改变Session kind、来源、已封存context或ThreadRuntimeBinding。Gateway仅经Workspace受控catalog API同步索引，不得直接读取该业务SQLite或依据物理路径定位Session。
+Session物理节点 MUST位于`${workspace_abs_path}/.bkyd/sessions/YYYY/MM/DD/{session_id}/`，日期从创建intent冻结的UTC`created_at`取得；叶名严格等于canonical ID，正常移动/重命名不得改变locator，不得以当前日期、显示名或导航父链猜路径。Workspace `navigation/session-catalog.sqlite` MUST以唯一node表保存Session/Folder的stable ID、kind、parent_node_id、显示名、状态及revision；Session行额外保存不可变created_at、受检相对locator及唯一main_thread_id，Folder不对应任何物理目录/manifest。SQLite父链 MUST拒绝缺失parent、跨workspace引用、自环/循环和deleting节点下新建/移动；最近祖先Session和breadcrumb只从该父链派生，`parent_session_id`若投影到DTO不得再作为`session.json`里的第二可变事实。fork/delegation/context source等业务lineage MUST与导航父链分离，移动Folder/Session不改变Session kind、来源、已封存context或ThreadRuntimeBinding。Gateway仅经Workspace受控catalog API同步索引，不得直接读取该业务SQLite或依据物理路径定位Session。
 
-系统 SHALL以`workspace_id → session_id → SessionThread`表达产品运行层级。Workspace `.boxteam/navigation/session-catalog.sqlite`是Session/Folder导航节点、父子关系、Session locator和不可变`main_thread_id`的唯一权威；Session节点的`session-control.sqlite`保存thread catalog、collaboration ledger/fanout及child/migration publication journal，其唯一kind=main row MUST与workspace catalog pointer一致，不得维护可独立变动的第二main pointer。`session.json`仅保存不可变创建metadata，不保存可变父节点/当前显示名。canonical item、Turn、execution、model call、context view、assembly、source registration及ToolSet applied binding以`(session_id, thread_id)`为owner；Session control不得成为跨thread canonical context或第二ContextStore writer。
+系统 SHALL以`workspace_id → session_id → SessionThread`表达产品运行层级。Workspace `.bkyd/navigation/session-catalog.sqlite`是Session/Folder导航节点、父子关系、Session locator和不可变`main_thread_id`的唯一权威；Session节点的`session-control.sqlite`保存thread catalog、collaboration ledger/fanout及child/migration publication journal，其唯一kind=main row MUST与workspace catalog pointer一致，不得维护可独立变动的第二main pointer。`session.json`仅保存不可变创建metadata，不保存可变父节点/当前显示名。canonical item、Turn、execution、model call、context view、assembly、source registration及ToolSet applied binding以`(session_id, thread_id)`为owner；Session control不得成为跨thread canonical context或第二ContextStore writer。
 
 持久化 `session_id` 外形 MUST 匹配 `ses_[0-9a-f]{32}`，`thread_id` 外形 MUST 匹配 `thr_[0-9a-f]{32}`，并各自恰为36个ASCII byte；其32位hex payload的位 profile MUST 由 `migrate-identifiers-to-uuidv7` 的 `uuidv7-identifier-profile` 规定（本change不重复取值）。API、Proto、catalog、Session link/URI、typed ref、生产/测试IdentifierFactory和path resolver MUST 使用同一完整validator并拒绝斜杠、反斜杠、百分号编码、Unicode、`.`、`..`、不合该 profile 的 payload及任何错误前缀、大小写或长度；不得清洗、截断、hash替代目录叶名或在正常runtime提供旧ID path alias。历史非规范ID只能经显式migration staging取得新的canonical target ID并保留source lineage/report。resolver在落盘前还 MUST 校验完整path预算。
 
 LangGraph 的 `configurable.thread_id` MUST 等于 product `thread_id`。`checkpoint_ns` 仅用于该 product thread 内的 root graph/subgraph checkpoint namespace，MUST NOT 被当作、编码为或反向推断为 product thread identity。跨 owner 引用 MUST 使用 `(session_id, thread_id, entity_type, local_id)`，不得以裸 `session_id` 或 `checkpoint_ns` 访问其它 thread 的 item、checkpoint、source 或 active view。
 
-Session创建 MUST先在workspace `.boxteam/navigation/session-catalog.sqlite`同库`SessionCreationRecord`以软件生成的idempotency key一次分配canonical session/main-thread ID、冻结UTC创建时间、`sessions/YYYY/MM/DD/{session_id}`最终locator、父node/generation、GraphBinding/capability preimage及ID/locator reservation；record未published时普通reader不可见。先在同文件系统`.boxteam/sessions/.staging/{session_id}/`以creation record冻结的canonical session_id定位，完成session metadata、唯一active fence、main storage/index/ContextStore和durability barrier，再原子rename到冻结日期目标；copy target所需`CopyAttachmentSettlementRecord`仍先置于staging control DB。最后重取topology exclusive、在workspace catalog同一SQLite事务CAS父node仍active/generation未漂移并发布node/locator/main pointer、终结record，该commit是唯一可见性提交点；不同preimage冲突，rename后/commit前orphan只按record定点恢复/隔离，不扫盘吸收。普通reader不得观察缺main、双main、非法初始fence或`thread_id=session_id` fallback，Gateway不参与业务事务。
+Session创建 MUST先在workspace `.bkyd/navigation/session-catalog.sqlite`同库`SessionCreationRecord`以软件生成的idempotency key一次分配canonical session/main-thread ID、冻结UTC创建时间、`sessions/YYYY/MM/DD/{session_id}`最终locator、父node/generation、GraphBinding/capability preimage及ID/locator reservation；record未published时普通reader不可见。先在同文件系统`.bkyd/sessions/.staging/{session_id}/`以creation record冻结的canonical session_id定位，完成session metadata、唯一active fence、main storage/index/ContextStore和durability barrier，再原子rename到冻结日期目标；copy target所需`CopyAttachmentSettlementRecord`仍先置于staging control DB。最后重取topology exclusive、在workspace catalog同一SQLite事务CAS父node仍active/generation未漂移并发布node/locator/main pointer、终结record，该commit是唯一可见性提交点；不同preimage冲突，rename后/commit前orphan只按record定点恢复/隔离，不扫盘吸收。普通reader不得观察缺main、双main、非法初始fence或`thread_id=session_id` fallback，Gateway不参与业务事务。
 
 `session-control.sqlite` MUST为每个Session保存唯一`SessionLifecycleFence(state=active|deleting|tombstoned, lifecycle_generation, deletion_record_id?)`。所有会产生新持久副作用的Session入口 MUST先取得workspace跨进程`NavigationTopologyGate` shared、再取得该Session的`SessionLifecycleGate` exclusive，在fresh SQLite catalog查询目标active/locator并确认local fence active generation，于至多一个session-control事务建立durable lease/等价record后立即释放两锁；已存在execution/runtime lease可覆盖其内部callback。最终可见性publication重取topology shared→Session gate并fresh验证catalog active及fencing token；catalog已deleting时新可见性发布必须取消，仅允许先前准入的冻结operation收敛，不得新派生root/wakeup/child。导航parent/name变更只写workspace SQLite且不产生context；lock顺序固定为topology→至多一个Session gate→至多一个SQLite写事务，禁止反向等待、持两个Session gate/两个DB写事务或持锁跨模型/网络等待。
 
@@ -38,7 +38,7 @@ Session删除（含其逻辑后代）与`recursive=true` Folder删除 MUST统一
 - **WHEN** pinned fork与包含source的Session/Folder递归删除并发
 - **THEN** topology gate确定顺序：claim先建立时删除在catalog deleting提交前返回retention blocker且整棵子树仍active；删除先提交整树deleting时新claim被拒绝且无target副作用，不存在“journal已提交但局部fence未关、仍可补pin”的旧窗口
 
-catalog批量deleting commit之后，即使部分Session local fence尚active，新的thread history/detail或mutation仍 MUST因fresh catalog检查返回`session_deletion_pending`，不能新建lease或回退active。删除owner不持topology gate、按冻结batch逐Session取得exclusive Session gate并CAS local fence到deleting、等待既有guard和所有旧generation lease/child/board/copy attachment/communication/pin收敛；旧writer仅能按原lease和删除record许可完成/取消冻结operation。只有目标零非终态lease、外部写入已停止且必要owner ref/tombstone durable，才可将该日期Session目录单独rename到batch冻结的`.boxteam/sessions/.deleting/<operation_id>/<session_id>/`并在workspace catalog记录进度。全部目标完成后一个workspace SQLite事务将整棵逻辑子树推进不可复用tombstone；中途崩溃保持全树deleting，恢复只按batch manifest定点继续，不扫盘、不向普通reader暴露部分成功。全程不得持gate等待reader、worker、网络或旧lease terminal。
+catalog批量deleting commit之后，即使部分Session local fence尚active，新的thread history/detail或mutation仍 MUST因fresh catalog检查返回`session_deletion_pending`，不能新建lease或回退active。删除owner不持topology gate、按冻结batch逐Session取得exclusive Session gate并CAS local fence到deleting、等待既有guard和所有旧generation lease/child/board/copy attachment/communication/pin收敛；旧writer仅能按原lease和删除record许可完成/取消冻结operation。只有目标零非终态lease、外部写入已停止且必要owner ref/tombstone durable，才可将该日期Session目录单独rename到batch冻结的`.bkyd/sessions/.deleting/<operation_id>/<session_id>/`并在workspace catalog记录进度。全部目标完成后一个workspace SQLite事务将整棵逻辑子树推进不可复用tombstone；中途崩溃保持全树deleting，恢复只按batch manifest定点继续，不扫盘、不向普通reader暴露部分成功。全程不得持gate等待reader、worker、网络或旧lease terminal。
 
 #### Scenario: Session 默认入口只定位 main thread
 
@@ -110,7 +110,7 @@ catalog批量deleting commit之后，即使部分Session local fence尚active，
 #### Scenario: canonical attachment 保存目录文件资源引用
 
 - **WHEN** user input 或其它 canonical item 使用上传附件
-- **THEN** item 保存规范文件 URI、可选目录 URI 与既有冻结版本/MIME 等元信息，不保存 `.boxteam/attachments` 物理 locator；工作区访问授权与用于保活的 Thread 关联分离，旧历史来源 URI 只经原附件 owner 的精确消费 owner/已提交 fork alias 解析。独立上传不按 digest 合并可变目录，原 canonical 身份和 hash 不重写
+- **THEN** item 保存规范文件 URI、可选目录 URI 与既有冻结版本/MIME 等元信息，不保存 `.bkyd/attachments` 物理 locator；工作区访问授权与用于保活的 Thread 关联分离，旧历史来源 URI 只经原附件 owner 的精确消费 owner/已提交 fork alias 解析。独立上传不按 digest 合并可变目录，原 canonical 身份和 hash 不重写
 
 #### Scenario: subgraph namespace 不能越过产品边界
 
@@ -261,7 +261,9 @@ child thread MUST 拥有独立 Turn、item、history、active view和执行状�
 
 同一thread任意时刻至多一个active root execution，其余保持runnable/pending，按 session-fifo-message-delivery 的持久调度位置及普通用户消息优先规则准入；默认顺序沿原 admission ordinal，显式重排不改 admission identity。workspace容量调度只能延迟、不能越过合法队首。前一execution终态后，owner MUST 按 session-fifo-message-delivery 的队首策略核验合法派发边界，再在同一事务激活下一entry、推进其visibility并冻结新fence，完成后才允许before-model和seal；不得让queued root提前进入旧execution。取消/失败保留ordinal及terminal queue/Turn record，不得删除后重排；未开始即取消的已接受任务 Turn保持可审计cancelled且不调用Provider。属于现有execution的tool result、provider callback或resume signal必须绑定原execution并由generation fence提交，不能伪装成新queue entry；显式interrupt/cancel是控制操作，不是高优先级插队。不同thread拥有独立active slot，sibling child和其它Session可以并行。Session 查询只聚合已发布 Thread 的控制投影；主窗口主聊天与显式 thread 查询保持原精确范围，policy/取消继续核快照 precondition，不以 Session 聚合展示顺序改变各 Thread FIFO。fork 只保留来源历史事实，不复制或恢复来源 queue/claim/Job；目标后继输入建立自己的新 entry。
 
-独立任务入口 MUST 在返回 accepted/queued 回执前，经唯一 acceptance owner 提交 Turn、不可变 root 和 initial execution；Runner MUST 只核验并消费同一 acceptance，MUST NOT 将首次持久化延迟到执行启动。queued Turn MUST 立即可由 history API 读取，但 MUST NOT 提前占用 active slot、启动 checkpoint 或冻结资源激活 snapshot。排队消息 SHALL 只保留 policy 设置和删除；正文、附件编辑 API、DTO 和 Web 入口 MUST 物理下线，不保留兼容接口，也不新增撤回再接受链路。policy 更新 MUST 保持原 identity/ordinal；删除 MUST 保留原 Turn/root/ordinal 及 cancelled 终态，不修改已接受的正文和附件。
+独立任务入口 MUST 在返回 accepted/queued 回执前，经唯一 acceptance owner 提交 Turn、不可变 root 和 initial execution；Runner MUST 只核验并消费同一 acceptance，MUST NOT 将首次持久化延迟到执行启动。queued Turn MUST 立即可由 history API 读取，但 MUST NOT 提前占用 active slot、启动 checkpoint 或冻结资源激活 snapshot。已接受的独立执行任务 SHALL 只允许调整 policy 或取消。尚未被领取的普通 Composer 排队输入 SHALL 能通过原队列 owner 撤回并回到本端 Composer 列表。取回编辑 SHALL 先核验原附件引用；无法取回或已领取时 MUST 保留原执行路径。编辑结果 SHALL 以新的 Native 提交 identity 重新接受。policy 更新 MUST 保持原 identity/ordinal；删除 MUST 保留原 Turn/root/ordinal 及 cancelled 终态，不修改已接受的正文和附件。
+
+普通会话的 Composer SHALL 分别保存默认草稿和最近输入列表。默认草稿保存正文、附件引用和光标，列表项以稳定的前端 ID 标识，并关联 Native 输入或历史消息。取回和发送按前端 ID 更新列表尾部，连续取回按点击顺序等待撤回回执。相同正文的独立提交保持独立前端 ID。只有选中内容参与发送，接受默认草稿时仅清理本次提交版本。列表项的图片与文件复用原引用及缩略图，关闭或移除本地卡片不得删除原消息资源。Native 队列决定执行资格和顺序。
 
 pending queue 持久记录 MUST 只保必要调度字段、policy/原序号及已接受输入的引用，MUST NOT 保存 raw 正文、附件镜像或参与正文权威判定。独立任务根与业务内部准入引用在入队前由各自 owner 冻结。Runtime MUST 只核验并消费已提交输入；Runtime、恢复与公开 queued DTO MUST 经原 canonical/admission input projection 读取正文和附件，不得保 user/internal 两套正文存储。队列引用与已提交 root/admission 共同满足内容持久化合同。旧开发期未受支持的队列格式不兼容、不回填；历史 pending v5 不因保留迁移入口就成为当前目标的受支持来源。只有已登记支持来源及目标的转换，才可由显式一次性入口逐 Thread 验证原 canonical/admission identity、顺序与 hash 后幂等导入，全部验证并提交成功后才删除原 JSON；未登记到当前目标的转换必须在写入前明确拒绝并保留原件，启动检查不能隐式执行离线导入，正常 runtime 不双读。任何缺失或冲突 MUST 保留原件并明确失败，不得用 raw 请求、猜测的顺序或空正文继续执行。
 
@@ -299,10 +301,15 @@ delegated child 的初始 execution 绑定 MUST 由生产提供真实 thread bin
 - **WHEN** 真实 HTTP 消息入口在同一 child 的 active tool-loop 期间接受第二条用户消息，并返回 queued 回执
 - **THEN** 立即通过 history API 可以读取该 Turn 的原 root/initial execution；第一条 execution 的后续请求仍排除该 root，第二条只能按持久调度位置及合法派发边界取得 active slot，原 admission identity 不变。相同 key/payload 的重试复用原 acceptance，不创建第二份记录
 
-#### Scenario: 排队控制不改写已接受输入
+#### Scenario: 排队控制不改写已接受的独立任务输入
 
-- **WHEN** 用户查看 queued 消息、修改其 policy 或删除尚未消费的消息
-- **THEN** 产品不提供正文、附件编辑入口或旧编辑 API；policy 更新保持 identity/ordinal，删除留下同一 Turn/root/ordinal 的 cancelled 历史且不调用 Provider，其余消息顺序不变
+- **WHEN** 用户查看已排队的独立任务、修改其 policy 或取消尚未消费的任务
+- **THEN** 正文和附件保持原值；policy 更新保持 identity/ordinal，取消留下同一 Turn/root/ordinal 的 cancelled 历史且不调用 Provider，其余消息顺序保持原状
+
+#### Scenario: 连续取回普通排队消息后浏览最近输入
+
+- **WHEN** 默认草稿 D 包含正文、附件和光标，用户按顺序取回尚未开始的 A、B，两次撤回均已确认
+- **THEN** 本端列表尾部按 A、B 排列并打开 B；光标置于 B 末尾。正文未改动、无选区且光标在整个输入框首尾时，方向键可在 A、B、D 之间移动；回到 D 恢复原内容及光标。发送其中一项仅提交该项及其附件，其余编辑项和 D 继续可用
 
 #### Scenario: queue admission 崩溃恢复不重排
 
@@ -1349,7 +1356,7 @@ LangChain、native、history 和 Provider 诊断投影 MUST 复用同一 authori
 
 `bindings_hash` MUST只覆盖按activation ordinal排列的resource identity/kind/scope/facet/revision/integrity token/availability/display URI等实际选择语义，provider-neutral`plan_hash`只使用该bindings hash及其它实际context selection。独立`activation_provenance_hash` MUST覆盖snapshot kind、`parent_kind + parent_bindings_hash`关系描述、activation policy revision/hash、Registry generation及各binding effective boundary/captured generation；具体`parent_execution_snapshot_id`由typed relation/FK及turn-bound binding逐字节复用校验保护。`activation_snapshot_id`、Turn/model-call identity和captured_at只作typed relation，不进入内容hash。policy/effective boundary/generation不得进入bindings/plan hash；相同wire选择不能因为无关resource event、新Turn identity、policy发布或重启generation而改变hash。display URI只作provenance，不得替代resource identity、capability、dedupe或幂等key；URI不包含revision。精确恢复、历史检查和 Fork 的旧输入证据 MUST 使用原封存的 resource identity/revision/hash/snapshot ref，不得解析 display URI 或访问当前文件、network endpoint 或 ResourceRegistry 补造历史。旧请求正文已退役时，从旧切点建立新请求适用本规范的保留规则。owner、parent/policy、ordinal、URI/resource binding、integrity或required snapshot任一缺失/冲突时必须显式失败。
 
-模型可见或普通history projection只能返回策略允许的display URI、resource kind/scope/facet、revision安全标识、availability和typed provenance ref；provider locator、credential、内部 handle 和受保护正文 MUST NOT 作为公开资源引用进入 JSONL、普通 history、模型请求日志或工具结果；普通正文、展示和诊断中的原生路径按统一 URI owner 职责合同保留。Skill source URI属于resource/context envelope而不是Skill metadata。正常v2 runtime不得从旧`.boxteam/.../SKILL.md`、`read_file_path`、middleware location字符串或当前catalog反推resource provenance，也不得双写兼容字段。
+模型可见或普通history projection只能返回策略允许的display URI、resource kind/scope/facet、revision安全标识、availability和typed provenance ref；provider locator、credential、内部 handle 和受保护正文 MUST NOT 作为公开资源引用进入 JSONL、普通 history、模型请求日志或工具结果；普通正文、展示和诊断中的原生路径按统一 URI owner 职责合同保留。Skill source URI属于resource/context envelope而不是Skill metadata。正常v2 runtime不得从旧`.bkyd/.../SKILL.md`、`read_file_path`、middleware location字符串或当前catalog反推resource provenance，也不得双写兼容字段。
 
 assembly 检查响应 MUST在同一 authority read snapshot 内取得已校验 assembly、canonical history 和 sealed resource activation，不能另读当前 Registry 或重读来源补齐。`SessionContextItemDTO.resource_refs` 只在 assembly 记录按封存 binding 顺序返回安全资源摘要；每条包含 nullable `display_uri`、`resource_kind`、`owner_scope`、`facet`、`availability`、稳定展示 `revision` 和 typed `provenance_ref={kind:sealed_resource,token}`。展示 revision 固定为 `sha256_jcs({schema:resource-display-revision:v1,revision:<封存语义revision>})`，不直接回显任意格式的原 revision；provenance token 是 owner/snapshot/resource/revision 的固定 opaque 哈希，只用于比较来源身份，不能定位或授权当前资源。不得返回 activation snapshot ID、detail/snapshot/lineage reference、members、content hash、payload 或凭据。该摘要不生成 canonical item，也不影响 Turn统计。
 
@@ -1409,13 +1416,13 @@ assembly 检查响应 MUST在同一 authority read snapshot 内取得已校验 a
 
 #### Scenario: 旧路径型来源字段进入正常v2运行时
 
-- **WHEN** 正常v2 plan、assembly或history记录只携带`.boxteam` Skill路径、`read_file_path`或middleware location而缺少typed resource provenance
+- **WHEN** 正常v2 plan、assembly或history记录只携带`.bkyd` Skill路径、`read_file_path`或middleware location而缺少typed resource provenance
 - **THEN** 系统返回schema/provenance错误并停止seal/restore/dispatch，不创建兼容ResourceProvenanceRef、不双写也不回退猜测
 
 #### Scenario: 模型只能看到安全虚拟来源
 
 - **WHEN** Skill activation来自Gateway全局资源并进入history或工具结果
-- **THEN** projection可以返回`boxteam://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`及安全revision标识，但不得返回`${BOXTEAM_HOME}`路径、provider handle、credential或完整受保护正文
+- **THEN** projection可以返回`backyard://gateway/{gateway_id}/resources/skills/{skill_name}/SKILL.md`及安全revision标识，但不得返回`${BACKYARD_HOME}`路径、provider handle、credential或完整受保护正文
 
 ### Requirement: Tool 因果关系和 reasoning 保护状态不可丢失
 

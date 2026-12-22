@@ -32,13 +32,13 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     inventory = await case.data("GET", "/api/gateway/workspaces")
     default_workspace = next(item for item in inventory["items"] if item["system_default"])
     assert default_workspace["status"] == "ready", default_workspace
-    backend_id = read_backend_id(case.boxteam_home)
+    backend_id = read_backend_id(case.backyard_home)
 
     async def health(workspace_id: str | None = None) -> dict[str, object]:
         request_id = "installation-identity-" + (workspace_id or "initial")
         response = await case.client.get("/api/v1/health", headers={
             "X-Request-ID": request_id,
-            **({"X-BoxTeam-Workspace-Id": workspace_id} if workspace_id else {}),
+            **({"X-Backyard-Workspace-Id": workspace_id} if workspace_id else {}),
         })
         assert response.status_code == 200, response.text
         assert response.headers["X-Request-ID"] == request_id
@@ -57,7 +57,7 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     config_status_path = f"/api/v1/workspaces/{secondary}/config/reload-status"
     primary_status_path = f"/api/v1/workspaces/{primary}/config/reload-status"
     primary_before = await case.data("GET", primary_status_path)
-    config_file = case.roots[1] / ".boxteam/workspace.jsonc"
+    config_file = case.roots[1] / ".bkyd/workspace.jsonc"
     document = commentjson.loads(config_file.read_text(encoding="utf-8"))
     supervision = document["settings"]["workspace"].setdefault("mcp", {}).setdefault("supervision", {})
     supervision["sealed_call_timeout_seconds"] = 1900
@@ -78,7 +78,7 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     assert blocked["status"] == "blocked" and blocked["blockers"][0]["kind"] == "backend_group"
     assert await case.data("GET", config_status_path) == pending
 
-    gateway_config = case.boxteam_home / "config/gateway.jsonc"
+    gateway_config = case.backyard_home / "config/gateway.jsonc"
     gateway_document = commentjson.loads(gateway_config.read_text(encoding="utf-8"))
     permissions = gateway_document["settings"]["gateway"].setdefault("permissions", {})
     permissions["federation"] = {"rules": [
@@ -99,7 +99,7 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     request_id = "installation-identity-denied-configuration-write"
     async with httpx.AsyncClient(base_url=case.client.base_url, timeout=30, trust_env=False) as peer:
         denied = await peer.post(restart_path, json=group, headers={
-            "X-BoxTeam-Federation-Token": root_binding_peer_credential.token, "X-Request-ID": request_id,
+            "X-Backyard-Federation-Token": root_binding_peer_credential.token, "X-Request-ID": request_id,
         })
     assert denied.status_code == 403, denied.text
     assert denied.headers["X-Request-ID"] == request_id
@@ -124,4 +124,4 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     assert {item["workspace_id"] for item in restored["items"] if item["status"] == "ready"} >= {primary, secondary}
     for identity in (primary, secondary):
         assert (await health(identity))["workspace_id"] == identity
-    assert read_backend_id(case.boxteam_home) == backend_id
+    assert read_backend_id(case.backyard_home) == backend_id

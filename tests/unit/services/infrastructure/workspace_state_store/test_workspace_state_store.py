@@ -32,7 +32,7 @@ from app.services.infrastructure.workspace_state_store import (
 def test_workspace_state_uses_workspace_boundary_and_activity_cursor(workspace_root):
     store = WorkspaceStateStore(workspace_root=workspace_root)
     try:
-        assert store.path == workspace_root / ".boxteam" / "state" / "workspace.sqlite"
+        assert store.path == workspace_root / ".bkyd" / "state" / "workspace.sqlite"
         store.sync_config_source(
             config_key="workspace",
             uri=None,
@@ -166,7 +166,7 @@ def test_model_evaluation_reference_is_immutable_and_does_not_publish_a_decision
         assert recorded.decision is None and recorded.delivery is None and tasks.get(task.task_id).revision == 1
 
 
-@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30])
+@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30, 31])
 def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspace_root, monkeypatch, old_version):
     original = {
         "idempotency_key": "old-create", "enabled": True, "configuration": {
@@ -180,7 +180,7 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
         },
     }
     now = datetime(2026, 10, 27, tzinfo=UTC)
-    database = SQLiteStateDatabase(path=workspace_root / ".boxteam/state/workspace.sqlite",
+    database = SQLiteStateDatabase(path=workspace_root / ".bkyd/state/workspace.sqlite",
                                    schema_version=old_version, migrations=_WORKSPACE_MIGRATIONS[:old_version])
     with closing(database.connection()) as connection, connection:
         connection.execute("INSERT INTO persistent_tasks (task_id,workspace_id,creation_key,creation_hash,revision,definition_revision,lifecycle,reason,created_at,updated_at) VALUES ('ptask_old','ws_old','old-create',?,1,1,'active',NULL,?,?)",
@@ -201,13 +201,15 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
     database.close()
     store = WorkspaceStateStore(workspace_root=workspace_root)
     try:
+        assert store.collaboration_maintenance.bootstrap_after() == ""
+        assert store.collaboration_maintenance.due(8) == ()
         if old_version == 30:
             backup, = store.path.parent.glob("workspace.sqlite.v30-*.bak")
             with closing(sqlite3.connect(backup.as_uri() + "?mode=ro", uri=True)) as connection:
                 assert connection.execute("SELECT max(version) FROM schema_migrations").fetchone() == (30,)
                 assert connection.execute("SELECT run_id FROM persistent_task_runs").fetchone() == ("ptrun_old",)
                 assert connection.execute("SELECT name FROM sqlite_master WHERE name='persistent_task_history_runs'").fetchone() is None
-            assert store.diagnostics().schema_version == 31
+        assert store.diagnostics().schema_version == WORKSPACE_SCHEMA_VERSION
         tasks = PersistentTaskStore(store, workspace_id="ws_old")
         request = PersistentTaskCreateRequest.model_validate(original)
         task = tasks.create(request, now)

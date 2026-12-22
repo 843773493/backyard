@@ -229,13 +229,7 @@ def _sealed_facts(saver, connection):
         tuple(connection.execute(query).fetchall() for query in queries),
         tuple((key, tuple(item["assembly_id"] for item in queue))
               for key, queue in sorted(saver._pending_sealed_dispatches.items())),
-        tuple(
-            (path.relative_to(saver._storage.storage.sessions_dir).as_posix(), path.read_bytes())
-            for path in sorted(saver._storage.storage.sessions_dir.rglob("*"))
-            if path.is_file() and (
-                "context-plan-details" in path.parts
-            )
-        ),
+
     )
 
 
@@ -278,7 +272,7 @@ def test_success_applies_sources_tools_epoch_once_and_restart_retry_reuses_them(
             "app.services.infrastructure.rollout_context.checkpoint.seal.lifecycle.create_uuid_hex",
             refuse_allocation,
         )
-        monkeypatch.setattr(restarted._detail_store, "write", refuse_allocation)
+        monkeypatch.setattr(restarted._detail_store, "prepare", refuse_allocation)
         monkeypatch.setattr(restarted._detail_store, "prepare", refuse_allocation)
         monkeypatch.setattr(ContextSealPreparation, "bind", refuse_allocation)
         restored = restarted.get_context_plan_registration(
@@ -328,7 +322,7 @@ def test_failure_after_source_update_rolls_back_every_applied_fact(
     assert not inputs[1].prefix_state.epoch_applied
 
 
-@pytest.mark.parametrize("failure", ["publish", "commit"])
+@pytest.mark.parametrize("failure", ["register", "commit"])
 def test_first_sensitive_header_failure_leaves_no_detail_or_key(
     registry_db, monkeypatch, failure,
 ):
@@ -351,11 +345,11 @@ def test_first_sensitive_header_failure_leaves_no_detail_or_key(
     }
     before = _sealed_facts(saver, connection)
     with monkeypatch.context() as injected:
-        if failure == "publish":
-            def refuse_publish(*_args, **_kwargs):
-                raise RuntimeError("injected detail publish failure")
+        if failure == "register":
+            def refuse_register(*_args, **_kwargs):
+                raise RuntimeError("injected detail register failure")
 
-            injected.setattr(saver._detail_store._files, "publish", refuse_publish)
+            injected.setattr(saver._storage.assemblies, "_register_context_plan_detail", refuse_register)
         else:
             original_commit = saver._storage.storage._commit_connection
 

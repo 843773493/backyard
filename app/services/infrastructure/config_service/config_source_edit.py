@@ -54,11 +54,11 @@ from app.services.infrastructure.config.state import (
     prepare_config_for_persistence,
 )
 from app.services.infrastructure.config.workspace_plugins import (
+    project_workspace_plugin_versions,
     workspace_plugin_entries,
 )
 from configs.inheritance.values import ResolvedNode, json_pointer, thaw
 from configs.plugin_parameters import plugin_parameters
-from configs.plugin_versions import project_plugin_versions
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -257,9 +257,9 @@ class ConfigSourceEditMixin:
             active_revision=active.active_revision if active is not None else None,
             active_digest=active.effective_digest if active is not None else None,
             json_schema={**schema, "$defs": {**definitions, "modelRequestParameters": parameter_schema}},
-            effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(
-                service._require_snapshot().to_dict(), "runtime"))),
-            source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_effective, "runtime"))),
+            effective=cast(dict[str, object], redact_source_payload(project_workspace_plugin_versions(
+                service._require_snapshot().to_dict()))),
+            source_effective=cast(dict[str, object], redact_source_payload(project_workspace_plugin_versions(source_effective))),
             source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             source_inherited_origins=inherited_origins,
             nodes=inspect_config_nodes(graph, graph.nodes),

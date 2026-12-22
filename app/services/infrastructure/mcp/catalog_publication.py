@@ -17,6 +17,7 @@ from app.agents.policy.tool_capability import (
     ToolMetadata,
     metadata_for_tool,
 )
+from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_METADATA
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.resource_activation import (
     ResourceMemberBinding,
@@ -82,10 +83,12 @@ class McpCatalogResourcePublisher:
         # 定义已冻结完整 schema 摘要；只构造成员，不再解码、哈希 schema 或构造随即丢弃的 binding。
         self._custom_members = tuple(
             ResourceMemberBinding(
-                member_id=name, member_kind="custom", schema_hash=definition.schema_hash,
-                server_id=None, revision=self._custom_revision,
+                member_id=tool.name, member_kind="custom", schema_hash=self._custom_definitions[tool.name].schema_hash,
+                server_id=None, revision=(tool.metadata or {}).get(
+                    WORKSPACE_TOOL_REGISTRATION_METADATA, self._custom_revision,
+                ),
             )
-            for name, definition in self._custom_definitions.items()
+            for tool in entries
         )
         registry.register_descriptor(SemanticResourceDescriptor(
             resource_id=MCP_TOOL_CATALOG_RESOURCE_ID, resource_kind="mcp_tool_catalog",

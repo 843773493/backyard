@@ -54,7 +54,7 @@ def watched_gateway(
             base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
             timeout=10, trust_env=False,
         ))
-        yield WatchedGateway(client, workspace.parent / "boxteam-home/config/gateway.jsonc", context.artifacts_dir)
+        yield WatchedGateway(client, workspace.parent / "backyard-home/config/gateway.jsonc", context.artifacts_dir)
 
 
 def test_gateway_observes_repair_after_rejected_file(watched_gateway: WatchedGateway) -> None:

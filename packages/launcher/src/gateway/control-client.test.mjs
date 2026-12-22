@@ -62,11 +62,11 @@ async function observeControlClient(scenario, supervisorUrl) {
     // 只替换IPC端点选择，实际使用Node TCP连接、数据和关闭事件；不触碰用户socket。
     net.createConnection = () => originalCreateConnection({ host: "127.0.0.1", port });
     const result = await within(requestGatewayHandoff({
-      boxteamHome: process.cwd(),
+      backyardHome: process.cwd(),
       environment: {
-        BOXTEAM_CONFIG_CANDIDATE_REF: "candidate-ref",
-        BOXTEAM_CONFIG_GENERATION: "generation-2",
-        BOXTEAM_CONFIG_FENCING_TOKEN: "fence-2",
+        BACKYARD_CONFIG_CANDIDATE_REF: "candidate-ref",
+        BACKYARD_CONFIG_GENERATION: "generation-2",
+        BACKYARD_CONFIG_FENCING_TOKEN: "fence-2",
       },
       timeoutMs: 150,
     }).then((value) => ({ value }), (error) => ({ error })), "请求交付");

@@ -19,7 +19,7 @@ from app.domain.itemized.plans.contributions import ContextContribution, SourceB
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.rollout_context.runtime import detail_files
+from app.services.infrastructure.rollout_context.runtime import detail_store
 from app.services.infrastructure.rollout_context.runtime.context_sources.source_observation import (
     SourceObservation,
     build_source_lifecycle_decision,
@@ -139,11 +139,11 @@ async def test_extensions_preserve_typed_controls_through_seal_fork_and_cold_rea
         assert restored.session_id == session and restored.thread_id == thread
         (registry_row,) = restarted._storage.assemblies.list_context_contributions(target, target_thread)
         assert registry_row.source_ordinal == 0
-        files = restarted._detail_store._files
-        original_read = files.read
+        files = restarted._detail_store
+        original_read = files._read_payload
         original_resolve = files._resolver.resolve_thread_node
-        original_connect = detail_files.sqlite3.connect
-        original_scope = detail_files.require_historical_scope
+        original_connect = detail_store.sqlite3.connect
+        original_scope = detail_store.require_historical_scope
         calls, active = [], []
 
         def observe_read(*args, **kwargs):
@@ -172,23 +172,23 @@ async def test_extensions_preserve_typed_controls_through_seal_fork_and_cold_rea
                 active[-1]["scopes"].append(connection)
             return original_scope(connection, *args, **kwargs)
 
-        monkeypatch.setattr(files, "read", observe_read)
+        monkeypatch.setattr(files, "_read_payload", observe_read)
         monkeypatch.setattr(files._resolver, "resolve_thread_node", observe_resolve)
-        monkeypatch.setattr(detail_files.sqlite3, "connect", observe_connect)
-        monkeypatch.setattr(detail_files, "require_historical_scope", observe_scope)
+        monkeypatch.setattr(detail_store.sqlite3, "connect", observe_connect)
+        monkeypatch.setattr(detail_store, "require_historical_scope", observe_scope)
         bodies = restarted._request_content_for_plan(target, target_thread, "", restored.as_sealed_plan(), None)
         assert bodies[contribution.contribution_id] == contribution.body
-        raw = files.read(selected.detail_ref, session_id=target, thread_id=target_thread)
+        raw = files._read_payload(selected.detail_ref, session_id=target, thread_id=target_thread)
         assert raw == calls[0]["raw"]
         borrowed = calls[0]["snapshot"]
         assert borrowed is not None and borrowed.closed
         with pytest.raises(RuntimeError, match="snapshot 已关闭"):
-            files.read(selected.detail_ref, session_id=target, thread_id=target_thread, snapshot=borrowed)
+            files._read_payload(selected.detail_ref, session_id=target, thread_id=target_thread, snapshot=borrowed)
         with restarted._storage.storage.open_read_snapshot(target, target_thread) as read_snapshot:
             with pytest.raises(ValueError, match="snapshot 与 detail 目标 owner 不一致"):
-                files.read(selected.detail_ref, session_id=session, thread_id=thread, snapshot=read_snapshot)
+                files._read_payload(selected.detail_ref, session_id=session, thread_id=thread, snapshot=read_snapshot)
             with pytest.raises(ValueError, match="历史 SessionThread 不属于目标本地冻结 snapshot"):
-                files.read(
+                files._read_payload(
                     replace(selected.detail_ref, session_id=create_prefixed_id("ses")),
                     session_id=target, thread_id=target_thread, snapshot=read_snapshot,
                 )

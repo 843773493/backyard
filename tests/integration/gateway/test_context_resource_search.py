@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -127,8 +127,8 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             owner = listing["active_workspace"]
             assert owner == {"gateway_id": gateway_id, "workspace_id": backend.workspace_id}
             ui.headers.update({
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
             })
             empty_request = {
                 "resource_identity": str(workspace_session_inventory_identity(owner["workspace_id"])),
@@ -145,7 +145,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
                 for client_name, client in (("backend", original_client), ("gateway", ui)):
                     request_id = f"req_invalid_regex_{client_name}_{'context' if endpoint.endswith('context/search') else 'provider'}"
                     rejected = await client.post(endpoint, json=payload,
-                        headers={"X-BoxTeam-Gateway-Id": gateway_id, "X-Request-ID": request_id})
+                        headers={"X-Backyard-Gateway-Id": gateway_id, "X-Request-ID": request_id})
                     actual[request_id] = {"status": rejected.status_code, "headers": dict(rejected.headers), "body": rejected.json()}
                     assert rejected.status_code == 400, rejected.text
                     assert rejected.headers["X-Request-ID"] == rejected.json()["request_id"] == request_id
@@ -227,7 +227,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             "resource_identity": workspace_session_inventory_identity(owner["workspace_id"]),
             "uri": workspace_session_inventory_uri(owner["workspace_id"], gateway_authority=gateway_id),
             "scope": "workspace", "query": query["query"], "case_sensitive": True, "max_results": 1,
-        }, headers={"X-BoxTeam-Gateway-Id": gateway_id})
+        }, headers={"X-Backyard-Gateway-Id": gateway_id})
         assert original.status_code == 200, original.text
         assert page.context == SessionContextSearchResultDTO.model_validate(original.json()["data"])
         assert gateway_page is not None and gateway_page.context == page.context
@@ -265,7 +265,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             ("position_out_of_bounds", {"offset": 999999}),
         ]
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:
-            ui.headers.update({"X-BoxTeam-Workspace-Id": owner["workspace_id"], "X-BoxTeam-Target-Gateway-Id": gateway_id})
+            ui.headers.update({"X-Backyard-Workspace-Id": owner["workspace_id"], "X-Backyard-Target-Gateway-Id": gateway_id})
             direct_entries = (("context/search", {
                 "resource_identity": workspace_session_inventory_identity(owner["workspace_id"]),
                 "uri": workspace_session_inventory_uri(owner["workspace_id"], gateway_authority=gateway_id),
@@ -274,7 +274,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
             entry_cursors = {}
             for entry, payload in direct_entries:
                 for client_name, client in (("backend", original_client), ("gateway", ui)):
-                    response = await client.post(f"/api/v1/{entry}", json=payload, headers={"X-BoxTeam-Gateway-Id": gateway_id})
+                    response = await client.post(f"/api/v1/{entry}", json=payload, headers={"X-Backyard-Gateway-Id": gateway_id})
                     assert response.status_code == 200, response.text
                     data = response.json()["data"]
                     entry_cursors[(entry, client_name)] = (data["context"] if entry == "search" else data)["next_cursor"]
@@ -287,7 +287,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
                         request_id = f"req_cursor_{index}_{client_name}_{entry.replace('/', '_')}"
                         entry_cursor = corrupt_cursor(entry_cursors[(entry, client_name)], mutation)
                         rejected_http = await client.post(f"/api/v1/{entry}", json={**payload, "cursor": entry_cursor},
-                            headers={"X-BoxTeam-Gateway-Id": gateway_id, "X-Request-ID": request_id})
+                            headers={"X-Backyard-Gateway-Id": gateway_id, "X-Request-ID": request_id})
                         actual[request_id] = {"status": rejected_http.status_code, "headers": dict(rejected_http.headers), "body": rejected_http.json()}
                         assert rejected_http.status_code == 400, rejected_http.text
                         assert rejected_http.headers["X-Request-ID"] == rejected_http.json()["request_id"] == request_id
@@ -377,8 +377,8 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         # 经真实模型工具入口消费相同 Provider；不替产品准备执行或工具结果。
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:
             ui.headers.update({
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
             })
             caller = await create_session(ui, "Context Search Tool Caller")
             calls = await case.plan(caller, [
@@ -413,8 +413,8 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
         # 同一执行入口验证 search_context 的 Gateway inventory，不让测试手工写工具结果。
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:
             ui.headers.update({
-                "X-BoxTeam-Workspace-Id": owner["workspace_id"],
-                "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"],
+                "X-Backyard-Workspace-Id": owner["workspace_id"],
+                "X-Backyard-Target-Gateway-Id": owner["gateway_id"],
             })
             gateway_caller = await create_session(ui, "Gateway Context Tool Caller")
             gateway_calls = await case.plan(gateway_caller, [
@@ -446,7 +446,7 @@ async def test_context_search_keeps_original_source_and_cursor_after_backend_res
 
         # 精确资源经真实工具入口走 relay，原拒绝不能升级为 Agent 内部失败。
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as ui:
-            ui.headers.update({"X-BoxTeam-Workspace-Id": owner["workspace_id"], "X-BoxTeam-Target-Gateway-Id": owner["gateway_id"]})
+            ui.headers.update({"X-Backyard-Workspace-Id": owner["workspace_id"], "X-Backyard-Target-Gateway-Id": owner["gateway_id"]})
             invalid_caller = await create_session(ui, "Invalid Context Regex Caller")
             invalid_calls = await case.plan(invalid_caller, [
                 _tool_reply("invoke_extension_tool", {"tool_name": "search_context", "arguments": exact_request}, "call_invalid_context_regex"),

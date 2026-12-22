@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import aclosing
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -121,8 +121,8 @@ async def node_debug_dap(
     session_id = query.get("session_id")
     thread_id = query.get("thread_id")
     configuration_id = query.get("configuration_id")
-    expected_gateway = websocket.headers.get("x-boxteam-gateway-id")
-    expected_workspace = websocket.headers.get("x-boxteam-workspace-id")
+    expected_gateway = websocket.headers.get("x-backyard-gateway-id")
+    expected_workspace = websocket.headers.get("x-backyard-workspace-id")
     if (not gateway_id or gateway_id != expected_gateway or not workspace_id
             or workspace_id != expected_workspace):
         await websocket.close(code=1008, reason="debug owner identity mismatch")

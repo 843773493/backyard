@@ -1,0 +1,18 @@
+{
+  "manifest_version": 1,
+  "package_id": "backyard.team",
+  "version": "1.0.0",
+  "name": "团队协作",
+  "description": "在工作区内组织团队成员、派发任务与协作。",
+  "extension_contract_version": 1,
+  "plugins": [
+    {
+      "id": "team",
+      "name": "团队协作",
+      "instance_scope": "workspace",
+      "workspace_host_contract_version": 1,
+      "entrypoint": ["entrypoint.py"],
+      "contributes": {}
+    }
+  ]
+}

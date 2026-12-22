@@ -13,7 +13,7 @@ from typing import Literal
 
 import httpx
 import psutil
-from boxteam_plugin_sdk.failures import bounded_failure_text, failure_message
+from backyard_plugin_sdk.failures import bounded_failure_text, failure_message
 
 from app.core.async_channel import run_channel
 from app.gateway.control.gateway_state import GatewayStateStore
@@ -88,6 +88,9 @@ class PluginInstallations:
                 catalog_revision=request.catalog_revision,
                 filename=artifact.filename,
             )
+        from configs.plugin_versions import TEAM_PLUGIN_PACKAGE
+        if frozen.package_id == TEAM_PLUGIN_PACKAGE:
+            raise ValueError("团队插件随应用发行，不能独立安装")
         artifact_json = _dump(frozen.model_dump(mode="json"))
         record, created = self.state_store.create_plugin_install_operation(
             gateway_id=self.gateway_id, operation_id=request.operation_id,

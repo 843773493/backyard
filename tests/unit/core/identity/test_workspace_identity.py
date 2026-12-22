@@ -45,7 +45,7 @@ def cli_workspace(request: pytest.FixtureRequest) -> Path:
     if workspace_root.exists():
         shutil.rmtree(workspace_root)
     workspace_root.mkdir(parents=True)
-    (workspace_root / ".boxteam").mkdir()
+    (workspace_root / ".bkyd").mkdir()
     return workspace_root
 
 
@@ -94,7 +94,7 @@ def test_concurrent_identity_creation_publishes_only_complete_winner(
         assert pending.result(timeout=10) == winner
     assert identity.read_workspace_id(cli_workspace) == winner
     assert workspace_identity_path(cli_workspace).read_bytes() == before
-    assert [path.name for path in (cli_workspace / ".boxteam").iterdir()] == [
+    assert [path.name for path in (cli_workspace / ".bkyd").iterdir()] == [
         identity.WORKSPACE_IDENTITY_FILE_NAME,
     ]
 
@@ -127,14 +127,14 @@ def test_invalid_workspace_identity_keeps_input_and_source_only_in_diagnostics(
     assert str(source) in caplog.text and repr(value) in caplog.text
     if "必须是" in reason:
         assert isinstance(caught.value.__cause__, ValueError)
-    assert not source.exists() and not (tmp_path / ".boxteam").exists()
+    assert not source.exists() and not (tmp_path / ".bkyd").exists()
 
 
 def test_canonical_workspace_identity_is_preserved_without_reading_source(tmp_path: Path) -> None:
     value = "00000000-0000-4000-8000-000000000001"
     source = tmp_path / "workspace-identity-secret.json"
     assert validate_workspace_id(value, source=source) == value
-    assert not source.exists() and not (tmp_path / ".boxteam").exists()
+    assert not source.exists() and not (tmp_path / ".bkyd").exists()
 
 
 def test_identity_cli_prints_and_reuses_one_workspace_uuid(cli_workspace: Path) -> None:
@@ -211,7 +211,7 @@ def test_read_only_identity_cli_never_creates_missing_identity(
     assert result.stdout == ""
     assert str(workspace_identity_path(root)) in result.stderr
     assert root.exists() is existing_root
-    assert not (root / ".boxteam").exists()
+    assert not (root / ".bkyd").exists()
 
 
 def test_read_only_identity_cli_preserves_existing_identity(cli_workspace: Path) -> None:

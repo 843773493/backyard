@@ -79,7 +79,7 @@ def _close_and_snapshot(container: AppContainer) -> tuple[Path, str, dict[str, b
     path = container.session_service.path_resolver.catalog_store.database_path
     container.workspace_activity_service.store.close()
     container.session_catalog.close()
-    root = container.workspace_root / ".boxteam/sessions"
+    root = container.workspace_root / ".bkyd/sessions"
     return path, _catalog_dump(path), {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
@@ -127,7 +127,7 @@ async def test_container_rejects_corrupt_delete_journal_before_recovery(
     with pytest.raises(CatalogMaintenanceRequiredError, match="subtree delete record"):
         _build_owned_container(container.workspace_root, monkeypatch, request)
     assert _catalog_dump(path) == before
-    sessions_root = container.workspace_root / ".boxteam/sessions"
+    sessions_root = container.workspace_root / ".bkyd/sessions"
     assert {str(p.relative_to(sessions_root)): p.read_bytes() for p in sessions_root.rglob("*") if p.is_file()} == files
 
 
@@ -153,7 +153,7 @@ async def test_container_preserves_valid_delete_journal_and_cold_owner_recovery(
     resolver = restarted.session_service.path_resolver
     assert resolver.catalog_store.get_subtree_delete_record(key) == frozen
     assert _catalog_dump(path) == before
-    sessions_root = container.workspace_root / ".boxteam/sessions"
+    sessions_root = container.workspace_root / ".bkyd/sessions"
     assert {str(p.relative_to(sessions_root)): p.read_bytes() for p in sessions_root.rglob("*") if p.is_file()} == files
     if state.startswith("aborted-"):
         with pytest.raises(RuntimeError, match="已中止"):

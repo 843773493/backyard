@@ -4,7 +4,7 @@ import type {
   PendingRequestList,
   PendingRequestPolicyUpdateRequest,
 } from "./types/backend";
-import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/boxteam/workspace/v2/public";
+import type { PendingRequestWithdrawalDTO } from "./types/protocol_generated/backyard/workspace/v2/public";
 
 export type PendingWithdrawalTarget = { messageId: string; operationId?: string };
 
@@ -48,11 +48,12 @@ export async function withdrawPendingRequests(
   threadId: string,
   messageIds: readonly string[],
   workspaceId: string | null,
+  forEdit = false,
 ): Promise<Omit<PendingRequestWithdrawalDTO, "snapshot"> & { snapshot: PendingRequestList }> {
   return unwrapApiData(
     await requestJson<APIResponse<Omit<PendingRequestWithdrawalDTO, "snapshot"> & { snapshot: PendingRequestList }>>(
       port,
-      `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/pending-requests/withdraw`,
+      `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/pending-requests/withdraw${forEdit ? "?for_edit=true" : ""}`,
       { method: "POST", headers: workspaceHeader(workspaceId), body: JSON.stringify({ message_ids: messageIds }) },
     ),
   );

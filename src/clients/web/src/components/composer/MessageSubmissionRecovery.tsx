@@ -3,7 +3,8 @@ import { t } from "../../../../shared/core/i18n/index";
 import { reconcileMessageSubmissions, submitFrozenMessage } from "../../api/session/sessionMessages";
 import { subscribeBrowserViews } from "../../state/browserViewStore";
 import {
-  acknowledgeMessageSubmissionFailure, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission, resubmitRejectedMessage,
+  acceptMessageSubmission, acknowledgeMessageSubmissionFailure, loadMessageSubmissions, messageSubmissionKey,
+  rejectMessageSubmission, releaseMessageSubmission, resubmitRejectedMessage,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import { errorMessage } from "../../utils/errorMessage";
@@ -64,15 +65,17 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     return () => { active = false; lifetime.current += 1; unsubscribe(); };
   }, [key, report]);
   const sessionId = owner?.sessionId, threadId = owner?.threadId;
-  const received = useMemo(() => new Set(conversations?.flatMap(item =>
-    item.queueOperationId && item.sessionId === sessionId && item.threadId === threadId ? [item.queueOperationId] : [],
+  const received = useMemo(() => new Map(conversations?.flatMap(item =>
+    item.queueOperationId && item.userMessage && item.sessionId === sessionId && item.threadId === threadId
+      ? [[item.queueOperationId, item.userMessage.message_id] as const] : [],
   )), [conversations, sessionId, threadId]);
   const acknowledged = (record: FrozenMessageSubmission) => received.has(record.request.operation_id);
   useEffect(() => {
     if (!loaded || loaded.key !== key) return;
     // 权威队列已证明接收成功，即使发送 HTTP 回执迟到或丢失也无需再发请求。
     for (const record of loaded.records.filter(acknowledged)) {
-      void releaseMessageSubmission(record).catch(error => report(
+      const messageId = received.get(record.request.operation_id)!;
+      void acceptMessageSubmission(record, { message_id: messageId, disposition: "queued" }).catch(error => report(
         `operation_id=${record.request.operation_id}: ${errorMessage(error)}`));
     }
   }, [key, loaded, received, report]);
@@ -101,7 +104,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     record => record.request.operation_id === failure.operationId)) ? failure : null;
   const attention = Boolean(visibleFailure) || records.some(record =>
     record.state === "rejected" || Boolean(record.error));
-  const feedback = visibleFailure?.detail ? <div role="alert" className="failure-summary bt-error-notice">{visibleFailure.detail}</div> : null;
+  const feedback = visibleFailure?.detail ? <div role="alert" className="failure-summary bkyd-error-notice">{visibleFailure.detail}</div> : null;
   const rows = records.map(record => {
       const failed = visibleFailure?.operationId === record.request.operation_id;
       const rejected = record.state === "rejected";

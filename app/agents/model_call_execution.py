@@ -18,7 +18,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, NotRequired, TypedDict, cast, overload
 from uuid import UUID
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse
 from langchain.agents.structured_output import ResponseFormat, ToolStrategy
@@ -45,7 +45,6 @@ from app.agents.model_retry_policy import (
     admit_model_attempt,
     prepare_model_attempt_retry,
 )
-from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.request_budget import request_capacity
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
@@ -60,7 +59,7 @@ from app.agents.tool_confirmation_middleware import tool_approval_decision_notic
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.failures import report_failure
+from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
 from app.core.model_delta_context import get_current_model_delta_sink
@@ -131,6 +130,9 @@ from app.services.infrastructure.rollout_context.checkpoint.seal.preparation imp
 )
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.activation_context import (
+    sealed_resource_source_ids,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.agent_memory import (
     MEMORY_CONTEXT_SOURCE,
@@ -325,6 +327,7 @@ class DerivedModelRequest:
     output_reservation: Callable[[BaseChatModel], int | None] | None = None
     observe_output: Callable[[BaseChatModel, AIMessage, str, bool], None] | None = None
     observe_dispatch: Callable[[BaseChatModel], None] | None = None
+    log_task_type: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.reference, DerivedExecutionReference) or not isinstance(self.admission, ExecutionAdmission):
@@ -386,6 +389,7 @@ class _PreparedModelCall(TypedDict):
     losses: tuple[str, ...]
     resource_refs: tuple[SessionContextResourceDTO, ...]
     provider_params: Mapping[str, object]
+    authorize_send: NotRequired[Callable[[], None]]
     extension_call_scope: NotRequired[AbstractContextManager[CallRetention]]
     compaction_target: NotRequired[Mapping[str, object]]
     model_name: NotRequired[str]
@@ -427,7 +431,6 @@ class ModelCallExecution:
         tool_set_producer: RegisteredToolSetProducer | None = None,
         resource_activation: ResourceActivationCoordinator | None = None,
         source_message_grouping_supplier: Callable[[], Literal["aggregate", "separate"]] = lambda: "aggregate",
-        extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
         context_read_admission: Callable[[], AbstractAsyncContextManager[None]] | None = None,
         context_control_admission: Callable[[str, Mapping[str, object], str], AbstractAsyncContextManager[None]] | None = None,
         extension_call_scope: Callable[[ResourceActivationSnapshotRef, SealedContextDispatchRef], AbstractContextManager[CallRetention]] | None = None,
@@ -436,18 +439,19 @@ class ModelCallExecution:
         prepare_debug_context: Callable[[ExecutionAdmission], Awaitable[None]] | None = None,
         agent_id: str | None = None,
         notify_inputs_changed: Callable[[], None] | None = None,
+        model_logs: LLMLoggingMiddleware | None = None,
     ) -> None:
         if not session_id or not thread_id:
             raise ValueError("model-call execution 需要显式 SessionThread owner")
         # 合成 inspection 图也可装配；真正执行时先校验 Saver 端口及资源准入。
         self._checkpointer = cast("RolloutCheckpointSaver", checkpointer)
+        self._model_logs = model_logs
         self._session_id = session_id
         self._thread_id = thread_id
         self._context_source_manager = context_source_manager
         self._tool_set_producer = tool_set_producer
         self._resource_activation = resource_activation
         self._source_message_grouping_supplier = source_message_grouping_supplier
-        self._extension_policy_resolver = extension_policy_resolver
         self._context_read_admission = context_read_admission
         self._context_control_admission = context_control_admission
         self._extension_call_scope = extension_call_scope
@@ -1262,7 +1266,6 @@ class ModelCallExecution:
             tool_set_supplier=lambda: self._tool_set_producer.snapshot(
                 include_structured_output, tools_enabled=context.tools_enabled,
             ),
-            extension_policy_resolver=self._extension_policy_resolver,
             provider_version=context.provider_version,
             wire_profile=context.wire_profile, wire_params=context.wire_params,
             model_capacity=context.capacity,
@@ -1376,6 +1379,19 @@ class ModelCallExecution:
         ):
             raise ValueError("source-mismatch: Saver assembly 与当前 prepared owner/plan 不一致")
         sealed_payload["snapshot"] = snapshot
+        source_ids = sealed_resource_source_ids(
+            snapshot, frozenset(family.source_kind for family in self._checkpointer.frozen_context_sources),
+        )
+        if source_ids:
+            bindings = tuple(binding for binding in activation.bindings if binding.resource_id in source_ids)
+
+            def authorize_send() -> None:
+                if not source_ids <= resource_activation.authorized_source_ids(bindings):
+                    raise mark_public_failure(RuntimeError(
+                        "resource-source-withdrawn: 封存请求含已撤回的来源，无法派发",
+                    ))
+
+            sealed_payload["authorize_send"] = authorize_send
         model_plan = get_current_model_plan_binding()
         if (enabled and generation is not None and isinstance(prepared_context, PreparedProviderContext)
                 and self._agent_id is not None and model_plan is not None):
@@ -1554,9 +1570,10 @@ class ModelCallExecution:
             if (task := asyncio.current_task()) is not None and task.cancelling():
                 raise asyncio.CancelledError()
             log_request = ModelCallLogRequest(
-                request.admission, request.model, messages, purpose=request.model.invocation_purpose, derived_reference=request.reference,
+                request.admission, request.model, messages, tools=tools,
+                purpose=request.model.invocation_purpose, derived_reference=request.reference,
+                task_type=request.log_task_type, model_call_id=call_id,
             )
-            logs = LLMLoggingMiddleware(sessions_dir=self._checkpointer._storage.storage.sessions_dir)
             if request.observe_dispatch is not None:
                 try:
                     request.observe_dispatch(request.model)
@@ -1565,11 +1582,15 @@ class ModelCallExecution:
             with sealed_assembly_dispatch_scope(
                 prepared["dispatch_ref"], prepared["snapshot"], resource_refs=prepared["resource_refs"],
                 provider_params=prepared["provider_params"],
+                authorize_send=prepared.get("authorize_send"),
             ):
-                response = await logs.alog_call(log_request, lambda: self._ainvoke(
-                    prepared, messages, tools, response_decoder=self._derived_response,
-                    config={"callbacks": [], "tags": [], "metadata": {}},
-                ))
+                async def invoke() -> ModelResponse[Any]:
+                    return await self._ainvoke(
+                        prepared, messages, tools, response_decoder=self._derived_response,
+                        config={"callbacks": [], "tags": [], "metadata": {}},
+                    )
+
+                response = await self._model_logs.alog_call(log_request, invoke) if self._model_logs is not None else await invoke()
             if not isinstance(response, ModelResponse) or len(response.result) != 1 or not isinstance(response.result[0], AIMessage):
                 raise ValueError("派生模型必须返回唯一 assistant 消息")
             output = response.result[0]
@@ -1647,6 +1668,7 @@ class ModelCallExecution:
                     prepared["dispatch_ref"], prepared["snapshot"],
                     resource_refs=prepared["resource_refs"],
                     provider_params=prepared["provider_params"],
+                    authorize_send=prepared.get("authorize_send"),
                 ):
                     response = self._invoke(prepared, messages, tools)
                     return _bind_response_model_call(
@@ -1731,6 +1753,7 @@ class ModelCallExecution:
                     prepared["dispatch_ref"], prepared["snapshot"],
                     resource_refs=prepared["resource_refs"],
                     provider_params=prepared["provider_params"],
+                    authorize_send=prepared.get("authorize_send"),
                 ):
                     response = await self._ainvoke_with_steer(prepared, messages, tools, request=request, known_pending=known_pending)
                     return _bind_response_model_call(

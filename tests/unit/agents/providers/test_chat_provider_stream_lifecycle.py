@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from langchain_core.messages import AIMessageChunk, HumanMessage
 
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.core.failures import is_provider_failure
 from app.core.model_delta_context import (
     reset_current_model_delta_sink,
@@ -118,8 +118,8 @@ async def test_real_invocation_keeps_terminal_reason_and_known_reasoning_usage(m
             {"choices": [], "usage": usage},
         ], received_finish_reason="length")
 
-    monkeypatch.setattr(BoxteamLiteLLMChatModel, "acompletion_with_retry", complete)
-    model = BoxteamLiteLLMChatModel(
+    monkeypatch.setattr(BackyardLiteLLMChatModel, "acompletion_with_retry", complete)
+    model = BackyardLiteLLMChatModel(
         model="test-model", api_key="test-key", custom_llm_provider="openai",
         streaming=True, invocation_purpose="tool_test", proxy_routes=DIRECT_PROXY_ROUTES,
     )
@@ -135,7 +135,7 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """reasoning/text 在 LangChain 聚合前按原始语义顺序进入消息流 hook。"""
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -161,7 +161,7 @@ async def test_raw_semantic_delta_reaches_hook_before_langchain_yield(
         )
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
@@ -191,7 +191,7 @@ async def test_async_delta_hook_cancellation_stops_upstream_iteration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """用户取消消息流时，hook 的 CancelledError 不被 provider 吞掉。"""
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -214,7 +214,7 @@ async def test_async_delta_hook_cancellation_stops_upstream_iteration(
             raise asyncio.CancelledError
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
@@ -231,7 +231,7 @@ async def test_async_delta_hook_cancellation_stops_upstream_iteration(
 async def test_async_reader_cancels_pending_litellm_anext_and_closes_stream(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -270,7 +270,7 @@ async def test_async_reader_cancels_pending_litellm_anext_and_closes_stream(
         return stream
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
@@ -316,11 +316,11 @@ async def test_incomplete_stream_is_not_retried_after_semantic_delta(
         return stream
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -361,7 +361,7 @@ async def test_chat_provider_call_marks_and_preserves_original_exception(
         raise error
 
     monkeypatch.setattr("app.runtime.litellm_runtime.litellm.acompletion", fail_upstream)
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -401,11 +401,11 @@ async def test_chat_stream_iteration_marks_original_upstream_exception(
         return FailingStream()
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -438,11 +438,11 @@ async def test_chat_stream_iterator_acquisition_marks_original_error(
         return InvalidStream()
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -477,11 +477,11 @@ def test_sync_chat_stream_iterator_acquisition_marks_original_error(
         return InvalidStream()
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "completion_with_retry",
         fake_completion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",
@@ -515,11 +515,11 @@ async def test_synthetic_finish_reason_exposes_partial_tool_call_then_fails(
         )
 
     monkeypatch.setattr(
-        BoxteamLiteLLMChatModel,
+        BackyardLiteLLMChatModel,
         "acompletion_with_retry",
         fake_acompletion_with_retry,
     )
-    model = BoxteamLiteLLMChatModel(
+    model = BackyardLiteLLMChatModel(
         model="test-model",
         api_key="test-key",
         custom_llm_provider="openai",

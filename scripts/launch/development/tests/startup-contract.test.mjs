@@ -22,18 +22,18 @@ describe("开发服务日志捕获的归属", () => {
       test(`ready=${String(readyFile)} captured=${String(captured)} 时仅继承真实外层捕获`, () => {
         const sink = JSON.stringify({ role: "launcher", owner_id: "fixture-owner" });
         const environment = captured
-          ? { BOXTEAM_SERVICE_LOG_CAPTURED: "1", BOXTEAM_RUNTIME_LOG_SINK: sink }
+          ? { BACKYARD_SERVICE_LOG_CAPTURED: "1", BACKYARD_RUNTIME_LOG_SINK: sink }
           : {};
         // 执行真实环境组装表达式；ready文件只表示生命周期就绪，不证明stdio已被捕获。
         const forwarded = vm.runInNewContext(`(${mainEnvironment.initializer.getText(parsed)})`, {
           process: { env: environment, execPath: "fixture-bun" }, path,
-          runtimeManifest: "fixture-manifest", boxteamHome: "fixture-home", projectRoot: process.cwd(), frontendRoot: process.cwd(),
+          runtimeManifest: "fixture-manifest", backyardHome: "fixture-home", projectRoot: process.cwd(), frontendRoot: process.cwd(),
           pythonBin: "fixture-python", nodeBin: "fixture-node", defaultWorkspaceRoot: "fixture-workspace",
           portOffset: 0, ports: {}, listenHost: "127.0.0.1", host: "127.0.0.1",
-          detachedReadyFile: readyFile, SERVICE_LOG_CAPTURED_ENV: "BOXTEAM_SERVICE_LOG_CAPTURED",
+          detachedReadyFile: readyFile, SERVICE_LOG_CAPTURED_ENV: "BACKYARD_SERVICE_LOG_CAPTURED",
         });
-        expect(forwarded.BOXTEAM_SERVICE_LOG_CAPTURED).toBe(environment.BOXTEAM_SERVICE_LOG_CAPTURED);
-        expect(forwarded.BOXTEAM_RUNTIME_LOG_SINK).toBe(environment.BOXTEAM_RUNTIME_LOG_SINK);
+        expect(forwarded.BACKYARD_SERVICE_LOG_CAPTURED).toBe(environment.BACKYARD_SERVICE_LOG_CAPTURED);
+        expect(forwarded.BACKYARD_RUNTIME_LOG_SINK).toBe(environment.BACKYARD_RUNTIME_LOG_SINK);
       });
     }
   }
@@ -43,11 +43,11 @@ describe("开发 launcher 的 pending 配置准入", () => {
   for (const candidate of [undefined, "", "  ", "candidate-v1"]) {
     test(`候选为 ${String(candidate)} 时只按显式 pending 发起 handoff`, async () => {
       const calls = [];
-      const environment = candidate === undefined ? {} : { BOXTEAM_CONFIG_CANDIDATE_REF: candidate };
+      const environment = candidate === undefined ? {} : { BACKYARD_CONFIG_CANDIDATE_REF: candidate };
       // 执行真实入口，只替换外部进程端口；不启动开发服务或写用户状态。
       const execute = vm.runInNewContext(`(async () => ${entry.thenStatement.getText(parsed)})`, {
         restartDelayMs: 0,
-        boxteamHome: "fixture-home",
+        backyardHome: "fixture-home",
         process: { env: environment },
         requestGatewayHandoff: async (request) => {
           calls.push({ kind: "handoff", request });
@@ -61,7 +61,7 @@ describe("开发 launcher 的 pending 配置准入", () => {
     });
 
     test(`manager 候选为 ${String(candidate)} 时不误入 pending 重启分支`, () => {
-      const environment = candidate === undefined ? {} : { BOXTEAM_CONFIG_CANDIDATE_REF: candidate };
+      const environment = candidate === undefined ? {} : { BACKYARD_CONFIG_CANDIDATE_REF: candidate };
       expect(vm.runInNewContext(pending.initializer.getText(parsed), { environment })).toBe(Boolean(candidate?.trim()));
     });
   }

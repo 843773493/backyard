@@ -7,7 +7,7 @@ import os
 from datetime import datetime
 from pathlib import Path
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.execution_identity import get_current_gateway_id
 from app.core.filesystem import fsync_directory

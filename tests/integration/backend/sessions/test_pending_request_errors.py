@@ -21,7 +21,7 @@ async def pending_error_target(
     assert response.status_code == 200, response.text
     session_id = response.json()["data"]["session_id"]
     root = Path(integration_workspace_root_path)
-    catalog = root / ".boxteam" / "navigation" / "session-catalog.sqlite"
+    catalog = root / ".bkyd" / "navigation" / "session-catalog.sqlite"
     # 仅查询产品创建的 locator，用于定点注入损坏；不替产品创建会话或恢复状态。
     connection = sqlite3.connect(catalog.as_uri() + "?mode=ro", uri=True)
     try:
@@ -30,7 +30,7 @@ async def pending_error_target(
         ).fetchone()
     finally:
         connection.close()
-    path = root / ".boxteam" / locator / "pending_requests.json"
+    path = root / ".bkyd" / locator / "pending_requests.json"
     assert path.parent.is_dir()
     try:
         yield session_id, path, root
@@ -65,7 +65,7 @@ async def test_pending_request_failure_does_not_publish_native_storage(
     receipts = []
     for index, scope in enumerate(("", "/main-thread")):
         request_id = f"req_pending_error_{failure}_{index}"
-        log_path = root / ".boxteam/logs/integration-backend.stderr.log"
+        log_path = root / ".bkyd/logs/integration-backend.stderr.log"
         log_offset = log_path.stat().st_size
         response = await integration_client.get(
             f"/api/v1/sessions/{session_id}{scope}/pending-requests",

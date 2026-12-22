@@ -14,7 +14,7 @@ from threading import Event
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -31,7 +31,7 @@ from tests.support.workspaces import prepare_default_test_workspace
 
 @pytest.fixture(autouse=True)
 def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(web_workbench_assets))
 
 
 @pytest.fixture
@@ -62,7 +62,7 @@ def other_target(request: pytest.FixtureRequest) -> Iterator[tuple[Path, str, li
                     self.close_connection = True
                     return
                 if self.path == "/api/v1/health":
-                    identity = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())
+                    identity = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())
                     body = {"status": "ok", "workspace_id": identity["workspace_id"]}
                 elif self.path == "/api/v1/config/reload-status":
                     body = {"data": {"healthy": True}}
@@ -109,9 +109,9 @@ async def test_thread_restore_does_not_probe_unrelated_target(
                "node", "tests/integration/clients/web/quick_access/thread_restore_health.mjs"]
     with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium") as temporary:
         completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_HEALTH_OTHER_URL": backend_url,
-                 "BOXTEAM_HEALTH_OTHER_ID": target["workspace_id"], "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_HEALTH_OTHER_URL": backend_url,
+                 "BACKYARD_HEALTH_OTHER_ID": target["workspace_id"], "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=135, check=False)
     for name, text in (("browser.stdout.raw", completed.stdout), ("browser.stderr.raw", completed.stderr)):
         (context.artifacts_dir / name).write_text(text, encoding="utf-8")

@@ -47,7 +47,7 @@ async def test_workspace_backend_writes_startup_trace_and_config_reload_logs(
     config_path = Path(e2e_workspace_config_path)
     log_path = (
         Path(e2e_workspace_root_path)
-        / ".boxteam"
+        / ".bkyd"
         / "logs"
         / "e2e-backend.stderr.log"
     )

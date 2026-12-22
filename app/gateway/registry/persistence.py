@@ -279,5 +279,6 @@ class RegistryPersistenceMixin:
     def _notify_commit_observers(self) -> None:
         """在单点提交后通知观察者；端口重投影失败必须响亮失败，不得静默。"""
 
+        self._directory_sequence += 1
         for observer in self._commit_observers:
             observer()

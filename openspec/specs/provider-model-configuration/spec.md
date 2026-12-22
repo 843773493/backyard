@@ -6,6 +6,16 @@
 
 ## Requirements
 
+### Requirement: 发行版可以在未配置模型时启动
+
+发行默认来源 SHALL 提供空的 Provider 和模型方案目录。项目开发用的模型、端点、选项和 Agent 方案绑定 SHALL 由开发配置提供。用户可以先配置服务与模型，再创建方案和选择 Agent 的默认方案。尚未指定默认方案的 Agent 仍可读取和配置，依赖默认方案的执行须报告缺失，不能擅自选用其它模型。
+
+配置和 Agent 目录响应中的 `default_model` 与 `default_model_plan_id` 在相应默认值未选定时返回空字符串，沿用原字符串协议。
+
+#### Scenario: 全新安装后配置首个模型
+- **WHEN** 用户在空 Home 安装并打开工作区
+- **THEN** 模型设置显示空目录并允许添加，内置 Agent 可以查看与绑定模型方案；未指定模型方案时不发起模型请求
+
 ### Requirement: Provider 和 Model 必须以稳定 ID 为对象键
 
 Workspace 业务命名空间的模型目录 SHALL 使用 `llm.providers.<provider_id>.models.<model_id>` 对象结构；对象键为唯一不可变身份，不在值中重复维护 id。显示名、Model 稳定 ID 和服务端模型名称 SHALL 分离，同一服务端名称可有不同稳定 Model ID。Provider 和 Model SHALL 各用 config_ref 选择一个配置节点，不能同时保存 defaults／overrides 作为第二套选项。数组顺序、endpoint 或显示名 MUST NOT 推导身份。
@@ -55,6 +65,10 @@ Workspace 业务命名空间的模型目录 SHALL 使用 `llm.providers.<provide
 #### Scenario: 删除本层覆盖后露出下层模型
 - **WHEN** workspace 移除 Model 的本地目录定义，祖先仍有相同稳定 Model ID
 - **THEN** 模型继续存在并显示祖先定义及其 config_ref，不宣称已从所有来源删除
+
+#### Scenario: 从模型详情移除当前来源的定义
+- **WHEN** 用户在可写来源查看其本层模型并确认移除
+- **THEN** 模型详情直接提供移除操作，确认后只修改当前草稿，沿原来源保存校验引用；同一 Provider 的其它模型及共享密钥保持原状
 
 ### Requirement: 请求参数必须具有一致优先级及明确省略语义
 
@@ -263,6 +277,14 @@ active 请求 SHALL 携页面所见 active revision／digest；draft SHALL 携�
 #### Scenario: 用户取消或停止批量
 - **WHEN** 用户取消当前慢请求、关闭测试面板、切换管理目标，或停止尚有未派发模型的批量测试
 - **THEN** 本页临时请求停止且迟到结果不回写新页面；批量未派发项零请求，保留已知结果并标取消／未运行，不把此规则套到后台工具准确率任务
+
+### Requirement: ChatGPT OAuth 可以选择 Codex 凭据来源
+
+ChatGPT OAuth 的 `settings.model_options.auth.codex_home` SHALL 接受 Workspace 后端所在机器的绝对目录或 `~/` 路径，遵循模型选项的单父继承。后端 SHALL 从所选目录的 `auth.json` 导入凭据，并在 Backyard Home 下按规范来源隔离凭据副本。配置预检、模型测试、正式请求及其凭据续期 SHALL 使用各自候选所选的来源和对应副本。省略该字段时 SHALL 沿用 `CODEX_HOME`／`~/.codex` 及 `CHATGPT_TOKEN_DIR`／`CHATGPT_AUTH_FILE` 的既有默认行为。
+
+#### Scenario: 两个模型使用不同的 Codex Home
+- **WHEN** 两个 OAuth 模型各自解析到一个 Codex Home，且两处登录了不同账号
+- **THEN** 各自以对应账号预检与发送，凭据续期保持来源隔离，任一显式来源缺少可用凭据时报告该来源的失败
 
 ### Requirement: 临时操作必须具有明确的 HTTP 与流式终态合同
 

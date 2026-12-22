@@ -35,8 +35,6 @@ from app.schemas.gateway.lifecycle import (
     GatewayRuntimeRestartResultDTO,
     GatewayRuntimeStateResultDTO,
 )
-from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
-from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 
 
 class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
@@ -349,7 +347,13 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                             ))
                             publish_error.add_note(str(recovery_error))
                         raise
-                    return await self._group_result(workspace_id, "restarted", owner, affected, restart=True, forced=forced, blockers=blockers if forced else None)
+                    return await self._group_result(
+                        workspace_id, "restarted", owner, affected, restart=True, forced=forced,
+                        blockers=blockers if forced else None,
+                        committed_config_candidate_id=(
+                            startup.config_proofs[workspace_id].candidate_id if startup_contract is not None else None
+                        ),
+                    )
                 except BaseException as error:
                     if owner not in self._registry.backend_owners() or candidate_contract is not None and owner.contract is candidate_contract:
                         raise
@@ -411,16 +415,16 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
         self, workspace_id: str, status: str, owner: ManagedBackendOwner | None, affected: list[str],
         *, restart: bool = False, forced: bool = False,
         blockers: list[GatewayRuntimeBlockerDTO] | None = None,
+        committed_config_candidate_id: str | None = None,
     ) -> GatewayRuntimeStateResultDTO | GatewayRuntimeRestartResultDTO:
         data = {
             "gateway_id": self._registry.gateway_id,
             "workspace_id": workspace_id, "status": status, "backend_generation": owner.contract.generation if owner is not None else None,
             "affected_workspace_ids": affected, "blockers": blockers or [],
-            "workspaces": GatewayWorkspaceListDTO(
-                active_workspace=GatewaySearchWorkspaceOwnerDTO(
-                    gateway_id=self._registry.active_workspace[0], workspace_id=self._registry.active_workspace[1],
-                ) if self._registry.active_workspace is not None else None,
-                items=await self._registry.list_dtos(check_health=False),
-            ),
+            "workspaces": await self._registry.workspace_directory(check_health=False),
         }
-        return GatewayRuntimeRestartResultDTO.model_validate({**data, "forced": forced}) if restart else GatewayRuntimeStateResultDTO.model_validate(data)
+        if restart:
+            return GatewayRuntimeRestartResultDTO.model_validate({
+                **data, "forced": forced, "committed_config_candidate_id": committed_config_candidate_id,
+            })
+        return GatewayRuntimeStateResultDTO.model_validate(data)

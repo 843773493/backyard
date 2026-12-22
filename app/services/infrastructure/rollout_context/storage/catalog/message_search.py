@@ -11,10 +11,21 @@ from app.domain.itemized.identity.tool_call_identity import provider_tool_call_i
 from app.services.infrastructure.rollout_context.storage.catalog.turn_projections import (
     VISIBLE_NORMAL_TURN_PREDICATE,
 )
+from app.services.infrastructure.rollout_context.storage.catalog.view_items.block_pages import (
+    EFFECTIVE_PREFIX_BLOCKS_SQL,
+)
 
 _CARRIERS_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/history_message_carriers.sql",
-) + load_sql("app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql")
+) + load_sql(
+    "app.services.infrastructure.rollout_context.storage", "migrations/history/content_carrier_replacements.sql",
+)
+_BOUNDED_CARRIERS_SQL = _CARRIERS_SQL.format(
+    prefix_blocks=EFFECTIVE_PREFIX_BLOCKS_SQL.format(view_id=":view_id", cutoff=":context_cutoff"),
+)
+_ALL_CARRIERS_SQL = _CARRIERS_SQL.format(
+    prefix_blocks="SELECT view_id,block_ordinal,block_id FROM context_view_item_blocks WHERE view_id=:view_id",
+)
 _SURVIVOR_SQL = load_sql(
     "app.services.infrastructure.rollout_context.storage", "migrations/history/survivor.sql",
 )
@@ -91,7 +102,7 @@ def message_search_candidates(
     order = "DESC" if reverse else "ASC"
     try:
         return connection.execute(
-            _CARRIERS_SQL +
+            (_ALL_CARRIERS_SQL if context_cutoff is None else _BOUNDED_CARRIERS_SQL) +
             "SELECT membership.logical_item_ordinal,item.item_id,item.turn_id,item.jsonl_length "
             "FROM carriers AS membership "
             "CROSS JOIN item_catalog AS item ON item.item_id=membership.item_id "

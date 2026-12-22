@@ -28,7 +28,7 @@ const baseManifest = {
     workspace_schema: "../../configs/workspace_schema.jsonc",
   },
   skill_resources: "../../resources/skills",
-  bundled_plugins: [{ package_id: "boxteam.developer-tools", package_version: "0.1.0", archive: "plugins/developer-tools.zip" }],
+  bundled_plugins: [{ package_id: "backyard.developer-tools", package_version: "0.1.0", archive: "plugins/developer-tools.zip" }],
   web_assets: null,
   chromium_executable: null,
   node: {
@@ -59,7 +59,7 @@ describe("runtime manifest", () => {
   });
 
   test("目录交付显式解析，拒绝目录与 ZIP 同时声明", () => {
-    const entry = { package_id: "boxteam.developer-tools", package_version: "0.1.0", directory: "plugins/developer-tools" };
+    const entry = { package_id: "backyard.developer-tools", package_version: "0.1.0", directory: "plugins/developer-tools" };
     const input = { ...baseManifest, bundled_plugins: [entry] };
     const manifest = resolveRuntimeManifest(runtimeManifestPath, input);
     expect(manifest.bundledPlugins[0]).toEqual({ ...entry, directory: path.resolve(runtimeDirectory, entry.directory) });
@@ -88,7 +88,7 @@ describe("runtime manifest", () => {
         ...baseManifest,
         config_resources: {
           ...baseManifest.config_resources,
-          legacy_combined: "../../configs/boxteam.jsonc",
+          legacy_combined: "../../configs/backyard.jsonc",
         },
       }),
     ).toThrow("包含未知字段");
@@ -156,11 +156,11 @@ describe("runtime manifest", () => {
 });
 
 test("桌面入口由发行 manifest 解析并与 schema 保持一致", () => {
-  const input = { ...baseManifest, desktop_executable: "desktop/boxteam.exe" };
+  const input = { ...baseManifest, desktop_executable: "desktop/backyard.exe" };
   const schema = JSON.parse(readFileSync(new URL("../../runtime-manifest.schema.json", import.meta.url), "utf8"));
   const validate = new Ajv2020().compile(schema);
   expect(validate(input)).toBe(true);
-  expect(resolveRuntimeManifest(runtimeManifestPath, input).desktopExecutable).toBe(path.resolve(runtimeDirectory, "desktop/boxteam.exe"));
+  expect(resolveRuntimeManifest(runtimeManifestPath, input).desktopExecutable).toBe(path.resolve(runtimeDirectory, "desktop/backyard.exe"));
   expect(validateRuntimeManifest(baseManifest).desktopExecutable).toBeNull();
   expect(validate({ ...input, desktop_executable: "" })).toBe(false);
   expect(() => validateRuntimeManifest({ ...input, desktop_executable: "" })).toThrow();

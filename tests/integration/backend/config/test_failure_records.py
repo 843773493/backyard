@@ -57,7 +57,8 @@ async def config_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncI
     payload: dict[str, object] = {
         "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {
-            "llm": {"model_plans": {"default": {"fallbacks": []}}, "providers": {"primary": {"config_ref": "#/profiles/primary",
+            "llm": {"model_plans": {"default": {"name": "Test", "primary": {"provider_id": "primary", "model_id": "default"}}},
+                "providers": {"primary": {"config_ref": "#/profiles/primary",
                 "models": {"default": {"model": "model-a", "config_ref": "context:provider/primary"}}}}},
             "default_agent": "default",
             "agents": {"default": {
@@ -100,7 +101,7 @@ _SOURCE_GATEWAY = "gateway_" + "7" * 32
 @pytest.fixture
 async def source_edit_case(config_case: ConfigCase) -> AsyncIterator[tuple[ConfigCase, AsyncClient]]:
     case = config_case
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     source.write_text("// 原来源注释\n" + json.dumps({
         "config_version": 7, "extends": "user:workspace_local",
         "settings": {"workspace": {
@@ -112,7 +113,7 @@ async def source_edit_case(config_case: ConfigCase) -> AsyncIterator[tuple[Confi
     }, ensure_ascii=False, indent=2).replace('"literal-source-secret"', '"literal-source-secr\\u0065t"') + "\n", encoding="utf-8")
     await case.service.reload()
     async with AsyncClient(transport=ASGITransport(app=case.app), base_url="http://test",
-                           headers={"X-BoxTeam-Gateway-Id": _SOURCE_GATEWAY, "X-Request-ID": "source-edit"}) as client:
+                           headers={"X-Backyard-Gateway-Id": _SOURCE_GATEWAY, "X-Request-ID": "source-edit"}) as client:
         yield case, client
 
 
@@ -131,7 +132,7 @@ def _source_rows(case: ConfigCase) -> tuple[str, ...]:
 
 async def test_source_preflight_is_read_only_and_save_preserves_secrets_comments_and_layer_deletion(source_edit_case) -> None:
     case, client = source_edit_case
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     original, rows, snapshot = source.read_bytes(), _source_rows(case), case.service.get_snapshot()
     readiness = (dict(case.service._instruction_inputs._paths), dict(case.service._instruction_inputs._failures),
                  case.service._instruction_inputs._candidate_uris)
@@ -141,7 +142,7 @@ async def test_source_preflight_is_read_only_and_save_preserves_secrets_comments
     assert response.headers["X-Request-ID"] == response.json()["request_id"] == "source-edit"
     assert "literal-source-secret" not in response.text and "Bearer source-secret" not in response.text
     assert "原来源注释" in document["jsonc"] and document["writable"] is True
-    assert document["json_schema"]["x-boxteam-config-domain"] == "workspace"
+    assert document["json_schema"]["x-backyard-config-domain"] == "workspace"
     text = document["jsonc"].replace('"auto_summarize": true', '"auto_summarize": false').replace(
         ',\n        "ignored_paths": [\n          "source-only"\n        ]', "")
     request = _source_edit_request(document, text, "source-write-real")
@@ -159,7 +160,7 @@ async def test_source_preflight_is_read_only_and_save_preserves_secrets_comments
     assert "ignored_paths" not in json.loads(source.read_text().split("\n", 1)[1])["settings"]["workspace"]["ui"]
     assert result["effective"]["ui"]["ignored_paths"] == []
     assert "原来源注释" in source.read_text() and "literal-source-secr\\u0065t" in source.read_text()
-    assert "Bearer source-secret" in source.read_text() and "boxteam-redacted:" not in source.read_text()
+    assert "Bearer source-secret" in source.read_text() and "backyard-redacted:" not in source.read_text()
     assert source.read_text() == original.decode("utf-8").replace(
         '"auto_summarize": true', '"auto_summarize": false').replace(
         ',\n        "ignored_paths": [\n          "source-only"\n        ]', "")
@@ -174,7 +175,7 @@ async def test_source_preflight_is_read_only_and_save_preserves_secrets_comments
 @pytest.mark.parametrize("mutation", ["file", "layer", "active", "gateway", "workspace", "source", "invalid", "mcp_url", "mcp_id"])
 async def test_source_edit_rejects_stale_or_misbound_input_without_writing(source_edit_case, mutation) -> None:
     case, client = source_edit_case
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     document = (await client.get(_SOURCE_URL)).json()["data"]
     request = _source_edit_request(document, document["jsonc"], "source-rejected")
     if mutation == "file":
@@ -203,7 +204,7 @@ async def test_source_edit_rejects_stale_or_misbound_input_without_writing(sourc
 
 
 @pytest.mark.parametrize("masked", [False, True])
-async def test_source_noop_refreshes_baseline_without_execution_revision_or_events(source_edit_case, masked) -> None:
+async def test_source_noop_refreshes_baseline_and_only_notifies_source_changes(source_edit_case, masked) -> None:
     case, client = source_edit_case
     if masked:
         from app.schemas.internal_v2.config import ConfigUpdateRequest
@@ -241,9 +242,14 @@ async def test_source_noop_refreshes_baseline_without_execution_revision_or_even
     }
     assert saved_document["file_presence"] == "present"
     assert saved_document["file_digest"] == saved_document["layer_digest"] == receipt["file_digest"]
-    assert case.service.list_config_events() == events
+    refreshed_events = case.service.list_config_events()
+    assert refreshed_events[:-1] == events
+    notice = refreshed_events[-1]
+    assert (notice.source, notice.result) == ("config-sources", "unchanged")
+    assert notice.active_revision == active.active_revision and notice.commit_revision is None
     assert (await client.put(_SOURCE_URL, json=request)).status_code == 200
-    assert case.store.get_active_config_snapshot("workspace") == updated and case.service.list_config_events() == events
+    assert case.store.get_active_config_snapshot("workspace") == updated
+    assert case.service.list_config_events() == refreshed_events
 
 
 async def test_source_saved_pending_is_observable_and_not_replayed(source_edit_case) -> None:
@@ -318,7 +324,7 @@ async def test_source_preflight_reads_real_instruction_file_without_changing_rea
     document = response.json()["data"]
     assert document["effective"]["agents"]["default"]["instructions"]["system_prompt"] == original_prompt.read_text()
     readiness = (dict(inputs._paths), dict(inputs._failures), inputs._candidate_uris)
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     original, rows, snapshot = source.read_bytes(), _source_rows(case), case.service.get_snapshot()
     request = _source_edit_request(document, document["jsonc"].replace(original_uri, preview_uri), "source-instruction-preview")
     preview = await client.post(_SOURCE_URL + "/preflight", json=request)
@@ -374,16 +380,16 @@ async def test_source_layers_without_writer_are_readable_but_reject_save(source_
 async def test_source_normal_text_with_redaction_prefix_is_saved_literally(source_edit_case) -> None:
     _case, client = source_edit_case
     document = (await client.get(_SOURCE_URL)).json()["data"]
-    text = document["jsonc"].replace('"source-only"', '"boxteam-redacted:ordinary-path"')
+    text = document["jsonc"].replace('"source-only"', '"backyard-redacted:ordinary-path"')
     response = await client.put(_SOURCE_URL, json=_source_edit_request(document, text, "source-normal-prefix"))
     assert response.status_code == 200, response.text
-    assert response.json()["data"]["effective"]["ui"]["ignored_paths"] == ["boxteam-redacted:ordinary-path"]
+    assert response.json()["data"]["effective"]["ui"]["ignored_paths"] == ["backyard-redacted:ordinary-path"]
 
 
 @pytest.mark.parametrize("phase", ["before_replace", "after_replace"])
 async def test_source_intent_survives_file_boundary_failure_and_reopens_in_same_candidate(source_edit_case, monkeypatch, phase) -> None:
     case, client = source_edit_case
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     document = (await client.get(_SOURCE_URL)).json()["data"]
     request = _source_edit_request(document, document["jsonc"].replace('"auto_summarize": true', '"auto_summarize": false'), "source-interrupted")
     active, events, original = case.store.get_active_config_snapshot("workspace"), case.service.list_config_events(), source.read_bytes()
@@ -450,7 +456,7 @@ async def test_source_intent_survives_file_boundary_failure_and_reopens_in_same_
 @pytest.mark.parametrize("mutation", ["file", "layer", "active"])
 async def test_source_interrupted_intent_rejects_changed_original_cas(source_edit_case, monkeypatch, mutation) -> None:
     case, client = source_edit_case
-    source = case.workspace / ".boxteam/workspace.jsonc"
+    source = case.workspace / ".bkyd/workspace.jsonc"
     document = (await client.get(_SOURCE_URL)).json()["data"]
     baseline_bytes = source.read_bytes()
     request = _source_edit_request(document, document["jsonc"].replace('"auto_summarize": true', '"auto_summarize": false'), "source-interrupted-conflict")
@@ -517,7 +523,7 @@ async def test_copied_source_projection_rejects_native_uri_without_changing_owne
         assert baseline.status_code == 200, baseline.text
         original_data = baseline.json()["data"]
         assert original_data["sources"] and original_data["revision"] == snapshot.revision
-        assert all(source["uri"] is None or source["uri"].startswith("boxteam://") for source in original_data["sources"])
+        assert all(source["uri"] is None or source["uri"].startswith("backyard://") for source in original_data["sources"])
         assert baseline.headers["X-Request-ID"] == baseline.json()["request_id"] == "source-baseline"
 
         for native in (
@@ -694,7 +700,7 @@ async def test_gateway_restart_failure_posts_facts_to_real_workspace_owner(
     async def capture_request(request: Request) -> None:
         assert request.url.path == "/api/v1/config/pending/restart-failed"
         assert request.url.params["candidate_ref"] == pending.candidate_ref
-        assert request.headers["X-BoxTeam-Workspace-Id"] == workspace_id
+        assert request.headers["X-Backyard-Workspace-Id"] == workspace_id
         assert request.headers["X-Request-ID"] == "restart-failed"
         requests.append(json.loads(request.content))
 

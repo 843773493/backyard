@@ -127,7 +127,7 @@ describe.skipIf(process.platform !== "linux")("Linux bootstrap 的唯一 Workben
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
     expect(existsSync(marker)).toBe(version === "3.12");
-    expect(existsSync(path.join(venv, ".boxteam-target-metadata"))).toBe(true);
+    expect(existsSync(path.join(venv, ".backyard-target-metadata"))).toBe(true);
   });
 
   test("缺少固定上游时在安装依赖前明确失败", () => {
@@ -138,7 +138,7 @@ describe.skipIf(process.platform !== "linux")("Linux bootstrap 的唯一 Workben
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("bootstrap --submodules");
     expect(result.commands.filter(call => ["uv", "bun"].includes(call.name))).toEqual([]);
-    expect(existsSync(path.join(fixture.repository, ".venv/.boxteam-target-metadata"))).toBe(false);
+    expect(existsSync(path.join(fixture.repository, ".venv/.backyard-target-metadata"))).toBe(false);
   });
 
   test.each([false, true])("按序安装根／Web／Workbench，submodules=%s，锁变化更新指纹", submodules => {
@@ -157,7 +157,7 @@ describe.skipIf(process.platform !== "linux")("Linux bootstrap 的唯一 Workben
       { cwd: fixture.repository, args: ["install", "--cwd", "src/clients/workbench", "--frozen-lockfile"] },
       { cwd: fixture.repository, args: ["run", "check:protocol:application"] },
     ]);
-    const metadataPath = path.join(fixture.repository, ".venv/.boxteam-target-metadata");
+    const metadataPath = path.join(fixture.repository, ".venv/.backyard-target-metadata");
     const before = readFileSync(metadataPath, "utf8");
     writeFileSync(path.join(fixture.repository, "src/clients/workbench/bun.lock"), "changed Workbench lock\n");
     const second = fixture.run();
@@ -174,7 +174,7 @@ describe.skipIf(process.platform !== "linux")("Linux bootstrap 的唯一 Workben
     expect(result.signal).toBeNull();
     expect(result.status).toBe(47);
     expect(result.stderr).toContain("fixture: Workbench 依赖安装失败");
-    expect(existsSync(path.join(fixture.repository, ".venv/.boxteam-target-metadata"))).toBe(false);
+    expect(existsSync(path.join(fixture.repository, ".venv/.backyard-target-metadata"))).toBe(false);
   });
 });
 
@@ -216,7 +216,7 @@ async function observeShellCommand(entryUrl, platform, passthrough, identityFile
     ssh: {
       host: `${platform}.example.invalid`,
       port: 22222,
-      user: "boxteam",
+      user: "backyard",
       identityFile,
       knownHostsFile,
     },
@@ -310,7 +310,7 @@ async function observeEnvironmentUpload(entryUrl, projectRoot, platform, identit
     ssh: {
       host: `${platform}.example.invalid`,
       port: 22222,
-      user: "boxteam",
+      user: "backyard",
       identityFile,
       knownHostsFile,
     },
@@ -353,7 +353,7 @@ async function observeEnvironmentUpload(entryUrl, projectRoot, platform, identit
           if (!input.includes("set -eu")) throw new Error("未透传实际 Linux 管理脚本");
         } else {
           const script = Buffer.from(input.trim(), "base64").toString("utf8");
-          const match = script.match(/BOXTEAM_TARGET_ARGUMENTS_BASE64='([^']+)'/);
+          const match = script.match(/BACKYARD_TARGET_ARGUMENTS_BASE64='([^']+)'/);
           if (!match) throw new Error("未透传 Windows 结构化动作参数");
           [action, ...args] = JSON.parse(Buffer.from(match[1], "base64").toString("utf8"));
           if (!script.includes('"remove-upload" {')) throw new Error("未透传实际 Windows 管理脚本");
@@ -748,7 +748,7 @@ describe("runCheckedWithInput", () => {
   test("不存在的命令保留异步启动错误及调用方label", async () => {
     const label = "缺失命令 fixture";
     try {
-      await runCheckedWithInput([`boxteam-missing-${randomUUID()}`], "input", { label });
+      await runCheckedWithInput([`backyard-missing-${randomUUID()}`], "input", { label });
       throw new Error("缺失命令不应成功");
     } catch (error) {
       expect(error.message).toContain(`${label}启动失败`);
@@ -1015,8 +1015,8 @@ describe("跨平台开发目标配置", () => {
       const configuration = loadTargetConfiguration({ configPath: "~/targets.jsonc", projectRoot: repository });
       expect(configuration.targets[0].ssh.identityFile).toBe(`${repository}/key-${home}`);
       expect(configuration.targets[0].ssh.knownHostsFile).toBe(`${home}/known_hosts`);
-      expect(defaultTargetConfigPath({ environment: { BOXTEAM_HOME: "~/boxteam" } }))
-        .toBe(path.join(home, "boxteam/config/cross-platform-development-targets.jsonc"));
+      expect(defaultTargetConfigPath({ environment: { BACKYARD_HOME: "~/backyard" } }))
+        .toBe(path.join(home, "backyard/config/cross-platform-development-targets.jsonc"));
     } finally {
       homedir.mockRestore();
     }
@@ -1154,7 +1154,7 @@ describe("平台 adapter 边界", () => {
       ssh: {
         host: "127.0.0.1",
         port: 22222,
-        user: "boxteam",
+        user: "backyard",
         identityFile,
         knownHostsFile: path.join(root, "known_hosts"),
       },
@@ -1174,7 +1174,7 @@ describe("平台 adapter 边界", () => {
       ssh: {
         host: "127.0.0.1",
         port: 22222,
-        user: "boxteam",
+        user: "backyard",
         identityFile,
         knownHostsFile: path.join(root, "known_hosts"),
       },
@@ -1199,7 +1199,7 @@ describe("平台 adapter 边界", () => {
       ssh: {
         host: "127.0.0.1",
         port: 22222,
-        user: "boxteam",
+        user: "backyard",
         identityFile,
         knownHostsFile: path.join(root, "known_hosts"),
       },
@@ -1306,14 +1306,14 @@ describe("平台 adapter 边界", () => {
     expect(script).toContain("TODO");
     expect(script).not.toMatch(/\bnohup\b/);
     expect(script).not.toMatch(/\bkill\b/);
-    expect(script).toContain("BOXTEAM_TARGET_ARGUMENTS_BASE64");
+    expect(script).toContain("BACKYARD_TARGET_ARGUMENTS_BASE64");
     expect(script).toContain("Assert-NativeCommand");
     expect(script).toContain(".venv\\Scripts\\python.exe");
-    expect(script).toContain(".boxteams-dev");
-    expect(script).toContain(".boxteams");
+    expect(script).toContain(".backyard-dev");
+    expect(script).toContain(".backyard");
     expect(script).toContain("开发服务端口已被占用");
     expect(script).toContain("bun install --frozen-lockfile");
-    expect(script).toContain("BOXTEAM_SERVICE_LOG_PATH");
+    expect(script).toContain("BACKYARD_SERVICE_LOG_PATH");
   });
 
   test("Linux adapter 快速暴露冲突并按环境版本重建目标 .venv", () => {
@@ -1329,9 +1329,9 @@ describe("平台 adapter 边界", () => {
     expect(script).toContain('"$venv_version" != "$system_version"');
     expect(script).toContain('rm -rf -- "$repository/.venv"');
     expect(script).toContain("bun install --frozen-lockfile");
-    expect(script).toContain('BOXTEAM_SERVICE_LOG_PATH="$log_file"');
-    expect(script).toContain("$target_home/.boxteams-dev");
-    expect(script).toContain("$target_home/.boxteams");
+    expect(script).toContain('BACKYARD_SERVICE_LOG_PATH="$log_file"');
+    expect(script).toContain("$target_home/.backyard-dev");
+    expect(script).toContain("$target_home/.backyard");
     expect(script).not.toContain('kill "$(cat');
   });
 });

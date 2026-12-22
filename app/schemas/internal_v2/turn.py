@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from boxteam_plugin_sdk.tool_ui import ActivityTiming, ToolUi
+from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolUi
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from app.schemas.event import ModelTokenUsagePayload

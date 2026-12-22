@@ -19,3 +19,11 @@
 - [x] 3.3 迁齐 Terminal／Browser owner 的卸载回调及私有清理方法命名。复用原驻留和资源生命周期用例，核对同代卸载后工作区范围资源仅解除关联，Thread 范围资源仍按原策略停止及删除。
 
 **验收记录：** Linux Chromium／真实 Gateway，2 个上下文、2 个逻辑 Browser、20 个暖策略样本，p95 137.0 ms、最大 153.0 ms；暖重开 1010.9 ms，独立上下文首次附着 1553.2 ms（单样本，单列）。`runtime-lifecycle.json` 保留样本及 request ID；构建收据的源码指纹为 `04f13a9c842a4517062dd92312a08042712242245d5c7bbe82bd26b7a558093b`。真实 localhost SSH 联邦在错工作区拒绝、断开所有查看端、来源 Thread 30 分钟闲置卸载之后重连并核实原页面、原 Shell PID 和变量。未验证 Windows 或物理双机，未实际压满机器内存。
+
+## 4. Composer 停止会话
+
+- [x] 4.1 让终端和浏览器 owner 复用原范围清理链，停止独占资源，只解除目标会话对共享资源的使用。区分未接纳与派发后结果未知。
+- [x] 4.2 更新 Composer 停止会话的中英文提示。保留原打断、停止动作和无活动执行时的停止入口。
+- [x] 4.3 验证真实终端和浏览器的独占关停与共享保留，核对会话停止菜单、排队消息、相关静态检查和构建。
+
+**停止会话验收：** 真实 Terminal、Browser 与 Gateway 的 4 项集成通过，覆盖独占实例停止、目标连接撤权及另一会话继续操作原实例。Linux Chromium 的 Workbench 场景 `composer_stop_session` 通过，两种主题各判定 1 项提示文字对比度，均无警告。空闲停止与有排队消息的停止请求分别为 `01a292ac-b49e-7ab0-b2ca-f8fda09942bc`、`01a292ad-32f6-7311-a010-260b6b249e0f`，停止后原排队消息 ID 和正文均可读取。构建源码指纹为 `64c51820e6d1901925eae934a3b61d0fa41afa160d08901355de702abbf60cb2`，Workbench 结果保存在 `test_async_user_questions` 的 `run-364ed028724d`。同批运行通过真实类型检查、Ruff 和 OpenSpec strict。

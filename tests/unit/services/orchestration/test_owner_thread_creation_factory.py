@@ -25,7 +25,7 @@ from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 SESSION_ID = "ses_019bfb6b5f3c72178c7e8393ce89e7a6"
 
 def _sessions_root(tmp_path: Path, label: str) -> Path:
-    root = tmp_path / label / ".boxteam" / "sessions"
+    root = tmp_path / label / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     return root
 
@@ -114,7 +114,7 @@ async def test_sequential_owners_close_connections_without_gc(tmp_path: Path) ->
             _assert_physically_closed(control)
         for owner in retained:
             _assert_physically_closed(owner.control_store)
-        assert not factory._controls
+        assert not factory._resolver.control_access._controls
     finally:
         if was_enabled:
             gc.enable()
@@ -135,7 +135,7 @@ async def test_scope_exit_closes_original_connection(owner_factory, error: BaseE
         assert error is None
     assert control is not None
     _assert_physically_closed(control)
-    assert not factory._controls
+    assert not factory._resolver.control_access._controls
 
 
 async def test_nested_same_owner_scopes_release_only_their_connection(owner_factory) -> None:
@@ -170,7 +170,7 @@ async def test_task_cancellation_closes_after_original_work_finishes(owner_facto
     with pytest.raises(asyncio.CancelledError):
         await task
     _assert_physically_closed(controls[0])
-    assert not factory._controls
+    assert not factory._resolver.control_access._controls
 
 
 async def test_service_construction_failure_closes_control(owner_factory, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -187,7 +187,7 @@ async def test_service_construction_failure_closes_control(owner_factory, monkey
         pytest.fail("构造失败不能发布owner")
     assert caught.value is original
     _assert_physically_closed(controls[0])
-    assert not factory._controls
+    assert not factory._resolver.control_access._controls
 
 
 async def test_publication_binding_updates_only_active_scopes(owner_factory) -> None:
@@ -195,7 +195,7 @@ async def test_publication_binding_updates_only_active_scopes(owner_factory) -> 
     callback = lambda _record: None
     lock = threading.RLock()
     with factory.for_owner_session(session_ids[0]) as first:
-        factory.bind_collaboration_publication(callback, lock)
+        factory._resolver.control_access.bind_collaboration_publication(callback, lock)
         assert first.control_store._collaboration_publication is callback
         with factory.for_owner_session(session_ids[1]) as second:
             assert second.control_store._collaboration_publication is callback

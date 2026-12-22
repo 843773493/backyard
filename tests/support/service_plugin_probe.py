@@ -36,15 +36,15 @@ from tests.support.workspaces import (
 PYTHON_PLUGIN = '''
 import asyncio, json, os, sys
 import local_module
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.logging import configure_application_logging
 from app.core.trace_middleware import TraceMiddleware
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='lifecycle-probe')
-identity = json.loads(os.environ['BOXTEAM_PLUGIN_INSTANCE'])
+identity = json.loads(os.environ['BACKYARD_PLUGIN_INSTANCE'])
 assert all(set(service) == {'service_id', 'service_type', 'protocol'} for service in identity['services'])
 mode = sys.argv[1] if len(sys.argv) > 1 else ''
 async def shutdown(): server.should_exit = True
@@ -52,12 +52,12 @@ app = FastAPI()
 app.add_middleware(TraceMiddleware)
 @app.middleware('http')
 async def controlled_fault(request, call_next):
-    if request.headers.get('X-Local-Token') != os.environ['BOXTEAM_RUNTIME_CONTROL_TOKEN']:
+    if request.headers.get('X-Local-Token') != os.environ['BACKYARD_RUNTIME_CONTROL_TOKEN']:
         return JSONResponse({'detail': 'invalid token'}, status_code=403)
     if request.url.path == '/internal/plugin/status' and mode in ('bad-ready', 'bad-capabilities'):
         return JSONResponse({**identity, 'status': 'ready', 'process_id': os.getpid(),
             'plugin_id': 'wrong-plugin' if mode == 'bad-ready' else identity['plugin_id'],
-            'capabilities': ['status', 'shutdown'], 'log_sink': json.loads(os.environ['BOXTEAM_RUNTIME_LOG_SINK'])})
+            'capabilities': ['status', 'shutdown'], 'log_sink': json.loads(os.environ['BACKYARD_RUNTIME_LOG_SINK'])})
     if request.url.path == '/internal/plugin/shutdown' and mode == 'bad-shutdown':
         return JSONResponse({'accepted': True, 'process_id': os.getpid(), 'instance_id': 'wrong-instance'})
     return await call_next(request)
@@ -70,14 +70,14 @@ async def echo(request: Request, resource: str):
             'request_id': request.headers.get('X-Request-ID')}
 @app.post('/services/echo/crash')
 async def crash(): os._exit(17)
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
 
 NODE_PLUGIN = '''
 import http from 'node:http';
-const { createPluginRuntimeManagement } = await import('@boxteam/plugin-sdk/runtime');
-const { createRuntimeLogger } = await import('@boxteam/plugin-sdk/logging');
+const { createPluginRuntimeManagement } = await import('@backyard/plugin-sdk/runtime');
+const { createRuntimeLogger } = await import('@backyard/plugin-sdk/logging');
 const logger = createRuntimeLogger('lifecycle-probe');
 const readJson = async request => { let body=''; for await(const chunk of request) body+=chunk; return body ? JSON.parse(body) : {}; };
 const management = createPluginRuntimeManagement({ service:'lifecycle-probe', logger, readJson,
@@ -109,10 +109,10 @@ def plugin_gateway(request: pytest.FixtureRequest, integration_workspace_root_pa
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     clear_test_provider_api_keys(config)
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=home, artifacts_dir=context.artifacts_dir)
+        backyard_home=home, artifacts_dir=context.artifacts_dir)
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
             timeout=30, trust_env=False) as client:

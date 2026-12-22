@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { chromium, expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_REVERSE_ACCESS_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_REVERSE_ACCESS_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts);
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
   args: [`--remote-debugging-port=${fixture.cdpPort}`] });
@@ -52,7 +52,7 @@ try {
   assert.equal((await discovery(fixture.localTarget, 200)).data.target.gateway_id, fixture.localTarget.gateway_id);
   assert.equal((await discovery(fixture.transitTarget, 409)).detail.detail.capability, 'transit');
 
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.gateway.connections'));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.gateway.connections'));
   const settings = page.locator('[data-management-page="connections"]');
   await settings.getByRole('button').filter({ has: page.getByText('C3 b', { exact: true }) }).click();
   const revoked = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/reverse-access'));

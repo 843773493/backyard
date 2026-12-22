@@ -41,9 +41,9 @@ async def browser_service(
         )
         preload = Path.cwd() / "tests/integration/workspace_services/browser/browser_runtime_diagnostic_failure.mjs"
         monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-        monkeypatch.setenv("BOXTEAM_TEST_BROWSER_RUNTIME_CONTROL", str(control))
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
+        monkeypatch.setenv("BACKYARD_TEST_BROWSER_RUNTIME_CONTROL", str(control))
+        home = run.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
         async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
@@ -77,7 +77,7 @@ async def test_runtime_and_log_failures_keep_original_creation_receipt_and_allow
         failed = await client.get_resource(failed_id)
         assert failed["status"] == "failed" and failed["browser_id"] == failed_id
         assert failed["error_message"] == receipt["resource"]["error_message"]
-        before = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text(encoding="utf-8"))
+        before = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text(encoding="utf-8"))
 
         (control / "fail-launch").unlink()
         if fail_sink:

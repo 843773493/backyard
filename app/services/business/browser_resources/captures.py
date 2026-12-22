@@ -24,7 +24,7 @@ _CONTENT_TYPES = {"jpg": "image/jpeg", "webm": "video/webm"}
 
 
 def _capture_directory(workspace_root: Path) -> Path:
-    return workspace_root.resolve(strict=True) / ".boxteam" / "browser-manager" / "captures"
+    return workspace_root.resolve(strict=True) / ".bkyd" / "browser-manager" / "captures"
 
 
 def list_browser_captures(

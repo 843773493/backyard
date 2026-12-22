@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.messages import HumanMessage
 
 from app.agents.channel_context import prepare_channel_context
@@ -355,7 +355,7 @@ class StepRunner:
             raise TypeError("v2 checkpoint saver 缺少可调用端口: mark_execution_lost")
 
         resolved_message_metadata = dict(message_metadata or {})
-        resolved_message_metadata.pop("boxteam_model_plan_id", None)
+        resolved_message_metadata.pop("backyard_model_plan_id", None)
         if isinstance(execution_binding, TurnExecutionIdentity):
             resolved_message_metadata.pop(DISPLAY_CONTENT_METADATA_KEY, None)
         next_input_messages: list[HumanMessage] = []

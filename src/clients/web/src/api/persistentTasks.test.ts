@@ -26,7 +26,7 @@ test("同一 owner 的完整槽位只交给共享订阅入口恢复，不补 Goa
   expect(received).toEqual([slot]);
   expect(request).toHaveBeenCalledTimes(1);
   expect(request.mock.calls.every(([, path]) => path().path === "/api/v1/persistent-tasks/events?session_id=session")).toBe(true);
-  expect(new Headers(request.mock.calls[0]?.[1]().headers).get("X-BoxTeam-Target-Gateway-Id")).toBe("gateway-one");
+  expect(new Headers(request.mock.calls[0]?.[1]().headers).get("X-Backyard-Target-Gateway-Id")).toBe("gateway-one");
 });
 
 test("共享入口交付的传输错误直接上抛，不在业务层重开第二份预算", async () => {

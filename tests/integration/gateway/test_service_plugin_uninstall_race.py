@@ -46,7 +46,7 @@ def plugin_uninstall_race_case(request: pytest.FixtureRequest, unused_tcp_port: 
     install_test_workspace_config(workspace_root=workspace, config_path=config, schema_path=schema)
     gateway_url = f"http://127.0.0.1:{unused_tcp_port}"
     for root in (gateway_workspace, workspace):
-        config_path = root / ".boxteam/workspace.jsonc"
+        config_path = root / ".bkyd/workspace.jsonc"
         payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
         payload["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})["url"] = gateway_url
         config_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -55,7 +55,7 @@ def plugin_uninstall_race_case(request: pytest.FixtureRequest, unused_tcp_port: 
         workspace_root=gateway_workspace,
         default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+        backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir,
         asgi_app="tests.integration.gateway.service_plugin_uninstall_race_app:create_gateway_app",
     )
@@ -157,8 +157,8 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     install_probe()
 
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
-    workspace_headers = {"X-BoxTeam-Workspace-Id": workspace_id}
-    source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+    workspace_headers = {"X-Backyard-Workspace-Id": workspace_id}
+    source = request("GET", source_path, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
     config = commentjson.loads(source["jsonc"])
     config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": []}
     empty_config = json.dumps(config, ensure_ascii=False, indent=2)
@@ -174,7 +174,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
         "expected_active_digest": source["active_digest"],
         "idempotency_key": "race-probe-empty-source",
     }
-    request("PUT", source_path, empty_cas, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status()
+    request("PUT", source_path, empty_cas, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
     binding = {"package_id": "race.probe", "package_version": "1.0.0", "plugin_id": "probe", "enabled": True}
     uninstall_body = {"gateway_id": gateway_id, "package_id": "race.probe", "package_version": "1.0.0"}
@@ -211,7 +211,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
     request("PUT", source_path, save_payload(discarded, config, "race-probe-clear-pending"),
             headers=workspace_headers).raise_for_status()
     baseline = request("GET", source_path, headers=workspace_headers).raise_for_status().json()["data"]
-    source_file = workspace / ".boxteam/workspace.jsonc"
+    source_file = workspace / ".bkyd/workspace.jsonc"
     saved_bytes = source_file.read_bytes()
 
     request("POST", "/__test/service-plugin-race/arm").raise_for_status()
@@ -219,7 +219,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
         uninstall = executor.submit(request, "POST", "/api/gateway/service-plugins/uninstall", uninstall_body, timeout=75)
         request("POST", "/__test/service-plugin-race/wait-references", timeout=75).raise_for_status()
 
-        source = request("GET", source_path, headers={"X-BoxTeam-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
+        source = request("GET", source_path, headers={"X-Backyard-Workspace-Id": workspace_id}).raise_for_status().json()["data"]
         config = commentjson.loads(source["jsonc"])
         config["settings"]["workspace"]["plugins"]["runtime"]["entries"] = [binding]
         candidate = save_payload(source, config, "race-probe-enable-after-uninstall-read")
@@ -228,7 +228,7 @@ def test_uninstall_rejects_binding_edit_before_source_save(plugin_uninstall_race
             "PUT",
             source_path,
             candidate,
-            headers={"X-BoxTeam-Workspace-Id": workspace_id},
+            headers={"X-Backyard-Workspace-Id": workspace_id},
             timeout=75,
         )
         try:
@@ -290,7 +290,7 @@ def test_uninstall_waits_for_real_skill_read_after_version_switch(
         return response
 
     gateway_id = exchange("GET", "/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
-    package_root = context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages" / package_id
+    package_root = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages" / package_id
     workspace_id = exchange("GET", "/api/gateway/workspaces").raise_for_status().json()["data"]["items"][0]["workspace_id"]
     skill_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
     for version in ("1.0.0", "2.0.0"):

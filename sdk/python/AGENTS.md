@@ -1,6 +1,6 @@
 # 目录用途
 
-此目录构建并发布 BoxTeam Python SDK wheel。
+此目录构建并发布 Backyard Python SDK wheel。
 
 # 可修改内容
 

@@ -1,4 +1,4 @@
-.boxteam-search-dropdown {
+.backyard-search-dropdown {
   --search-dropdown-row: 30px;
   width: clamp(208px, var(--search-dropdown-anchor-width, 208px), 400px);
   max-width: calc(100vw - 16px);
@@ -6,14 +6,14 @@
   padding: 4px;
   border: 1px solid var(--vscode-menu-border, var(--vscode-contrastBorder, transparent));
   border-radius: 6px;
-  background: var(--bt-menu-background, var(--vscode-menu-background));
-  color: var(--bt-menu-foreground, var(--vscode-menu-foreground));
+  background: var(--bkyd-menu-background, var(--vscode-menu-background));
+  color: var(--bkyd-menu-foreground, var(--vscode-menu-foreground));
   box-shadow: 0 4px 14px var(--vscode-widget-shadow);
 }
 .search-dropdown-input { padding: 3px 3px 6px; }
 .search-dropdown-input .monaco-inputbox { width: 100%; }
 .search-dropdown-input .monaco-inputbox:focus-within { outline: 1px solid var(--vscode-focusBorder); }
-.search-dropdown-input input::placeholder { color: var(--bt-input-placeholder, var(--vscode-input-placeholderForeground)); }
+.search-dropdown-input input::placeholder { color: var(--bkyd-input-placeholder, var(--vscode-input-placeholderForeground)); }
 .search-dropdown-list:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 .search-dropdown-fixed { padding-bottom: 3px; margin-bottom: 3px; border-bottom: 1px solid var(--vscode-menu-separatorBackground); }
 .search-dropdown-scroll {
@@ -38,8 +38,8 @@
   cursor: default;
 }
 .search-dropdown-option:not([aria-disabled="true"]):is(:hover, .is-active) {
-  background: var(--bt-menu-selection-background, var(--vscode-menu-selectionBackground));
-  color: var(--bt-menu-selection-foreground, var(--vscode-menu-selectionForeground));
+  background: var(--bkyd-menu-selection-background, var(--vscode-menu-selectionBackground));
+  color: var(--bkyd-menu-selection-foreground, var(--vscode-menu-selectionForeground));
   outline: 1px solid var(--vscode-menu-selectionBorder, transparent);
   outline-offset: -1px;
 }
@@ -65,11 +65,11 @@
   cursor: pointer;
 }
 .search-dropdown-actions > button:hover {
-  color: var(--bt-menu-selection-foreground, var(--vscode-menu-selectionForeground));
-  background: var(--bt-menu-selection-background, var(--vscode-menu-selectionBackground));
+  color: var(--bkyd-menu-selection-foreground, var(--vscode-menu-selectionForeground));
+  background: var(--bkyd-menu-selection-background, var(--vscode-menu-selectionBackground));
 }
 .search-dropdown-actions > button:focus-visible { outline: 1px solid var(--vscode-focusBorder); }
-.boxteam-search-trigger {
+.backyard-search-trigger {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -86,7 +86,7 @@
   text-align: start;
   cursor: pointer;
 }
-.boxteam-search-trigger:hover:not(:disabled) { background: var(--bt-toolbar-hover-background, var(--vscode-toolbar-hoverBackground)); }
-.boxteam-search-trigger:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
-.boxteam-search-trigger:disabled { color: var(--vscode-disabledForeground); cursor: default; }
-.boxteam-search-trigger > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.backyard-search-trigger:hover:not(:disabled) { background: var(--bkyd-toolbar-hover-background, var(--vscode-toolbar-hoverBackground)); }
+.backyard-search-trigger:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+.backyard-search-trigger:disabled { color: var(--vscode-disabledForeground); cursor: default; }
+.backyard-search-trigger > span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }

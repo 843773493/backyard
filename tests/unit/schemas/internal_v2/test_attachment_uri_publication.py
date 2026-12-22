@@ -14,7 +14,7 @@ from app.schemas.internal_v2.common import MessageRole
 from app.schemas.internal_v2.message import MessageCreateRequest, MessageDTO
 from app.schemas.internal_v2.turn import TurnAttachmentDTO, TurnUserMessageDTO
 
-DIRECTORY = "boxteam://workspace/absent-workspace/resources/attachments/att_" + "a" * 32
+DIRECTORY = "backyard://workspace/absent-workspace/resources/attachments/att_" + "a" * 32
 FILE = DIRECTORY + "/original/content"
 NATIVE = ("/private/attachment-publication", r"C:\private\attachment-publication",
           r"\\target\private\attachment-publication", "file:///private/attachment-publication")
@@ -63,9 +63,9 @@ def test_nested_history_mutation_is_checked(field: str) -> None:
 
 
 @pytest.mark.parametrize("uri", [FILE, DIRECTORY + "/derived/report.txt",
-    "boxteam://workspace/missing/resources/files/root/%e4%b8%ad.txt",
-    "boxteam://gateway_remote/workspace/missing/resources/files/root/file.txt",
-    "boxteam://workspace/missing/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_" + "b" * 32])
+    "backyard://workspace/missing/resources/files/root/%e4%b8%ad.txt",
+    "backyard://gateway_remote/workspace/missing/resources/files/root/file.txt",
+    "backyard://workspace/missing/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_" + "b" * 32])
 def test_history_accepts_dangling_remote_and_frozen_legacy_files(uri: str) -> None:
     ref = TurnAttachmentDTO(file_id=uri)
     published = ref.model_copy().model_dump(mode="json")
@@ -74,9 +74,9 @@ def test_history_accepts_dangling_remote_and_frozen_legacy_files(uri: str) -> No
 
 
 @pytest.mark.parametrize("uri", [DIRECTORY,
-    "boxteam://workspace/missing/resources/files/root",
-    "boxteam://workspace/missing/resources/config/workspace",
-    "boxteam://workspace/missing/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/tool-results/tool_" + "b" * 24 + ".txt"])
+    "backyard://workspace/missing/resources/files/root",
+    "backyard://workspace/missing/resources/config/workspace",
+    "backyard://workspace/missing/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/tool-results/tool_" + "b" * 24 + ".txt"])
 def test_history_does_not_accept_directory_or_other_resource_kinds(uri: str) -> None:
     with pytest.raises(ValidationError):
         TurnAttachmentDTO(file_id=uri)
@@ -85,7 +85,7 @@ def test_history_does_not_accept_directory_or_other_resource_kinds(uri: str) -> 
         copied.model_dump_json()
 
 
-@pytest.mark.parametrize("uri", [FILE, "boxteam://workspace/missing/resources/files/root"])
+@pytest.mark.parametrize("uri", [FILE, "backyard://workspace/missing/resources/files/root"])
 def test_directory_reference_must_be_managed_attachment_root(uri: str) -> None:
     with pytest.raises(ValidationError):
         AttachmentRef(file_id=FILE, directory_uri=uri)

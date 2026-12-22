@@ -2,7 +2,7 @@
 
 `test_multisession_stream_memory.py` 与同名浏览器驱动通过真实 Workbench／Gateway／Backend／SDK 打开六个会话，使用现有 model_stream 精确 HTTP transport 和逐帧屏障分批交付 SSE；两个视口阅读历史，四个跟随最新。记录强制 GC 后的 JS heap、DOM、主线程耗时及生成期间的输入延迟，并验证阅读位置、尾部可见和终态；内存诊断只读 React 镜像，不写入业务状态，不按 SQL 或内部调用次数断言。
 
-设置 `BOXTEAM_MEMORY_REPEAT_ROUNDS` 时继续生成多轮，检查旧正文回看补读、跳回最新、关闭和重开；正文保留数与投影大小只作诊断，不能替代实际堆内存和用户交互验收。
+设置 `BACKYARD_MEMORY_REPEAT_ROUNDS` 时继续生成多轮，检查旧正文回看补读、跳回最新、关闭和重开；正文保留数与投影大小只作诊断，不能替代实际堆内存和用户交互验收。
 
 `gateway_auth_resource_recovery.mjs` 同时核验导航错误的原版宿主出口：只将导航 GET 替换为明确的 503，打开真实诊断对话框，检查完整多行正文按文本呈现、无需再次读取服务日志、草稿保留，以及撤销替身后的真实 Gateway 恢复及 request_id。该失败替身必须写入结果边界，不能表述为真实服务故障验收。
 
@@ -50,7 +50,7 @@ web/
 - 运行产物必须写入 `out/tests/integration/clients/web/`。
 - `test_basic_chat_tool_loop.py` 使用 `web_workbench_assets` 构建完整 Workbench，由真实 Gateway 提供静态资源；浏览器从会话树及资源面板打开 main/child，按原版编辑器组和精确 owner 定位 ShadowRoot 内控件。模型使用显式 model_stream 回放，保留现有 Integration 归属；保留工具循环封存请求和双 Thread 并行输入隔离断言。模型回放本身不是目录分类依据。
   - Backend 与 Gateway 共用本场景隔离 Home，保留 runtime control token，默认 Gateway URL 使用本测试实际申请的端口；显式非默认 URL 不改写。普通聊天复用 prepared immutable developer-tools 包，经正式绑定入口启用 Terminal 和 Browser；同轮正式 Workbench 资产可显式复用，不能依赖旧 Home 残留或重复下载安装。
-  - 活动选择消费公开 `active_workspace`，与 health 的 Gateway 身份及工作区持久 UUID 交叉核验；业务请求同时携带 `X-BoxTeam-Target-Gateway-Id` 与同一 UUID。工作区及会话目录节点使用完整 owner 的复合键，证据不再保存路由／业务双 ID；原准备失败装具仍在业务访问之前触发。
+  - 活动选择消费公开 `active_workspace`，与 health 的 Gateway 身份及工作区持久 UUID 交叉核验；业务请求同时携带 `X-Backyard-Target-Gateway-Id` 与同一 UUID。工作区及会话目录节点使用完整 owner 的复合键，证据不再保存路由／业务双 ID；原准备失败装具仍在业务访问之前触发。
   - 标签生命周期通过真实单击／双击核对预览替换与固定，原版关闭按钮按 Tab 内的可访问角色及名称定位，不依赖上游图标类；关闭后核后端会话仍存在并可从导航重开。分屏先验证同一 Thread 两组的资源展开状态独立，再验证 main／child 草稿、模型并行与回复隔离；新增检查不替代原封存请求、真实文件写入和磁盘哈希断言。
   - 删除刷新回归先真实保存同一 Session 的两个分屏标签，再执行真实目录删除并核 committed／settled、标签及宿主释放；随后立即刷新，不提前 flush、不额外等待保存，要求保留会话可操作且不重新读取已删除 Session。
   - 标签生命周期还延迟精确工作区／Session 的真实详情 GET，由 Session DTO 取得主 Thread 身份，随后点击另一原版 Tab；放行真实响应并等待目录请求完成后，活动 Tab 必须保持用户的新选择。只用 route.continue，不伪造响应，核实际 owner 与 request_id；不能靠额外点击或延长期限掩盖迟到导航抢焦点。

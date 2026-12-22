@@ -221,7 +221,7 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
                 "username": "developer",
                 "private_key_path": "keys/id_ed25519",
                 "ssh_config_host": "developer-server",
-                "remote_pair_command": "boxteam gateway issue-federation-token",
+                "remote_pair_command": "bkyd gateway issue-federation-token",
                 "remote_gateway_port": 9014,
             }
         ],
@@ -232,7 +232,7 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
     workspace = result.workspaces[0]
     assert workspace.port == 22
     assert workspace.ssh_config_host == "developer-server"
-    assert workspace.remote_pair_command == "boxteam gateway issue-federation-token"
+    assert workspace.remote_pair_command == "bkyd gateway issue-federation-token"
     assert workspace.remote_gateway_port == 9014
     assert workspace.activate is False
 
@@ -405,8 +405,8 @@ def test_load_gateway_config_skips_disabled_workspace(tmp_path: Path) -> None:
                 "enabled": False,
                 "kind": "remote_gateway",
                 "host": "127.0.0.1",
-                "username": "boxteam",
-                "private_key_path": "~/.ssh/boxteam_gateway_e2e_ed25519",
+                "username": "backyard",
+                "private_key_path": "~/.ssh/backyard_gateway_e2e_ed25519",
             }
         ],
     )
@@ -485,7 +485,7 @@ async def test_gateway_config_sources_endpoint_exposes_effective_sources(
     assert isinstance(response, APIResponse)
     assert response.request_id == "req-gateway-config-sources"
     assert response.data is not None
-    assert response.data.schema_uri.startswith("boxteam://inline/")
+    assert response.data.schema_uri.startswith("backyard://inline/")
     assert response.data.schema_uri.endswith("/resources/config/gateway_schema")
     body = response.model_dump_json()
     assert str(tmp_path) not in body
@@ -498,7 +498,7 @@ async def test_gateway_config_sources_endpoint_exposes_effective_sources(
     ]
     assert response.data.sources[1].loaded is True
     assert response.data.policy_manifest
-    assert response.data.sources[0].uri.startswith("boxteam://inline/")
+    assert response.data.sources[0].uri.startswith("backyard://inline/")
     assert response.data.sources[0].uri.endswith("/resources/config/gateway_inline")
     assert response.data.sources[1].uri.endswith("/resources/config/gateway_mutable_override")
     assert response.data.sources[2].uri.endswith("/resources/config/gateway_local_mutable_override")
@@ -560,7 +560,7 @@ async def test_gateway_config_sources_schema_uri_only_for_release_inline_schema(
 
 def test_gateway_loader_does_not_read_workspace_configuration(tmp_path: Path) -> None:
     config_path, schema_path = _write_gateway_config(tmp_path / "home", [])
-    workspace_config = tmp_path / "workspace" / ".boxteam" / "workspace.jsonc"
+    workspace_config = tmp_path / "workspace" / ".bkyd" / "workspace.jsonc"
     workspace_config.parent.mkdir(parents=True)
     workspace_config.write_text(
         '{"gateway": {"workspaces": "invalid"}}\n',
@@ -693,7 +693,7 @@ def test_gateway_persisted_source_details_restores_actual_chain_precedence() -> 
     details = _gateway_persisted_source_details(
         {
             "gateway_local_mutable_override": {
-                "uri": "boxteam://user/local/resources/config/gateway_local_mutable_override",
+                "uri": "backyard://user/local/resources/config/gateway_local_mutable_override",
                 "presence": "present",
                 "layer": "user_local",
                 "precedence": 2,
@@ -703,7 +703,7 @@ def test_gateway_persisted_source_details_restores_actual_chain_precedence() -> 
                 "source_generation": 4,
             },
             "inline:0": {
-                "uri": "boxteam://inline/distribution/resources/config/gateway_inline",
+                "uri": "backyard://inline/distribution/resources/config/gateway_inline",
                 "presence": "present",
                 "layer": "inline",
                 "precedence": 0,
@@ -713,7 +713,7 @@ def test_gateway_persisted_source_details_restores_actual_chain_precedence() -> 
                 "source_generation": None,
             },
             "gateway_mutable_override": {
-                "uri": "boxteam://user/local/resources/config/gateway_mutable_override",
+                "uri": "backyard://user/local/resources/config/gateway_mutable_override",
                 "presence": "present",
                 "layer": "user",
                 "precedence": 1,
@@ -831,9 +831,9 @@ def test_gateway_startup_without_ref_uses_persisted_active_snapshot(
         service.initialize_active_snapshot()
         next_manifest = tmp_path / "next-runtime-manifest.json"
         next_manifest.write_text('{"distribution":"standalone","version":"0.0.23"}', encoding="utf-8")
-        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(next_manifest))
+        monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(next_manifest))
         _replace_gateway_settings(config_path, {"logging": {"runtime": {"level": "debug"}}})
-        monkeypatch.delenv("BOXTEAM_CONFIG_CANDIDATE_REF", raising=False)
+        monkeypatch.delenv("BACKYARD_CONFIG_CANDIDATE_REF", raising=False)
         restored = load_gateway_config(
             config_path=config_path,
             schema_path=schema_path,
@@ -912,9 +912,9 @@ async def test_gateway_pending_startup_loads_exact_candidate_and_promotes(
             candidate_ref=pending_status.candidate_ref
         )
         assert intent is not None
-        monkeypatch.delenv("BOXTEAM_CONFIG_CANDIDATE_REF", raising=False)
-        monkeypatch.delenv("BOXTEAM_CONFIG_GENERATION", raising=False)
-        monkeypatch.delenv("BOXTEAM_CONFIG_FENCING_TOKEN", raising=False)
+        monkeypatch.delenv("BACKYARD_CONFIG_CANDIDATE_REF", raising=False)
+        monkeypatch.delenv("BACKYARD_CONFIG_GENERATION", raising=False)
+        monkeypatch.delenv("BACKYARD_CONFIG_FENCING_TOKEN", raising=False)
         crash_recovered = load_gateway_config(
             config_path=config_path,
             schema_path=schema_path,
@@ -927,9 +927,9 @@ async def test_gateway_pending_startup_loads_exact_candidate_and_promotes(
             state.get_pending_config_candidate(config_domain="gateway").state
             == "pending_restart"
         )
-        monkeypatch.setenv("BOXTEAM_CONFIG_CANDIDATE_REF", pending_status.candidate_ref)
-        monkeypatch.setenv("BOXTEAM_CONFIG_GENERATION", intent.target_generation)
-        monkeypatch.setenv("BOXTEAM_CONFIG_FENCING_TOKEN", intent.fencing_token)
+        monkeypatch.setenv("BACKYARD_CONFIG_CANDIDATE_REF", pending_status.candidate_ref)
+        monkeypatch.setenv("BACKYARD_CONFIG_GENERATION", intent.target_generation)
+        monkeypatch.setenv("BACKYARD_CONFIG_FENCING_TOKEN", intent.fencing_token)
         restored = load_gateway_config(
             config_path=config_path,
             schema_path=schema_path,

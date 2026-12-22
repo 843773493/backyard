@@ -15,19 +15,19 @@ from app.tool_testing.sandbox import ToolTestFilePaths
 
 @pytest.fixture
 def attempt_root(tmp_path: Path) -> Path:
-    return tmp_path / ".boxteam" / "tool_tests" / "apply_patch" / "provider" / "case" / "workspace"
+    return tmp_path / ".bkyd" / "tool_tests" / "apply_patch" / "provider" / "case" / "workspace"
 
 
 def test_attempt_resolves_dot_directory_but_rejects_outside_paths(tmp_path, attempt_root):
     paths = ToolTestFilePaths(workspace_root=tmp_path, attempt_root=attempt_root)
-    target = attempt_root / ".boxteam" / "state.txt"
+    target = attempt_root / ".bkyd" / "state.txt"
     target.parent.mkdir(exist_ok=True)
     target.write_text("attempt")
     outside = tmp_path / "outside.txt"
     outside.write_text("outside")
     alias = attempt_root / "alias.txt"
     alias.symlink_to(target)
-    assert paths.resolve(".boxteam/state.txt")[0] == paths.resolve("alias.txt")[0] == target
+    assert paths.resolve(".bkyd/state.txt")[0] == paths.resolve("alias.txt")[0] == target
     alias.unlink()
     alias.symlink_to(outside)
     for value in (str(outside), "alias.txt", paths.workspace_uri + "/alias.txt"):
@@ -75,7 +75,7 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
         "symlink": (".", "alias/target.txt"),
     }[boundary]
     if boundary == "symlink":
-        business = tmp_path / ".boxteam" / "sessions" / "private-data"
+        business = tmp_path / ".bkyd" / "sessions" / "private-data"
         business.mkdir(parents=True)
         (business / "target.txt").write_text("alpha\nbeta\n", encoding="utf-8")
         (attempt_root / "alias").symlink_to(business, target_is_directory=True)
@@ -96,7 +96,7 @@ async def test_real_patch_rejects_targets_outside_attempt_capability(
 def test_attempt_root_must_be_owned_without_alias(
     tmp_path: Path, boundary: str,
 ) -> None:
-    store = tmp_path / ".boxteam" / "tool_tests"
+    store = tmp_path / ".bkyd" / "tool_tests"
     store.mkdir(parents=True)
     outside = tmp_path / "outside"
     outside.mkdir()
@@ -105,4 +105,4 @@ def test_attempt_root_must_be_owned_without_alias(
     target = {"store": store, "outside": outside, "alias": alias / "attempt"}[boundary]
     with pytest.raises(ForbiddenError):
         ToolTestFilePaths(workspace_root=tmp_path, attempt_root=target)
-    assert not (outside / ".boxteam").exists()
+    assert not (outside / ".bkyd").exists()

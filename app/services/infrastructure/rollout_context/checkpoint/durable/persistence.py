@@ -88,7 +88,9 @@ class RolloutCheckpointPersistenceMixin:
         owner = require_current_session_thread_owner(
             langgraph_thread_id=thread_id
         )
-        with (self._storage.write_connection(owner.session_id, owner.thread_id, checkpoint_ns)
+        with (self._storage.write_connection(
+                  owner.session_id, owner.thread_id, checkpoint_ns, history_prune=compaction_intent is not None,
+              )
               if writer_connection is None else nullcontext(writer_connection)) as connection:
             if writer_connection is None:
                 connection.execute("BEGIN IMMEDIATE")
@@ -137,7 +139,7 @@ class RolloutCheckpointPersistenceMixin:
                 ).fetchone()
                 if binding is None:
                     raise RuntimeError("internal checkpoint 缺少同 owner 的真实 execution admission")
-                metadata = {**metadata, "boxteam_execution_binding": {
+                metadata = {**metadata, "backyard_execution_binding": {
                     "execution_id": admission.execution_id,
                     "job_id": admission.job_id,
                     "admission_idempotency_key": admission.admission_idempotency_key,

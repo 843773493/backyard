@@ -1,6 +1,9 @@
 import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import { sessionScopeKey } from "../session/sessionScope";
-import { readBrowserView, updateBrowserView } from "../browserViewStore";
+import { readBrowserView, updateBrowserView, updateBrowserViews } from "../browserViewStore";
+import type { ComposerSkill } from "../../api/composerReferences";
+import type { MessageRunRequest } from "../../types/backend";
+import { attachmentsFromMessage, restoreComposerAttachments, type ComposerAttachment } from "./attachments";
 
 const MAX_COMPOSER_DRAFT_LENGTH = 100_000;
 const NEW_SESSION_DRAFT_ID = "__new_session_draft__";
@@ -17,14 +20,51 @@ export function composerDraftScopeKey(
   return threadId === undefined ? sessionKey : `${sessionKey}::thread:${encodeURIComponent(threadId)}`;
 }
 
-function parseComposerDraft(value: unknown): string {
-  if (value === undefined) return "";
-  if (typeof value !== "string") throw new Error("Composer 草稿格式无法识别，原记录已保留，拒绝覆盖或删除");
-  return value;
+export interface ComposerDefaultDraft {
+  version: 1;
+  revision: string;
+  content: string;
+  attachments: ComposerAttachment[];
+  skills: ComposerSkill[];
+  caret?: [number, number];
 }
 
-export async function readComposerDraft(scopeKey: string | null): Promise<string> {
-  return scopeKey ? parseComposerDraft(await readBrowserView<unknown>(`draft:${scopeKey}`)) : "";
+export const EMPTY_COMPOSER_DRAFT: ComposerDefaultDraft = {
+  version: 1, revision: "", content: "", attachments: [], skills: [],
+};
+
+function parseComposerDraft(value: unknown): ComposerDefaultDraft {
+  if (value === undefined) return EMPTY_COMPOSER_DRAFT;
+  if (typeof value === "object" && value && "version" in value && value.version === 1
+    && "revision" in value && typeof value.revision === "string"
+    && "content" in value && typeof value.content === "string"
+    && "attachments" in value && Array.isArray(value.attachments)
+    && "skills" in value && Array.isArray(value.skills)) return value as ComposerDefaultDraft;
+  throw new Error("Composer 草稿格式无法识别，原记录已保留，拒绝覆盖或删除");
+}
+
+function hasDraft(draft: ComposerDefaultDraft): boolean {
+  return Boolean(draft.content || draft.attachments.length || draft.skills.length);
+}
+
+export async function readComposerDraft(scope: string | null): Promise<ComposerDefaultDraft> {
+  if (!scope) return EMPTY_COMPOSER_DRAFT;
+  const key = `draft:${scope}`;
+  // 同一事务消费旧版分开保存的正文、附件和技能，空草稿仍可删除。
+  const draft = await updateBrowserView<unknown>(key, (current, [attachments, skills]) => {
+    if (current !== undefined && typeof current !== "string") return parseComposerDraft(current);
+    if (attachments !== undefined && !Array.isArray(attachments) || skills !== undefined && !Array.isArray(skills)) {
+      throw new Error("Composer 草稿格式无法识别，原记录已保留，拒绝覆盖或删除");
+    }
+    const migrated: ComposerDefaultDraft = {
+      version: 1, revision: crypto.randomUUID(), content: current ?? "",
+      attachments: attachments ? restoreComposerAttachments(attachments as ComposerAttachment[]) : [],
+      skills: (skills ?? []) as ComposerSkill[],
+    };
+    return hasDraft(migrated) ? migrated : undefined;
+  }, [`attachments:${scope}`, `draft-skills:${scope}`]);
+  const current = parseComposerDraft(draft);
+  return { ...current, attachments: restoreComposerAttachments(current.attachments) };
 }
 
 /** 超限时界面继续持有输入，同时由调用方明确提示尚未保存。 */
@@ -32,12 +72,125 @@ export function composerDraftExceedsLimit(content: string): boolean {
   return content.length > MAX_COMPOSER_DRAFT_LENGTH;
 }
 
-export async function writeComposerDraft(scopeKey: string | null, content: string): Promise<void> {
-  if (!scopeKey) return;
-  if (composerDraftExceedsLimit(content)) throw new Error(`Composer 草稿长度不能超过 ${MAX_COMPOSER_DRAFT_LENGTH} 个字符`);
-  await updateBrowserView<unknown>(`draft:${scopeKey}`, current => {
-    // 格式检查和修改在原事务内完成，读取后才出现的未知记录也不能被覆盖。
-    parseComposerDraft(current);
-    return content || undefined;
+export async function updateComposerDraft(scope: string | null,
+  update: (current: ComposerDefaultDraft) => ComposerDefaultDraft): Promise<ComposerDefaultDraft> {
+  if (!scope) return EMPTY_COMPOSER_DRAFT;
+  const value = await updateBrowserView<unknown>(`draft:${scope}`, raw => {
+    const draft = parseComposerDraft(raw);
+    const next = update(draft);
+    if (next === draft) return raw;
+    if (composerDraftExceedsLimit(next.content)) throw new Error(`Composer 草稿长度不能超过 ${MAX_COMPOSER_DRAFT_LENGTH} 个字符`);
+    return hasDraft(next) ? next : undefined;
+  });
+  return parseComposerDraft(value);
+}
+
+export interface ComposerInputEntry {
+  id: string;
+  content: string;
+  attachments: ComposerAttachment[];
+  skills: ComposerSkill[];
+  state: "recent" | "editing" | "submitting" | "queued";
+  createdAt?: string;
+  operationId?: string;
+  messageId?: string;
+  draftRevision?: string;
+  previousMessageIds?: string[];
+}
+
+const RECENT_INPUT_LIMIT = 20;
+
+export function compactComposerInputs(entries: ComposerInputEntry[]): ComposerInputEntry[] {
+  const seen = new Set<string>();
+  let recent = 0;
+  return entries.slice().reverse().filter(entry => {
+    if (seen.has(entry.id)) return false;
+    seen.add(entry.id);
+    return entry.state !== "recent" || recent++ < RECENT_INPUT_LIMIT;
+  }).reverse();
+}
+
+export function upsertComposerInput(entries: ComposerInputEntry[], entry: ComposerInputEntry): ComposerInputEntry[] {
+  return compactComposerInputs([...entries.filter(item => item.id !== entry.id), entry]);
+}
+
+export interface ComposerInputList {
+  version: 1;
+  entries: ComposerInputEntry[];
+  selected: string | null;
+}
+
+export function composerInputsKey(scope: string): string {
+  return `composer-inputs:${scope}`;
+}
+
+export function changeComposerSubmissionState(list: ComposerInputList | undefined, operationId: string,
+  state: "submitting" | "editing"): ComposerInputList | undefined {
+  const expected = state === "submitting" ? "editing" : "submitting";
+  if (!list?.entries.some(item => item.operationId === operationId && item.state === expected)) return list;
+  return { ...list, entries: list.entries.map(item => item.operationId === operationId && item.state === expected
+    ? { ...item, state } : item) };
+}
+
+export function replaceRejectedComposerSubmission(list: ComposerInputList | undefined, operationId: string,
+  request: MessageRunRequest, createdAt: string): ComposerInputList | undefined {
+  const entry = list?.entries.find(item => item.operationId === operationId && item.state === "editing");
+  if (!list || !entry) return list;
+  return { ...list, entries: upsertComposerInput(list.entries, {
+    ...entry, operationId: request.operation_id, state: "submitting", createdAt,
+    content: request.message.content, attachments: attachmentsFromMessage(request.message.attachments ?? []),
+    skills: entry.skills.filter(skill => request.message.skill_selection?.skill_refs.includes(skill.id)),
+    draftRevision: undefined,
+  }) };
+}
+
+export async function readComposerInputs(scope: string | null): Promise<ComposerInputList> {
+  const key = scope ? composerInputsKey(scope) : undefined;
+  const raw = key ? await readBrowserView<ComposerInputList>(key) : undefined;
+  const ordered = compactComposerInputs(raw?.entries ?? []);
+  if (key && raw && ordered.length < raw.entries.length) {
+    // 展示直接采用最新项，后台清理用事务内的现值，避免覆盖另一窗口的修改。
+    void updateBrowserView<ComposerInputList>(key, current => {
+      if (!current) return current;
+      const entries = compactComposerInputs(current.entries);
+      return entries.length < current.entries.length ? { ...current, entries } : current;
+    }).catch(() => {});
+  }
+  const entries = ordered.map(entry => ({
+    ...entry, attachments: restoreComposerAttachments(entry.attachments),
+  }));
+  return { version: 1, entries, selected: raw?.selected ?? null };
+}
+
+export async function updateComposerInputs(scope: string | null,
+  update: (entries: ComposerInputEntry[]) => ComposerInputEntry[]): Promise<ComposerInputEntry[]> {
+  if (!scope) return [];
+  const updated = await updateBrowserView<ComposerInputList>(composerInputsKey(scope), previous => {
+    const current = previous?.entries ?? [];
+    const next = update(current);
+    if (next === current) return previous;
+    return next.length ? { version: 1, entries: compactComposerInputs(next), selected: previous?.selected ?? null } : undefined;
+  });
+  return updated?.entries ?? [];
+}
+
+export async function selectComposerInput(scope: string | null, selected: string | null): Promise<void> {
+  if (scope) await updateBrowserView<ComposerInputList>(composerInputsKey(scope), current =>
+    current && current.selected !== selected ? { ...current, selected } : current);
+}
+
+/** 同一事务结算列表并清理对应的草稿版本。 */
+export async function acceptComposerInput(
+  scope: string, operationId: string, messageId: string, queued: boolean,
+): Promise<void> {
+  await updateBrowserViews([composerInputsKey(scope), `draft:${scope}`], ([rawList, rawDraft]) => {
+    const list = rawList as ComposerInputList | undefined;
+    const entry = list?.entries.find(item => item.operationId === operationId && item.state === "submitting");
+    if (!list || !entry) return [rawList, rawDraft];
+    const settled: ComposerInputEntry = { ...entry, messageId, state: queued ? "queued" : "recent", draftRevision: undefined };
+    return [
+      { ...list, entries: compactComposerInputs(list.entries.map(item => item === entry ? settled : item)) },
+      entry.draftRevision && parseComposerDraft(rawDraft).revision === entry.draftRevision ? undefined : rawDraft,
+    ];
   });
 }

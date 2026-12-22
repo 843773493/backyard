@@ -48,7 +48,7 @@ export function PortEditor({ model, initial, id, onClose }: {
 
   return <ModalDialog className="workspace-dialog port-editor" labelledBy={title} initialFocus=".port-editor-host button"
     aria-busy={busy} busy={busy} onClose={onClose}>
-    <div className="workspace-dialog-header"><h2 id={title}>{t(id ? 'hostPorts.edit' : 'hostPorts.add')}</h2>{error && <PanelFeedback message={error} />}</div>
+    <div className="workspace-dialog-header dialog-heading"><h2 id={title}>{t(id ? 'hostPorts.edit' : 'hostPorts.add')}</h2>{error && <PanelFeedback message={error} />}</div>
     <form onSubmit={submit}>
       <div className="port-editor-scroll">
         {endpoints.map(([side, heading, description, hostLabel, addressLabel, portLabel]) => (

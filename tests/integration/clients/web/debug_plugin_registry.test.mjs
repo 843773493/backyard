@@ -69,7 +69,7 @@ function fixture() {
   return { manager, factory, keys, calls };
 }
 
-const type = 'boxteam-plugin:example/debugging/node';
+const type = 'backyard-plugin:example/debugging/node';
 const config = registration => ({ type, request: 'launch', name: registration, pluginDebuggerRegistration: registration });
 const contribution = (label, property) => ({ type, label, configurationAttributes: {
   launch: { properties: { [property]: { type: 'string' } }, required: [property] },

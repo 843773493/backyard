@@ -50,7 +50,7 @@ from tests.support.sealed_request_audit import audit_sealed_requests
 
 def _prepare_child_workspace(context: TestRunContext, model_port: int, gateway_port: int) -> Path:
     workspace = prepare_communication_workspace(context, model_port, gateway_port)
-    path = workspace / ".boxteam/workspace.jsonc"
+    path = workspace / ".bkyd/workspace.jsonc"
     config = json.loads(path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
     settings.setdefault("ui", {})["auto_summarize"] = False
@@ -118,7 +118,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     initial = [await complete(case, session, main, question, answer) for question, answer in shared]
     child = (await fork_child(case, session, "child-compact-isolation")).thread_id
     assert child != main
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     roots = {thread: resolver.resolve_thread_node(session, thread) / "rollout" for thread in (main, child)}
     assert not _history_ranges(roots[main])
     child_before = await history(case, session, child)
@@ -166,7 +166,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
                 "SELECT detail_ref FROM context_plan_details WHERE assembly_id=? AND detail_kind='compaction_input'",
                 (f"compaction-{candidate_id}",),
             ).fetchone()
-        with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as saver:
+        with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as saver:
             frozen_input = saver._storage.compactions.read_task_input(session, child, detail_ref_from_key(input_key))
             assert frozen_input.frozen == saver._storage.compactions.read(session, child, candidate_id)
             recipe = frozen_input.model_plan["models"][0]
@@ -226,7 +226,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     assert all(right[5] == left[5] + left[6] for left, right in pairwise(ranges))
     total_lines = ranges[-1][7] + ranges[-1][8] - 1
     assert len(archive_payload["content"].splitlines()) == total_lines
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as saver:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as saver:
         assert saver._storage.compactions.read_history(session, child, limit=2000) == archive_payload["content"]
     assert (roots[child] / "rollout.jsonl").read_bytes().startswith(child_canonical_before_adoption)
     child_history = await history(case, session, child)
@@ -246,7 +246,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     assert [part.tool_name for part in tool_calls] == ["compact_conversation", "read_compaction_history"]
     assert [part.source.model_call_id for part in tool_results] == [part.source.model_call_id for part in tool_calls]
     assert len({part.source.model_call_id for part in tool_calls}) == 2
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as saver:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as saver:
         result_items = {item.item_id: item for item in saver._storage.storage.read_items(
             session, child, item_ids=tuple(part.source.item_id for part in tool_results),
         )}
@@ -331,7 +331,7 @@ async def test_child_compaction_tool_preserves_main_and_restores_own_archive(
     roots[descendant] = resolver.resolve_thread_node(session, descendant) / "rollout"
     captures = {call: json.loads((case.replay.artifacts / (call + ".json")).read_text()) for call in case.planned_calls}
     logs = list((resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"))
-    read_inherited_items = RolloutContextStore(case.workspace / ".boxteam/sessions").storage.read_shared_fork_items
+    read_inherited_items = RolloutContextStore(case.workspace / ".bkyd/sessions").storage.read_shared_fork_items
     proofs = {thread: audit_sealed_requests(roots[thread] / "index.sqlite", logs, captures,
                                           read_inherited_items=read_inherited_items)
               for thread in (main, child, descendant)}

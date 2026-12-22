@@ -54,7 +54,7 @@ async def test_signal_wait_timeout_keeps_original_creation_and_retryable_manager
             queued = asyncio.create_task(client.post("/api/terminals", json=payload | {"terminal_id": queued_id}))
             await asyncio.sleep(0.05)
             # 取正式创建生成的状态路径；不手填恢复记录。
-            state_file = root / ".boxteam/terminal-manager/terminals.sqlite"
+            state_file = root / ".bkyd/terminal-manager/terminals.sqlite"
             state_before = read_terminal_state(state_file)
             requested_signal = getattr(signal, signal_name)
             started = time.monotonic()

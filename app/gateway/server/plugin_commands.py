@@ -9,12 +9,12 @@ from dataclasses import replace
 from typing import Annotated, cast
 
 import httpx
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandCancelDTO,
     PluginCommandEventDTO,
     PluginCommandRegistrationsDTO,
 )
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from jsonschema import Draft202012Validator

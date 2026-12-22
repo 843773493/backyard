@@ -21,7 +21,6 @@ from app.agents.policy import (
     resolve_tool_policy,
     validate_tool_dependencies,
 )
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.policy.tool_capability import ToolMetadata, ToolPolicyResolver
 from app.agents.tool_invocation_context import (
     ToolInvocationContext,
@@ -33,6 +32,7 @@ from app.agents.tools.tool_discovery import create_search_tools_tool
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.mutation_intents import MutationIntentOwner
+from plugins.team.tools import TEAM_TOOL_SPECS
 
 
 @pytest.fixture

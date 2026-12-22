@@ -104,7 +104,7 @@ test('本地持久设置不重复缓存，非本地资源仍沿原缓存资格�
     for (const scheme of ['file', 'vscode-userdata', 'tmp', 'workbench']) {
       expect(f.cache.needsCaching(m.URI.from({ scheme, path: '/settings.json' }))).toBe(false);
     }
-    expect(f.cache.needsCaching(m.URI.parse('boxteam-file://gateway-A/workspace-A/root/settings.json'))).toBe(true);
+    expect(f.cache.needsCaching(m.URI.parse('backyard-file://gateway-A/workspace-A/root/settings.json'))).toBe(true);
     receipt.checks.push('原needsCaching排除持久本地资源，业务资源仍可缓存；完整启动由真实页面核对');
   });
 });
@@ -157,7 +157,7 @@ test('目录准备失败不能伪报缓存保存成功，重试仍使用原条�
 test('真实非本地FolderConfiguration消费原缓存：更新／删除及另一Gateway同路径隔离', async () => {
   await fixture(async f => {
     const provider = new m.InMemoryFileSystemProvider();
-    f.files.registerProvider('boxteam-file', provider);
+    f.files.registerProvider('backyard-file', provider);
     const identity = new m.UriIdentityService(f.files), folders = [];
     const save = f.cache.write.bind(f.cache);
     let written = Promise.withResolvers(), acceptsWrite = () => true;
@@ -171,7 +171,7 @@ test('真实非本地FolderConfiguration消费原缓存：更新／删除及另�
     try {
       const open = async (gatewayId, predicate = () => true) => {
         const pendingWrite = nextWrite(predicate);
-        const root = `boxteam://${gatewayId}/workspace/workspace-A/resources/files/root`;
+        const root = `backyard://${gatewayId}/workspace/workspace-A/resources/files/root`;
         const uri = m.workspaceFileUri({ gatewayId, workspaceId: 'workspace-A' }, root, root);
         const settings = m.URI.joinPath(uri, '.vscode/settings.json');
         await f.files.createFolder(m.URI.joinPath(uri, '.vscode'));
@@ -215,7 +215,7 @@ test('真实非本地FolderConfiguration消费原缓存：更新／删除及另�
 test('真实默认值／scope／restricted变化和信任重解析只消费已加载正文，不重复读取或写缓存', async () => {
   await fixture(async f => {
     f.release();
-    const provider = new m.InMemoryFileSystemProvider(), registration = f.files.registerProvider('boxteam-file', provider);
+    const provider = new m.InMemoryFileSystemProvider(), registration = f.files.registerProvider('backyard-file', provider);
     const identity = new m.UriIdentityService(f.files), registry = m.Registry.as(m.Extensions.Configuration), log = new m.NullLogService();
     const regular = 'configurationCacheProbe.regular', restricted = 'configurationCacheProbe.restricted', scoped = 'configurationCacheProbe.scoped';
     const schema = (defaultValue, scope, restrictRegular) => ({ id: 'configuration-cache-reparse-probe', properties: {
@@ -232,7 +232,7 @@ test('真实默认值／scope／restricted变化和信任重解析只消费已�
     const snapshot = model => ({ regular: model.getValue(regular), restricted: model.getValue(restricted), scoped: model.getValue(scoped), tasks: model.getValue('tasks.version') });
     try {
       registry.registerConfiguration(currentSchema); registered = true;
-      const root = 'boxteam://gateway-reparse/workspace/workspace-A/resources/files/root';
+      const root = 'backyard://gateway-reparse/workspace/workspace-A/resources/files/root';
       const uri = m.workspaceFileUri({ gatewayId: 'gateway-reparse', workspaceId: 'workspace-A' }, root, root), directory = m.URI.joinPath(uri, '.vscode');
       const settings = m.URI.joinPath(directory, 'settings.json'); await f.files.createFolder(directory);
       for (const name of ['tasks', 'launch', 'mcp']) await f.files.writeFile(m.URI.joinPath(directory, name + '.json'), m.VSBuffer.fromString(name === 'tasks' ? '{"version":"2.0.0","tasks":[]}' : '{}'));

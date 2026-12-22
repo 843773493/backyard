@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -64,7 +64,7 @@ class ReadyResponses:
             data = {"data": {"gateway_id": self.gateway_id}, "request_id": request_id}
         else:
             assert request.url.path == WORKSPACE_HEALTH and not request.url.params
-            assert request.headers["X-BoxTeam-Target-Gateway-Id"] == GATEWAY_ID
+            assert request.headers["X-Backyard-Target-Gateway-Id"] == GATEWAY_ID
             status = self.workspace_http_statuses.pop(0) if len(self.workspace_http_statuses) > 1 else self.workspace_http_statuses[0]
             request_id = self.workspace_request_id
             data = {"workspace_id": self.workspace_id, "status": self.workspace_status} if status == 200 else {

@@ -7,17 +7,17 @@
 ```text
 workspaces/
 ├── default_test_workspace/                 通用项目文件和多模态输入
-│   ├── .boxteam/workspace-identity.json    固定工作区身份
+│   ├── .bkyd/workspace-identity.json    固定工作区身份
 │   ├── assets/                             图片、视频等输入资源
 │   └── src/                                示例工程源文件
-│   └── .boxteam/workspace-identity.json    固定工作区身份
-│   └── .boxteam/workspace-identity.json    固定工作区身份
+│   └── .bkyd/workspace-identity.json    固定工作区身份
+│   └── .bkyd/workspace-identity.json    固定工作区身份
 ├── model_tool_test_workspace/              apply_patch、edit_file 场景输入
 │   ├── apply_patch/<scenario>/              补丁工具的最小初始文件
 │   └── edit_file/exact_replacement/          精确替换的目标文本样本
 └── custom_tool_test_workspace/              扩展工具说明与历史生成清单
     ├── rollout-fixture.json                 运行时历史生成器的输入
-    └── .boxteam/
+    └── .bkyd/
         ├── AGENTS.md                        测试工作区约束
         └── skills/                          模板内的测试专用 Skill
 ```

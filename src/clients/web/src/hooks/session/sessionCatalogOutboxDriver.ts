@@ -666,7 +666,7 @@ export function createSessionCatalogOutboxDriver(
  * 只广播分区键，不广播命令体：接收方一律从 IndexedDB 重读，避免通道里出现两份
  * 可能分叉的 outbox 副本。
  */
-export const CATALOG_OUTBOX_BROADCAST_CHANNEL = "boxteam-session-catalog-outbox";
+export const CATALOG_OUTBOX_BROADCAST_CHANNEL = "backyard-session-catalog-outbox";
 
 /** 基于 BroadcastChannel 的生产广播实现；环境不支持时由调用方跳过。 */
 export function createCatalogOutboxBroadcaster(

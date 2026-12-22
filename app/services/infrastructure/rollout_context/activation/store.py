@@ -14,7 +14,6 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import lru_cache
-from pathlib import Path
 
 from app.core.sqlite_state import utc_now_text as _now
 from app.domain.itemized.hashing import canonical_json_bytes
@@ -41,10 +40,12 @@ from app.services.infrastructure.rollout_context.activation.common import (
     SNAPSHOT_COLUMNS,
     SNAPSHOT_CONFLICT_CODE,
     SNAPSHOT_FACT_COLUMNS,
+    LineageIndex,
     ResourceActivationLineageBodyStore,
     ResourceActivationStoreError,
     _detail_ref_from_key,
     _detail_ref_key,
+    index_lineage_manifest,
     lineage_manifest,
     lineage_manifest_digest,
 )
@@ -59,6 +60,9 @@ from app.services.infrastructure.rollout_context.activation.reads import (
 from app.services.infrastructure.rollout_context.activation.schema import (
     require_resource_activation_schema,
 )
+from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
+)
 from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_text,
 )
@@ -69,7 +73,7 @@ class ResourceActivationStore(ResourceActivationReadMixin):
 
     def check_fork_target_resources(
         self, connection: sqlite3.Connection, source: ResourceTargetFacts, target: ResourceTargetContext,
-        *, choices: Mapping[str, ResourceTargetAction], selected_only: bool, captured_node: Path,
+        *, choices: Mapping[str, ResourceTargetAction], selected_only: bool,
     ) -> None:
         """技能等资源只导入历史 activation backing，不激活当前 registry 的新修订。"""
         selection = (
@@ -87,8 +91,8 @@ class ResourceActivationStore(ResourceActivationReadMixin):
         # captured catalog 与正文在本次校验中已冻结；父、当前及重试来源清单最多保留三份，
         # 避免每个 binding 重读整份清单。结果仅活到本次调用结束，下次仍重新读取并验摘要。
         @lru_cache(maxsize=3)
-        def read_lineage(ref: DetailRef) -> tuple[Mapping[str, object], str]:
-            return read_captured_lineage_manifest(connection, ref, captured_node=captured_node)
+        def read_lineage(ref: DetailRef) -> tuple[LineageIndex, str]:
+            return index_lineage_manifest(*read_captured_lineage_manifest(connection, ref))
 
         for session_id, thread_id, snapshot_id in connection.execute(
             "SELECT snapshot.session_id,snapshot.thread_id,snapshot.activation_snapshot_id "
@@ -98,24 +102,28 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                 self._read_raw_snapshot(
                     connection, session_id=session_id, thread_id=thread_id,
                     activation_snapshot_id=snapshot_id,
-                ), read_lineage_manifest=read_lineage,
+                ), read_lineage=read_lineage,
             )
-            for binding in snapshot.bindings:
+            # 按恢复 snapshot 的 binding 顺序批量读取正文 manifest；缺失行仍参与逐项校验。
+            bodies = connection.execute(
+                "SELECT detail.source_revision,detail.content_length,detail.availability,detail.required,detail.checkpoint_ns "
+                "FROM resource_activation_bindings binding LEFT JOIN context_plan_details detail USING(detail_ref) "
+                "WHERE binding.session_id=? AND binding.thread_id=? AND binding.activation_snapshot_id=? "
+                "ORDER BY binding.activation_ordinal",
+                (session_id, thread_id, snapshot_id),
+            )
+            for binding, body in zip(snapshot.bindings, bodies, strict=True):
                 available = binding.availability == "available"
                 if available:
                     if binding.detail_ref is None:
                         raise ValueError("resource-activation-unavailable: 冻结资源正文缺少 typed detail")
+                    if body[:-1] != (binding.content_hash, binding.content_length, "available", 1):
+                        raise ValueError("source-mismatch: activation 正文与冻结 detail manifest 不一致")
                     assembly_id = binding_assembly_id(
                         connection, snapshot, binding, storage_owner=storage_owner,
-                        read_lineage_manifest=read_lineage,
+                        checkpoint_ns=body[-1], read_lineage=read_lineage,
                     )
                     binding.detail_ref.require_owner(session_id, thread_id, assembly_id)
-                    body = connection.execute(
-                        "SELECT source_revision,content_length,availability,required FROM context_plan_details WHERE detail_ref=?",
-                        (_detail_ref_key(binding.detail_ref, field="detail_ref"),),
-                    ).fetchone()
-                    if body != (binding.content_hash, binding.content_length, "available", 1):
-                        raise ValueError("source-mismatch: activation 正文与冻结 detail manifest 不一致")
                 resource_uri = source.resource_uri if binding.display_uri is None else binding.display_uri
                 decision = check_resource_target(
                     replace(source, resource_uri=resource_uri, available=available, required_for_context=available,
@@ -335,6 +343,16 @@ class ResourceActivationStore(ResourceActivationReadMixin):
                     ),
                 ),
             )
+        if connection.execute(
+            "SELECT 1 FROM resource_activation_bindings binding "
+            "LEFT JOIN context_plan_details detail USING(detail_ref) "
+            "WHERE binding.session_id=? AND binding.thread_id=? AND binding.activation_snapshot_id=? "
+            "AND json_extract(binding.detail_ref,'$.assembly_id')=? "
+            "AND (detail.status IS NOT 'available' OR detail.source_revision IS NOT binding.content_hash "
+            "OR detail.content_length IS NOT binding.content_length) LIMIT 1",
+            (snapshot.owner_session_id, snapshot.owner_thread_id, snapshot.activation_snapshot_id, RESOURCE_BODY_OWNER),
+        ).fetchone():
+            raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "共享资源正文缺失或与冻结 binding 不一致")
 
     def save_snapshot(
         self,

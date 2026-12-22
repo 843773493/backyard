@@ -114,7 +114,6 @@ def _activation_snapshot(
     body_ref = ResourceActivationBodyStore(saver._storage, saver._detail_store).write_resource_bodies(
         owner_session_id=binding.session_id,
         owner_thread_id=binding.thread_id,
-        activation_snapshot_id=snapshot_id,
         payloads=({'payload': 'resource-body'},),
         checkpoint_ns='',
     )[0][0]
@@ -141,7 +140,7 @@ def _activation_snapshot(
         bindings=(
             ResourceProvenanceRef(
                 resource_id="skill:demo",
-                display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+                display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
                 resource_kind="skills",
                 owner_scope="session",
                 facet="activation",

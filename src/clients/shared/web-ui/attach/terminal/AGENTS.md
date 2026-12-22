@@ -4,7 +4,7 @@
 
 页面与依赖由目标 Gateway 的 `/api/gateway/attach/terminal/` 直接提供，不再启动独立 Node 静态进程。页面必须带明确 Gateway、工作区和资源身份；业务操作沿原 Workspace owner API，交互 WebSocket 使用 transport grant 返回的精确插件实例服务引用。
 
-`main.js` 从 Node SDK 的 `@boxteam/plugin-sdk/terminal-command-markers` 读取命令文本过滤器。Gateway 保持既有模块 URL，通过页面 import map 解析。页面在输入边界沿用空值到空串的转换，原始输出、sequence及ACK合同不因展示过滤改变；后端提供display_buffer时直接消费该字段。
+`main.js` 从 Node SDK 的 `@backyard/plugin-sdk/terminal-command-markers` 读取命令文本过滤器。Gateway 保持既有模块 URL，通过页面 import map 解析。页面在输入边界沿用空值到空串的转换，原始输出、sequence及ACK合同不因展示过滤改变；后端提供display_buffer时直接消费该字段。
 
 `terminalSnapshot.js` 供 attach 页面和只读终端共用，按 `display_dimensions` 回放 `display_buffer`，再适配当前容器。attach 页在该快照绘制完成后确认序号。
 

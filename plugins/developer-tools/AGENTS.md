@@ -14,7 +14,7 @@
 
 # 规范
 
-- 包 ID 为 `boxteam.developer-tools`，服务使用 workspace scope。发行与开发使用同一装配入口。
+- 包 ID 为 `backyard.developer-tools`，服务使用 workspace scope。发行与开发使用同一装配入口。
 - 使用发行工具清单锁定的 Bun 与目标 Node。在复制到仓库外的包目录运行：
 
   ```sh

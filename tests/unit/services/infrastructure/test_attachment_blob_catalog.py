@@ -123,7 +123,7 @@ def _attach(name: str, content_type: str, data: bytes) -> AttachmentRef:
 
 
 def _original_files(workspace_root: Path) -> list[Path]:
-    return sorted((workspace_root / ".boxteam/attachments").glob("*/*/*/att_*/original/content"))
+    return sorted((workspace_root / ".bkyd/attachments").glob("*/*/*/att_*/original/content"))
 
 
 def _original_path(store: AttachmentBlobStore, file_id: str) -> Path:
@@ -132,8 +132,8 @@ def _original_path(store: AttachmentBlobStore, file_id: str) -> Path:
 
 def _store(tmp_path: Path, session_bundle_factory, *session_ids: str) -> AttachmentBlobStore:
     for session_id in session_ids:
-        session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
-    return AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.sqlite"))
+        session_bundle_factory(tmp_path / ".bkyd" / "sessions", session_id)
+    return AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".bkyd/resources.sqlite"))
 
 
 async def test_upload_restricts_original_before_publication(
@@ -185,7 +185,7 @@ async def test_upload_permission_failure_aborts_without_publishing_directory(
         assert store._catalog.connection.execute("SELECT * FROM attachment_directories").fetchall() == []
         assert [row[0] for row in store._catalog.connection.execute("SELECT state FROM attachment_directory_ingests")] == ["aborted"]
         assert _original_files(tmp_path) == []
-        assert list((tmp_path / ".boxteam/attachments/.staging").iterdir()) == []
+        assert list((tmp_path / ".bkyd/attachments/.staging").iterdir()) == []
         with closing(store._open_control_store(SESSION_A)) as control:
             assert [row[0] for row in control.connection.execute("SELECT state FROM session_operation_leases")] == ["failed"]
     finally:
@@ -219,7 +219,7 @@ async def attachment_tool_owner(fork_capture, tmp_path, frozen_provider_wire, fr
     """由真实 ingress、prepare/seal 和 canonical tool-call 建立原工具 capability。"""
     store, record = fork_capture
     ref = (await store.persist_inline(SESSION_A, [_attach("input.txt", "text/plain", b"first\noriginal attachment\n")], thread_id=record.source_thread_id, message_id="msg_" + create_uuid_hex(namespace="message")))[0]
-    saver = RolloutCheckpointSaver(tmp_path / ".boxteam" / "sessions", attachment_store=store)
+    saver = RolloutCheckpointSaver(tmp_path / ".bkyd" / "sessions", attachment_store=store)
     content = UserContentBuilder(attachment_service=AttachmentContentService(workspace_root=tmp_path, attachment_store=store)).build("读取本次附件", [ref])
     accepted = saver.accept_turn(SESSION_A, thread_id=record.source_thread_id,
         accepted_ingress_id="attachment-ingress", acceptance_idempotency_key="attachment-accept",
@@ -300,7 +300,7 @@ def fork_source_point_service(attachment_tool_owner):
         assert session_id == owner.session_id
         return SimpleNamespace(
             workspace_id="wksp_019b781159d47374805bc4427d081a14", title="来源会话",
-            uri=f"boxteam://workspace/wksp_019b781159d47374805bc4427d081a14/resources/session/{session_id}",
+            uri=f"backyard://workspace/wksp_019b781159d47374805bc4427d081a14/resources/session/{session_id}",
         )
 
     async def get_goal(session_id):
@@ -382,7 +382,7 @@ def fork_attachment_projection(fork_capture, tmp_path, monkeypatch):
         return original(self, session_id, thread_id, file_id)
 
     monkeypatch.setattr(AttachmentBlobStore, "project_attachment", project)
-    saver = RolloutCheckpointSaver(tmp_path / ".boxteam" / "sessions", attachment_store=store)
+    saver = RolloutCheckpointSaver(tmp_path / ".bkyd" / "sessions", attachment_store=store)
     return saver._storage.attachment_projection, calls
 
 
@@ -728,13 +728,13 @@ async def test_fork_attachment_same_length_damage_never_reuses_stat_cache(fork_c
 @pytest.mark.parametrize(
     "file_id",
     [
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/attachments/../../etc/passwd",
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/attachments/att_1/../x",
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/other/att_1",
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/attachments",
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/attachments/att_{'1' * 32}?owner=other",
-        f"boxteam://workspace/test/resources/session/{SESSION_A}/attachments/att_{'1' * 32}#other",
-        f"boxteam-session://{SESSION_A}/attachments/att_{'1' * 32}",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/attachments/../../etc/passwd",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/attachments/att_1/../x",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/other/att_1",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/attachments",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/attachments/att_{'1' * 32}?owner=other",
+        f"backyard://workspace/test/resources/session/{SESSION_A}/attachments/att_{'1' * 32}#other",
+        f"backyard-session://{SESSION_A}/attachments/att_{'1' * 32}",
         "/etc/passwd",
     ],
 )
@@ -917,7 +917,7 @@ async def test_model_manifest_exposes_directory_and_file_uris_without_physical_l
         assert manifest["metadata"]["file_id"] == stored.file_id
         assert manifest["metadata"]["directory_uri"] == stored.directory_uri
         assert stored.file_id in manifest["text"] and stored.directory_uri in manifest["text"]
-        assert ".boxteam/attachments" not in str(built) and str(tmp_path) not in str(built)
+        assert ".bkyd/attachments" not in str(built) and str(tmp_path) not in str(built)
 
 
 # ----------------------------------------------------------------------
@@ -1022,7 +1022,7 @@ async def test_read_thumbnail_rejects_non_image(tmp_path, session_bundle_factory
 
 
 def _catalog(tmp_path: Path) -> AttachmentBlobCatalog:
-    return AttachmentBlobCatalog(tmp_path / ".boxteam/attachments/catalog.sqlite",
+    return AttachmentBlobCatalog(tmp_path / ".bkyd/attachments/catalog.sqlite",
                                  workspace_id="a475d596-039d-48db-a14c-a0cbf7b4b58c")
 
 
@@ -1123,7 +1123,7 @@ def test_released_directory_preserves_only_explicit_retention_commitment(tmp_pat
 
 
 def _flip_fence_to_deleting(tmp_path: Path) -> None:
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     session_dir = next(
         path
         for path in sessions_root.rglob(SESSION_A)
@@ -1171,7 +1171,7 @@ async def test_publish_rejects_when_pin_token_invalidated(
 
     def _rename_then_takeover(*args, **kwargs):
         original(*args, **kwargs)
-        sessions_root = tmp_path / ".boxteam" / "sessions"
+        sessions_root = tmp_path / ".bkyd" / "sessions"
         session_dir = next(path for path in sessions_root.rglob(SESSION_A) if path.is_dir())
         control = SessionControlStore(session_dir / "session-control.sqlite")
         try:
@@ -1260,7 +1260,7 @@ async def test_recover_session_cleans_only_staging_owned_by_original_ingest_reco
         unknown = staging_root / ("ing_" + "8" * 32)
         unknown.mkdir(parents=True)
         (unknown / "unknown.txt").write_text("无归属文件不得被扫描吸收或删除")
-        saver = RolloutCheckpointSaver(tmp_path / ".boxteam/sessions", attachment_store=store)
+        saver = RolloutCheckpointSaver(tmp_path / ".bkyd/sessions", attachment_store=store)
         assert store.recover_session(SESSION_A, messages=saver) == ()
         now = datetime.now(UTC)
         thread = store._path_resolver.main_thread_id(SESSION_A)
@@ -1290,7 +1290,7 @@ async def test_pending_fork_claim_retains_only_source_directory_until_original_o
     (snapshot,) = store.capture_fork_attachments(record, same_storage_owner=True, references=((source.file_id, True),))
     assert snapshot.target_action == "reuse_reference" and snapshot.claim_id is not None
     assert snapshot.target_file_id == source.file_id and snapshot.target_file_id != target.file_id
-    saver = RolloutCheckpointSaver(tmp_path / ".boxteam/sessions", attachment_store=store)
+    saver = RolloutCheckpointSaver(tmp_path / ".bkyd/sessions", attachment_store=store)
     assert await store.recover_pending_ingests(messages=saver) == 2
     with closing(store._open_control_store(SESSION_A)) as control:
         assert control.list_non_terminal_leases() == ()
@@ -1341,8 +1341,8 @@ async def test_cross_domain_fork_import_does_not_merge_unrelated_target_upload(f
         (existing,) = await target.persist_inline(SESSION_B, [_attach("target.txt", "text/plain", body)], thread_id=thread, message_id="msg_existing")
         source_domain, target_domain = source.workspace_id, target.workspace_id
         request = SessionForkRequest(idempotency_key="independent-import", mode="last_completed_turn_fork", source_view_id="source-view", source_view_revision=0,
-            source_uri=f"boxteam://workspace/{source_domain}/resources/session/{SESSION_A}/threads/{initial.source_thread_id}",
-            target_container_uri=f"boxteam://workspace/{target_domain}/resources/workspace_sessions", creation_kind="new_session_main",
+            source_uri=f"backyard://workspace/{source_domain}/resources/session/{SESSION_A}/threads/{initial.source_thread_id}",
+            target_container_uri=f"backyard://workspace/{target_domain}/resources/workspace_sessions", creation_kind="new_session_main",
             resources=[{"resource_uri": ref.file_id, "action": "copy_snapshot"}])
         record = replace(initial, target_thread_id=thread, request_json=json.dumps({**request.model_dump(mode="json"),
             "target_main_thread_id": thread, "source_storage_domain_id": source_domain, "target_storage_domain_id": target_domain,
@@ -1401,8 +1401,8 @@ async def fork_import_target(fork_capture, tmp_path, session_bundle_factory):
     target_domain = target._path_resolver.catalog_store.get_node(SESSION_B).workspace_id
     request = SessionForkRequest(
         idempotency_key="import-staging", mode="last_completed_turn_fork", source_view_id="source-view", source_view_revision=0,
-        source_uri=f"boxteam://workspace/{source_domain}/resources/session/{SESSION_A}/threads/{initial.source_thread_id}",
-        target_container_uri=f"boxteam://workspace/{target_domain}/resources/workspace_sessions",
+        source_uri=f"backyard://workspace/{source_domain}/resources/session/{SESSION_A}/threads/{initial.source_thread_id}",
+        target_container_uri=f"backyard://workspace/{target_domain}/resources/workspace_sessions",
         creation_kind="new_session_main", resources=[{"resource_uri": ref.file_id, "action": "copy_snapshot"}],
     )
     record = replace(initial, target_thread_id=thread, request_json=json.dumps({

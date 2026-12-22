@@ -45,6 +45,7 @@ class RolloutContextStore:
         storage: RolloutStorage | None = None,
         fork_store_factory: Callable[[RolloutContextStore], RolloutForkStore] = RolloutForkStore,
         attachment_ref_projector: Callable[[str, str, str], dict[str, str]] | None = None,
+        register_history_prune: Callable[[str, str], None] | None = None,
     ) -> None:
         def recover_materialization(
             session_id: str,
@@ -60,6 +61,7 @@ class RolloutContextStore:
         self.storage = storage or RolloutStorage(
             sessions_dir, serde=serde, message_codec=message_codec,
             fork_recovery=recover_materialization, initialize_activation=create_resource_activation_schema,
+            register_history_prune=register_history_prune,
         )
         if storage is not None:
             storage._fork_recovery = recover_materialization

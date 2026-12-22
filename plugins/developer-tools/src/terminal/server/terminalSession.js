@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import { existsSync, watch } from "node:fs";
 import path from "node:path";

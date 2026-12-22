@@ -5,21 +5,21 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_MODEL_TARGET_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_MODEL_TARGET_FIXTURE);
 assert(fixture.artifacts, '必须指定正式测试产物目录');
 const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_model_target_isolation.py');
 const result = { phase: 'initialization', pageErrors: [], sessions: [], probes: [], initialization: [] };
 let page, token, failure;
 const quick = () => page.locator('.quick-input-widget');
-const menu = () => page.locator('.boxteam-search-dropdown');
+const menu = () => page.locator('.backyard-search-dropdown');
 const row = plan => menu().getByRole('option').filter({
   has: page.locator('.search-dropdown-label', { hasText: new RegExp(`^same-${plan}$`) }),
 });
 async function api(url, gatewayId, init = {}) {
   return page.evaluate(async ({ url, gatewayId, token, workspaceId, init }) => {
     const response = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json',
-      'X-Local-Token': token, ...(gatewayId ? { 'X-BoxTeam-Target-Gateway-Id': gatewayId,
-        'X-BoxTeam-Workspace-Id': workspaceId } : {}) } });
+      'X-Local-Token': token, ...(gatewayId ? { 'X-Backyard-Target-Gateway-Id': gatewayId,
+        'X-Backyard-Workspace-Id': workspaceId } : {}) } });
     const body = await response.json();
     if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
     return { data: body.data, requestId: body.request_id };
@@ -28,9 +28,9 @@ async function api(url, gatewayId, init = {}) {
 const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
 async function open(index) {
   const session = result.sessions[index];
-  await command('_workbench.open', `boxteam-thread://${fixture.gatewayIds[index]}/${fixture.workspaceId}/${session.session_id}/${session.thread_id}`,
+  await command('_workbench.open', `backyard-thread://${fixture.gatewayIds[index]}/${fixture.workspaceId}/${session.session_id}/${session.thread_id}`,
     [undefined, { pinned: true }]);
-  const thread = page.locator(`.editor-group-container.active section.boxteam-thread[data-session-id="${session.session_id}"]`);
+  const thread = page.locator(`.editor-group-container.active section.backyard-thread[data-session-id="${session.session_id}"]`);
   await expect(thread.getByTestId('composer-input')).toBeEditable();
   return thread;
 }
@@ -126,7 +126,7 @@ try {
   await closePicker();
   result.phase = 'same-uuid-owner-isolation';
   await verifyPreferences();
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
   await verifyPreferences();
@@ -134,7 +134,7 @@ try {
   result.phase = 'settings-and-native-credentials';
   for (const index of [1, 0]) {
     await open(index);
-    await command('boxteam.settings.modelsProviders', { gatewayId: fixture.gatewayIds[index], workspaceId: fixture.workspaceId }, 'primary', 'backup');
+    await command('backyard.settings.modelsProviders', { gatewayId: fixture.gatewayIds[index], workspaceId: fixture.workspaceId }, 'primary', 'backup');
     const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
     await expect(form.locator('article[data-definition-id="primary"] section[data-model-id="backup"]')).toBeVisible();
     const panel = form.getByRole('region', { name: '发现与测试模型', exact: true });
@@ -146,8 +146,8 @@ try {
     const response = await started;
     assert.equal(response.status(), 200, await response.text());
     const request = response.request(), headers = request.headers(), body = request.postDataJSON();
-    assert.equal(headers['x-boxteam-target-gateway-id'], fixture.gatewayIds[index]);
-    assert.equal(headers['x-boxteam-workspace-id'], fixture.workspaceId);
+    assert.equal(headers['x-backyard-target-gateway-id'], fixture.gatewayIds[index]);
+    assert.equal(headers['x-backyard-workspace-id'], fixture.workspaceId);
     assert.equal(body.gateway_id, fixture.gatewayIds[index]);
     assert.equal(body.workspace_id, fixture.workspaceId);
     assert.equal(body.provider_id, 'primary');

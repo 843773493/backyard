@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { Worker } from "node:worker_threads";
 import { mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
-import { startMaintenance } from "@boxteam/plugin-sdk/maintenance";
+import { startMaintenance } from "@backyard/plugin-sdk/maintenance";
 
 const context = TestRunContext.fromTestFile(fileURLToPath(import.meta.url));
 const workspace = context.workspaceRoot;

@@ -32,7 +32,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(prepare_test_workspace(
         workspace_root=context.output_root / "workspace",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     ))
 
 
@@ -67,7 +67,7 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
         template_items=(),
     )
     install_test_workspace_config(workspace_root=other, config_path=Path(e2e_workspace_config_path),
-                                  schema_path=workspace / ".boxteam/workspace_schema.jsonc")
+                                  schema_path=workspace / ".bkyd/workspace_schema.jsonc")
     gateway_url = f"http://127.0.0.1:{catalog_gateway_port}"
     plugin_ids = frozenset({"terminal", "browser"})
     for target_workspace in (workspace, other):
@@ -80,27 +80,27 @@ async def test_quick_access_catalog_targets_use_original_navigation_and_exact_th
     (workspace / "uri-bom.txt").write_bytes(b"\xef\xbb\xbfBOM original\r\n")
     for target, label in ((workspace, "A"), (other, "B")):
         (target / "AGENTS.md").write_text(f"# source AGENTS {label}\n", encoding="utf-8")
-        skill = target / ".boxteam/skills/quick-source"
+        skill = target / ".bkyd/skills/quick-source"
         skill.mkdir(parents=True, exist_ok=True)
         (skill / "SKILL.md").write_text(
             f"---\nname: quick-source\ndescription: 只读来源验收\n---\n# source Skill {label}\n", encoding="utf-8",
         )
     result_path = context.artifacts_dir / "catalog-targets.json"
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     seed_developer_tools_package(prepared_developer_tools_package, gateway_home)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=catalog_gateway_port,
-        boxteam_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        backyard_home=gateway_home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["bun", "tests/e2e/clients/web/quick_access_catalog_targets.mjs"]
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             result = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_CATALOG_OTHER_WORKSPACE": str(other),
-                     "BOXTEAM_CATALOG_WORKSPACE": str(workspace),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_CATALOG_OTHER_WORKSPACE": str(other),
+                     "BACKYARD_CATALOG_WORKSPACE": str(workspace),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=120, check=False,
             )

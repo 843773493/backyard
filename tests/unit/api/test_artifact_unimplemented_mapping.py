@@ -23,7 +23,7 @@ def artifact_dto() -> ArtifactDTO:
         job_id="job_x",
         type="markdown",
         name="x.md",
-        path="boxteam://workspace/absent-workspace/resources/files/root/x.md",
+        path="backyard://workspace/absent-workspace/resources/files/root/x.md",
     )
 
 
@@ -84,8 +84,8 @@ async def test_get_artifact_wraps_success_in_api_response(artifact_dto: Artifact
 
 
 @pytest.mark.parametrize("uri", [
-    "boxteam://workspace/absent-workspace/resources/files/root/x.md",
-    "boxteam://gateway_peer/workspace/absent-workspace/resources/files/root/%E4%BA%A7%E7%89%A9%20x.md",
+    "backyard://workspace/absent-workspace/resources/files/root/x.md",
+    "backyard://gateway_peer/workspace/absent-workspace/resources/files/root/%E4%BA%A7%E7%89%A9%20x.md",
 ])
 def test_artifact_response_preserves_dangling_local_and_federated_uri(
     artifact_dto: ArtifactDTO, uri: str,
@@ -102,7 +102,7 @@ def test_artifact_response_preserves_dangling_local_and_federated_uri(
     "relative/native-artifact-marker/x.md",
     "file:///tmp/native-artifact-marker/x.md",
     "https://native-artifact-marker/x.md",
-    "boxteam://workspace/native-artifact-marker/resources/files/root/x.md?revision=1",
+    "backyard://workspace/native-artifact-marker/resources/files/root/x.md?revision=1",
 ])
 def test_artifact_response_rejects_native_and_invalid_addresses(
     artifact_dto: ArtifactDTO, path: str,

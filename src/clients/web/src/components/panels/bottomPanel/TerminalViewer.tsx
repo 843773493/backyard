@@ -6,7 +6,7 @@ import { t } from "../../../../../shared/core/i18n/index.js";
 import { buildGatewayAttachUrl } from "../../../utils/attachUrls";
 import { errorMessage } from "../../../utils/errorMessage";
 import { stripTerminalNamePrefix } from "../../../state/display/resourceDisplay";
-import { TerminalOutput } from "./TerminalOutput";
+import { TerminalSnapshotView } from "./TerminalSnapshotView";
 import { mountTerminalDisplay, type TerminalDisplayStatus } from "./terminalDisplay";
 
 type TerminalFrameAction = "connect" | "disconnect" | "search" | "refresh";
@@ -121,7 +121,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
       if (entry?.resource_id !== resourceId || !mounted || !frame?.contentWindow || frame.parentElement !== slotRef.current || frame.src !== mounted.source || !frameUrl) {
         throw new Error(t("workbench.resource.sourceMismatch"));
       }
-      frame.contentWindow.postMessage({ type: "boxteam.terminal.action", terminalId: resourceId, action }, new URL(frameUrl).origin);
+      frame.contentWindow.postMessage({ type: "backyard.terminal.action", terminalId: resourceId, action }, new URL(frameUrl).origin);
       if (action === "connect" || action === "disconnect") {
         connectionIntent?.setDisconnected(resourceId, action === "disconnect");
       }
@@ -136,7 +136,7 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
       ].filter(Boolean).join("\n")} />
     </div>}
     {entry && stopped && workspaceId ? (
-        <TerminalOutput
+        <TerminalSnapshotView
           key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
           apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
         />
@@ -155,14 +155,14 @@ export const TerminalViewer = forwardRef<TerminalViewerHandle, TerminalViewerPro
                 ? attach.error
                 : t("bottom.terminal.attach.timeoutDetail")}
             </span>
-            {attach && "error" in attach && workspaceId ? <TerminalOutput
+            {attach && "error" in attach && workspaceId ? <TerminalSnapshotView
               key={`${workspaceId}:${entry.resource_id}:${entry.owner_revision}:${outputReloadToken}`}
               apiPort={apiPort} workspaceId={workspaceId} resourceId={entry.resource_id}
             /> : null}
             {attach && "error" in attach ? null : (
               <button
                 type="button"
-                className="bt-error-action"
+                className="bkyd-error-action"
                 onClick={() => setFrameReloadToken((token) => token + 1)}
               >
                 {t("bottom.terminal.retryConnection")}

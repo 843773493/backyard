@@ -11,7 +11,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
@@ -38,8 +38,8 @@ def workspace_owner_browser_environment(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest,
 ) -> None:
     # autouse 先于网络装具运行；两台 Gateway 沿原静态页面挂载服务同一正式产物。
-    assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
 
 
@@ -75,7 +75,7 @@ def test_real_workbench_restores_distinct_gateway_owners(
             _git(repository, "commit", "--allow-empty", "-qm", "history parent")
         # 装具自己的日志与 SQLite 不影响要测的业务文件；Git 状态的内部目录语义由仓库单测单独验收。
         with (repository / ".git/info/exclude").open("a", encoding="utf-8") as ignore:
-            ignore.write("\n.boxteam/\n")
+            ignore.write("\n.backyard/\n")
         if index == 0:
             (root / ".gitignore").write_text("out/\n", encoding="utf-8")
             _git(repository, "add", "--", ".gitignore")
@@ -162,8 +162,8 @@ def test_real_workbench_restores_distinct_gateway_owners(
     deadline = time.monotonic() + 15
     while True:
         allowed = network.clients[0].get("/api/v1/config/sources/workspace_root_mutable_override", headers={
-            "X-BoxTeam-Target-Gateway-Id": network.gateway_ids[1],
-            "X-BoxTeam-Workspace-Id": network.workspace_id,
+            "X-Backyard-Target-Gateway-Id": network.gateway_ids[1],
+            "X-Backyard-Workspace-Id": network.workspace_id,
         })
         if allowed.status_code == 200:
             break
@@ -177,13 +177,13 @@ def test_real_workbench_restores_distinct_gateway_owners(
         completed = subprocess.run(
             guarded, cwd=context.project_root, capture_output=True, text=True, timeout=285, check=False,
             env={**os.environ, **temporary,
-                 "BOXTEAM_BROWSER_BASE_URL": str(network.clients[0].base_url),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                 "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
-                 "BOXTEAM_BROWSER_LOCAL_WORKSPACE": str(network.workspace_roots[0]),
-                 "BOXTEAM_BROWSER_PEER_WORKSPACE": str(network.workspace_roots[1]),
-                 "BOXTEAM_BROWSER_GIT_REMOTE": remote.as_uri(),
-                 "BOXTEAM_BROWSER_CDP_PORT": str(integration_ports_for_file(context.test_file).port("contrast-cdp")),
+                 "BACKYARD_BROWSER_BASE_URL": str(network.clients[0].base_url),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                 "BACKYARD_BROWSER_LOCAL_WORKSPACE": str(network.workspace_roots[0]),
+                 "BACKYARD_BROWSER_PEER_WORKSPACE": str(network.workspace_roots[1]),
+                 "BACKYARD_BROWSER_GIT_REMOTE": remote.as_uri(),
+                 "BACKYARD_BROWSER_CDP_PORT": str(integration_ports_for_file(context.test_file).port("contrast-cdp")),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
         )
     (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

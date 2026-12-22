@@ -96,7 +96,7 @@ describe("child thread 列表 API", () => {
     expect(requestUrl).toContain(
       "/api/v1/sessions/ses%2Fneeds%20encoding/child-threads",
     );
-    expect(new Headers(requestInit?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(requestInit?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000001");
   });
 
@@ -174,7 +174,7 @@ describe("会话上下文 Fork API", () => {
       thread_id: "thread/display", item_id: "item/display",
       source_view_id: "view/display", source_view_revision: "0",
     });
-    expect(new Headers(requestInit?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(requestInit?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000002");
     expect([point.source_view_id, point.source_view_revision, point.anchor_item_id])
       .toEqual(["view/display", 0, "item/display"]);
@@ -191,10 +191,10 @@ describe("会话上下文 Fork API", () => {
 
     const payload = {
       idempotency_key: "fork-request-1",
-      source_uri: "boxteam://workspace/ws_source/resources/session/ses_parent/thread/tid_source",
+      source_uri: "backyard://workspace/ws_source/resources/session/ses_parent/thread/tid_source",
       source_view_id: "view-selected", source_view_revision: 4, anchor_item_id: "item-selected",
       mode: "view_prefix_fork" as const, anchor_mode: "inclusive" as const,
-      target_container_uri: "boxteam://workspace/ws_source/resources/session/ses_parent",
+      target_container_uri: "backyard://workspace/ws_source/resources/session/ses_parent",
       creation_kind: "new_child_thread" as const, relationship: "detached" as const, resources: [],
     };
     await forkSessionContext(48_308, "ses parent", payload, gatewayWorkspaceKey({ gateway_id: "gateway-test", workspace_id: "00000000-0000-4000-8000-000000000001" }));
@@ -202,7 +202,7 @@ describe("会话上下文 Fork API", () => {
     expect(requestUrl).toContain("/api/v1/sessions/ses%20parent/fork-context");
     expect(requestInit?.method).toBe("POST");
     expect(JSON.parse(String(requestInit?.body))).toEqual(payload);
-    expect(new Headers(requestInit?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(requestInit?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000001");
   });
 });

@@ -11,6 +11,7 @@ from app.services.infrastructure.config_service import ConfigService
 
 if TYPE_CHECKING:
     from app.abstractions.job_event_bus import JobEventBusProtocol
+    from app.agents.policy.custom_tool_spec import ParsedCustomToolSpec
     from app.runtime.agent_runtime import AgentRuntimeDependencyProvider
     from app.services.infrastructure.mcp.catalog_owner import McpCatalogPublication
     from app.services.orchestration.background_work.mailbox import BackgroundMailbox
@@ -46,7 +47,7 @@ class AgentToolCatalog:
         self._workspace_root = workspace_root
         # 构造锁只保护本 owner 的缓存，不占配置／MCP publication 锁。
         self._lock = RLock()
-        self._cache: dict[str, tuple[tuple[str, str, int], list[dict[str, Any]]]] = {}
+        self._cache: dict[str, tuple[tuple[object, ...], list[dict[str, Any]]]] = {}
 
     def list_tool_definitions(
         self, agent_id: str | None = None,
@@ -56,13 +57,15 @@ class AgentToolCatalog:
             with self._config_service.publication_lock:
                 snapshot = self._config_service.get_active_snapshot()
                 publication = owner.publication_snapshot()
+                contributions = self._dependencies.get_contribution_tool_specs()
             with self._config_service.use_snapshot(snapshot):
                 resolved = self._config_service.validate_agent_id(agent_id)
                 binding = publication.binding_ref
-                key = (snapshot.revision, binding.catalog_revision, binding.generation)
+                key = (snapshot.revision, binding.catalog_revision, binding.generation,
+                       tuple((spec.name, spec.workspace_registration) for spec in contributions))
                 cached = self._cache.get(resolved)
                 if cached is None or cached[0] != key:
-                    definitions = self._build_definitions(resolved, publication)
+                    definitions = self._build_definitions(resolved, publication, contributions)
                     # 每个当前 Agent 一份可序列化定义；不保留旧代、闭包或凭据。
                     active_agents = set(self._config_service.list_agents())
                     self._cache = {name: value for name, value in self._cache.items() if name in active_agents}
@@ -77,7 +80,7 @@ class AgentToolCatalog:
                 return snapshot, result
 
     def _build_definitions(
-        self, agent_id: str, publication: McpCatalogPublication,
+        self, agent_id: str, publication: McpCatalogPublication, contributions: tuple[ParsedCustomToolSpec, ...],
     ) -> list[dict[str, Any]]:
         from app.agents.custom_tools import CustomToolFactoryContext, build_custom_tools
         from app.agents.default_tools import build_default_tools
@@ -121,7 +124,7 @@ class AgentToolCatalog:
         specs = resolve_agent_custom_tool_specs(
             self._config_service.get_agent_tool_config(agent_id)["custom"],
             context=f"agent {agent_id} 的 tools.custom",
-            contributions=dependencies.get_contribution_tool_specs(),
+            contributions=contributions,
         )
         custom = build_custom_tools(specs, context=context)
         default = build_default_tools(

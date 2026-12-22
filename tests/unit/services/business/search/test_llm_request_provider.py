@@ -25,7 +25,8 @@ GATEWAY = "gateway_0123456789abcdef0123456789abcdef"
 @pytest.fixture
 def provider(catalog: SessionCatalogService):
     sessions = catalog._session_service
-    logs = LLMRequestLogReader(catalog._path_resolver.sessions_root, path_resolver=sessions.path_resolver)
+    logs = LLMRequestLogReader(catalog._path_resolver.sessions_root, path_resolver=sessions.path_resolver,
+                               limits=lambda _: (128, 64 * 1024**2))
     service = WorkspaceSearchService(catalog.workspace_id)
     register_llm_request_search(service, catalog, sessions, logs)
     return service, logs
@@ -39,10 +40,9 @@ async def test_provider_pages_original_session_records_and_binds_owner(catalog, 
             f"ses_00000000000070008000{index:012x}", sessions.workspace_id, None, f"Folder {index}")
     owners = [await sessions.create(SessionCreateRequest(title=f"请求来源 {index}")) for index in range(2)]
     for owner in owners:
-        directory = sessions.path_resolver.resolve_session_node_for_runtime(owner.session_id) / "logs" / "llm_requests"
-        directory.mkdir(parents=True)
-        (directory / "1000.json").write_text(json.dumps({"session_id": owner.session_id, "timestamp": 100,
-            "request": {"prompt": "请求词😀"}, "response": {}}), encoding="utf-8")
+        logs.append(owner.session_id, owner.thread_id, "agent", "job", json.dumps({
+            "session_id": owner.session_id, "timestamp": 100, "request": {"prompt": "请求词😀"}, "response": {},
+        }).encode(), logged_at=100, model_call_ids=set(), message_ids=set())
     request = WorkspaceSearchRequest(workspace_id=catalog.workspace_id, category="llm_request", operation="content",
                                      match_mode="literal", query="请求词😀", limit=1)
     hits = []
@@ -50,7 +50,7 @@ async def test_provider_pages_original_session_records_and_binds_owner(catalog, 
     for _ in range(5):
         result = await service.search(request.model_copy(update={"cursor": cursor}), gateway_id=GATEWAY)
         assert result.llm_requests and result.domain_page is result.llm_requests
-        assert result.llm_requests.items or result.state == "complete"
+        assert result.llm_requests.scanned_nodes <= 64
         hits.extend(result.llm_requests.items)
         cursor = result.llm_requests.cursor
         if result.state == "complete":
@@ -100,16 +100,18 @@ def request_log_http(catalog, provider):
 
 
 @pytest.fixture
-async def http_log_record(catalog):
+async def http_log_record(catalog, provider, monkeypatch):
     sessions = catalog._session_service
     owner = await sessions.create(SessionCreateRequest(title="原请求"))
     other = await sessions.create(SessionCreateRequest(title="其他 Session"))
+    monkeypatch.setattr("app.services.infrastructure.llm_request_log_reader.time_ns", lambda: 1000)
+    _, logs = provider
+    logs.append(owner.session_id, owner.thread_id, "agent", "job", json.dumps({
+        "session_id": owner.session_id, "timestamp": 100,
+        "request": {"prompt": "位置😀 cursor😀 cursor😀"}, "response": {},
+    }).encode(), logged_at=100, model_call_ids=set(), message_ids=set())
     directory = sessions.path_resolver.resolve_session_node_for_runtime(owner.session_id) / "logs" / "llm_requests"
-    directory.mkdir(parents=True)
-    path = directory / "1000.json"
-    path.write_text(json.dumps({"session_id": owner.session_id, "timestamp": 100,
-                               "request": {"prompt": "位置😀 cursor😀 cursor😀"}, "response": {}}))
-    return owner, other, path
+    return owner, other, directory / "1000.json"
 
 
 async def test_http_search_locate_rejects_deleted_and_other_session(catalog, request_log_http, http_log_record):
@@ -117,7 +119,7 @@ async def test_http_search_locate_rejects_deleted_and_other_session(catalog, req
 
     owner, other, path = http_log_record
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request_log_http), base_url="http://test",
-        headers={"X-Request-ID": "log-search-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "log-search-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         response = await client.post("/api/v1/search", json={"workspace_id": catalog.workspace_id,
             "category": "llm_request", "operation": "content", "match_mode": "literal", "query": "位置😀"})
         assert response.status_code == 200, response.text
@@ -153,15 +155,15 @@ async def test_http_search_locate_rejects_deleted_and_other_session(catalog, req
     ("body", "stale_request_log_cursor", "record_changed"),
 ])
 async def test_http_cursor_rejections_keep_original_owner_and_machine_reason(
-    catalog, request_log_http, http_log_record, change, code, reason,
+    catalog, provider, request_log_http, http_log_record, change, code, reason,
 ):
     import httpx
 
-    _owner, _other, path = http_log_record
+    owner, _other, path = http_log_record
     request = {"workspace_id": catalog.workspace_id, "category": "llm_request", "operation": "content",
                "match_mode": "literal", "query": "cursor😀", "limit": 1}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=request_log_http), base_url="http://test",
-        headers={"X-Request-ID": "log-cursor-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "log-cursor-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         first = await client.post("/api/v1/search", json=request)
         assert first.status_code == 200, first.text
         cursor = first.json()["data"]["llm_requests"]["cursor"]
@@ -177,18 +179,21 @@ async def test_http_cursor_rejections_keep_original_owner_and_machine_reason(
             elif change == "query":
                 state["query"] = "another-query"
             elif change == "node-offset":
-                state["node_offset"] = 10000
+                state["after_node_id"] = "z"
             elif change == "file-index":
-                state["position"]["file_index"] = 10000
+                state["position"]["sequence"] = 10000
             else:
                 state["position"]["offset"] = 10000
             cursor = base64.urlsafe_b64encode(json.dumps(state).encode()).decode()
         elif change == "catalog":
             await catalog._session_service.create(SessionCreateRequest(title="后续目录变动"))
         elif change == "directory":
-            path.with_name("2000.json").write_bytes(path.read_bytes())
+            _, logs = provider
+            logs.append(owner.session_id, owner.thread_id, "agent", "job", path.read_bytes(),
+                        logged_at=100, model_call_ids=set(), message_ids=set())
         elif change == "delete-directory":
-            path.unlink()
+            for file in path.parent.iterdir():
+                file.unlink()
             path.parent.rmdir()
         else:
             # 同大小且保留mtime：目录观察值不变，正文版本仍由原owner核验。
@@ -198,7 +203,7 @@ async def test_http_cursor_rejections_keep_original_owner_and_machine_reason(
         rejected = await client.post("/api/v1/search", json={**request, "cursor": cursor})
         assert rejected.status_code == (400 if code == "invalid_request_log_cursor" else 409), rejected.text
         assert rejected.json()["detail"] == {"owner": "llm_request_log", "code": code,
-            "reason": reason, "message": rejected.json()["detail"]["message"]}
+            "reason": reason, "message": rejected.json()["detail"]["message"], "requery": True}
         assert rejected.json()["detail"]["message"]
         assert rejected.json()["request_id"] == rejected.headers["X-Request-ID"] == "log-cursor-http"
         assert "data" not in rejected.json()

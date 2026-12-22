@@ -2,9 +2,28 @@
 .native-workspace-panel-content { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: auto; }
 .native-workspace-panel-content[hidden] { display: none; }
 .native-workspace-panel-product { flex: 1; height: 100%; min-width: 0; min-height: 0; border: 0; box-shadow: none; }
-.workspace-browser-panel { display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
+.workspace-browser-panel { container: browser-panel / inline-size; display: flex; flex-direction: column; min-width: 0; overflow: hidden; }
 .workspace-browser-content { display: flex; flex: 1; min-width: 0; min-height: 0; }
-.workspace-browser-list { flex: 0 1 320px; min-width: 180px; overflow: auto; }
+.workspace-browser-list { flex: 0 1 min(36%, 320px); min-width: 180px; box-sizing: border-box; overflow: auto; }
 .workspace-browser-content > .workspace-runtime-preview { flex: 1; min-width: 0; height: 100%; }
 
 .workspace-panel-problem { position: absolute; inset-block-start: 2px; inset-inline-end: 4px; z-index: 2; }
+
+.browser-return-to-list { display: none; }
+.workspace-browser-list:only-child { flex: 1; min-width: 0; }
+@container browser-panel (width < 480px) {
+  .workspace-browser-list:not(:only-child) { display: none; }
+  .browser-return-to-list {
+    display: grid;
+    place-items: center;
+    align-self: flex-start;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    color: var(--bkyd-text-primary);
+    background: transparent;
+    border: 0;
+    cursor: pointer;
+  }
+  .browser-return-to-list:hover { background: var(--bkyd-toolbar-hover-background); }
+}

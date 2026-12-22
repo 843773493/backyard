@@ -93,7 +93,7 @@ async def test_custom_skill_association_is_published_frozen_and_returned_by_sear
         skill_sources=(SkillToolSource(
             name="Build Guide", source_id="workspace-skills:v1",
             entry_identity="workspace-skill:build-guide:v1",
-            display_uri="boxteam://workspace/test/resources/skills/Build%20Guide/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/Build%20Guide/SKILL.md",
         ),),
     )
     publisher.publish(_owner.publication_snapshot())
@@ -110,7 +110,7 @@ async def test_custom_skill_association_is_published_frozen_and_returned_by_sear
     assert [item.to_dict() for item in definition.skill_associations] == [{
         "skill_name": "Build Guide", "tool_id": "local_build", "source_id": "workspace-skills:v1",
         "entry_identity": "workspace-skill:build-guide:v1",
-        "display_uri": "boxteam://workspace/test/resources/skills/Build%20Guide/SKILL.md",
+        "display_uri": "backyard://workspace/test/resources/skills/Build%20Guide/SKILL.md",
         "status": "available",
     }]
 
@@ -130,7 +130,7 @@ async def test_custom_skill_association_is_published_frozen_and_returned_by_sear
         {
             "skill_name": "Build Guide", "tool_id": "missing_tool", "source_id": "workspace-skills:v1",
             "entry_identity": "workspace-skill:build-guide:v1",
-            "display_uri": "boxteam://workspace/test/resources/skills/Build%20Guide/SKILL.md",
+            "display_uri": "backyard://workspace/test/resources/skills/Build%20Guide/SKILL.md",
             "status": "unavailable", "reason": "tool-not-in-published-catalog",
         },
     ]
@@ -151,7 +151,7 @@ async def test_skill_associations_do_not_disclose_hidden_or_disabled_tool_names(
         custom_skill_bindings={item.name: ("Private Guide",) for item in tools},
         skill_sources=(SkillToolSource(name="Private Guide", source_id="workspace-skills:v1",
             entry_identity="private-guide:v1",
-            display_uri="boxteam://workspace/test/resources/skills/Private%20Guide/SKILL.md"),),
+            display_uri="backyard://workspace/test/resources/skills/Private%20Guide/SKILL.md"),),
     )
     publisher.publish(owner.publication_snapshot())
     _wire, frozen = prepare_tool_context("private-tool-association", boundary="turn")

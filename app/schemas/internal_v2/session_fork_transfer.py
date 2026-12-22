@@ -24,6 +24,15 @@ ForkTransferAction = Literal["intent", "capture", "files", "chunk", "release", "
 ForkExportReleaseState = Literal["committed", "aborted"]
 
 
+def is_fork_rollout_body(relative: str) -> bool:
+    """识别 rollout 根或已冻结继承段中的 canonical 正文。"""
+    parts = relative.split("/")
+    return relative == "rollout.jsonl" or (
+        len(parts) == 4 and parts[0] == "frozen-prefix" and parts[2:] == ["rollout", "rollout.jsonl"]
+        and parts[1] not in {"", ".", ".."}
+    )
+
+
 class ForkSourceCaptureDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -130,7 +139,16 @@ class SessionForkTransferResultDTO(BaseModel):
             required = {"capture"}
             allowed = required | {"files", "next_cursor"}
         else:
-            required = allowed = {"capture", "chunk_base64", "chunk_sha256", "offset"}
+            required = {"capture", "chunk_base64", "offset"}
+            allowed = required | {"chunk_sha256"}
+            if (
+                request.capture is None
+                or not request.file_name
+                or not request.file_name.startswith(f"{request.capture.source_session_id}/rollout/")
+                or not is_fork_rollout_body(request.file_name.removeprefix(f"{request.capture.source_session_id}/rollout/"))
+                or request.request.mode == "full_rollout_copy"
+            ):
+                required = allowed
         present = {name for name in type(self).model_fields if getattr(self, name) is not None
                    and (name != "files" or self.files)}
         if not required <= present or not present <= allowed:

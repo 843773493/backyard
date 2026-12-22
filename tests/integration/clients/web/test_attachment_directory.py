@@ -17,7 +17,7 @@ from uuid import uuid4
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.core.workspace_identity import read_workspace_id
@@ -36,15 +36,16 @@ from tests.integration.backend.sessions.rollout_context.test_execution_history_s
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.paths import chromium_temporary_environment
+from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 
 
 @pytest.fixture(autouse=True)
 def attachment_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 @pytest.fixture
 async def attachment_case(history_target, request) -> AsyncIterator[tuple]:
@@ -76,13 +77,13 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
     client, context, workspace, replay = attachment_case
     health = (await client.get("/api/gateway/health")).json()["data"]
     active = (await client.get("/api/gateway/workspaces")).json()["data"]["active_workspace"]
-    client.headers["X-BoxTeam-Target-Gateway-Id"] = health["gateway_id"]
-    client.headers["X-BoxTeam-Workspace-Id"] = active["workspace_id"]
+    client.headers["X-Backyard-Target-Gateway-Id"] = health["gateway_id"]
+    client.headers["X-Backyard-Workspace-Id"] = active["workspace_id"]
     session = await create_session(client, "附件独立上传验收")
     thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).json()["data"]["thread_id"]
     other_session = await create_session(client, "切换后不接收原草稿")
     other_thread = (await client.get(f"/api/v1/sessions/{other_session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = provider["models"]["default"]["model"]
     replay_model = provider["models"]["replay"]["model"]
@@ -102,12 +103,12 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "附件上传 Web 验收需要 Chromium"
     environment = {**os.environ, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-        "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
+        "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
             "sessionId": session, "threadId": thread, "otherSessionId": other_session, "otherThreadId": other_thread}),
-        "BOXTEAM_BROWSER_WORKSPACE": str(workspace),
-        "BOXTEAM_BROWSER_RESULT_PATH": str(context.artifacts_dir / "preupload.json"),
-        "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "preupload.png"),
+        "BACKYARD_BROWSER_WORKSPACE": str(workspace),
+        "BACKYARD_BROWSER_RESULT_PATH": str(context.artifacts_dir / "preupload.json"),
+        "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "preupload.png"),
     }
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
                "bun", "tests/integration/clients/web/attachment_uploads.mjs"]
@@ -140,6 +141,52 @@ async def test_composer_uploads_before_send_and_replaces_reference_on_replay(att
 
 
 @pytest.mark.asyncio
+async def test_queued_attachment_edit_reuses_references_across_browsers(attachment_case, request) -> None:
+    client, context, workspace, replay = attachment_case
+    health = (await client.get("/api/gateway/health")).raise_for_status().json()["data"]
+    active = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["active_workspace"]
+    client.headers["X-Backyard-Target-Gateway-Id"] = health["gateway_id"]
+    client.headers["X-Backyard-Workspace-Id"] = active["workspace_id"]
+    session = await create_session(client, "跨端编辑排队附件")
+    thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
+    model = config["settings"]["workspace"]["llm"]["providers"]["primary"]["models"]["default"]["model"]
+    endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
+    queued_calls = replay.control.plan_model_calls(session, thread, [
+        build_cassette(
+            asset_id="composer-queue-edit", model=model, url=endpoint + "/chat/completions",
+            frames=chat_completion_frames(response_id=f"chatcmpl-queue-edit-{index}", model=model,
+                deltas=({"role": "assistant", "content": reply},), finish_reason="stop"),
+        ).raw["interactions"][0]
+        for index, reply in enumerate(("开始排空队列。", "已收到保留的图片。"))
+    ])
+    ports = integration_ports_for_file(Path(request.node.path))
+    chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
+    assert chromium, "排队附件跨端编辑验收需要 Chromium"
+    result_path = context.artifacts_dir / "queue-attachment-edit.json"
+    environment = {**os.environ, **replay.environment, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
+        "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({"gatewayId": health["gateway_id"], "workspaceId": active["workspace_id"],
+            "sessionId": session, "threadId": thread, "queueGate": queued_calls[0]}),
+        "BACKYARD_BROWSER_CDP_PORT": str(ports.port(22)),
+        "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+    }
+    command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "240", "--",
+               "bun", "tests/integration/clients/web/queued_attachment_edit.mjs"]
+    with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
+        process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
+            env={**environment, **temporary}, capture_output=True, text=True, check=False)
+    (context.artifacts_dir / "queue-attachment-edit.stdout.raw").write_text(process.stdout)
+    (context.artifacts_dir / "queue-attachment-edit.stderr.raw").write_text(process.stderr)
+    assert process.returncode == 0, process.stdout + process.stderr
+    result = json.loads(result_path.read_text())
+    assert result["stage"] == "completed" and result["pageErrors"] == []
+    queue_wire = json.loads((replay.artifacts / f"{queued_calls[-1]}.json").read_text())["request"]
+    queue_text = json.dumps(queue_wire["messages"], ensure_ascii=False)
+    assert "queued-image.jpg" in queue_text and "queued-drop.txt" not in queue_text
+
+
+@pytest.mark.asyncio
 async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload(attachment_case, request) -> None:
     client, context, workspace, replay = attachment_case
     health = await client.get("/api/gateway/health")
@@ -150,13 +197,13 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
     active = listing.json()["data"]["active_workspace"]
     workspace_id = active["workspace_id"]
     assert active == {"gateway_id": gateway_id, "workspace_id": read_workspace_id(workspace)}
-    client.headers["X-BoxTeam-Target-Gateway-Id"] = gateway_id
-    client.headers["X-BoxTeam-Workspace-Id"] = workspace_id
+    client.headers["X-Backyard-Target-Gateway-Id"] = gateway_id
+    client.headers["X-Backyard-Workspace-Id"] = workspace_id
     session = await create_session(client, "附件目录浏览与编辑")
     main = await client.get(f"/api/v1/sessions/{session}/main-thread")
     assert main.status_code == 200, main.text
     thread = main.json()["data"]["thread_id"]
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text())
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = provider["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
@@ -208,12 +255,12 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
     assert chromium is not None, "附件目录 Web 验收需要 Chromium"
     result_path = context.artifacts_dir / "attachment-directory-browser.json"
     environment = {**os.environ,
-        "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-        "BOXTEAM_BROWSER_FIXTURE": json.dumps({"gatewayId": gateway_id, "workspaceId": workspace_id, "sessionId": session, "threadId": thread,
+        "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+        "BACKYARD_BROWSER_FIXTURE": json.dumps({"gatewayId": gateway_id, "workspaceId": workspace_id, "sessionId": session, "threadId": thread,
             "directoryUri": normalized, "workspaceUri": files["workspace_uri"], "workspacePath": str(workspace),
             "attachment": attachment, "content": content, "edited": edited}),
-        "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-        "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "attachment-directory-browser.png"),
+        "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+        "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "attachment-directory-browser.png"),
         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
     }
     temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
@@ -250,7 +297,7 @@ async def test_attachment_directory_shortcut_and_derived_edit_survive_web_reload
 async def test_attachment_ingest_publication_survives_lost_transfer_receipt(history_target, attachment_case) -> None:
     client, context, workspace, replay = attachment_case
     active = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["active_workspace"]
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": active["gateway_id"], "X-BoxTeam-Workspace-Id": active["workspace_id"]})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": active["gateway_id"], "X-Backyard-Workspace-Id": active["workspace_id"]})
     session = await create_session(client, "附件交付后硬退出")
     thread = (await client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     phase = "attachment.ingest.published"
@@ -266,10 +313,10 @@ async def test_attachment_ingest_publication_survives_lost_transfer_receipt(hist
              "thread_id": thread, "file": manifest, "content_type": "text/plain"}
     (await client.post(root + "/attachments", json=start)).raise_for_status()
     claim = (await client.post(task + "/claim", json={"client_id": client_id, "files": [manifest]})).raise_for_status().json()
-    sender = {"X-BoxTeam-Upload-Sender": claim["data"]["sender"]}
+    sender = {"X-Backyard-Upload-Sender": claim["data"]["sender"]}
     (await client.post(task + "/parts/0/handshake", headers=sender)).raise_for_status()
     (await client.post(task + "/parts/0/chunk", content=raw,
-                       headers={**sender, "X-BoxTeam-Upload-Hash": chunk})).raise_for_status()
+                       headers={**sender, "X-Backyard-Upload-Hash": chunk})).raise_for_status()
     ingest_id = "attkey_" + hashlib.sha256(f"{session}|{thread}|draft_{operation}|0".encode()).hexdigest()
     replay.control.arm(ingest_id, phase)
     in_flight = asyncio.create_task(client.post(task + "/complete", headers=sender))
@@ -290,14 +337,14 @@ async def test_attachment_ingest_publication_survives_lost_transfer_receipt(hist
             await cancellation
     assert lost.status_code >= 500, lost.text
     await asyncio.to_thread(history_target.restart)
-    result = (await client.get(task, headers={"X-BoxTeam-Attachment-Result-Key": key})).raise_for_status().json()["data"]
+    result = (await client.get(task, headers={"X-Backyard-Attachment-Result-Key": key})).raise_for_status().json()["data"]
     assert result["state"] == "committed" and result["queue_seq"] == before["queue_seq"]
     cancelled_after_recovery = (await client.post(task + "/cancel")).raise_for_status().json()["data"]
     assert cancelled_after_recovery["state"] == "committed" and cancelled_after_recovery["queue_seq"] == result["queue_seq"]
     content = await client.get(f"/api/v1/sessions/{session}/attachments/content",
                                params={"file_id": result["result"]["file_id"]})
     assert content.status_code == 200 and content.content == raw
-    assert not (workspace / ".boxteam/navigation/workspace-up2k" / operation).exists()
+    assert not (workspace / ".bkyd/navigation/workspace-up2k" / operation).exists()
     (context.artifacts_dir / "attachment-delivery-recovery.json").write_text(json.dumps({
         "processing": before, "recovered": result, "original_sha256": hashlib.sha256(content.content).hexdigest(),
     }), encoding="utf-8")

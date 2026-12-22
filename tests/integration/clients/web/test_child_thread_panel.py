@@ -9,6 +9,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import commentjson
 import httpx
 import pytest
 
@@ -56,7 +57,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
             / "workspaces"
             / "default_test_workspace"
         ),
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     return str(workspace)
 
@@ -80,7 +81,10 @@ def integration_backend_process(
     integration_backend_port: int,
     deletion_control: E2ETestControlHarness,
 ):
-    assert Path(integration_workspace_config_path).is_file()
+    configuration_path = Path(integration_workspace_config_path)
+    configuration = commentjson.loads(configuration_path.read_text(encoding="utf-8"))
+    configuration["settings"]["workspace"]["logging"] = {"llm_requests": {"retention": {"max_records": 16}}}
+    configuration_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     replay_config = prepare_e2e_model_stream_config(
         Path.cwd() / "configs/tests/model_stream/model_stream_web_child_thread_delegate.jsonc",
@@ -96,8 +100,8 @@ def integration_backend_process(
         asgi_app="tests.support.e2e_control.backend_app:app",
         env_overrides={
             **deletion_control.environment,
-            "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
-            "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(replay_config),
+            "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}",
+            "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(replay_config),
             # 模型请求使用显式回放，仍经过真实 Agent 与 task 工具。
             "OPENCODE_ZEN_API_KEY": "model-stream-replay-test-key",
         },
@@ -121,7 +125,7 @@ async def test_child_thread_panel_through_real_web_surface(
     del integration_backend_process
     project_root = Path.cwd().resolve()
     workspace_root = Path(integration_workspace_root_path).resolve()
-    web_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    web_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     chromium_path = (
         os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
         or shutil.which("chromium")
@@ -134,7 +138,7 @@ async def test_child_thread_panel_through_real_web_surface(
     ports = integration_ports_for_file(Path(request.node.fspath))
     port = ports.port(22)
     backend_url = f"http://127.0.0.1:{integration_backend_port}"
-    home = workspace_root.parent / "boxteam-home"
+    home = workspace_root.parent / "backyard-home"
     peer = FederationCredentialStore(storage_path=home / "state/gateway/credentials/federation.json").issue(
         connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer",
     ) if scenario == "deletion" else None
@@ -142,9 +146,9 @@ async def test_child_thread_panel_through_real_web_surface(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
         port=port,
-        boxteam_home=home,
+        backyard_home=home,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(web_assets),
+            "BACKYARD_WEB_ASSETS": str(web_assets),
         },
     )
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
@@ -169,18 +173,18 @@ async def test_child_thread_panel_through_real_web_surface(
         environment.update(deletion_control.environment)
         environment.update(
             {
-                "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-                "BOXTEAM_BROWSER_WORKSPACE_ROOT": str(workspace_root),
-                "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+                "BACKYARD_BROWSER_WORKSPACE_ROOT": str(workspace_root),
+                "BACKYARD_BROWSER_GATEWAY_ID": gateway_id,
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
-                "BOXTEAM_CHILD_THREAD_SCENARIO": scenario,
+                "BACKYARD_CHILD_THREAD_SCENARIO": scenario,
             }
         )
-        if os.getenv("BOXTEAM_CHILD_THREAD_CONTRAST") == "1":
-            environment["BOXTEAM_BROWSER_CONTRAST_PORT"] = str(ports.port(23))
+        if os.getenv("BACKYARD_CHILD_THREAD_CONTRAST") == "1":
+            environment["BACKYARD_BROWSER_CONTRAST_PORT"] = str(ports.port(23))
         scope = TestRunContext.from_test_file(Path(request.node.path)).prepare()
         with chromium_temporary_environment(scope.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary_environment:
             browser_result = await asyncio.to_thread(
@@ -221,14 +225,14 @@ async def test_child_thread_panel_through_real_web_surface(
             assert deletion["openMs"]["max"] <= 2000, deletion["openMs"]
             rejected = result["lostRejectedDeleteResponse"]
             path = f"/api/v1/sessions/{result['sessionId']}/threads/{rejected['threadId']}/deletion"
-            headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": gateway_id}
+            headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": gateway_id}
             assert peer is not None
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=headers) as client:
                 params = {"operation_id": rejected["operationId"]}
                 original = await client.get(path, params=params, headers=LOCAL_TOKEN_HEADERS)
                 assert original.raise_for_status().json()["data"]["state"] == "rejected"
                 different = await client.get(path, params=params, headers={
-                    "X-BoxTeam-Federation-Token": peer.token, "X-BoxTeam-Navigation-Actor": "local",
+                    "X-Backyard-Federation-Token": peer.token, "X-Backyard-Navigation-Actor": "local",
                 })
                 assert different.raise_for_status().json()["data"] is None
             return

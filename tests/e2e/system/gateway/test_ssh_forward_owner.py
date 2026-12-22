@@ -15,7 +15,7 @@ import commentjson
 import httpx
 import psutil
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.runtime.process_logs import ProcessLogStore
@@ -95,9 +95,9 @@ async def test_gateway_owner_kill_releases_ssh_forward_and_restores_rule(request
             return await asyncio.to_thread(
                 start_gateway_process, workspace_root=entry.workspace, port=port,
                 default_backend_url=f"http://127.0.0.1:{entry.backend.port}",
-                boxteam_home=entry.gateway_home, artifacts_dir=context.artifacts_dir / label,
+                backyard_home=entry.gateway_home, artifacts_dir=context.artifacts_dir / label,
                 ssh_tunnel_port_range=(tunnel_ports[0], tunnel_ports[-1]),
-                extra_env={"BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(context.artifacts_dir / "c3-ssh/known_hosts"),
+                extra_env={"BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(context.artifacts_dir / "c3-ssh/known_hosts"),
                            **environment},
             )
 
@@ -130,13 +130,13 @@ async def test_gateway_owner_kill_releases_ssh_forward_and_restores_rule(request
             assert intent is not None
             candidate_port = ports.port("handoff-candidate")
             environment = {
-                "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
             }
             with pytest.raises(RuntimeError, match="测试进程提前退出"):
                 await start_generation(candidate_port, "failed-candidate", **{
-                    **environment, "BOXTEAM_CONFIG_GENERATION": f"stale-{intent.target_generation}",
+                    **environment, "BACKYARD_CONFIG_GENERATION": f"stale-{intent.target_generation}",
                 })
             assert restored == json.loads(record.read_text())
             await assert_forwarded()

@@ -1,7 +1,7 @@
 import { t } from '../../../shared/core/i18n/index.js';
 import { getConfigSourceDocument, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
 import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
-import type { ConfigSourceEditRequest } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigSourceEditRequest } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { parse } from '../../upstream/src/vs/base/common/json.js';
 import { applyEdits, setProperty } from '../../upstream/src/vs/base/common/jsonEdit.js';

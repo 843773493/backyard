@@ -108,7 +108,7 @@ async def test_provider_continues_across_sessions_and_locates_exact_event(catalo
 
 async def test_http_locate_owner_staleness_and_request_id(catalog, trace_http, records):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=trace_http), base_url="http://test",
-        headers={"X-Request-ID": "trace-read-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "trace-read-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         response = await client.post("/api/v1/search", json={"workspace_id": catalog.workspace_id,
             "category": "trace", "operation": "content", "match_mode": "literal", "query": "目标😀"})
         assert response.status_code == 200, response.text
@@ -141,7 +141,7 @@ async def test_http_cursor_keeps_machine_reason(catalog, trace_http, records, ch
     request = {"workspace_id": catalog.workspace_id, "category": "trace", "operation": "content",
         "match_mode": "literal", "query": "trace😀", "limit": 1}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=trace_http), base_url="http://test",
-        headers={"X-Request-ID": "trace-cursor-http", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "trace-cursor-http", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         first = await client.post("/api/v1/search", json=request)
         assert first.status_code == 200, first.text
         cursor = first.json()["data"]["traces"]["cursor"]

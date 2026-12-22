@@ -3,9 +3,9 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshotPath = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshotPath = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
 if (!baseUrl || !resultPath || !screenshotPath) throw new Error('Thread 身份验收缺少运行参数');
 const scope = TestRunContext.fromTestFile('tests/integration/clients/web/test_thread_editor_identity.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], initialization: [],
@@ -56,7 +56,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
     const row = rows[0], state = JSON.parse(row.value), groups = [];
     const visit = node => {
       if (!node || typeof node !== 'object') return;
-      if (Array.isArray(node.editors) && node.editors.some(editor => editor.id === 'boxteam.editor.thread')) groups.push(node);
+      if (Array.isArray(node.editors) && node.editors.some(editor => editor.id === 'backyard.editor.thread')) groups.push(node);
       for (const value of Object.values(node)) if (value && typeof value === 'object') visit(value);
     };
     visit(state);
@@ -65,7 +65,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
       const group = groups[0];
       for (const value of faults) {
         group.mru.push(group.editors.length);
-        group.editors.push({ id: 'boxteam.editor.thread', value });
+        group.editors.push({ id: 'backyard.editor.thread', value });
       }
       const db = await read(indexedDB.open(row.database));
       try {
@@ -77,7 +77,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
       } finally { db.close(); }
     }
     return { database: row.database, key: row.key,
-      records: groups.flatMap(group => group.editors.filter(editor => editor.id === 'boxteam.editor.thread').map(editor => editor.value)) };
+      records: groups.flatMap(group => group.editors.filter(editor => editor.id === 'backyard.editor.thread').map(editor => editor.value)) };
   }, { insert, faults });
   const attach = current => current.on('pageerror', error => result.pageErrors.push(String(error)));
   const rejectedReads = [];
@@ -92,7 +92,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
     await quick.getByRole('option', { name: new RegExp(label) }).click();
     await expect(quick).toBeHidden();
   };
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.close();
   result.injectedRecoveryState = await storage(true);
   for (let round = 0; round < 2; round++) {
@@ -109,7 +109,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
       await select(label);
       await expect(page.getByText(reason, { exact: false }).first()).toBeVisible();
     }
-    await command('boxteam.flushViewState');
+    await command('backyard.flushViewState');
     if (round === 0) {
       await page.close();
       const saved = await storage(false);
@@ -126,7 +126,7 @@ async function verifyUnavailableRecovery(context, baseUrl, owner, threadSelector
   await expect(page.locator('.tabs-container .tab')).toHaveCount(baselineTabs);
   await expect(page.locator(threadSelector).getByTestId('composer-input').first()).toHaveValue('刷新后保留的草稿');
   expect((await api(`/api/v1/sessions/${owner.sessionId}`, { headers: {
-    'X-BoxTeam-Workspace-Id': owner.workspaceId, 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId,
+    'X-Backyard-Workspace-Id': owner.workspaceId, 'X-Backyard-Target-Gateway-Id': owner.gatewayId,
   } })).data.session_id).toBe(owner.sessionId);
   expect(rejectedReads).toEqual([]);
   result.unavailableRecordsPreserved = true; result.removalPreservedSessionAndDraft = true;
@@ -149,7 +149,7 @@ try {
   const workspaces = await api('/api/gateway/workspaces');
   const active = workspaces.data.active_workspace;
   expect(active.gateway_id).toBe(health.data.gateway_id);
-  const headers = { 'X-BoxTeam-Workspace-Id': active.workspace_id, 'X-BoxTeam-Target-Gateway-Id': active.gateway_id };
+  const headers = { 'X-Backyard-Workspace-Id': active.workspace_id, 'X-Backyard-Target-Gateway-Id': active.gateway_id };
   const workspace = await api('/api/v1/workspace', { headers });
   expect(workspace.data.workspace_id).toBe(active.workspace_id);
   result.initialization = [health, workspaces, workspace].map(body => ({ requestId: body.request_id }));
@@ -160,8 +160,8 @@ try {
   const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id,
     sessionId: session.session_id, threadId: main.thread_id };
   result.owner = owner;
-  const uri = `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
-  const threadSelector = `section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`;
+  const uri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
+  const threadSelector = `section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`;
   const tabs = page.locator(`.tabs-container .tab[data-resource-name="${owner.threadId}"]`);
   const thread = page.locator(threadSelector);
   result.phase = 'open-and-deduplicate';
@@ -193,7 +193,7 @@ try {
   await command('workbench.action.splitEditorRight');
   await expect(tabs).toHaveCount(2);
   await groups.nth(1).locator(threadSelector).getByRole('button', { name: '切换会话资源', exact: true }).click();
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(tabs).toHaveCount(2);
   for (const group of [groups.nth(0), groups.nth(1)]) {
@@ -211,7 +211,7 @@ try {
   const reads = [];
   const observe = request => { if (new URL(request.url()).pathname.includes(rejectedSession)) reads.push(request.url()); };
   page.on('request', observe);
-  await open(`boxteam-thread://gateway-unknown/${owner.workspaceId}/${rejectedSession}/${owner.threadId}`);
+  await open(`backyard-thread://gateway-unknown/${owner.workspaceId}/${rejectedSession}/${owner.threadId}`);
   await expect(page.getByText('目标 Gateway／UUID 缺少唯一已登记工作区', { exact: true }).first()).toBeVisible();
   expect(reads).toEqual([]);
   result.unknownGatewayRejected = true;
@@ -229,7 +229,7 @@ try {
   const registryUrl = url => url.pathname === '/api/gateway/workspaces';
   await page.route(registryUrl, duplicate);
   try {
-    await open(`boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${rejectedSession}/${owner.threadId}`);
+    await open(`backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${rejectedSession}/${owner.threadId}`);
     await expect(page.getByText('目标 Gateway／UUID 缺少唯一已登记工作区', { exact: true }).first()).toBeVisible();
     expect(reads).toEqual([]);
     result.ambiguousRouteRejected = true;

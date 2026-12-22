@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app import main
-from app.core.path_utils import workspace_context
+from app.core.path_utils import get_backyard_home, workspace_context
 from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.itemized.serialization import normalize_wire_request
@@ -93,18 +93,18 @@ def _wire_guidance(messages):
 
 @pytest.fixture
 def replacement_case(mounted_case: MountedCase, mcp_gateway_url: str, monkeypatch: pytest.MonkeyPatch) -> MountedCase:
-    monkeypatch.setenv("BOXTEAM_GATEWAY_URL", mcp_gateway_url)
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
+    monkeypatch.setenv("BACKYARD_GATEWAY_URL", mcp_gateway_url)
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    monkeypatch.setenv("BACKYARD_E2E_MODEL_KEY", "e2e-local-model-key")
     payload = read_jsonc_object(Path.cwd() / "configs/tests/workspace/default.jsonc")
     workspace = payload["settings"]["workspace"]
     workspace["mcp"] = {"servers": {}}
     workspace["llm"]["model_plans"]["default"]["fallbacks"] = []
     payload["profiles"]["provider.primary"]["settings"]["model_options"].update(
-        endpoint="https://mcp-guidance-replay.invalid/v1", api_key="${BOXTEAM_E2E_MODEL_KEY}",
+        endpoint="https://mcp-guidance-replay.invalid/v1", api_key="${BACKYARD_E2E_MODEL_KEY}",
     )
     for root in mounted_case.roots.values():
-        (root / ".boxteam/workspace.jsonc").write_text(json.dumps(payload), encoding="utf-8")
+        (root / ".bkyd/workspace.jsonc").write_text(json.dumps(payload), encoding="utf-8")
     return mounted_case
 
 
@@ -129,7 +129,7 @@ def source_config_writer():
     async def save(container, payload, key, expected_status=200):
         path = f"/api/v1/workspaces/{container.workspace_id}/config/sources/workspace_root_mutable_override"
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test",
-            headers={**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Gateway-Id": "gateway_" + "9" * 32, "X-Request-ID": key}) as client:
+            headers={**LOCAL_TOKEN_HEADERS, "X-Backyard-Gateway-Id": "gateway_" + "9" * 32, "X-Request-ID": key}) as client:
             current = await client.get(path)
             assert current.status_code == 200, current.text
             document = current.json()["data"]
@@ -147,9 +147,11 @@ def source_config_writer():
 
 
 async def test_watcher_replacement_preserves_sealed_network_target_and_publishes_new_calls(
-    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch, start_workspace_message,
+    replacement_case: MountedCase, inprocess_model_replay, http_schema_endpoint_factory, monkeypatch,
+    start_workspace_message, bundled_workspace_team,
 ):
     replay, controller = inprocess_model_replay
+    bundled_workspace_team(get_backyard_home())
     ready, release = asyncio.Event(), asyncio.Event()
     blocked_call = None
 
@@ -161,7 +163,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
     async with http_schema_endpoint_factory("old") as old, http_schema_endpoint_factory("new") as new:
         for root in replacement_case.roots.values():
-            path = root / ".boxteam/workspace.jsonc"
+            path = root / ".bkyd/workspace.jsonc"
             payload = read_jsonc_object(path)
             mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": old.url}
             path.write_text(json.dumps(payload), encoding="utf-8")
@@ -174,10 +176,15 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             sibling_target = sibling_binding.resolve("mcp__schema__probe")
             assert original_target.schema_hash == sibling_target.schema_hash
             assert original_target.connection_ref != sibling_target.connection_ref
-            path = first.workspace_root / ".boxteam/workspace.jsonc"
+            path = first.workspace_root / ".bkyd/workspace.jsonc"
             with workspace_context(first.workspace_id, first.workspace_root, session_catalog=first.session_catalog):
                 runner = RunnerCase(first, first.workspace_root)
                 session_id, thread_id = await _session(runner)
+                assert first.team_service is not None and first.team_plugin is not None
+                board = await first.team_service.create_team(
+                    requester_session_id=session_id, requester_thread_id=thread_id, name="并行更新的团队",
+                )
+                await first.team_plugin.fanout.reconcile(session_id)
                 calls = plan_tool_loop(replay, first, session_id, thread_id, "sealed-old")
                 blocked_call = calls[0]
                 job = await start_workspace_message(first, session_id, "使用替换前封存的连接。")
@@ -186,6 +193,12 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                     payload = read_jsonc_object(path)
                     mcp_servers(payload)["schema"]["url"] = new.url
                     path.write_text(json.dumps(payload), encoding="utf-8")
+                    assigned = await first.team_service.assign_task(
+                        requester_session_id=session_id, requester_thread_id=thread_id, team_id=board.team_id,
+                        assignee_thread_id=thread_id, title="同时发布团队任务", description="与 MCP 连接替换共用封存边界",
+                        phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
+                    )
+                    await first.team_plugin.fanout.reconcile(session_id)
                     status = await wait_status(service, lambda status: status.healthy and owner.binding_snapshot() != previous)
                     current = owner.binding_snapshot()
                     assert current.catalog_revision == previous.catalog_revision and current.generation == previous.generation
@@ -206,6 +219,12 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                 assert job.status == JobStatus.completed, job.error_message
                 assert [json.loads(line) for line in new.receipts.read_text().splitlines()] == [{"name": "probe", "arguments": {"marker": "current-new"}}]
                 assert controller.transport.call_count == 4
+                old_request = json.loads((replay.artifacts / f"{calls[0]}.json").read_text(encoding="utf-8"))["request"]
+                new_request = json.loads((replay.artifacts / f"{new_calls[0]}.json").read_text(encoding="utf-8"))["request"]
+                assert _wire_guidance(old_request["messages"]) and _wire_guidance(new_request["messages"])
+                assert board.team_id in json.dumps(old_request["messages"])
+                assert assigned.task.task_id not in json.dumps(old_request["messages"])
+                assert assigned.task.task_id in json.dumps(new_request["messages"])
             # 兄弟工作区也必须真实执行；同名、同 schema 和同 URL 不构成共享连接。
             with workspace_context(sibling.workspace_id, sibling.workspace_root, session_catalog=sibling.session_catalog):
                 sibling_runner = RunnerCase(sibling, sibling.workspace_root)
@@ -240,7 +259,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
                         assembly = container.checkpointer.get_context_assembly(session, thread, assembly_id=assembly_id)
                         assert assembly.request_hash_preimage == normalize_wire_request(record["request"])
                         assembly.validate_hashes()
-                    ledger = read_lease_snapshot(container.workspace_root / ".boxteam/resources.sqlite")
+                    ledger = read_lease_snapshot(container.workspace_root / ".bkyd/resources.sqlite")
                     resources = {record["resource_id"] for record in ledger["records"] if record["kind"] == "mcp_connection"}
                     assert resources
                     assert {lease["holder_session_id"] for lease in ledger["leases"]} == {session}
@@ -270,6 +289,7 @@ async def test_watcher_replacement_preserves_sealed_network_target_and_publishes
             assert owner.binding_snapshot() == current
             assert service.get_snapshot().to_dict()["mcp"]["servers"]["schema"]["url"] == new.url
             assert sibling.mcp_catalog_owner.binding_snapshot() == sibling_binding
+            assert first.team_plugin_status() == ("ready", None)
             # 仍需重启的监督参数与 HTTP 变更整体延后，不能提前应用连接部分。
             mcp_servers(payload).pop("zz_failure")
             mcp_config = payload["settings"]["workspace"]["mcp"]
@@ -299,7 +319,7 @@ async def test_source_api_add_header_reference_replace_disable_remove_and_reenab
         http_schema_endpoint_factory("headers-new", required_headers={"Authorization": "Bearer test-new-credential"}) as new,
     ):
         root, _ = replacement_case.roots.values()
-        path = root / ".boxteam/workspace.jsonc"
+        path = root / ".bkyd/workspace.jsonc"
         payload = read_jsonc_object(path)
         mcp_servers(payload)["schema"] = {
             "enabled": True, "transport": "streamable_http", "url": old.url,
@@ -401,7 +421,7 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
     monkeypatch.setattr("app.testing.model_stream.transport.observe_phase", observe_phase)
     async with http_schema_endpoint_factory(f"disabled-{boundary}") as endpoint:
         root, _ = replacement_case.roots.values()
-        path = root / ".boxteam/workspace.jsonc"
+        path = root / ".bkyd/workspace.jsonc"
         payload = read_jsonc_object(path)
         mcp_servers(payload)["schema"] = {"enabled": True, "transport": "streamable_http", "url": endpoint.url}
         settings = payload["settings"]["workspace"]
@@ -472,9 +492,7 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                     update, = _wire_guidance(next_messages[len(followup):])
                     assert _wire_guidance(next_messages[-1:]) == [update]
                 assert update.representation == "unified_diff"
-                assert update.base_revision == old.revision and update.revision != old.revision
-                assert any(ref.source_identity == MCP_GUIDANCE_SOURCE_ID and ref.revision == old.revision
-                           for ref in update.replaces)
+                assert update.base_revision is None and update.revision is None and not update.replaces
                 updated = json.loads(apply_source_unified_diff(old.body, update.body))
                 assert updated["automatic_definitions"] == [
                     entry for entry in previous_tools if entry["tool_name"] != "mcp__schema__probe"

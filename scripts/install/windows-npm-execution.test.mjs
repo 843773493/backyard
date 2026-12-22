@@ -21,18 +21,18 @@ const packageVersion = "1.2.3";
 function createInstalledReleaseFixture(caseName) {
   const fixtureRoot = path.join(fixtureRunRoot, caseName, "发行安装 工作区");
   const globalRoot = path.join(fixtureRoot, "npm 全局目录", "node_modules");
-  const launcherRoot = path.join(globalRoot, "boxteam");
-  const runtimeRoot = path.join(globalRoot, "@boxteam", "runtime-windows-x64");
+  const launcherRoot = path.join(globalRoot, "backyard-ai");
+  const runtimeRoot = path.join(globalRoot, "@backyard", "runtime-windows-x64");
   mkdirSync(path.join(launcherRoot, "bin"), { recursive: true });
   mkdirSync(runtimeRoot, { recursive: true });
   writeFileSync(
     path.join(launcherRoot, "package.json"),
-    JSON.stringify({ name: "boxteam", version: packageVersion }),
+    JSON.stringify({ name: "backyard-ai", version: packageVersion }),
   );
-  writeFileSync(path.join(launcherRoot, "bin", "boxteam.mjs"), "");
+  writeFileSync(path.join(launcherRoot, "bin", "bkyd.mjs"), "");
   writeFileSync(
     path.join(runtimeRoot, "package.json"),
-    JSON.stringify({ name: "@boxteam/runtime-windows-x64", version: packageVersion }),
+    JSON.stringify({ name: "@backyard/runtime-windows-x64", version: packageVersion }),
   );
   const digest = "a".repeat(64);
   const payload = Buffer.from(JSON.stringify({
@@ -48,7 +48,7 @@ function createInstalledReleaseFixture(caseName) {
     target: "windows-npm-x64", version: packageVersion, manifest_sha256: sha256(envelope),
     public_key: publicKey.export({ format: "pem", type: "spki" }),
   }));
-  const componentRoot = path.join(globalRoot, "@boxteam", "runtime-windows-x64-node");
+  const componentRoot = path.join(globalRoot, "@backyard", "runtime-windows-x64-node");
   mkdirSync(componentRoot, { recursive: true });
   writeFileSync(path.join(componentRoot, "component.tar.gz"), "fake archive");
   writeFileSync(path.join(componentRoot, "package.json"), JSON.stringify({ exports: { "./component.tar.gz": "./component.tar.gz" } }));
@@ -56,7 +56,7 @@ function createInstalledReleaseFixture(caseName) {
 }
 
 function simulateWindowsNpmInvocation({ fixtureRoot, globalRoot }) {
-  const launcherTarball = path.join(fixtureRoot, "boxteam release.tgz");
+  const launcherTarball = path.join(fixtureRoot, "backyard release.tgz");
   const runtimeTarball = path.join(fixtureRoot, "runtime & assets.tgz");
   writeFileSync(launcherTarball, "launcher");
   writeFileSync(runtimeTarball, "runtime");
@@ -173,29 +173,29 @@ if (process.platform === "win32") {
     const installPrefix = path.join(fixtureRoot, "prefix with spaces & symbols");
     const markerPath = path.join(fixtureRoot, "npm-calls.txt");
     const commandPath = path.join(fixtureRoot, "npm.cmd");
-    const launcherTarball = path.join(fixtureRoot, "boxteam release.tgz");
+    const launcherTarball = path.join(fixtureRoot, "backyard release.tgz");
     const runtimeTarball = path.join(fixtureRoot, "runtime & assets.tgz");
     writeFileSync(launcherTarball, "launcher");
     writeFileSync(runtimeTarball, "runtime");
     const environment = {
       ...process.env,
       PATH: `${fixtureRoot}${path.delimiter}${process.env.PATH ?? ""}`,
-      BOXTEAM_NPM_TEST_ROOT: globalRoot,
-      BOXTEAM_NPM_TEST_CALLS: markerPath,
+      BACKYARD_NPM_TEST_ROOT: globalRoot,
+      BACKYARD_NPM_TEST_CALLS: markerPath,
     };
     writeFileSync(
       commandPath,
       [
         "@echo off",
         'if "%~1"=="root" (',
-        '  >>"%BOXTEAM_NPM_TEST_CALLS%" echo root:"%~4"',
-        "  echo %BOXTEAM_NPM_TEST_ROOT%",
+        '  >>"%BACKYARD_NPM_TEST_CALLS%" echo root:"%~4"',
+        "  echo %BACKYARD_NPM_TEST_ROOT%",
         "  exit /b 0",
         ")",
         'if "%~1"=="install" (',
-        '  >>"%BOXTEAM_NPM_TEST_CALLS%" echo install:"%~4"',
-        '  >>"%BOXTEAM_NPM_TEST_CALLS%" echo launcher:"%~5"',
-        '  >>"%BOXTEAM_NPM_TEST_CALLS%" echo runtime:"%~6"',
+        '  >>"%BACKYARD_NPM_TEST_CALLS%" echo install:"%~4"',
+        '  >>"%BACKYARD_NPM_TEST_CALLS%" echo launcher:"%~5"',
+        '  >>"%BACKYARD_NPM_TEST_CALLS%" echo runtime:"%~6"',
         "  exit /b 0",
         ")",
         "exit /b 17",

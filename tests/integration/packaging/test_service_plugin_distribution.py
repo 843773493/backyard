@@ -54,7 +54,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
     client, context, distribution, home = distribution_gateway
     evidence: list[dict[str, object]] = []
     gateway_id = client.get("/api/gateway/health").raise_for_status().json()["data"]["gateway_id"]
-    workspace_id = client.headers["X-BoxTeam-Workspace-Id"]
+    workspace_id = client.headers["X-Backyard-Workspace-Id"]
     manifest = json.loads((distribution / "runtime-manifest.json").read_text(encoding="utf-8"))
     bundled_developer_tools, = [entry for entry in manifest["bundled_plugins"]
         if entry["package_id"] == DEVELOPER_TOOLS_PACKAGE_ID]
@@ -191,7 +191,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             process = psutil.Process(result["pid"])
             assert Path(process.exe()).resolve() == executable.resolve()
             assert process.environ()["PATH"].endswith("empty-path")
-            assert Path(process.environ()["BOXTEAM_PROJECT_ROOT"]) == distribution / "application"
+            assert Path(process.environ()["BACKYARD_PROJECT_ROOT"]) == distribution / "application"
         source_path = "/api/gateway/config/sources/gateway_mutable_override"
         source = exchange("GET", source_path).raise_for_status().json()["data"]
         incompatible_targets = {}
@@ -273,7 +273,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         query = urlencode({"workspace_id": workspace_id, "package_version": developer_tools_version,
             "token": client.headers["X-Local-Token"], "target_gateway_id": gateway_id})
         socket_url = str(client.base_url).rstrip("/").replace("http://", "ws://") + (
-            f"/api/gateway/service-plugins/boxteam.developer-tools/terminal/instances/"
+            f"/api/gateway/service-plugins/backyard.developer-tools/terminal/instances/"
             f"{terminal['instance']['instance_id']}/services/socket/terminal?{query}")
         with connect(socket_url, open_timeout=10, close_timeout=3) as socket:
             socket.send(json.dumps({"type": "attach", "terminalId": resource["resource_id"],
@@ -289,7 +289,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         exchange("POST", f"/api/v1/resources/{resource['resource_id']}/stop",
             {"expected_revision": latest["owner_revision"]}).raise_for_status()
         # 同一发行包的 Debug 插件也必须在空 PATH 下真实启动目标，不能只验管理 ready。
-        bind([{"package_id": "boxteam.developer-tools", "package_version": developer_tools_version,
+        bind([{"package_id": "backyard.developer-tools", "package_version": developer_tools_version,
             "plugin_id": "debugging", "enabled": True}], scope="workspace")
         require_exited({"terminal": terminal})
         debug_plugin: dict | None = None
@@ -323,7 +323,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         stopped = exchange("POST", "/api/v1/debug/node/action", {**owner, "action": "stop"}).raise_for_status().json()["data"]
         assert stopped["status"] == "exited" and not psutil.pid_exists(run["pid"]), stopped
         restarted = exchange("POST", "/api/gateway/service-plugins/restart", {"gateway_id": gateway_id,
-            "package_id": "boxteam.developer-tools", "package_version": developer_tools_version, "plugin_id": "debugging",
+            "package_id": "backyard.developer-tools", "package_version": developer_tools_version, "plugin_id": "debugging",
             "workspace_id": workspace_id, "revision": debug_plugin["revision"]}).raise_for_status().json()["data"]
         assert restarted["state"] == "ready"
         assert restarted["instance"]["instance_id"] != debug_plugin["instance"]["instance_id"]
@@ -336,7 +336,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         evidence.append({"debug_runs": [run["run_id"], second_run["run_id"]],
             "debug_pids_exited": [run["pid"], second_run["pid"]],
             "debug_instances": [debug_plugin["instance"]["instance_id"], restarted["instance"]["instance_id"]]})
-        bind([{"package_id": "boxteam.developer-tools", "package_version": developer_tools_version,
+        bind([{"package_id": "backyard.developer-tools", "package_version": developer_tools_version,
             "plugin_id": "browser", "enabled": True}], scope="workspace")
         require_exited({"debugging": restarted})
         deadline = time.monotonic() + 30
@@ -352,7 +352,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
             rejection: dict[str, object] = {"incident_observed_at_unix_ns": time.time_ns()}
             try:
                 browser_process = psutil.Process(browser_plugin["instance"]["process_id"])
-                browser_port = int(browser_process.environ()["BOXTEAM_PLUGIN_PORT"])
+                browser_port = int(browser_process.environ()["BACKYARD_PLUGIN_PORT"])
                 rejection["health_requested_at_unix_ns"] = time.time_ns()
                 browser_health = httpx.get(f"http://127.0.0.1:{browser_port}/health", timeout=5, trust_env=False)
                 browser_health.raise_for_status()
@@ -375,10 +375,10 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         assert operated["metadata"]["pages"][0]["title"] == "distribution-browser-api"
         attach = client.get("/api/gateway/attach/browser/index.html").raise_for_status()
         assert 'src="./main.js"' in attach.text
-        if os.environ.get("BOXTEAM_TEST_DISTRIBUTION_WORKBENCH") == "1":
+        if os.environ.get("BACKYARD_TEST_DISTRIBUTION_WORKBENCH") == "1":
             result_path = context.artifacts_dir / "workbench.json"
             temporary = context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp"
-            electron_asset = os.environ.get("BOXTEAM_TEST_ELECTRON_ASSET")
+            electron_asset = os.environ.get("BACKYARD_TEST_ELECTRON_ASSET")
             command = [process_path(node), "tests/integration/packaging/service_plugin_distribution_workbench.mjs"]
             if electron_asset and sys.platform == "linux":
                 command = ["/usr/bin/xvfb-run", "-a", *command]
@@ -388,7 +388,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
                     destination = context.runtime_root_for_node(request.node.nodeid) / "electron"
                     with tarfile.open(electron_asset) as archive:
                         archive.extractall(destination, filter="data")
-                    executable, = destination.glob("*/boxteam.exe" if sys.platform == "win32" else "*/boxteam")
+                    executable, = destination.glob("*/backyard.exe" if sys.platform == "win32" else "*/backyard")
                     # Chromium 的存储子目录也受路径限长约束，复用同一正式 runtime 的短别名。
                     native = {"electron": process_path(executable), "cwd": str(temporary),
                         "profile": str(Path(browser_environment["TEMP"]) / "electron-home"),
@@ -396,7 +396,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
                     Path(native["emptyPath"]).mkdir(parents=True)
                 environment = {**os.environ, "HOME": str(temporary),
                     "XDG_CACHE_HOME": str(temporary / "cache"),
-                    "BOXTEAM_DISTRIBUTION_WORKBENCH": json.dumps({"baseUrl": str(client.base_url),
+                    "BACKYARD_DISTRIBUTION_WORKBENCH": json.dumps({"baseUrl": str(client.base_url),
                         "application": str(distribution / manifest["application_root"]),
                         "chromium": process_path(distribution / manifest["chromium_executable"]),
                         "browserResource": {"resourceId": browser_resource["resource_id"], "workspaceId": workspace_id,
@@ -425,7 +425,7 @@ def test_relocated_distribution_completes_service_plugin_lifecycle(
         bind([], scope="workspace")
         require_exited({"browser": browser_plugin})
         blocked = exchange("POST", "/api/gateway/service-plugins/uninstall", {"gateway_id": gateway_id,
-            "package_id": "boxteam.developer-tools", "package_version": developer_tools_version})
+            "package_id": "backyard.developer-tools", "package_version": developer_tools_version})
         assert blocked.status_code == 409, "新建工作区模板仍引用自带包，不能卸载"
         bind([], scope="defaults")
         uninstall(DEVELOPER_TOOLS_PACKAGE_ID, developer_tools_version)

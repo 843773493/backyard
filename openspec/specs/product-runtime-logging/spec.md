@@ -25,7 +25,7 @@
 
 ### Requirement: 产品进程日志由唯一启动 owner 分配路径
 
-默认产品诊断日志 MUST 位于 `${BOXTEAM_HOME}/state/logs/`，由启动 owner 按服务角色和端口分配文件；业务服务 MUST NOT 自行拼接诊断文件路径。同一路径 MUST 只有一个落盘与轮转 owner，前台 tee 或 detached 捕获不得重复落盘。已有显式 Launcher 日志路径覆盖 SHALL 保持有效并展示来源。远端 Gateway SHALL 在远端本地保存诊断日志。
+默认产品诊断日志 MUST 位于 `${BACKYARD_HOME}/state/logs/`，由启动 owner 按服务角色和端口分配文件；业务服务 MUST NOT 自行拼接诊断文件路径。同一路径 MUST 只有一个落盘与轮转 owner，前台 tee 或 detached 捕获不得重复落盘。已有显式 Launcher 日志路径覆盖 SHALL 保持有效并展示来源。远端 Gateway SHALL 在远端本地保存诊断日志。
 
 #### Scenario: Gateway 托管 Python 和 Node 服务
 - **WHEN** Gateway 启动 Backend、Terminal 和 Browser
@@ -85,7 +85,7 @@
 
 ### Requirement: 运行日志查询沿原 Gateway 诊断来源
 
-运行日志正文查询与精确定位 SHALL 复用原 Gateway diagnostics 的受认证管理入口、受管进程路径与来源发现，不读取工作区 `.boxteam/`，不新增正文副本、索引账本或日志服务。工作区范围 SHALL 仅选择与明确工作区关联的真实受管日志文件；共享 Backend 文件按实际来源去重，并披露关联的 `workspace_ids`，不得伪造逐工作区日志或声称其中每条正文只属于所选工作区。Gateway 自有来源 SHALL 单独明确选择，不因工作区查询、无命中或“日志”类别自动混入。未托管、未落盘、缺失与查询受限 SHALL 如实披露。
+运行日志正文查询与精确定位 SHALL 复用原 Gateway diagnostics 的受认证管理入口、受管进程路径与来源发现，不读取工作区 `.bkyd/`，不新增正文副本、索引账本或日志服务。工作区范围 SHALL 仅选择与明确工作区关联的真实受管日志文件；共享 Backend 文件按实际来源去重，并披露关联的 `workspace_ids`，不得伪造逐工作区日志或声称其中每条正文只属于所选工作区。Gateway 自有来源 SHALL 单独明确选择，不因工作区查询、无命中或“日志”类别自动混入。未托管、未落盘、缺失与查询受限 SHALL 如实披露。
 
 原始日志 SHALL 按物理行正序进行区分大小写的非重叠单行字面量匹配，保留第三方原始文本；去除行尾后的文本采用 UTF-8 替换解码，位置是零基、右端不含的 Unicode 码点区间。每页至多读取 64 个来源、512 行、8 MiB 正文，正文调度预算为一秒并服从请求剩余期限；单行硬上限为 256 KiB。达到限制 SHALL 返回真实扫描量及原因；单行超限不得提供无法推进的 cursor。只查询当前原日志文件，不扫描轮转归档；来源枚举沿原 diagnostics 上限并披露覆盖。
 

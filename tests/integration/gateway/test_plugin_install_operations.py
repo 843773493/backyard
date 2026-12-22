@@ -38,7 +38,7 @@ def test_pending_binding_blocks_uninstall_across_restart_until_explicit_discard(
         archive = context.artifacts_dir / "pending-package.zip"
         archive.write_bytes(plugin_source["content"])
         install_plugin(lambda path, body: exchange("POST", path, body), gateway_id=gateway_id, path=str(archive))
-        package_root = context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/source.proof/1.0.0"
+        package_root = context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/source.proof/1.0.0"
         baseline = exchange("GET", source_path).raise_for_status().json()["data"]
 
         def save(entries: list[dict], key: str, *, restore_active: bool = False) -> dict:

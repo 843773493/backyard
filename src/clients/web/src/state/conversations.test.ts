@@ -1136,7 +1136,7 @@ test.each(["running", "completed"] as const)("%s Turn 用户详情替换临时�
   const threadId = "thr_conversation";
   const turnId = "turn_attachment";
   const messageId = "msg_attachment";
-  const canonicalAttachment = { file_id: "boxteam://workspace/ws/resources/attachments/att_published/original/content", name: "正式附件.txt", content_type: "text/plain" };
+  const canonicalAttachment = { file_id: "backyard://workspace/ws/resources/attachments/att_published/original/content", name: "正式附件.txt", content_type: "text/plain" };
   const pending: ConversationView = {
     conversationId: messageId, sessionId, threadId, turnId, jobId: "job_attachment",
     displayMode: "live", source: "pending", pending: true, status: "running",

@@ -2,7 +2,7 @@ import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { useEffect, useState } from "react";
 import { formatNumber, t } from "../../../../../shared/core/i18n/index.js";
 import { watchGatewayInstanceResources, type GatewayInstanceResources } from "../../../gatewayApi";
-import { errorSummary } from "../../../utils/errorMessage";
+import { errorDiagnostic, errorSummary } from "../../../utils/errorMessage";
 import { formatByteSize, formatLocalTimestamp } from "../../../utils/format";
 
 export default function GatewayInstanceResourcesView({ port, gatewayId, connectionId }: {
@@ -38,7 +38,7 @@ export default function GatewayInstanceResourcesView({ port, gatewayId, connecti
       sample?.cpu_seconds == null ? unknown : formatNumber(sample?.cpu_seconds, { maximumFractionDigits: 1 }))}</p>
     <div className="gateway-metric">{sample ? <p>{t("gateway.instanceResources.sampled", sample?.instance_id, sample?.sampled_at == null
         ? unknown : formatLocalTimestamp(sample?.sampled_at))}</p>
-    : error ? <PanelFeedback message={errorSummary(error)} />
+    : error ? <PanelFeedback summary={errorSummary(error)} message={errorDiagnostic(error)} />
       : <p>{t(snapshot?.status === "disabled" ? "gateway.observation.disabled"
         : snapshot?.status === "unavailable" ? "gateway.instanceResources.unavailable"
         : snapshot?.status === "failed" ? "gateway.instanceResources.failed"

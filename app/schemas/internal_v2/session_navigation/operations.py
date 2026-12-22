@@ -22,6 +22,10 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.domain.session_catalog import NavigationDeleteSettlement
+from app.schemas.internal_v2.session_navigation.models import (
+    NavigationNodeUpdateDTO,
+    NavigationSessionInsertionDTO,
+)
 
 __all__ = [
     "AutoSessionTitleCommand",
@@ -310,3 +314,5 @@ class NavigationSnapshotDTO(BaseModel):
     event_seq_watermark: int = Field(ge=0)
     generation: int = Field(ge=0)
     projection_revision: str | None = None
+    session_insertion: NavigationSessionInsertionDTO | None = Field(default=None, exclude_if=lambda value: value is None)
+    node_update: NavigationNodeUpdateDTO | None = Field(default=None, exclude_if=lambda value: value is None)

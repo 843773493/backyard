@@ -16,7 +16,7 @@ from pathlib import Path
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_store import SessionControlStore
@@ -38,7 +38,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
@@ -66,19 +66,19 @@ def compaction_config(integration_workspace_config_path):
 
 
 @pytest.fixture(scope="module")
-def compaction_plugin_package(prepared_developer_tools_package, chat_backend_boxteam_home):
-    return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+def compaction_plugin_package(prepared_developer_tools_package, chat_backend_backyard_home):
+    return seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
 
 
 @pytest.mark.parametrize("cache_reporting", [True, False], ids=["cache-known", "cache-unknown"])
 async def test_compaction_and_derived_scope_through_real_workbench(
-    request, chat_backend, chat_backend_boxteam_home, chat_loop_web_assets,
+    request, chat_backend, chat_backend_backyard_home, chat_loop_web_assets,
     integration_workspace_config_path, compaction_plugin_package,
     cache_reporting,
 ):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    policy_database = workspace / ".boxteam/state/compaction-policy.sqlite"
+    policy_database = workspace / ".bkyd/state/compaction-policy.sqlite"
     previous_observations = set()
     if policy_database.exists():
         with closing(sqlite3.connect(sqlite_file_uri(policy_database) + "?mode=ro", uri=True)) as policy:
@@ -86,8 +86,8 @@ async def test_compaction_and_derived_scope_through_real_workbench(
     ports = integration_ports_for_file(Path(request.node.path))
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=backend_url, port=ports.port(20),
-        boxteam_home=chat_backend_boxteam_home, artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)},
+        backyard_home=chat_backend_backyard_home, artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)},
     )
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "产品纵切需要真实 Chromium"
@@ -95,7 +95,7 @@ async def test_compaction_and_derived_scope_through_real_workbench(
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
                "node", "tests/integration/clients/web/itemized_context/compaction_derived_execution.mjs"]
     (context.artifacts_dir / "process-owner.json").write_text(json.dumps({
-        "workspace": str(workspace), "home": str(chat_backend_boxteam_home), "gateway_pid": gateway.process.pid,
+        "workspace": str(workspace), "home": str(chat_backend_backyard_home), "gateway_pid": gateway.process.pid,
         "gateway_port": gateway.port, "backend_url": backend_url, "web_assets": str(chat_loop_web_assets),
         "web_main_sha256": hashlib.sha256((chat_loop_web_assets / "out/main.js").read_bytes()).hexdigest(),
     }, indent=2), encoding="utf-8")
@@ -111,13 +111,13 @@ async def test_compaction_and_derived_scope_through_real_workbench(
             result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
                 capture_output=True, text=True, timeout=315, check=False, env={**os.environ, **temporary, **replay.environment,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                    "BOXTEAM_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
-                    "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
-                    "BOXTEAM_BROWSER_MODEL_ARTIFACTS": str(replay.artifacts),
-                    "BOXTEAM_BROWSER_CONFIG_PATH": integration_workspace_config_path,
-                    "BOXTEAM_BROWSER_CACHE_REPORTING": "known" if cache_reporting else "unknown",
+                    "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                    "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
+                    "BACKYARD_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
+                    "BACKYARD_BROWSER_MODEL_ARTIFACTS": str(replay.artifacts),
+                    "BACKYARD_BROWSER_CONFIG_PATH": integration_workspace_config_path,
+                    "BACKYARD_BROWSER_CACHE_REPORTING": "known" if cache_reporting else "unknown",
                 })
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)
@@ -128,7 +128,7 @@ async def test_compaction_and_derived_scope_through_real_workbench(
     facts = json.loads(result_path.read_text())
     assert facts["phase"] == "complete" and facts["pageErrors"] == []
     session, thread = facts["owner"]["session_id"], facts["owner"]["thread_id"]
-    resolver = get_session_path_resolver(workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd/sessions")
     node = resolver.resolve_thread_node(session, thread)
     child_thread = facts["derived"]["childThreadId"]
     child_node = resolver.resolve_thread_node(session, child_thread)
@@ -141,7 +141,7 @@ async def test_compaction_and_derived_scope_through_real_workbench(
         assert child_node.name == child_thread
     finally:
         control.close()
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as saver:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as saver:
         with saver._storage.storage.read_connection(session, thread, "") as connection:
             applied = connection.execute("SELECT candidate_id,applied_view_id FROM context_compaction_candidates WHERE applied_view_id IS NOT NULL").fetchall()
             assert len(applied) == 1

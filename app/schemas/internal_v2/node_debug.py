@@ -253,7 +253,7 @@ def _inspector_source_url(value: str) -> str:
     _portable_source_path(value)
     if value.lstrip().lower().startswith("file:"):
         raise ValueError("Inspector 文件源码必须先转换为资源 URI")
-    if value.lstrip().lower().startswith("boxteam:"):
+    if value.lstrip().lower().startswith("backyard:"):
         parsed = parse_resource_uri(value)
         if parsed.kind != "files" or parsed.scope not in {"workspace", "gateway"}:
             raise ValueError("Inspector 源码地址必须使用工作区或 Gateway 文件 URI")

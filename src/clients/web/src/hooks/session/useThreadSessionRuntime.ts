@@ -1,7 +1,7 @@
 import { workspaceRequestKey } from "../../api/workspaceIdentity";
 import { setThreadArchived } from "../../api/session/sessions";
 import { HttpRequestError } from "../../api/http";
-import type { ThreadArchiveRequest } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ThreadArchiveRequest } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { threadHistoryCache } from "../../state/threadHistoryCache";
 import type { SessionTurnTimeline } from "../../state/session/turnTimeline";

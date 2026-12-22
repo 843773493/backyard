@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from typing import Literal, Self
 
-from boxteam_plugin_sdk.logging import RuntimeLoggingService
-from boxteam_plugin_sdk.observation import RuntimeObservationStatus
+from backyard_plugin_sdk.logging import RuntimeLoggingService
+from backyard_plugin_sdk.observation import RuntimeObservationStatus
 from pydantic import (
     BaseModel,
     ConfigDict,

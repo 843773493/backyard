@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH'), screenshot = required('BOXTEAM_BROWSER_SCREENSHOT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH'), screenshot = required('BACKYARD_BROWSER_SCREENSHOT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_skill_sources.py');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], discoveries: [], routes: [], parses: [], reads: [], receipts: [], forbiddenWrites: [],
   boundary: '真实 Gateway／Backend、正式 Workbench、本地文件和 manual HTTP 来源；从宿主删除本地入口、添加新包，并在显式 refresh 前将一项HTTP来源改为非法 UTF-8，不替换产品响应、不预写 registry／存储、不创建 Session 或编译 runtime' };
@@ -22,7 +22,7 @@ try {
   page.on('pageerror', cause => result.pageErrors.push(String(cause)));
   page.on('request', request => {
     const path = new URL(request.url()).pathname, method = request.method(), headers = request.headers();
-    const observed = { phase: result.phase, path, method, gatewayId: headers['x-boxteam-target-gateway-id'], workspaceId: headers['x-boxteam-workspace-id'],
+    const observed = { phase: result.phase, path, method, gatewayId: headers['x-backyard-target-gateway-id'], workspaceId: headers['x-backyard-workspace-id'],
       body: method === 'GET' ? undefined : request.postDataJSON() };
     if (['/api/v1/resources/agent-spec', '/api/v1/resources/skill-sources', '/api/v1/resources/local-skills', '/api/v1/resources/gateway-skills'].includes(path)) result.discoveries.push(observed);
     if (path === '/api/gateway/workspaces') result.routes.push(observed);
@@ -41,13 +41,13 @@ try {
         request_id: body.request_id, data: body.data, detail: body.detail });
     })().catch(cause => responseErrors.push(String(cause))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const api = (path, owner, body) => page.evaluate(async ({ path, owner, body }) => {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: body === undefined ? 'GET' : 'POST', body: body === undefined ? undefined : JSON.stringify(body),
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, payload }));
     return payload.data;
@@ -67,7 +67,7 @@ try {
   const local = item => quick.locator('.monaco-list-row').filter({ hasText: '本地 Skill' }).filter({ hasText: item.workspace_id });
   const source = (item, priority) => candidates(item).filter({ hasText: `优先级 ${priority}` });
   const show = async item => {
-    await command('boxteam.quickAccess.resources', ...(item ? [owner(item)] : []));
+    await command('backyard.quickAccess.resources', ...(item ? [owner(item)] : []));
     await expect(input).toHaveValue('resource '); await expect(candidates(item ?? b)).toHaveCount(2);
   };
   const select = async (item, priority) => {
@@ -105,20 +105,20 @@ try {
   await phase('plugin-discover'); await command('workbench.action.closeAllEditors'); await show(b);
   const plugin = quick.locator('.monaco-list-row').filter({ hasText: '插件 Skill' }).filter({ hasText: b.workspace_id });
   await expect(plugin).toHaveCount(1); await expect(plugin).toContainText('proof.skill-package/instructions@1.0.0');
-  await expect(plugin).toContainText(required('BOXTEAM_PLUGIN_SKILL_NAME'));
+  await expect(plugin).toContainText(required('BACKYARD_PLUGIN_SKILL_NAME'));
   expect(currentReads()).toEqual([]); result.pluginDiscovery = true;
-  await input.fill(`resource ${required('BOXTEAM_PLUGIN_SKILL_NAME')}`); await input.focus();
+  await input.fill(`resource ${required('BACKYARD_PLUGIN_SKILL_NAME')}`); await input.focus();
   await expect(plugin).toHaveCount(1); await expect(plugin).toHaveClass(/focused/); await page.keyboard.press('Enter');
   await expect(text(0)).toContainText('PLUGIN_SKILL_FROZEN_V1');
   expect(currentReads()).toHaveLength(1); expect(currentReads()[0].workspaceId).toBe(b.workspace_id);
   expect(currentReads()[0].body).toMatchObject({ operation: 'read', uri: expect.stringContaining('/resources/skills/') });
   result.pluginOpen = true;
   await phase('plugin-copy-reference');
-  await command('boxteam.resource.copyUri');
+  await command('backyard.resource.copyUri');
   const reference = await page.evaluate(() => navigator.clipboard.readText());
   const copied = result.parses.find(item => item.phase === result.phase);
   expect(copied.body.resource_gateway_id).toBe(b.gateway_id);
-  expect(reference).toBe(copied.body.uri.replace('boxteam://', `boxteam://${b.gateway_id}/`));
+  expect(reference).toBe(copied.body.uri.replace('backyard://', `backyard://${b.gateway_id}/`));
   expect(currentReads()).toEqual([]); result.pluginReferenceCopied = true;
   await phase('local-open'); await command('workbench.action.closeAllEditors'); await show(b);
   await expect(local(b)).toHaveCount(1); await expect(local(b)).toContainText('network-demo');
@@ -135,9 +135,9 @@ try {
   await phase('local-read-only'); await text(0).click(); await page.keyboard.type('MUST-NOT-CHANGE-LOCAL-SKILL');
   await expect(text(0)).toContainText('LOCAL-SKILL-B'); await expect(text(0)).not.toContainText('MUST-NOT-CHANGE-LOCAL-SKILL'); result.localReadOnly = true;
   await command('workbench.action.closeAllEditors'); await show(b); await selectLocal();
-  await phase('local-delete-ready'); await writeFile(`${required('BOXTEAM_LOCAL_SKILL_FAULT_READY')}.request`, 'ready\n');
+  await phase('local-delete-ready'); await writeFile(`${required('BACKYARD_LOCAL_SKILL_FAULT_READY')}.request`, 'ready\n');
   await expect.poll(async () => {
-    try { await access(required('BOXTEAM_LOCAL_SKILL_FAULT_READY')); return true; }
+    try { await access(required('BACKYARD_LOCAL_SKILL_FAULT_READY')); return true; }
     catch (cause) { if (cause.code === 'ENOENT') return false; throw cause; }
   }).toBe(true);
   await phase('local-stale'); const localGroupCount = await groups.count(); await input.focus(); await page.keyboard.press('Alt+Enter');
@@ -148,9 +148,9 @@ try {
   await expect(local(b)).not.toContainText('network-demo'); await page.keyboard.press('Escape'); expect(currentReads()).toEqual([]); result.localFresh = true;
   await command('workbench.action.closeAllEditors'); await show(b); await select(b, 7);
   await phase('invalidate-ready');
-  await writeFile(`${required('BOXTEAM_SKILL_FAULT_READY')}.request`, 'ready\n');
+  await writeFile(`${required('BACKYARD_SKILL_FAULT_READY')}.request`, 'ready\n');
   await expect.poll(async () => {
-    try { await access(required('BOXTEAM_SKILL_FAULT_READY')); return true; }
+    try { await access(required('BACKYARD_SKILL_FAULT_READY')); return true; }
     catch (cause) { if (cause.code === 'ENOENT') return false; throw cause; }
   }).toBe(true);
   await phase('explicit-refresh'); await api('/api/v1/resources/skill-sources/refresh', b, {});

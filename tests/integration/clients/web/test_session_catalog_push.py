@@ -14,6 +14,7 @@ import pytest
 
 from app.gateway.control.gateway_state import GatewayStateStore
 from tests.harness.python.run_context import TestRunContext
+from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 — 复用正式构建。
 )
@@ -37,15 +38,15 @@ async def test_catalog_push_idle_and_updates(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
     catalog_push_port: int,
-    web_workbench_assets: Path,
 ) -> None:
     del integration_workspace_config_path
+    workbench_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     if not chromium:
         pytest.fail("目录推送验收需要 Chromium")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     result_path = context.artifacts_dir / "catalog-push-result.json"
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     database = home / "state/gateway/gateway.sqlite"
     profile = home / "state/gateway/users/retired-user/profile.jsonc"
     profile.parent.mkdir(parents=True, exist_ok=True)
@@ -61,9 +62,9 @@ async def test_catalog_push_idle_and_updates(
         store.close()
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
-        port=catalog_push_port, boxteam_home=home,
+        port=catalog_push_port, backyard_home=home,
         artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        extra_env={"BACKYARD_WEB_ASSETS": str(workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
         command = ["bun", "tests/integration/clients/web/session_catalog_push.mjs"]
@@ -71,8 +72,8 @@ async def test_catalog_push_idle_and_updates(
             result = await asyncio.to_thread(
                 subprocess.run, command, cwd=context.project_root,
                 env={**os.environ, **temporary,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=120, check=False,
             )
@@ -85,6 +86,7 @@ async def test_catalog_push_idle_and_updates(
         receipt = json.loads(result_path.read_text())
         assert receipt["idleNavigationGets"] == []
         assert receipt["onlineUpdateVisible"] is True
+        assert receipt["createdSessionVisible"] is True
         assert receipt["pageErrors"] == []
         assert receipt["retiredUserRequests"] == []
         assert receipt["nativeImage"]["loadedWidth"] == 2

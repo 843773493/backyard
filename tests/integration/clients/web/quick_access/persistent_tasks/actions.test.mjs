@@ -51,14 +51,18 @@ test('原DTO拒绝不支持的组件版本，保留其它Gateway的合法候选'
   expect(result.rows[0].label).toContain('持久任务快照无效');
   expect(result.rows[1].label).toBe('Needle 持久任务'); expect(writes(result)).toEqual([]);
 });
-for (const action of ['pause', 'resume', 'check', 'checkOnly', 'terminate']) test(`明确${action}只写一次原revision并读回完整权威快照`, async () => {
+for (const action of ['pause', 'resume', 'check', 'checkOnly', 'terminate']) test(`明确${action}只写一次原revision，按回执完整性决定是否回读`, async () => {
   const result = await exercise(action), write = writes(result);
   expect(result.errors).toEqual([]); expect(result.result).toBe(true); expect(write).toHaveLength(1);
   expect(write[0].body.expected_revision).toBe(7);
-  expect(result.requests.at(-1).path).toBe('/api/v1/persistent-tasks');
-  expect(result.requests.at(-1).method).toBe('GET');
-  if (action === 'check' || action === 'checkOnly') { expect(write[0].body.check_only).toBe(action === 'checkOnly'); expect(write[0].body.idempotency_key).toBeTruthy(); }
-  else expect(write[0].body.action).toBe(action);
+  if (action === 'check' || action === 'checkOnly') {
+    expect(result.requests.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/persistent-tasks' });
+    expect(write[0].body.check_only).toBe(action === 'checkOnly');
+    expect(write[0].body.idempotency_key).toBeTruthy();
+  } else {
+    expect(write[0].body.action).toBe(action);
+    expect(result.requests.at(-1)).toEqual(write[0]);
+  }
   expect(result.opened).toEqual([]);
 });
 test('冲突不覆盖revision重试，保留原错误并回读', async () => {
@@ -109,7 +113,7 @@ for (const mode of ['accepted-close', 'accepted-terminate-close']) test(`${mode}
   expect(writes(result)).toHaveLength(1); expect(result.aborted).toBe(false);
   expect(writes(result)[0].body).toEqual({ expected_revision: 7, action: mode === 'accepted-close' ? 'pause' : 'terminate' });
   expect(writes(result)[0].owner).toBe(`gateway_${'a'.repeat(32)}`);
-  expect(result.requests.at(-1)).toMatchObject({ method: 'GET', path: '/api/v1/persistent-tasks', owner: `gateway_${'a'.repeat(32)}` });
+  expect(result.requests.at(-1)).toEqual(writes(result)[0]);
 });
 for (const mode of ['freeze', 'origin']) test(`${mode}固定显式参数或发起编辑器owner`, async () => {
   const result = await exercise(mode), write = writes(result);

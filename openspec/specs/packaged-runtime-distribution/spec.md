@@ -5,11 +5,11 @@
 ## Requirements
 
 ### Requirement: 自包含 Linux Python runtime
-`@boxteam/runtime-linux-x64` SHALL（必须）包含可重定位的 Python 3.12 runtime、锁定的 Python 依赖、BoxTeam 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema；安装后启动 MUST NOT（不得）调用系统 Python、uv 或在线下载 Python。
+`@backyard/runtime-linux-x64` SHALL（必须）包含可重定位的 Python 3.12 runtime、锁定的 Python 依赖、Backyard 应用代码、Gateway/Workspace 普通 JSONC 模板和对应 schema；安装后启动 MUST NOT（不得）调用系统 Python、uv 或在线下载 Python。
 
 #### Scenario: 隐藏系统 Python
 - **WHEN** 把打包后的 npm 产物安装到 PATH 中没有 Python 或 uv 的隔离环境
-- **THEN** `boxteam` 使用 manifest 声明的 Python 和静态配置资源初始化双配置并启动 Gateway
+- **THEN** `bkyd` 使用 manifest 声明的 Python 和静态配置资源初始化双配置并启动 Gateway
 
 ### Requirement: 打包 Chromium
 Linux 平台 runtime SHALL（必须）包含 Browser Manager 所需且与 Playwright 兼容的 Chromium 可执行文件，并 MUST NOT（不得）在应用启动时下载浏览器。
@@ -19,15 +19,15 @@ Linux 平台 runtime SHALL（必须）包含 Browser Manager 所需且与 Playwr
 - **THEN** Browser Manager 启动 manifest 声明的已打包 Chromium，并完成基本页面操作
 
 ### Requirement: 平台包选择
-公开的 `boxteam` 包 SHALL（必须）通过 npm 平台元数据选择 `@boxteam/runtime-linux-x64`，并 SHALL（必须）报告不支持的平台，不得使用不兼容 runtime。
+公开的 `backyard-ai` 包 SHALL（必须）通过 npm 平台元数据选择 `@backyard/runtime-linux-x64`，并 SHALL（必须）报告不支持的平台，不得使用不兼容 runtime。
 
 #### Scenario: 安装到 Linux x64
-- **WHEN** npm 在 Linux x64 上安装 `boxteam`
+- **WHEN** npm 在 Linux x64 上安装 `backyard-ai`
 - **THEN** Launcher 解析匹配的公开平台包
 
 #### Scenario: 不支持的平台
 - **WHEN** 没有安装匹配的平台 runtime
-- **THEN** `boxteam` 报告检测到的 OS 和 CPU 后退出，并且不搜索系统 Python
+- **THEN** `bkyd` 报告检测到的 OS 和 CPU 后退出，并且不搜索系统 Python
 
 ### Requirement: 生产静态 Web UI
 安装后的 Gateway SHALL（必须）从自身 HTTP origin 提供已打包 Web UI，同时保持 API、SSE、WebSocket 和辅助代理路由。
@@ -52,7 +52,7 @@ Linux 平台 runtime SHALL（必须）包含 Browser Manager 所需且与 Playwr
 
 #### Scenario: 本地构建包
 - **WHEN** 开发者运行文档指定的打包命令
-- **THEN** 构建流程生成可安装的 `boxteam` 和 `@boxteam/runtime-linux-x64` tarball，并在不发布 npm 的情况下完成验证
+- **THEN** 构建流程生成可安装的 `backyard-ai` 和 `@backyard/runtime-linux-x64` tarball，并在不发布 npm 的情况下完成验证
 
 ### Requirement: 未来独立 Node 扩展点
 发行 manifest 和文档 SHALL（必须）为未来 Windows `.exe` 与 Linux 安装程序预留 bundled Node 可执行文件位置；当前 npm runtime 继续使用 Launcher Node。

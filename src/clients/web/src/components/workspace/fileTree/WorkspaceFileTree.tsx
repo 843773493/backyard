@@ -11,7 +11,7 @@ import {
 } from "react";
 import { searchWorkspaceFileNames } from "../../../api/composerReferences";
 import { t } from "../../../../../shared/core/i18n/index.js";
-import { Virtuoso } from "react-virtuoso";
+import { Virtuoso, type VirtuosoHandle } from "react-virtuoso";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import {
   decodeFileTreePath,
@@ -29,6 +29,7 @@ import {
 import { useWorkspaceFileWatch } from "../../../hooks/workspace/useWorkspaceFileWatch";
 import { errorMessage } from "../../../utils/errorMessage";
 import { formatByteSize } from "../../../utils/format";
+import { resourceFileRootUri } from "../../../utils/workspaceFileReferences";
 import {
   restoreDirectoriesInOrder,
 } from "./workspaceFileTreeCache";
@@ -55,13 +56,20 @@ import {
   shortWorkspaceLabel,
 } from "./workspaceFileTreePaths";
 
+export interface WorkspaceFileTreeReveal {
+  path: string;
+  directory?: boolean;
+  rootLabel?: string;
+  missing: () => void;
+}
+
 export interface WorkspaceFileTreeProps {
   active: boolean;
   apiPort: number | null;
   workspaceId: string | null;
   workspaceName: string | null;
   activeFilePath: string | null;
-  reveal?: { path: string; missing: () => void };
+  reveal?: WorkspaceFileTreeReveal;
   searchOpen: boolean;
   collapseVersion: number;
   shortcutControls?: FileTreeShortcutControls;
@@ -154,6 +162,14 @@ export default function WorkspaceFileTree({
   const ROOT_PATH = roots?.workspace_uri ?? "";
   const FILESYSTEM_ROOT_PATH = roots?.filesystem_uri ?? "";
   const filesystemLabel = roots?.filesystem_label ?? t("fileTree.filesystem");
+  const shortcuts = shortcutControls?.entries ?? NO_SHORTCUTS;
+  const shortcutRevealRoot = reveal && shortcuts.find(shortcut => isTreePathInside(reveal.path, shortcut.path))?.path;
+  const revealRoot = reveal && resourceFileRootUri(reveal.path);
+  const revealedRoot = useMemo(() => revealRoot && reveal?.rootLabel && !shortcutRevealRoot
+    && revealRoot !== ROOT_PATH && revealRoot !== FILESYSTEM_ROOT_PATH
+    ? { path: revealRoot, label: reveal.rootLabel } : undefined,
+  [revealRoot, reveal?.rootLabel, shortcutRevealRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH]);
+  const previousRevealedRoot = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
@@ -196,8 +212,8 @@ export default function WorkspaceFileTree({
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [active, workspaceId, port, ROOT_PATH, workspaceQuery, searchKey]);
   const currentSearch = searchResult?.key === searchKey ? searchResult : null;
-  const shortcuts = shortcutControls?.entries ?? NO_SHORTCUTS;
   const settingsError = shortcutControls?.error ?? null;
+  const shortcutsReady = !shortcutControls || shortcutControls.entries !== undefined || settingsError !== null;
   const [activeNotificationKind, setActiveNotificationKind] =
     useState<WorkspaceFileTreeNotificationKind>("roots");
   const lastCollapseVersionRef = useRef(collapseVersion);
@@ -255,6 +271,14 @@ export default function WorkspaceFileTree({
     setExpandedPaths(next);
   }, []);
 
+  useEffect(() => {
+    const previous = previousRevealedRoot.current;
+    previousRevealedRoot.current = revealedRoot?.path;
+    if (previous && previous !== revealedRoot?.path) {
+      commitExpandedPaths(new Set([...expandedPathsRef.current].filter(path => !isTreePathInside(path, previous))));
+    }
+  }, [commitExpandedPaths, revealedRoot]);
+
   const flushExpandedPathsPersistence = useCallback(() => {
     if (expandedPersistenceTimerRef.current !== null) {
       window.clearTimeout(expandedPersistenceTimerRef.current);
@@ -268,7 +292,7 @@ export default function WorkspaceFileTree({
   const scheduleExpandedPathsPersistence = useCallback((paths: string[]) => {
     pendingExpandedPersistenceRef.current = {
       callback: onExpandedPathsChange,
-      paths,
+      paths: revealedRoot ? paths.filter(path => !isTreePathInside(path, revealedRoot.path)) : paths,
     };
     if (expandedPersistenceTimerRef.current !== null) {
       window.clearTimeout(expandedPersistenceTimerRef.current);
@@ -277,7 +301,7 @@ export default function WorkspaceFileTree({
       flushExpandedPathsPersistence,
       250,
     );
-  }, [flushExpandedPathsPersistence, onExpandedPathsChange]);
+  }, [flushExpandedPathsPersistence, onExpandedPathsChange, revealedRoot]);
   const scheduleExpandedPathsPersistenceRef = useRef(
     scheduleExpandedPathsPersistence,
   );
@@ -435,7 +459,7 @@ export default function WorkspaceFileTree({
   useEffect(() => {
     abortAllDirectoryRequests();
     if (!roots) return;
-    const restoredPaths = new Set(restoredExpandedPathsRef.current.filter((path) => path.startsWith("boxteam://")));
+    const restoredPaths = new Set(restoredExpandedPathsRef.current.filter((path) => path.startsWith("backyard://")));
     if (restoredPaths.size === 0) restoredPaths.add(roots.workspace_uri);
     commitExpandedPaths(restoredPaths);
     resetDirectories();
@@ -482,14 +506,19 @@ export default function WorkspaceFileTree({
     );
   }, [abortAllDirectoryRequests, active, loadDirectory, updateDirectories, roots, searchWorkspace]);
 
+  const [locatedReveal, setLocatedReveal] = useState<WorkspaceFileTreeReveal>();
   useEffect(() => {
-    if (!active || !reveal || !ROOT_PATH || !reveal.path.startsWith(ROOT_PATH + "/")) return;
+    if (!active || !reveal || locatedReveal === reveal || !roots || (revealedRoot && !shortcutsReady)) return;
+    const root = [ROOT_PATH, FILESYSTEM_ROOT_PATH, shortcutRevealRoot, revealedRoot?.path].find(
+      path => path && isTreePathInside(reveal.path, path),
+    );
+    if (!root) return;
     let current = true;
     setSearchQuery("");
     const entries: string[] = [];
-    for (let path = reveal.path; path !== ROOT_PATH; path = parentFileTreePath(path)) entries.unshift(path);
-    const parents = [ROOT_PATH, ...entries.slice(0, -1)];
-    const next = new Set([...expandedPathsRef.current, ...parents]);
+    for (let path = reveal.path; path !== root; path = parentFileTreePath(path)) entries.unshift(path);
+    const parents = entries.length ? [root, ...entries.slice(0, -1)] : [];
+    const next = new Set([...expandedPathsRef.current, ...parents, ...(reveal.directory ? [reveal.path] : [])]);
     commitExpandedPaths(next);
     scheduleExpandedPathsPersistenceRef.current([...next].sort());
     const locate = async () => {
@@ -505,19 +534,24 @@ export default function WorkspaceFileTree({
           if (!await loadDirectory(parent, false, true)) return;
         }
       }
+      if (current && reveal.directory && !directoriesRef.current[reveal.path]?.directoryKey) {
+        await loadDirectory(reveal.path);
+      }
+      if (current) setLocatedReveal(reveal);
     };
     void locate();
     return () => { current = false; };
-  }, [active, ROOT_PATH, reveal, directoriesRef, commitExpandedPaths, loadDirectory]);
+  }, [active, roots, ROOT_PATH, FILESYSTEM_ROOT_PATH, shortcutRevealRoot, shortcutsReady, revealedRoot,
+    reveal, locatedReveal, directoriesRef, commitExpandedPaths, loadDirectory]);
 
   const focusRevealedRow = useCallback((row: HTMLButtonElement | null) => {
-    if (!reveal || !row) return;
+    if (!reveal || locatedReveal !== reveal || !row) return;
     requestAnimationFrame(() => {
       if (!row.isConnected) return;
       row.focus({ preventScroll: true });
       row.scrollIntoView({ block: "nearest" });
     });
-  }, [reveal]);
+  }, [locatedReveal, reveal]);
 
   useEffect(() => {
     if (lastCollapseVersionRef.current === collapseVersion) {
@@ -618,9 +652,9 @@ export default function WorkspaceFileTree({
 
     if (directory.error) {
       return (
-        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + depth * 14}px` }}>
+        <div className="files-tree-error bkyd-error-notice" role="alert" style={{ marginLeft: `${22 + depth * 14}px` }}>
           <span className="failure-summary">{failureSummary(directory.error)}</span>
-          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(path)}>
+          <button type="button" className="button-with-icon bkyd-error-action" onClick={() => void loadDirectory(path)}>
             {t("fileTree.retry")}
           </button>
         </div>
@@ -706,6 +740,7 @@ export default function WorkspaceFileTree({
         ref={reveal?.path === node.path ? focusRevealedRow : undefined}
         className={`files-tree-item files-tree-row${isDirectory ? " directory" : ""}${activeFilePath === node.path ? " active" : ""}`}
         data-file-uri={node.path}
+        aria-expanded={isDirectory ? expanded : undefined}
         tooltip={[workspaceQuery ? label : detail, decoration?.label].filter(Boolean).join(" · ")}
         style={{ paddingLeft: `${8 + depth * 14}px` }}
         aria-label={workspaceQuery
@@ -752,7 +787,7 @@ export default function WorkspaceFileTree({
     workspaceLabel: rootLabel,
     workspaceTitle: workspaceRoot || rootLabel,
     workspaceRootPath: ROOT_PATH,
-    filesystemRootPath: FILESYSTEM_ROOT_PATH, filesystemLabel,
+    filesystemRootPath: FILESYSTEM_ROOT_PATH, filesystemLabel, revealedRoot,
   }) : [], [
     directories,
     expandedPaths,
@@ -760,8 +795,19 @@ export default function WorkspaceFileTree({
     searchQuery, searchWorkspace,
     nodeMatchesSearch,
     shortcuts,
-    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, filesystemLabel,
+    workspaceRoot, ROOT_PATH, FILESYSTEM_ROOT_PATH, filesystemLabel, revealedRoot,
   ]);
+  const virtualTree = useRef<VirtuosoHandle>(null);
+  const scrolledReveal = useRef<WorkspaceFileTreeReveal>();
+  useEffect(() => {
+    if (!reveal || locatedReveal !== reveal || scrolledReveal.current === reveal || !active || !virtualTree.current) return;
+    const index = visibleRows.findIndex(row => row.kind === "node" ? row.node.path === reveal.path
+      : row.kind === "root" && row.treePath === reveal.path);
+    if (index >= 0) {
+      scrolledReveal.current = reveal;
+      virtualTree.current.scrollToIndex({ index, align: "center" });
+    }
+  }, [active, reveal, locatedReveal, visibleRows]);
 
   const localSearchStatus = useMemo(() => {
     if (searchWorkspace) return null;
@@ -837,7 +883,8 @@ export default function WorkspaceFileTree({
       return (
         <TooltipButton
           type="button"
-          className="files-tree-item root files-tree-row"
+          ref={reveal?.path === row.treePath ? focusRevealedRow : undefined}
+          className={`files-tree-item root files-tree-row${activeFilePath === row.treePath ? " active" : ""}`}
           data-file-uri={row.treePath} tooltip={row.title}
           aria-expanded={row.expanded}
           onClick={() => toggleDirectory(row.treePath, row.title)}
@@ -867,9 +914,9 @@ export default function WorkspaceFileTree({
     }
     if (row.status === "error") {
       return (
-        <div className="files-tree-error bt-error-notice" role="alert" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
+        <div className="files-tree-error bkyd-error-notice" role="alert" style={{ marginLeft: `${22 + row.depth * 14}px` }}>
           <span>{row.text}</span>
-          <button type="button" className="button-with-icon bt-error-action" onClick={() => void loadDirectory(row.directoryPath)}>
+          <button type="button" className="button-with-icon bkyd-error-action" onClick={() => void loadDirectory(row.directoryPath)}>
             {t("fileTree.retry")}
           </button>
         </div>
@@ -915,12 +962,12 @@ export default function WorkspaceFileTree({
         {activeNotification ? (
           <div className="files-tree-notification-row">
             {activeNotification.kind === "action" ? (
-              <div className="files-tree-action-error bt-error-notice" role="alert">
+              <div className="files-tree-action-error bkyd-error-notice" role="alert">
                 <span className="codicon codicon-error" aria-hidden="true" />
                 <TooltipText tooltip={activeNotification.message}>{activeNotification.message}</TooltipText>
                 <button
                   type="button"
-                  className="bt-error-action"
+                  className="bkyd-error-action"
                   aria-label={t("fileTree.status.closeActionError")}
                   onClick={menu.clearActionError}
                 >
@@ -929,7 +976,7 @@ export default function WorkspaceFileTree({
               </div>
             ) : (
               <div
-                className={`files-tree-error bt-error-notice${activeNotification.kind === "settings"
+                className={`files-tree-error bkyd-error-notice${activeNotification.kind === "settings"
                   ? " files-tree-settings-error"
                   : ""}`}
                 role="alert"
@@ -945,7 +992,7 @@ export default function WorkspaceFileTree({
                 </TooltipText>
                 <button
                   type="button"
-                  className={`button-with-icon bt-error-action${activeNotification.kind === "settings" ? " files-tree-settings-retry" : ""}`}
+                  className={`button-with-icon bkyd-error-action${activeNotification.kind === "settings" ? " files-tree-settings-retry" : ""}`}
                   onClick={() => {
                     if (activeNotification.kind === "settings") {
                       shortcutControls?.retry();
@@ -961,7 +1008,7 @@ export default function WorkspaceFileTree({
             {notifications.length > 1 ? (
               <button
                 type="button"
-                className="files-tree-notification-next button-with-icon bt-error-action"
+                className="files-tree-notification-next button-with-icon bkyd-error-action"
                 aria-label={t("fileTree.status.nextNotification", activeNotificationIndex + 1, notifications.length)}
                 onClick={() => {
                   const nextIndex = (activeNotificationIndex + 1) % notifications.length;
@@ -1031,6 +1078,7 @@ export default function WorkspaceFileTree({
           <div className="files-tree-node" key={node.path}>{renderNodeButton(node, 0, false)}</div>
         ) : visibleRows.length > FILE_TREE_VIRTUALIZATION_THRESHOLD ? (
           <Virtuoso
+            ref={virtualTree}
             className="files-tree-virtualized"
             data={visibleRows}
             computeItemKey={(_, row) => row.key}
@@ -1047,7 +1095,8 @@ export default function WorkspaceFileTree({
               <div className="files-tree-quick-row">
                 <TooltipButton
                   type="button"
-                  className="files-tree-item root files-tree-row files-tree-favorite-main"
+                  ref={reveal?.path === treePath ? focusRevealedRow : undefined}
+                  className={`files-tree-item root files-tree-row files-tree-favorite-main${activeFilePath === treePath ? " active" : ""}`}
                   data-file-uri={shortcut.path} tooltip={shortcut.path}
                   aria-expanded={expanded}
                   onClick={() => toggleDirectory(treePath, shortcut.path)}
@@ -1069,7 +1118,8 @@ export default function WorkspaceFileTree({
         })}
         <TooltipButton
           type="button"
-          className="files-tree-item root files-tree-row"
+          ref={reveal?.path === ROOT_PATH ? focusRevealedRow : undefined}
+          className={`files-tree-item root files-tree-row${activeFilePath === ROOT_PATH ? " active" : ""}`}
           data-file-uri={ROOT_PATH} tooltip={workspaceRoot || rootLabel}
           disabled={!roots}
           aria-expanded={rootExpanded}
@@ -1089,7 +1139,8 @@ export default function WorkspaceFileTree({
         {rootExpanded ? renderDirectory(ROOT_PATH, 0) : null}
         <TooltipButton
           type="button"
-          className="files-tree-item root files-tree-row"
+          ref={reveal?.path === FILESYSTEM_ROOT_PATH ? focusRevealedRow : undefined}
+          className={`files-tree-item root files-tree-row${activeFilePath === FILESYSTEM_ROOT_PATH ? " active" : ""}`}
           data-file-uri={FILESYSTEM_ROOT_PATH} tooltip={filesystemLabel}
           disabled={!roots}
           aria-expanded={filesystemRootExpanded}
@@ -1105,6 +1156,12 @@ export default function WorkspaceFileTree({
           <span className="file-label">{filesystemLabel}</span>
         </TooltipButton>
         {filesystemRootExpanded ? renderDirectory(FILESYSTEM_ROOT_PATH, 0) : null}
+        {revealedRoot ? <>
+          {renderFlatRow({ kind: "root", key: revealedRoot.path, treePath: revealedRoot.path,
+            label: revealedRoot.label, title: revealedRoot.label, icon: "filesystem", shortcutSource: null,
+            expanded: expandedPaths.has(revealedRoot.path) })}
+          {expandedPaths.has(revealedRoot.path) ? renderDirectory(revealedRoot.path, 0) : null}
+        </> : null}
           </>
         )}
       </div>

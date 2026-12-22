@@ -1,5 +1,5 @@
 import type { APIResponse } from "../types/backend";
-import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import type { BrowserResourceCreateRequest, ResourceThreadRef, TerminalAppearanceRequest, TerminalResourceCreateRequest, WorkspaceResourceDTO, WorkspaceResourceListDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
 import type { WorkspaceRequestSelection } from "./workspaceIdentity";
 import { consumeRealtimeSubscription } from "./stream/realtime";
@@ -58,9 +58,11 @@ export function observeWorkspaceResources(port: number, workspaceId: WorkspaceRe
 
 export async function listWorkspaceResources(port: number, workspaceId: WorkspaceRequestSelection, kind: WorkspaceConnectionKind, signal?: AbortSignal,
   retentionScope?: WorkspaceResourceDTO["retention_scope"],
+  resourceIds?: ReadonlySet<string>,
 ): Promise<WorkspaceResourceListDTO> {
   const query = new URLSearchParams({ kind });
   if (retentionScope) query.set("retention_scope", retentionScope);
+  for (const id of resourceIds ?? []) query.append("resource_id", id);
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceListDTO>>(
     port, `/api/v1/resources?${query}`, { headers: workspaceHeader(workspaceId), signal },
   ));
@@ -102,6 +104,7 @@ export async function createWorkspaceBrowser(
   port: number, workspaceId: WorkspaceRequestSelection, thread: ResourceThreadRef | null,
   retentionScope: "thread" | "workspace" = "thread",
   viewport?: { width: number; height: number },
+  url = "about:blank",
 ): Promise<WorkspaceResourceDTO> {
   return unwrapApiData(await requestJson<APIResponse<WorkspaceResourceDTO>>(
     port, "/api/v1/resources/browsers", {
@@ -109,7 +112,7 @@ export async function createWorkspaceBrowser(
       // 原 Browser owner 等待冷启动最多 30 秒，保留返回创建回执的时间。
       timeoutMs: 35_000,
       body: JSON.stringify({
-        ...thread, retention_scope: retentionScope, title: "用户浏览器", viewport, url: "about:blank",
+        ...thread, retention_scope: retentionScope, title: "用户浏览器", viewport, url,
       } satisfies BrowserResourceCreateRequest),
     },
   ));
@@ -148,7 +151,7 @@ export async function controlWorkspaceResource(
 }
 
 export async function observeSessionResources(port: number, workspaceId: WorkspaceRequestSelection, sessionId: string, signal: AbortSignal,
-  changed: () => void): Promise<void> {
+  changed: (ids: string[] | null) => void): Promise<void> {
   await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/resources/events`,
     headers: workspaceHeader(workspaceId) }), { signal, events: {
       resources_changed: defineRealtimeEvent((data, frame) => validateResourceChanges(data), changed),

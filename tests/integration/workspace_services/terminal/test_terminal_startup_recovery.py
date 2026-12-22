@@ -37,7 +37,7 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
     (service.control / "drop-stop-proof").touch()
     (service.control / "mode").write_text("stop-receipt")
     headers = service.process.headers
-    state_file = service.root / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = service.root / ".bkyd/terminal-manager/terminals.sqlite"
     async with httpx.AsyncClient(base_url=service.url, headers=headers, timeout=15, trust_env=False) as client:
         creation = await client.post("/api/terminals", json={
             "terminal_id": terminal_id, "workspace_id": service.workspace_id, "owner_revision": 7,
@@ -61,7 +61,7 @@ async def test_late_creation_without_stop_proof_can_reconcile_original_identity(
             assert await asyncio.to_thread(service.process.process.wait, timeout=5) == -9
             with monkeypatch.context() as env:
                 env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
-                env.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(service.control))
+                env.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(service.control))
                 service.process = start_developer_tools_plugin(
                     plugin_id="terminal", backend_port=service.process.port, workspace_root=str(service.root),
                     artifacts_dir=service.run.artifacts_dir / "restarted",

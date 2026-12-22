@@ -29,15 +29,15 @@
 ## 3. 交付可跨重启的独立后台命令
 
 - [x] 3.1 在现有终端 owner 接收和校验 `lifetime`。独立模式移交给独立 owner，在原工作区资源记录中发布稳定资源 ID 与恢复所需事实。复用已有授权、输出与停止路径。按迁移约定核对发布基线及必要的存储变更。
-  - Linux 由 systemd 254 或更新版本的用户管理器持有 transient service。沿现有终端 SQLite 记录保存 v1 独立执行事实和读取游标，复用原表结构。`refs/boxteam/releases/` 无已验收基线，没有需要导入的独立执行记录。
+  - Linux 由 systemd 254 或更新版本的用户管理器持有 transient service。沿现有终端 SQLite 记录保存 v1 独立执行事实和读取游标，复用原表结构。`refs/backyard/releases/` 无已验收基线，没有需要导入的独立执行记录。
 - [x] 3.2 接通工作区资源和工具入口的权威状态、输出续读与显式停止。验证默认托管模式、独立模式的范围和输入约束、未派发与结果未知的区别，以及候选失败无重复启动。
   - 真实 Gateway 和 Workspace 工具确认插件重启后沿原资源 ID 续读同一个实际进程，非空输入和错误范围在派发前拒绝，显式停止核实原进程及后代退出。另在真实启动后扣留回复，使用原资源获取退出码 37 和输出并结清原 lease。命令实际执行一次。两项通过（`independent-terminal-gateway-03.log`），终端工具单测 41 项通过（`independent-terminal-tool-unit-02.log`）。
 - [x] 3.3 在支持的平台通过发行入口验收真实软件升级。启动独立命令，重启 Launcher、Gateway 与 Workspace 后以同一资源 ID 核实同一运行实例和输出，随后显式停止并核实实际退出。用普通托管进程作对照，并核对 Windows 安装目录占用与原控制入口兼容。
   - Linux 通过源码 Launcher 完整停机重启。原 Gateway、Backend 和普通托管命令均退出，独立命令在同一 PID 只启动一次。重启后以原资源 ID 关联 Thread 并经正式 `write_stdin` 读取新输出，再经公开停止接口核实实际退出。原件为 `independent-full-launcher-13.log` 和 `test_independent_command_cold_restart/runs/run-f4f979e1bc5a` 的 `independent-full-launcher.json`。当前无已验收发布基线，这次覆盖源码冷重启。
   - Linux 首次发行候选 0.0.76 完成签名测试组件的 npm 安装、迁址和实际运行时验收。使用安装代内的 Launcher、Backend、Node 和插件复跑独立命令冷重启，1 项通过，147.93 秒。两轮验收各在隔离网络命名空间运行，复用安装版固定端口。证据为 `linux-installed-runtime-namespace-01.log`、`linux-installed-independent-command-02.log`。跨已验收版本的数据升级缺少发布来源。
   - 使用含稳定 Launcher 进程归属的 0.0.76 开发候选复验。签名测试组件安装、迁址和 Backend 重启通过。安装代完整停机后，普通命令结束，独立命令以原 PID 和资源 ID 续读并通过公开入口确认退出，1 项通过，128.12 秒。候选在删除无消费者的 pywin32 启动函数之前构建，指纹 `9d3f55220e947cb503b35c1a1a11f8670b7396c62e385840b015f71d56231197`。证据为 `linux-installed-runtime-stable-owner-verify-02.log` 和 `linux-installed-runtime-stable-owner-cold-restart.json`。
-  - Linux 在同一隔离 npm 前缀和 Home 中先后安装两个不同构建的签名 0.0.76 候选，再执行正式 `boxteam restart --no-open`。实测 Launcher、Gateway、Backend 全部换代，普通命令退出，独立命令以原 PID、原资源 ID 续读，启动次数为 1，公开停止返回已核实退出。1 项通过，261.85 秒。证据为 `npm-generation-switch-02.log`、`npm-generation-switch-02-launcher.log` 和 `npm-generation-switch-02-result.json`。这两代是开发候选，版本号相同。
-  - Linux 按首次发布边界完成 0.0.76 → 0.0.77 跨版本验收。0.0.77 仅在测试目录重新封装含稳定 Launcher owner 的开发构建，使用独立签名和回环组件源。npm 替换 Launcher 与运行时两个包，正式 `boxteam restart --no-open` 启用新代。核对三层进程换代、普通进程退出、原独立命令只启动一次、同 PID 和同资源 ID 续读，以及公开停止后真实退出。1 项通过，290.67 秒，证据为 `npm-version-upgrade-01.log`、`npm-version-upgrade-01-launcher.log` 和 `npm-version-upgrade-01-result.json`。已验收发布登记为空，跨已验收版本的数据迁移留待存在正式来源后执行。
+  - Linux 在同一隔离 npm 前缀和 Home 中先后安装两个不同构建的签名 0.0.76 候选，再执行正式 `bkyd restart --no-open`。实测 Launcher、Gateway、Backend 全部换代，普通命令退出，独立命令以原 PID、原资源 ID 续读，启动次数为 1，公开停止返回已核实退出。1 项通过，261.85 秒。证据为 `npm-generation-switch-02.log`、`npm-generation-switch-02-launcher.log` 和 `npm-generation-switch-02-result.json`。这两代是开发候选，版本号相同。
+  - Linux 按首次发布边界完成 0.0.76 → 0.0.77 跨版本验收。0.0.77 仅在测试目录重新封装含稳定 Launcher owner 的开发构建，使用独立签名和回环组件源。npm 替换 Launcher 与运行时两个包，正式 `bkyd restart --no-open` 启用新代。核对三层进程换代、普通进程退出、原独立命令只启动一次、同 PID 和同资源 ID 续读，以及公开停止后真实退出。1 项通过，290.67 秒，证据为 `npm-version-upgrade-01.log`、`npm-version-upgrade-01-launcher.log` 和 `npm-version-upgrade-01-result.json`。已验收发布登记为空，跨已验收版本的数据迁移留待存在正式来源后执行。
   - hyf_win 快照 `4954edcd4457ed15d6acafa1bb0b4061c97bf497` 使用隔离程序目录及真实 NSIS 停机入口。使用便携发行包 0.0.76 自带 Node 和 Python 启动 Launcher、Gateway 和 Backend 时，Windows Restart Manager 返回 234、报告 4 个占用。通过现有安装生命周期脚本正常停止后，占用变为 0，原进程全部退出，端口 53953 可重绑，程序目录改名成功。证据为 `windows-package-files-release-06.log`。本轮采用源码 manifest 和独立端口，未覆盖实际桌面关闭及 Setup 替换事务。
   - 隔离 Wine prefix 中执行真实 NSIS 安装事务，使用 Restart Manager 替身验证组件复用、同版修复和升级失败处置。安装维护身份和桌面退出回执用例一并通过，合计 15 项（`windows-installer-transaction-final.log`）。本轮实际 Windows 覆盖的是上一条的占用和停机链路。
 

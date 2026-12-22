@@ -80,7 +80,7 @@ def build_detail_payload(
 
 
 def parse_detail_payload(
-    raw: bytes, *, detail_ref: DetailRef
+    raw: bytes, *, detail_ref: DetailRef, committed_hash: str | None = None,
 ) -> tuple[dict[str, object], DetailRecord]:
     try:
         value = json.loads(raw)
@@ -93,7 +93,11 @@ def parse_detail_payload(
     if type(value["format_version"]) is not int or value["format_version"] != 3:
         raise DetailUnavailableError("assembly detail manifest format_version 非法")
     try:
-        canonical, envelope_hash = canonical_json_bytes_and_hash(value)
+        if committed_hash is not None and committed_hash == "sha256:jcs:v1:" + sha256(raw).hexdigest():
+            # 冻结记录已承诺原 JCS 字节，直接校验其 typed identity 和正文。
+            canonical, envelope_hash = raw, committed_hash
+        else:
+            canonical, envelope_hash = canonical_json_bytes_and_hash(value)
         ref = DetailRef.from_dict(value["detail_ref"])
     except (TypeError, ValueError) as error:
         raise DetailUnavailableError(

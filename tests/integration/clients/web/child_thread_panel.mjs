@@ -18,9 +18,9 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const expectedWorkspaceId = requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const expectedGatewayId = requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const expectedWorkspaceId = requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const expectedGatewayId = requiredEnvironment("BACKYARD_BROWSER_GATEWAY_ID");
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_child_thread_panel.py");
 let parentThread;
 let threadOwner;
@@ -29,8 +29,8 @@ let context;
 let page;
 let pageSocket;
 let observeQueueFrame;
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 // 与 child-thread-delegate cassette 的脚本化序列保持一致。
 const confirmPrompt = "请先回复一条确认消息，证明会话可用。";
 const sharedFinalText = "收到，会话运行正常，我可以继续执行任务。";
@@ -40,8 +40,8 @@ const parentFinalText = "子代理任务已完成。";
 const childFinalText = "子线程已完成示例任务。";
 const reportFinalText = "已收到子线程执行结果。";
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
-const contrastPort = process.env.BOXTEAM_BROWSER_CONTRAST_PORT;
-const deletionOnly = process.env.BOXTEAM_CHILD_THREAD_SCENARIO === "deletion";
+const contrastPort = process.env.BACKYARD_BROWSER_CONTRAST_PORT;
+const deletionOnly = process.env.BACKYARD_CHILD_THREAD_SCENARIO === "deletion";
 
 async function localToken(page) {
   return page.evaluate(async () => {
@@ -60,8 +60,8 @@ async function api(page, pathname, init = {}) {
       const headers = new Headers(requestInit.headers ?? {});
       headers.set("X-Local-Token", localTokenValue);
       if (path.startsWith("/api/v1/")) {
-        headers.set("X-BoxTeam-Workspace-Id", workspaceId);
-        headers.set("X-BoxTeam-Target-Gateway-Id", gatewayId);
+        headers.set("X-Backyard-Workspace-Id", workspaceId);
+        headers.set("X-Backyard-Target-Gateway-Id", gatewayId);
       }
       const response = await fetch(path, {
         ...requestInit,
@@ -137,7 +137,7 @@ async function createSessionThroughGateway(page, workspaceId) {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
-      "X-BoxTeam-Workspace-Id": workspaceId,
+      "X-Backyard-Workspace-Id": workspaceId,
     },
     body: JSON.stringify({ title: "Web 子会话线程委派流程", agent_id: "default" }),
   });
@@ -290,7 +290,7 @@ async function verifyParentHandoff(headers, failParent = false) {
   const parentRead = new URL("/api/v1/session-catalog/operations", baseUrl);
   parentRead.searchParams.set("operation_id", parent);
   const readHeaders = { ...headers, "X-Local-Token": await localToken(page),
-    "X-BoxTeam-Target-Gateway-Id": expectedGatewayId };
+    "X-Backyard-Target-Gateway-Id": expectedGatewayId };
   let conflictPath;
   const heldChild = Promise.withResolvers();
   const deliverChild = Promise.withResolvers();
@@ -332,7 +332,7 @@ async function verifyParentHandoff(headers, failParent = false) {
     await pageSocket.close();
     if (failParent) {
       // 隔离测试工作区内阻止本次操作建立隔离目录，原控制库与历史保持可读。
-      const directory = join(requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ROOT"), ".boxteam/sessions/.deleting");
+      const directory = join(requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ROOT"), ".bkyd/sessions/.deleting");
       await mkdir(directory, { recursive: true });
       const candidate = join(directory, parent);
       await writeFile(candidate, "测试隔离目录冲突", { flag: "wx" });
@@ -376,7 +376,7 @@ async function selectSession(page, sessionId, expectedTraceCount) {
   const sessionButton = page.locator(`button[data-session-id="${sessionId}"]`);
   await sessionButton.waitFor({ state: "visible", timeout: 30_000 });
   await sessionButton.dblclick();
-  parentThread = page.locator(`section.boxteam-thread[data-workspace-id="${threadOwner.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${threadOwner.thread_id}"]`);
+  parentThread = page.locator(`section.backyard-thread[data-workspace-id="${threadOwner.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${threadOwner.thread_id}"]`);
   await expect(parentThread).toBeVisible();
   await parentThread.locator("#input").waitFor({ state: "visible", timeout: 30_000 });
   await waitForStreamCount(streamResponses, "trace", expectedTraceCount);
@@ -396,7 +396,7 @@ async function sendPrompt(page, sessionId, prompt) {
     "Composer 消息请求未发往当前 Thread");
   const payload = request.postDataJSON();
   assert.equal(payload?.message?.content, prompt, "Composer 发送内容不一致");
-  assert.equal((await request.allHeaders())["x-boxteam-workspace-id"], expectedWorkspaceId);
+  assert.equal((await request.allHeaders())["x-backyard-workspace-id"], expectedWorkspaceId);
   assert.equal(response.status(), 200, "Composer 发送失败");
   const responseBody = await response.json();
   assert.equal(responseBody.data.thread_id, threadOwner.thread_id, "Composer 接纳 Thread 归属不一致");
@@ -444,11 +444,11 @@ async function checkThreadListContrast(menuRow, preview, conversation) {
     await page.locator(".quick-input-list .monaco-list-row").filter({ hasText: name }).first().click();
     await selecting;
     await expect(page.locator(".monaco-workbench").first()).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
-    await check(`contrast-${scheme}`, ".boxteam-react-surface >> .child-thread-list");
+    await check(`contrast-${scheme}`, ".backyard-react-surface >> .child-thread-list");
     await page.screenshot({ path: join(dirname(resultPath), `child-thread-panel-${scheme}.png`) });
     if (conversation) {
       await expect(conversation).toBeVisible();
-      await check(`conversation-contrast-${scheme}`, ".boxteam-react-surface >> .child-thread-conversation");
+      await check(`conversation-contrast-${scheme}`, ".backyard-react-surface >> .child-thread-conversation");
     }
     if (menuRow) {
       await menuRow.press("Shift+F10");
@@ -479,7 +479,7 @@ async function checkThreadListContrast(menuRow, preview, conversation) {
         const dialog = page.getByRole("dialog", { name: "删除以下依赖此线程历史的分支？" });
         await expect(dialog.locator("li")).toHaveCount(preview.length);
         await expect(dialog.locator("li > ul > li")).toHaveText(preview[1].title);
-        await check(`delete-preview-${scheme}`, ".boxteam-react-surface >> .workspace-action-dialog[open]");
+        await check(`delete-preview-${scheme}`, ".backyard-react-surface >> .workspace-action-dialog[open]");
         await dialog.getByRole("button", { name: "取消", exact: true }).click();
         await expect(dialog).toHaveCount(0);
         await expect(menuRow).toBeVisible();
@@ -536,8 +536,8 @@ async function verifyThreadDeletion(childThreadId) {
     });
   });
   await openWorkbenchPage(peer);
-  const uri = `boxteam-thread://${expectedGatewayId}/${expectedWorkspaceId}/${result.sessionId}/${childThreadId}`;
-  const peerPane = peer.locator(`section.boxteam-thread[data-thread-id="${childThreadId}"]`);
+  const uri = `backyard-thread://${expectedGatewayId}/${expectedWorkspaceId}/${result.sessionId}/${childThreadId}`;
+  const peerPane = peer.locator(`section.backyard-thread[data-thread-id="${childThreadId}"]`);
   const opened = performance.now();
   await peer.evaluate(uri => globalThis.workbench.commands.executeCommand("_workbench.open", uri, [undefined, { pinned: true }]), uri);
   const peerInput = peerPane.getByTestId("composer-input");
@@ -607,7 +607,7 @@ async function verifyThreadDeletion(childThreadId) {
   assert.ok(replayed, "重连后应交付真实删除快照及迟到的较旧快照");
   await expect(peerPane).toBeVisible();
   await expect(peerInput).toBeHidden();
-  await expect(peer.locator(`section.boxteam-thread[data-thread-id="${threadOwner.thread_id}"]`)).toHaveCount(0);
+  await expect(peer.locator(`section.backyard-thread[data-thread-id="${threadOwner.thread_id}"]`)).toHaveCount(0);
   const completed = (await api(page, path + "/selection")).data.thread_delete_operation;
   assert.equal(completed.operation_id, receipt.operation_id);
   assert.equal(completed.committed_revision, receipt.committed_revision);
@@ -730,7 +730,7 @@ async function run() {
   result.sessionId = await createSessionThroughGateway(page, expectedWorkspaceId);
   const workspaceHeaders = {
     "Content-Type": "application/json",
-    "X-BoxTeam-Workspace-Id": expectedWorkspaceId,
+    "X-Backyard-Workspace-Id": expectedWorkspaceId,
   };
   const { data: main } = await api(page, `/api/v1/sessions/${result.sessionId}/main-thread`, { headers: workspaceHeaders });
   const { data: selected } = await api(page, `/api/v1/sessions/${result.sessionId}/threads/${main.thread_id}/selection`, { headers: workspaceHeaders });
@@ -960,7 +960,7 @@ async function run() {
 
   // Thread 列表打开对话，调试从该编辑器的资源页签进入。
   await item.locator(".child-thread-main").click();
-  const childThread = page.locator(`section.boxteam-thread[data-workspace-id="${threadOwner.workspace_id}"][data-session-id="${result.sessionId}"][data-thread-id="${childThreadId}"]`);
+  const childThread = page.locator(`section.backyard-thread[data-workspace-id="${threadOwner.workspace_id}"][data-session-id="${result.sessionId}"][data-thread-id="${childThreadId}"]`);
   await expect(childThread).toBeVisible();
   const resources = childThread.getByRole("button", { name: "切换会话资源", exact: true });
   if (await resources.getAttribute("aria-expanded") !== "true") await resources.click();
@@ -968,8 +968,8 @@ async function run() {
   const childDebugSubscription = () => debugSubscriptions.find((request) => {
     const { searchParams } = new URL(request.url);
     return searchParams.get("session_id") === result.sessionId && searchParams.get("thread_id") === childThreadId
-      && request.headers["x-boxteam-workspace-id"] === expectedWorkspaceId
-      && request.headers["x-boxteam-target-gateway-id"] === expectedGatewayId;
+      && request.headers["x-backyard-workspace-id"] === expectedWorkspaceId
+      && request.headers["x-backyard-target-gateway-id"] === expectedGatewayId;
   });
   await debugTab.click();
   await waitUntil(childDebugSubscription, "子 Thread 调试状态的精确实时订阅");
@@ -998,7 +998,7 @@ async function run() {
   await waitUntil(async () => {
     const logs = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs`, { headers: workspaceHeaders });
     sessionLogItems = [];
-    for (const summary of logs.data) {
+    for (const summary of logs.data.items.toReversed()) {
       const detail = await api(page, `/api/v1/sessions/${result.sessionId}/llm-request-logs/${encodeURIComponent(summary.file_name)}`, { headers: workspaceHeaders });
       sessionLogItems.push(detail.data);
     }
@@ -1050,8 +1050,8 @@ async function run() {
   const isChildHistory = (response) => {
     const request = response.request();
     return request.method() === "POST" && new URL(response.url()).pathname === historyPath
-      && request.headers()["x-boxteam-target-gateway-id"] === expectedGatewayId
-      && request.headers()["x-boxteam-workspace-id"] === expectedWorkspaceId;
+      && request.headers()["x-backyard-target-gateway-id"] === expectedGatewayId
+      && request.headers()["x-backyard-workspace-id"] === expectedWorkspaceId;
   };
   assert.ok(childState.report_turn_id);
   const reportRead = page.waitForResponse(response => isChildHistory(response)
@@ -1070,7 +1070,7 @@ async function run() {
     && response.request().postDataJSON().direction === "tail"
     && response.request().postDataJSON().include.includes("final_response")
     && !response.request().postDataJSON().turn_ids?.length);
-  await conversation.getByRole("button", { name: "最新对话", exact: true }).click();
+  await conversation.getByRole("button", { name: "返回对话", exact: true }).click();
   const latestResponse = await latestRead, latestPage = await latestResponse.json();
   assert.equal(latestResponse.status(), 200);
   assert.equal(latestPage.request_id, latestResponse.headers()["x-request-id"]);
@@ -1078,7 +1078,12 @@ async function run() {
   await expect(history).toContainText(childFinalText);
   const reopenedReport = page.waitForResponse(response => isChildHistory(response)
     && response.request().postDataJSON().turn_ids?.join(",") === childState.report_turn_id);
-  await conversation.getByRole("button", { name: "查看报告", exact: true }).click();
+  const reportButton = conversation.getByRole("button", { name: "查看报告", exact: true });
+  if (await reportButton.isVisible()) await reportButton.click();
+  else {
+    await conversation.getByRole("button", { name: "更多子线程操作" }).click();
+    await page.getByRole("menuitem", { name: "查看报告", exact: true }).click();
+  }
   assert.equal((await reopenedReport).status(), 200);
   await expect(history).toContainText(childFinalText);
   await checkThreadListContrast(undefined, undefined, conversation);

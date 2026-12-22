@@ -73,11 +73,11 @@ class QueueCase:
         message = MessageDTO(
             message_id=create_prefixed_id("msg"), session_id=self.session_id,
             thread_id=self.thread_id, role=MessageRole.user, content=text, created_at=now, updated_at=now,
-            metadata={"boxteam_model_plan_id": "default"},
+            metadata={"backyard_model_plan_id": "default"},
         )
         frozen = ExecutionQueueInput(
             execution_binding=identity, message_id=message.message_id, agent_id="default",
-            model_plan_id=message.metadata["boxteam_model_plan_id"], queue_dispatch_policy=policy,
+            model_plan_id=message.metadata["backyard_model_plan_id"], queue_dispatch_policy=policy,
             gateway_id=None, request_id=None, created_at=now.isoformat(),
             background=background,
         )
@@ -147,7 +147,7 @@ async def test_user_job_without_acceptance_preserves_missing_input_error(queue_c
     message = MessageDTO(
         message_id=create_prefixed_id("msg"), session_id=case.session_id, thread_id=case.thread_id,
         role=MessageRole.user, content="尚未接受的用户输入", created_at=now, updated_at=now,
-        metadata={"boxteam_model_plan_id": "default"},
+        metadata={"backyard_model_plan_id": "default"},
     )
     identity = case.jobs.reserve_user_execution_identity()
     # 原单次 reader 对合法但尚未物化的 owner 保持精确缺 Job 错误。

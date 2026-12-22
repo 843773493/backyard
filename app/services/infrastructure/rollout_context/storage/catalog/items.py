@@ -70,6 +70,7 @@ from app.services.infrastructure.rollout_context.storage.transaction import (
     strict_optional_text,
     strict_text,
 )
+from app.services.infrastructure.tool_output_store import HistoricalToolOutput
 
 FrozenForkItem = tuple[CanonicalItemRecord, tuple[str, str]]
 
@@ -253,6 +254,13 @@ class RolloutItemsMixin:
         )
         self._insert_item_projection(connection, item, commit_recorded_at, jsonl_length=jsonl_length)
         self._insert_canonical_relations(connection, item)
+        if item.semantic_kind == SemanticKind.TOOL_RESULT:
+            output = HistoricalToolOutput.from_payload(item.payload)
+            if output is not None:
+                connection.execute(
+                    "INSERT INTO item_tool_output_refs VALUES (?,?,?,?)",
+                    (item.item_id, output.uri, output.byte_count, output.sha256),
+                )
         payload = task_input_notice(item.payload) if item.semantic_kind == SemanticKind.TASK_INPUT else item.payload
         if item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.RUNTIME_NOTICE, SemanticKind.TASK_INPUT} and isinstance(payload, Mapping):
             # 用户与内部消息的 typed 附件槽在首次 canonical 提交时统一登记。

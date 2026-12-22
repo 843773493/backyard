@@ -10,7 +10,7 @@ import {
 import type { AppState } from "../../types/frontend";
 import type { TurnHistoryPage } from "../../types/backend";
 import type { LoadAroundTurn } from "../../api/session/sessionTurnHistory";
-import type { TurnMessageLocationDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TurnMessageLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { useAroundTurnLoader, useInitialTurnLoader, useOlderTurnLoader } from "./page";
 import { useContextNoticeLoader } from "./contextNotices";
 import { turnDetail } from "./testFixtures";
@@ -163,8 +163,8 @@ describe("指定 Turn 的真实 history reader", () => {
     for (const request of harness.requests) {
       expect(request.path).toBe(`/api/v1/sessions/${SESSION_ID}/threads/${THREAD_ID}/history`);
       expect(request.body).toEqual({ direction: "around", anchor_turn_id: "turn-anchor", before_turns: 3, after_turns: 3 });
-      expect(request.headers.get("X-BoxTeam-Workspace-Id")).toBe(WORKSPACE_ID);
-      expect(request.headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(WORKSPACE_OWNER.gateway_id);
+      expect(request.headers.get("X-Backyard-Workspace-Id")).toBe(WORKSPACE_ID);
+      expect(request.headers.get("X-Backyard-Target-Gateway-Id")).toBe(WORKSPACE_OWNER.gateway_id);
     }
     expect(harness.timeline().orderedTurnIds).toEqual(["turn-anchor"]);
     expect(harness.timeline().loadingBefore).toBe(false);

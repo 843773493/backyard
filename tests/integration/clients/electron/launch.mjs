@@ -13,7 +13,7 @@ const required = name => {
 };
 
 export async function launchElectron({ run, result, usePage, extraArgs = [], observeWillPreventUnload = false, observe = (_label, operation) => operation() }) {
-  const runtime = required('BOXTEAM_ELECTRON_RUNTIME'), artifacts = required('BOXTEAM_ELECTRON_ARTIFACTS');
+  const runtime = required('BACKYARD_ELECTRON_RUNTIME'), artifacts = required('BACKYARD_ELECTRON_ARTIFACTS');
   const cwd = join(runtime, 'launch-directory'), emptyPath = join(runtime, 'empty-path'), home = join(runtime, 'profile');
   await mkdir(cwd, { recursive: true });
   await mkdir(emptyPath, { recursive: true });
@@ -34,10 +34,10 @@ export async function launchElectron({ run, result, usePage, extraArgs = [], obs
   };
   const open = async () => {
     const number = native.launches.length + 1;
-    const args = ['--no-sandbox', ...extraArgs, `--gateway=${required('BOXTEAM_ELECTRON_GATEWAY')}`];
+    const args = ['--no-sandbox', ...extraArgs, `--gateway=${required('BACKYARD_ELECTRON_GATEWAY')}`];
     const instance = await observe('electron.launch', () => _electron.launch({
-      executablePath: required('BOXTEAM_ELECTRON_EXECUTABLE'), args, cwd,
-      env: { ...process.env, BOXTEAM_HOME: home, PATH: emptyPath }, timeout: 60_000,
+      executablePath: required('BACKYARD_ELECTRON_EXECUTABLE'), args, cwd,
+      env: { ...process.env, BACKYARD_HOME: home, PATH: emptyPath }, timeout: 60_000,
     }));
     const processHandle = instance.process(), logs = [];
     current = instance;
@@ -90,9 +90,9 @@ export async function launchElectron({ run, result, usePage, extraArgs = [], obs
     if (observeWillPreventUnload) {
       await instance.evaluate(({ BrowserWindow }) => {
         const contents = BrowserWindow.getAllWindows()[0].webContents;
-        contents.__boxteamTestWillPreventUnload = [];
+        contents.__backyardTestWillPreventUnload = [];
         contents.on('will-prevent-unload', event => {
-          contents.__boxteamTestWillPreventUnload.push({ defaultPrevented: event.defaultPrevented });
+          contents.__backyardTestWillPreventUnload.push({ defaultPrevented: event.defaultPrevented });
         });
       });
     }
@@ -103,14 +103,14 @@ export async function launchElectron({ run, result, usePage, extraArgs = [], obs
   return { baseUrl: origin,
     async willPreventUnloadEvents() {
       if (!observeWillPreventUnload || !current) throw new Error('Electron will-prevent-unload observation is unavailable');
-      native.willPreventUnload = await current.evaluate(({ BrowserWindow }) => [...BrowserWindow.getAllWindows()[0].webContents.__boxteamTestWillPreventUnload]);
+      native.willPreventUnload = await current.evaluate(({ BrowserWindow }) => [...BrowserWindow.getAllWindows()[0].webContents.__backyardTestWillPreventUnload]);
       return native.willPreventUnload;
     },
     async settlePreventedReload() {
       assert.ok(preventedReloadDialogs.length, '缺少实际 beforeunload 对话框');
       const state = await current.evaluate(({ BrowserWindow }) => {
         const contents = BrowserWindow.getAllWindows()[0].webContents;
-        return { loading: contents.isLoading(), events: contents.__boxteamTestWillPreventUnload };
+        return { loading: contents.isLoading(), events: contents.__backyardTestWillPreventUnload };
       });
       assert.equal(state.loading, false);
       assert.equal(state.events.at(-1)?.defaultPrevented, false);

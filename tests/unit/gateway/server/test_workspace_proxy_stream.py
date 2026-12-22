@@ -125,7 +125,7 @@ async def test_real_proxy_selects_observation_pool(registry: GatewayWorkspaceReg
         application.state.http_client = ordinary
         application.state.streaming_http_client = observation
         request = Request({"type": "http", "method": "GET", "path": f"/api/v1/{path}",
-            "query_string": b"", "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())], "app": application})
+            "query_string": b"", "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())], "app": application})
         request.state.request_id = "req_observation_pool"
         response = await _proxy_workspace_request(path, request, auth=GatewayAuthContext(kind="local"),
                                                  include_credentials=False, request_body=b"")
@@ -172,8 +172,8 @@ async def test_navigation_actor_only_reaches_operation_routes(
                 "path": f"/api/v1/{path}",
                 "query_string": b"",
                 "headers": [
-                    (b"x-boxteam-workspace-id", WORKSPACE_ID.encode()),
-                    (b"x-boxteam-navigation-actor", b"user:forged"),
+                    (b"x-backyard-workspace-id", WORKSPACE_ID.encode()),
+                    (b"x-backyard-navigation-actor", b"user:forged"),
                 ],
                 "app": application,
             }
@@ -186,7 +186,7 @@ async def test_navigation_actor_only_reaches_operation_routes(
 
     assert response.status_code == 200
     assert len(forwarded_headers) == 1
-    assert forwarded_headers[0].get("X-BoxTeam-Navigation-Actor") == expected_actor
+    assert forwarded_headers[0].get("X-Backyard-Navigation-Actor") == expected_actor
     assert forwarded_headers[0]["X-Request-ID"] == "req_navigation_scope"
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
@@ -224,7 +224,7 @@ async def test_rewritten_body_uses_actual_content_length(
                 "path": "/api/v1/context/read",
                 "query_string": b"",
                 "headers": [
-                    (b"x-boxteam-workspace-id", WORKSPACE_ID.encode()),
+                    (b"x-backyard-workspace-id", WORKSPACE_ID.encode()),
                     (b"content-length", b"2"),
                 ],
                 "app": application,
@@ -454,7 +454,7 @@ async def test_private_header_write_keeps_accepted_result_when_write_capability_
             "method": "POST",
             "path": "/api/v1/mcp/private-headers",
             "query_string": b"",
-            "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())],
+            "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())],
             "app": application,
         })
         request.state.request_id = "req_private_header"
@@ -511,7 +511,7 @@ async def test_message_stream_preserves_missing_response_without_proxy_retry(
             "method": "GET",
             "path": "/api/v1/sessions/ses_1/turns/job_1/message-stream",
             "query_string": b"after_seq=0",
-            "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())],
+            "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())],
             "app": application,
         }
     )
@@ -642,7 +642,7 @@ async def test_proxy_bounds_hung_upstream_response_headers_and_releases_connecti
             "method": "GET",
             "path": "/api/v1/workspace",
             "query_string": b"",
-            "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())],
+            "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())],
             "app": application,
         }
     )
@@ -703,7 +703,7 @@ async def test_proxy_rejects_path_that_folds_out_of_v1_namespace(
             "type": "http",
             "method": "GET",
             "path": "/api/v1/%2e%2e/%2e%2e/api/gateway/health",
-            "headers": [(b"x-boxteam-workspace-id", WORKSPACE_ID.encode())],
+            "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())],
             "app": application,
         }
     )

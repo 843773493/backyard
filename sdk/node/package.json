@@ -1,5 +1,5 @@
 {
-  "name": "@boxteam/plugin-sdk",
+  "name": "@backyard/plugin-sdk",
   "license": "MIT",
   "version": "0.0.61",
   "type": "module",
@@ -67,10 +67,10 @@
       "types": "./src/terminal-command-markers.js",
       "default": "./dist/terminal-command-markers.js"
     },
-    "./generated/boxteam/*": "./dist/generated/boxteam/*",
-    "./generated-json/boxteam/*.js": {
-      "types": "./src/generated-json/boxteam/*.ts",
-      "default": "./dist/generated-json/boxteam/*.js"
+    "./generated/backyard/*": "./dist/generated/backyard/*",
+    "./generated-json/backyard/*.js": {
+      "types": "./src/generated-json/backyard/*.ts",
+      "default": "./dist/generated-json/backyard/*.js"
     }
   },
   "dependencies": {

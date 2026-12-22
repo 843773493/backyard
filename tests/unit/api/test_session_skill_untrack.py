@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import source_content_hash
 from app.api.deps import get_session_skill_untrack_service
 from app.api.sessions import router, untrack_session_skill
 from app.core.trace_middleware import TraceMiddleware
@@ -34,7 +35,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
@@ -46,8 +46,8 @@ SKILL_CONTENT = "v1\n"
 
 @pytest.mark.parametrize("uri", [
     None,
-    "boxteam://workspace/ws-dangling/resources/skills/debugging/SKILL.md",
-    "boxteam://gateway/gateway-missing/resources/skills/debugging/references/%E4%B8%AD%20note.md",
+    "backyard://workspace/ws-dangling/resources/skills/debugging/SKILL.md",
+    "backyard://gateway/gateway-missing/resources/skills/debugging/references/%E4%B8%AD%20note.md",
 ])
 def test_untrack_response_preserves_nullable_and_dangling_uri_bytes(uri: str | None) -> None:
     result = SessionSkillUntrackResultDTO(
@@ -128,7 +128,7 @@ def _descriptor() -> ContextSourceDescriptor:
         source_kind="skill",
         name=SKILL_NAME,
         description="调试工作流",
-        internal_locator="/.boxteam/skills/debugging/SKILL.md",
+        internal_locator="/.bkyd/skills/debugging/SKILL.md",
     )
 
 
@@ -140,8 +140,8 @@ def _snapshot() -> SkillCatalogActivationSnapshot:
                 name=SKILL_NAME,
                 resource_id="skill-entry:test:debugging:activation",
                 entry_identity="skill-entry:test:debugging",
-                display_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
-                activation_revision=_revision(SKILL_CONTENT),
+                display_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
+                activation_revision=source_content_hash(SKILL_CONTENT),
                 body=SKILL_CONTENT,
             )
         },

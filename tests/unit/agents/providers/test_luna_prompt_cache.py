@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
@@ -20,13 +21,14 @@ from langchain_core.messages import (
 from app.runtime.provider_model import build_model_from_provider
 from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config_service import ConfigService
+from configs.installer import install_user_configuration
 
 CONVERSATION_ROUNDS = 3
 
 
 def _cacheable_system_prompt() -> str:
     stable_fact = (
-        "缓存测试固定事实：BoxTeam 是运行在本地工作区中的 AI 编程助手，"
+        "缓存测试固定事实：Backyard 是运行在本地工作区中的 AI 编程助手，"
         "本段内容在每一轮请求中必须保持完全一致。"
     )
     return "\n".join([stable_fact] * 100)
@@ -92,7 +94,7 @@ async def _run_three_rounds(
     model = build_model_from_provider(
         provider,
         {},
-        prompt_cache_key=f"boxteam-cache-test:{provider['provider_id']}:{provider['model_id']}",
+        prompt_cache_key=f"backyard-cache-test:{provider['provider_id']}:{provider['model_id']}",
         invocation_purpose="tool_test",
     )
     messages: list[BaseMessage] = [SystemMessage(content=_cacheable_system_prompt())]
@@ -139,14 +141,23 @@ def _assert_cache_hit(label: str, statistics: list[tuple[int, int]]) -> None:
 
 
 @pytest.fixture
-def config_service() -> ConfigService:
-    return ConfigService()
+async def config_service(tmp_path: Path) -> AsyncIterator[ConfigService]:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    config_root = tmp_path / "home" / "config"
+    install_user_configuration(config_root=config_root, workspace_root=workspace, profile="development")
+    service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc",
+                            workspace_root=workspace)
+    try:
+        yield service
+    finally:
+        await service.close()
 
 
 @pytest.mark.skipif(
-    os.environ.get("BOXTEAM_RUN_LIVE_MODEL_TESTS") != "1"
+    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
     or os.environ.get("CCTQ_API_KEY") is None,
-    reason="需要 BOXTEAM_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
+    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 CCTQ_API_KEY",
 )
 @pytest.mark.asyncio
 async def test_luna_responses_multiturn_prompt_cache_hit_rate(
@@ -176,9 +187,9 @@ async def test_luna_responses_multiturn_prompt_cache_hit_rate(
 
 
 @pytest.mark.skipif(
-    os.environ.get("BOXTEAM_RUN_LIVE_MODEL_TESTS") != "1"
+    os.environ.get("BACKYARD_RUN_LIVE_MODEL_TESTS") != "1"
     or os.environ.get("OPENCODE_ZEN_API_KEY") is None,
-    reason="需要 BOXTEAM_RUN_LIVE_MODEL_TESTS=1 和 OPENCODE_ZEN_API_KEY",
+    reason="需要 BACKYARD_RUN_LIVE_MODEL_TESTS=1 和 OPENCODE_ZEN_API_KEY",
 )
 @pytest.mark.asyncio
 async def test_big_pickle_chat_completions_multiturn_prompt_cache_hit_rate(

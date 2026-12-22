@@ -228,13 +228,13 @@ test('插件绑定读取使用实际来源目录，无内置层时仍能取得 G
 
 test('插件配置来源允许自定义父链，工作区开关不选择共享后端来源，Gateway 保留真实来源选择', async () => {
   const choose = localizedFunction(`${configurationDeclaration('settingsSourceScope', sourceOwnerPath, sourceOwnerSource)}\n${configurationDeclaration('chooseSource')}\nreturn chooseSource;`)();
-  const custom = { source_key: 'custom-gateway', layer: 'source', precedence: 1, uri: 'boxteam://gateway/gateway-a/resources/config/custom' };
+  const custom = { source_key: 'custom-gateway', layer: 'source', precedence: 1, uri: 'backyard://gateway/gateway-a/resources/config/custom' };
   const gateway = { gateway_id: 'gateway-a' }, workspace = { ...gateway, workspace_id: 'workspace-a' };
   const quick = { async pick(items) { return items.at(-1); } };
   expect(await choose(quick, [custom], 'gateway', gateway, 'Gateway')).toBe(custom);
   expect(await choose(quick, [custom], 'defaults', gateway, '新工作区默认')).toBe(custom);
-  const local = { source_key: 'custom-workspace', layer: 'source', precedence: 2, uri: 'boxteam://workspace/workspace-a/resources/config/custom' };
-  const shared = { source_key: 'shared', layer: 'source', precedence: 1, uri: 'boxteam://user/local/resources/config/shared' };
+  const local = { source_key: 'custom-workspace', layer: 'source', precedence: 2, uri: 'backyard://workspace/workspace-a/resources/config/custom' };
+  const shared = { source_key: 'shared', layer: 'source', precedence: 1, uri: 'backyard://user/local/resources/config/shared' };
   expect(await choose(quick, [shared, local], 'workspace', workspace, 'Workspace')).toBe(local);
   await expect(choose(quick, [shared], 'workspace', workspace, 'Workspace')).rejects.toThrow(t('plugins.noWritableScopeSource'));
   let options;
@@ -482,10 +482,10 @@ test('View 安装按钮委派原安装命令，与 F1 对同一 Gateway 制品�
 
   let viewCommand;
   const frozenTarget = { gateway_id: 'gateway-original', gateway_connection_id: 'connection-original' };
-  const onInstallClick = classCallback('ServicePluginPackagesView', 'renderBody', "boxteam.plugins.installPackage", { target: frozenTarget });
+  const onInstallClick = classCallback('ServicePluginPackagesView', 'renderBody', "backyard.plugins.installPackage", { target: frozenTarget });
   let refreshCount = 0;
   const view = { commands: { executeCommand(id, target) {
-    expect(id).toBe('boxteam.plugins.installPackage');
+    expect(id).toBe('backyard.plugins.installPackage');
     expect(target).toEqual(frozenTarget);
     viewCommand = installCommand();
     return viewCommand;
@@ -568,7 +568,7 @@ test('批量开关保留各插件绑定版本，未绑定项采用所选版本�
       { id: 'excluded', instance_scope: pluginScope === 'gateway' ? 'workspace' : 'gateway' }] };
     for (const enabled of [true, false]) {
       const batches = [], confirmations = [], batchButtons = [{ enabled: true }, { enabled: true }];
-      const click = classCallback('ServicePluginPackagesView', 'renderPackages', 'setPluginBindings', {
+      const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'setPluginBindings', {
         target, workspace, scope, pluginScope, matching, manifest, enabled, batchButtons,
         configurable: matching.map(plugin => ({ plugin, manifest })),
         pluginTarget: target, entryGatewayId: target.gateway_id,
@@ -593,7 +593,7 @@ test('批量开关保留各插件绑定版本，未绑定项采用所选版本�
 test('卸载菜单在发起确认与请求流程前立即禁用，结算后恢复', async () => {
   const uninstall = { enabled: true }, release = Promise.withResolvers();
   let operationStarted = false;
-  const click = classCallback('ServicePluginPackagesView', 'renderPackages', 'uninstallPackageFromView', {
+  const click = classCallback('ServicePluginPackagesView', 'drawPackages', 'uninstallPackageFromView', {
     uninstall, entryGatewayId: 'entry-gateway', pluginTarget: { gateway_id: 'gateway-original' },
     manifest: { package_id: 'sample', version: '1.0.0' }, uninstallPackageFromView: async () => {},
     group: { versions: [{ package_id: 'sample', version: '1.0.0' }] }, state: { lifecycle: { token: {} } },
@@ -658,7 +658,7 @@ test('来源保存结果未知且查询失败时保留原关联，不重放成�
   expect(result.error.message).toContain('original-operation');
 });
 
-test('旧操作结算不刷新用户已切换的范围，当前视图操作完成仍读取权威状态', async () => {
+test('插件视图成功后沿订阅更新，失败仅在原范围回读', async () => {
   const parsed = ts.createSourceFile(sourcePath, source, ts.ScriptTarget.Latest, true);
   const owner = parsed.statements.find(statement => statement.name?.text === 'ServicePluginPackagesView');
   const member = owner.members.find(member => ts.isMethodDeclaration(member) && member.name?.getText(parsed) === 'runOperation');
@@ -676,12 +676,12 @@ test('旧操作结算不刷新用户已切换的范围，当前视图操作完�
   await settled;
   expect(refreshes).toBe(0);
   await view.runOperation(async () => {});
-  expect(refreshes).toBe(1);
+  expect(refreshes).toBe(0);
   await view.runOperation(async () => { throw new Error('原操作失败'); });
   expect(errors).toHaveLength(1);
   expect(errors[0]).toBeInstanceOf(Error);
   expect(errors[0].message).toBe('原操作失败');
-  expect(refreshes).toBe(2);
+  expect(refreshes).toBe(1);
 });
 
 test('动作跟随来源绑定，pending 期望不被旧 active 状态覆盖，版本冲突不暴露参数或重启', async () => {
@@ -867,7 +867,7 @@ test('秘密写入已返回原 owner 回执后，入口失效仍提交该回执�
       calls.push({ kind: 'private-input', path, options });
       harness.invalidateGateway('entry-other');
       return reference;
-    } }, () => ({}), () => ({ 'X-BoxTeam-Target-Gateway-Id': target.gateway_id }),
+    } }, () => ({}), () => ({ 'X-Backyard-Target-Gateway-Id': target.gateway_id }),
     { info: message => notifications.push(message), error: message => notifications.push(message) });
   let picks = 0;
   const quickInput = {
@@ -970,10 +970,10 @@ test('MCP 配置和插件私有参数交给各自原命令，Gateway 插件不�
     serviceToken, commandToken, Service, { getSnapshot: () => ({ gatewayId: 'entry-gateway' }) });
   const accessor = { get: token => token === serviceToken ? service : { async executeCommand(...args) { commands.push(args); } } };
   await run(accessor, server);
-  expect(commands[0]).toEqual(['boxteam.settings.openTarget', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
+  expect(commands[0]).toEqual(['backyard.settings.openTarget', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
     name: 'gateway-original', connection_kind: 'remote_gateway' }, { workspace_id: 'workspace-a', source_scope: 'workspace' }, { settingsCategory: 'agents', settingsGroup: 'mcp' }]);
   await run(accessor, server, true);
-  expect(commands[1]).toEqual(['boxteam.settings.pluginParameters', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
+  expect(commands[1]).toEqual(['backyard.settings.pluginParameters', { gateway_id: 'gateway-original', gateway_connection_id: 'route-original',
     workspace_id: undefined, package_id: 'sample', package_version: '1.0.0', plugin_id: 'probe' }]);
   server.data.service.workspace_id = 'workspace-a';
   await run(accessor, server, true);

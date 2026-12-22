@@ -33,14 +33,14 @@
 - **THEN** 解析显式失败，且不得回退到隐含上下文补全
 
 #### Scenario: memory 两点式形态被拒绝
-- **WHEN** 调用方提交 `boxteam://memory/{scope}/{name}` 一类两点式字符串
+- **WHEN** 调用方提交 `backyard://memory/{scope}/{name}` 一类两点式字符串
 - **THEN** 系统以不明 scope 显式拒绝，不得按 URI 解释该字符串
 
 ### Requirement: URI 语法形态统一且由单一 owner 规范化
 
 **归属与引用**：URI 语法本体、固定段序、`resources` 固定段、闭合 charset 与规范化单一实现的正名 normative 定义见 `add-unified-virtual-resource-addressing` 的 requirement「URI 语法必须保留固定段序并单一实现」；可选网关授权段的语义（缺省 = 本机、等于本机 gateway_id = 等价缺省、等于对端 = 跨 gateway）见其 requirement「gateway authority 承载稳定 gateway_id 且缺省等价本机」。本 capability 只**具名引用**上述 requirement，MUST NOT 定义 URI 语法本体、MUST NOT 复述其模板与取值、MUST NOT 另立第二套语法，也 MUST NOT 新增拒绝码。
 
-会话上下文资源 MUST 使用该统一形态（保留既有段序，MUST NOT 简化）；会话上下文侧的规范形态为 `boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/session/{...canonical path segments}`（`session` 为 owner 定稿的 kind 取值）。本 capability MUST NOT 自行变更固定段序、MUST NOT 把 `scope_id` 改为可选、MUST NOT 省略 `resources` 固定段。
+会话上下文资源 MUST 使用该统一形态（保留既有段序，MUST NOT 简化）；会话上下文侧的规范形态为 `backyard://{gateway_authority?}/{scope}/{scope_id}/resources/session/{...canonical path segments}`（`session` 为 owner 定稿的 kind 取值）。本 capability MUST NOT 自行变更固定段序、MUST NOT 把 `scope_id` 改为可选、MUST NOT 省略 `resources` 固定段。
 
 #### Scenario: 会话身份编码和 fragment 不成为后门
 - **WHEN** 调用方提交身份/领域段百分号编码或原始 fragment
@@ -149,7 +149,7 @@
 因此本 capability 的迁移面只有两点：(a) 入口对旧形态 fail-closed 拒绝；(b) 由现有 owner 迁移确需资源引用的持久化字段，按新格式**新写入**并切换读路径——属「新写字段」，不是「存量数据迁移」。`resource_activation_bindings.display_uri` 复用已接通的 writer/reader；`context_source_control_states` 保持来源追踪事实，只有其 owner 确需持久资源定位时才增加 URI，不默认添加地址镜像。
 
 #### Scenario: 旧式 fragment 形态被拒绝
-- **WHEN** 调用方提交 `boxteam://session/{session_id}#assembly={id}` 一类旧式 URI
+- **WHEN** 调用方提交 `backyard://session/{session_id}#assembly={id}` 一类旧式 URI
 - **THEN** 系统显式拒绝并提示使用新的资源身份加结构化字段表示，不得按新语法静默解释该字符串
 
 #### Scenario: 不构造历史数据迁移
@@ -188,7 +188,7 @@
 
 由「统一资源寻址」change 定稿并引用（本 capability 只引用、不得自行发明）：scope 闭集（`workspace` | `user` | `gateway` | `inline`，见其 requirement「scope 必须取自定稿闭集且 scope_id 对所有 scope 必填」）、每个 scope 的 scope_id 语义（同前 requirement）、`kind` 闭集（见其 requirement「kind 闭集定稿且描述符闭集独立不可混用」）、以及全部拒绝码取值（含 view-kind 校验所用的 `unsupported_view`，见其拒绝码登记 requirement）。
 
-会话上下文资源**自身**使用的 `kind` 取值已由「统一资源寻址」change 在 kind 闭集内**定稿为 `session`**（见其 requirement「kind 闭集定稿且描述符闭集独立不可混用」；本 capability 不复述闭集表）。本 capability **直接引用该已登记取值，无需新登记、无待裁定项**；规范形态为 `boxteam://{gateway_authority?}/{scope}/{scope_id}/resources/session/{...canonical path segments}`。
+会话上下文资源**自身**使用的 `kind` 取值已由「统一资源寻址」change 在 kind 闭集内**定稿为 `session`**（见其 requirement「kind 闭集定稿且描述符闭集独立不可混用」；本 capability 不复述闭集表）。本 capability **直接引用该已登记取值，无需新登记、无待裁定项**；规范形态为 `backyard://{gateway_authority?}/{scope}/{scope_id}/resources/session/{...canonical path segments}`。
 
 #### Scenario: owner 已定稿项写为具名引用
 - **WHEN** 某内容属于 scope 闭集、scope_id 语义、`kind` 闭集或拒绝码取值

@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from boxteam_plugin_sdk.commands import (
+from backyard_plugin_sdk.commands import (
     PluginCommandCancelDTO,
     PluginCommandContribution,
     PluginCommandDescriptor,
@@ -38,13 +38,13 @@ def test_runtime_commands_still_validate_execution_contract(command, change):
 
 
 def test_runtime_router_rejects_duplicate_command_ids(command, monkeypatch):
-    monkeypatch.setenv("BOXTEAM_PLUGIN_INSTANCE", json.dumps({
+    monkeypatch.setenv("BACKYARD_PLUGIN_INSTANCE", json.dumps({
         "gateway_id": "gateway-test", "package_id": "test.package", "package_version": "1.0.0",
         "plugin_id": "probe", "instance_scope": "gateway", "instance_id": "instance-test",
         "management_protocol_version": 1, "extension_contract_version": 1, "services": [],
     }))
-    monkeypatch.setenv("BOXTEAM_PLUGIN_COMMANDS", json.dumps([command, command]))
-    monkeypatch.setenv("BOXTEAM_PLUGIN_PARAMETERS", "{}")
+    monkeypatch.setenv("BACKYARD_PLUGIN_COMMANDS", json.dumps([command, command]))
+    monkeypatch.setenv("BACKYARD_PLUGIN_PARAMETERS", "{}")
 
     async def inspect(arguments, context):
         return arguments

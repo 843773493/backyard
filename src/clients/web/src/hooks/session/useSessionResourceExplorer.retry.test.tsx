@@ -150,7 +150,7 @@ describe("迟到定位请求的失败不得覆盖新分支终态", () => {
     });
 
     await act(async () => {
-      void explorer().revealSearchResult(TEST_GATEWAY_WORKSPACE_KEY, ["folder-a"], "folder").catch(() => undefined);
+      void explorer().revealSearchResult(TEST_GATEWAY_WORKSPACE_KEY, ["session-a"], "session").catch(() => undefined);
       await flushReactEffects();
     });
     expect(pagingResolve).not.toBeNull();

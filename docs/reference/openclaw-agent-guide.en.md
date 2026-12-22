@@ -1,6 +1,6 @@
 # OpenClaw Agent Guide — External Reference
 
-> 外部参考资料，来源：<https://github.com/openclaw/openclaw>。保留以下原文供对照；其中的仓库目录、命令和协作规则不适用于 BoxTeam。中文译文见 [openclaw-agent-guide.zh-cn.md](openclaw-agent-guide.zh-cn.md)。
+> 外部参考资料，来源：<https://github.com/openclaw/openclaw>。保留以下原文供对照；其中的仓库目录、命令和协作规则不适用于 Backyard。中文译文见 [openclaw-agent-guide.zh-cn.md](openclaw-agent-guide.zh-cn.md)。
 
 # AGENTS.MD
 

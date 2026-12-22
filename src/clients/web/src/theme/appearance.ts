@@ -1,4 +1,4 @@
-import type { PluginThemeSurface } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin';
+import type { PluginThemeSurface } from '../types/protocol_generated/backyard/gateway/v2/service_plugin';
 import { t } from '../../../shared/core/i18n/index.js';
 import { APPEARANCE_SETTING, readAppearanceBackground, type AppearanceBackground, type ImageDimensions } from './backgroundImage';
 import { readButtonControls, type UserButtonControls } from './buttonTextures';
@@ -168,7 +168,7 @@ export function resolveComposerOrnament(
   const bandRatio = 2 * capRatio + ratio('body');
   return {
     ...Object.fromEntries(ornamentRoles.map(role => [role, `url(${JSON.stringify(images[role])})`])),
-    display: 'block', clearance: '44px', 'input-padding': '24px 18px 0', 'toolbar-padding': '8px 15px 14px',
+    display: 'block', 'input-padding': '24px 18px 0', 'toolbar-padding': '8px 15px 14px',
     'band-ratio': String(bandRatio), 'cap-width': `${100 * capRatio / bandRatio}%`,
     'center-ratio': String(ratio('center')),
     'corner-ratio': String(ratio('corner')),

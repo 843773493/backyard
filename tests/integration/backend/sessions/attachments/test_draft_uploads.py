@@ -158,10 +158,10 @@ from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
 from app.services.infrastructure.external_resource_leases import ExternalResourceLeaseLedger
 root, session, boundary, timestamp = Path(sys.argv[1]), *sys.argv[2:]
-components = build_session_catalog_components(root / ".boxteam/sessions", read_workspace_id(root))
+components = build_session_catalog_components(root / ".bkyd/sessions", read_workspace_id(root))
 with catalog_provider_scope(components):
     store = AttachmentBlobStore(root, path_resolver=components.resolver,
-        leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"),
+        leases=ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite"),
         clock=lambda: datetime.fromisoformat(timestamp))
     async def chunks():
         yield b"hard-exit-upload"

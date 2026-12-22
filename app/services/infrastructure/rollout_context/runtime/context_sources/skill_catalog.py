@@ -11,7 +11,7 @@ from app.domain.itemized.resource_activation import (
 )
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
-    _revision,
+    source_content_hash,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
@@ -26,6 +26,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
     SkillLoadReceipt,
     SkillLoadStatus,
     _normalize_skill_name,
+    pending_skill_selections,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.state import (
     SourceState,
@@ -251,7 +252,7 @@ class SkillCatalogMixin:
                     tracked=False,
                     display_uri=display_uri,
                     content_hash=(
-                        _revision(resolved.latest_content)
+                        source_content_hash(resolved.latest_content)
                         if resolved.latest_content is not None
                         else None
                     ),
@@ -408,26 +409,20 @@ class SkillCatalogMixin:
 
         def pending_skill_selection_ids(self) -> tuple[str, ...]:
             """从已对齐的控制状态取得待封存选择；目录读取与正文恢复共用此判定。"""
-            return tuple(state.source_id for state in self._sources.values() if state.source_kind == "skill"
-                         and state.selection_sequence > state.latest_visible_selection_sequence)
+            return pending_skill_selections(
+                (state.source_id, state.name, state.selection_sequence, state.latest_visible_selection_sequence)
+                for state in self._sources.values() if state.source_kind == "skill"
+            )
 
         def restore_frozen_skill_selections(self, snapshot: SkillCatalogActivationSnapshot | None) -> None:
             """只从发起工具调用的封存目录恢复待选择正文，不消费下一请求的新目录。"""
             pending = tuple(self._sources[source_id] for source_id in self.pending_skill_selection_ids())
             if not pending:
                 return
-            # 同名比较只扫一次，且包括已封存的更新选择，避免复活更早的 pending。
-            latest: dict[str, int] = {}
-            for state in self._sources.values():
-                if state.source_kind == "skill":
-                    name = _normalize_skill_name(state.name)
-                    latest[name] = max(latest.get(name, 0), state.selection_sequence)
             bindings = {} if snapshot is None else {
                 f"skill:{binding.entry_identity}": binding for binding in snapshot.sources.values()
             }
             for state in pending:
-                if state.selection_sequence < latest[_normalize_skill_name(state.name)]:
-                    continue
                 binding = bindings.get(state.source_id)
                 if binding is None or binding.activation_revision != state.latest_revision:
                     raise SkillCatalogSnapshotConflict("skill-selection-unavailable: 待封存选择缺少精确冻结正文")

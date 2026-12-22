@@ -29,7 +29,7 @@ def business_snapshot(workspace: Path, workspace_id: str, session_id: str,
     from tests.support.session_catalog_owner import fixture_catalog_scope
 
     with fixture_catalog_scope() as owner:
-        resolver = owner.get_catalog_components(workspace / ".boxteam/sessions", workspace_id).resolver
+        resolver = owner.get_catalog_components(workspace / ".bkyd/sessions", workspace_id).resolver
         node = resolver.resolve_session_node(session_id)
         thread_node = resolver.resolve_thread_node(session_id, thread_id)
     index = thread_node / "rollout/index.sqlite"
@@ -65,7 +65,7 @@ def generate(workspace: Path, home: Path, artifacts: Path, runtime: Path,
     assert Path(cast(str, app.__file__)).resolve().is_relative_to(source)
     assert Path(cast(str, old_gateway.__file__)).resolve().is_relative_to(source)
     workspace.mkdir(parents=True, exist_ok=True)
-    config_root = workspace / ".boxteam"
+    config_root = workspace / ".bkyd"
     config_root.mkdir(exist_ok=True)
     (workspace / "README.md").write_text("# 旧版本真实迁移输入\n", encoding="utf-8")
     config = read_jsonc_object(source / "configs/tests/workspace/default.jsonc")
@@ -75,7 +75,7 @@ def generate(workspace: Path, home: Path, artifacts: Path, runtime: Path,
         if provider["id"] != "primary":
             continue
         provider.update(endpoint=f"http://127.0.0.1:{model_port}/v1", model="e2e-stub-model",
-                        api_key="${BOXTEAM_E2E_MODEL_API_KEY}", custom_llm_provider="openai", api_mode={
+                        api_key="${BACKYARD_E2E_MODEL_API_KEY}", custom_llm_provider="openai", api_mode={
                             "protocol": "chat_completions",
                             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
                             "supports_reasoning": {"reasoning_content": False},
@@ -92,15 +92,15 @@ def generate(workspace: Path, home: Path, artifacts: Path, runtime: Path,
             artifacts, runtime_root=runtime, business_assertion="legacy-owner-history-survives-identity-cli-and-restart",
         ))
         backend = start_backend_process(
-            workspace_root=str(workspace), port=backend_port, log_name="legacy-backend", boxteam_home=home,
+            workspace_root=str(workspace), port=backend_port, log_name="legacy-backend", backyard_home=home,
             artifacts_dir=artifacts, asgi_app="tests.support.e2e_control.backend_app:app",
-            env_overrides={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BOXTEAM_E2E_MODEL_API_KEY": "e2e-local-model-key",
-                           "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
+            env_overrides={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true", "BACKYARD_E2E_MODEL_API_KEY": "e2e-local-model-key",
+                           "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
         )
         lifetime.callback(close_backend_process, backend)
         gateway = old_gateway.start_gateway_process(
             workspace_root=workspace, default_backend_url=f"http://127.0.0.1:{backend_port}",
-            port=gateway_port, boxteam_home=home, artifacts_dir=artifacts,
+            port=gateway_port, backyard_home=home, artifacts_dir=artifacts,
         )
         lifetime.callback(old_gateway.close_gateway_process, gateway)
         client = lifetime.enter_context(httpx.Client(
@@ -113,12 +113,12 @@ def generate(workspace: Path, home: Path, artifacts: Path, runtime: Path,
         assert alias.startswith("gw_") and alias != backend.workspace_id
         user = data(client.post("/api/gateway/users", json={"display_name": "旧版本迁移用户"}))
         data(client.post(f"/api/gateway/users/{user['user_id']}/access", json={"client_label": "legacy-migration"}))
-        client.headers["X-BoxTeam-Workspace-Id"] = alias
+        client.headers["X-Backyard-Workspace-Id"] = alias
         session = data(client.post("/api/v1/sessions", json={"title": "旧产品生成的会话"}))
         session_id = session["session_id"]
         thread = data(client.get(f"/api/v1/sessions/{session_id}/main-thread"))
         thread_id = thread["thread_id"]
-        prompt = f"原正文保留 {alias} 与 boxteam://workspace/{backend.workspace_id}/resources/files/root/README.md"
+        prompt = f"原正文保留 {alias} 与 backyard://workspace/{backend.workspace_id}/resources/files/root/README.md"
         answer = f"旧版本真实执行已完成；原别名 {alias} 仍属于历史正文。"
         cassette = build_cassette(
             asset_id="workspace-identity-migration-restart", model="e2e-stub-model", url=model_url,

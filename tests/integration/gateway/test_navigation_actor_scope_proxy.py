@@ -81,15 +81,15 @@ def _start_navigation_scope_backend(
     ensure_local_port_available(port, service_name="导航 scope 下游后端")
     project_root = Path.cwd().resolve()
     python_executable = resolve_workspace_python_executable(project_root)
-    boxteam_home = workspace_root.resolve().parent / "boxteam-home"
-    log_dir = workspace_root / ".boxteam" / "logs"
+    backyard_home = workspace_root.resolve().parent / "backyard-home"
+    log_dir = workspace_root / ".bkyd" / "logs"
     log_dir.mkdir(parents=True, exist_ok=True)
     stdout_path = log_dir / "navigation-scope-backend.stdout.log"
     stderr_path = log_dir / "navigation-scope-backend.stderr.log"
     environment = os.environ.copy()
     environment["WORKSPACE_ROOT"] = str(workspace_root.resolve())
-    environment["BOXTEAM_HOME"] = str(boxteam_home.resolve())
-    environment.pop("BOXTEAM_GATEWAY_ROOT", None)
+    environment["BACKYARD_HOME"] = str(backyard_home.resolve())
+    environment.pop("BACKYARD_GATEWAY_ROOT", None)
     environment["PYTHONUNBUFFERED"] = "1"
     with ExitStack() as log_files:
         stdout_file = log_files.enter_context(open(stdout_path, "a", encoding="utf-8"))
@@ -147,13 +147,13 @@ def navigation_scope_proxy_runtime(
     """启动隔离的下游 FastAPI/SQLite 服务和真实 Gateway 子进程。"""
     del integration_workspace_config_path
     workspace_root = Path(integration_workspace_root_path).resolve()
-    boxteam_home = workspace_root.parent / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    backyard_home = workspace_root.parent / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace_root))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     reset_gateway_persistent_state(workspace_root=workspace_root)
 
-    gateway_root = boxteam_home / "state" / "gateway"
+    gateway_root = backyard_home / "state" / "gateway"
     peer_credential = FederationCredentialStore(
         storage_path=gateway_root / "credentials" / "federation.json"
     ).issue(
@@ -228,8 +228,8 @@ async def test_gateway_proxy_binds_navigation_queue_to_verified_identity(
     """覆盖本机及联邦主体、幂等、伪造头与请求上下文重置。"""
     runtime = navigation_scope_proxy_runtime
     gateway_id = load_proxy_gateway_id()
-    headers = {**LOCAL_TOKEN_HEADERS, "X-BoxTeam-Workspace-Id": runtime.workspace_id,
-        "X-BoxTeam-Gateway-Id": "gateway:forged", "X-BoxTeam-Navigation-Actor": "user:forged"}
+    headers = {**LOCAL_TOKEN_HEADERS, "X-Backyard-Workspace-Id": runtime.workspace_id,
+        "X-Backyard-Gateway-Id": "gateway:forged", "X-Backyard-Navigation-Actor": "user:forged"}
     async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{runtime.gateway.port}", headers=headers, timeout=30) as client:
         async def enqueue(name: str, **extra: str) -> httpx.Response:
             return await client.post("/api/v1/session-catalog/operations:enqueue",
@@ -241,7 +241,7 @@ async def test_gateway_proxy_binds_navigation_queue_to_verified_identity(
         local_seq = first.json()["data"]["receipts"][0]["queue_seq"]
         assert repeat.json()["data"]["receipts"][0]["queue_seq"] == local_seq
         assert (await enqueue("Changed preimage")).status_code == 409
-        peer = await enqueue("Peer operation", **{"X-Local-Token": "", "X-BoxTeam-Federation-Token": runtime.peer_credential.token})
+        peer = await enqueue("Peer operation", **{"X-Local-Token": "", "X-Backyard-Federation-Token": runtime.peer_credential.token})
         assert peer.status_code == 202
         assert peer.json()["data"]["receipts"][0]["queue_seq"] != local_seq
         status = await client.get("/api/v1/session-catalog/operations", params={"operation_id": _OPERATION_ID},

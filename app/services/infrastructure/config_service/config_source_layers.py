@@ -188,7 +188,7 @@ class ConfigSourceLayersMixin:
             settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": schema["$defs"]},
             options_schema={"$ref": "#/$defs/effectiveOptions", "$defs": schema["$defs"]},
             source_uri=source_uri, source_key=lambda path: self._source_identity(path, locations=known)[0],
-            authorize_source=lambda path: ".boxteam" not in path.parts or self._workspace_root is not None
+            authorize_source=lambda path: ".bkyd" not in path.parts or self._workspace_root is not None
                 and path.is_relative_to(self._workspace_root),
             registered_uris={source_uri(path): path for path in known},
             read_source=read_source, source_documents=source_documents, document_overrides=document_overrides,

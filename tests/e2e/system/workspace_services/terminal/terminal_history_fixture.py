@@ -26,7 +26,7 @@ def seed_historical_terminal_checkpoint(
     terminal_id: str,
 ) -> None:
     saver = RolloutCheckpointSaver(
-        sessions_dir=Path(workspace_root) / ".boxteam" / "sessions"
+        sessions_dir=Path(workspace_root) / ".bkyd" / "sessions"
     )
     terminal_payload = {
         "chunk_id": terminal_id,
@@ -34,7 +34,7 @@ def seed_historical_terminal_checkpoint(
         "wall_time_seconds": 1.0,
         "output": "HISTORICAL_TERMINAL",
     }
-    thread_id = get_session_path_resolver(Path(workspace_root) / ".boxteam/sessions").main_thread_id(session_id)
+    thread_id = get_session_path_resolver(Path(workspace_root) / ".bkyd/sessions").main_thread_id(session_id)
     message_id = create_prefixed_id("msg")
     messages_version = saver.get_next_version(None, None)
     checkpoint = {

@@ -15,7 +15,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceTrackingStateConflict,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from tests.support.rollout.skill_catalog import load_fixture_skill
 
@@ -34,8 +36,8 @@ def _manager(source_seal_case):
             source_kind="skill",
             name="debugging",
             description="调试工作流",
-            internal_locator="/.boxteam/skills/debugging/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
         )
     )
     return manager
@@ -53,8 +55,8 @@ def _install_snapshot(
         name=name,
         resource_id=f"skill-entry:test:{name}:activation",
         entry_identity=f"skill-entry:test:{name}",
-        display_uri=display_uri or f"boxteam://workspace/test/resources/skills/{name}/SKILL.md",
-        activation_revision=_revision(body),
+        display_uri=display_uri or f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
+        activation_revision=source_content_hash(body),
         body=body,
     )
     manager.install_skill_activation_snapshot(
@@ -94,8 +96,8 @@ def test_tracked_changes_are_coalesced_from_last_latest_visible_committed_revisi
     source_seal_case.seal(manager)
     manager.load_skill("debugging", mode="tracked")
 
-    assert manager.observe("skill:debugging", "v2\n").status == "accepted"
-    assert manager.observe("skill:debugging", "v3\n").status == "accepted"
+    assert manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "accepted"
+    assert manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n")).status == "accepted"
     deltas = source_seal_case.seal(manager)[0].deltas
 
     assert len(deltas) == 1
@@ -103,7 +105,7 @@ def test_tracked_changes_are_coalesced_from_last_latest_visible_committed_revisi
     assert "v1" in deltas[0].content
     assert "v3" in deltas[0].content
     assert "v2" not in deltas[0].content
-    assert manager.observe("skill:debugging", "v3\n").status == "unchanged"
+    assert manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n")).status == "unchanged"
 
 
 def test_untrack_stops_observation_without_removing_existing_context(source_seal_case):
@@ -114,7 +116,7 @@ def test_untrack_stops_observation_without_removing_existing_context(source_seal
     receipt = manager.load_skill("debugging", mode="untrack")
 
     assert receipt.tracked is False
-    assert manager.observe("skill:debugging", "v2\n").status == "not_tracked"
+    assert manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "not_tracked"
     assert manager.prepare_pending() is None
     assert activation[0].content == "v1\n"
 
@@ -140,7 +142,7 @@ def _assert_no_locator_or_body(payload: dict, locator: str, body: str) -> None:
         serialized = value if isinstance(value, str) else json.dumps(value)
         assert locator not in serialized, f"{key} 泄露 locator"
         assert body not in serialized, f"{key} 泄露正文"
-        assert ".boxteam" not in serialized, f"{key} 泄露物理路径"
+        assert ".bkyd" not in serialized, f"{key} 泄露物理路径"
 
 
 @pytest.mark.asyncio
@@ -164,7 +166,7 @@ async def test_skill_load_tool_resolves_only_from_frozen_snapshot(source_seal_ca
     assert first["revision"].startswith("sha256:")
     assert first["content_hash"].startswith("sha256:")
     for payload in (first, second):
-        _assert_no_locator_or_body(payload, "/.boxteam/skills/debugging/SKILL.md", "正文")
+        _assert_no_locator_or_body(payload, "/.bkyd/skills/debugging/SKILL.md", "正文")
 
 
 def test_skill_load_tool_rejects_unknown_arguments(source_seal_case, skill_control_admission):
@@ -185,8 +187,8 @@ def test_skill_load_receipt_exposes_safe_display_uri_and_hash():
             source_kind="skill",
             name="report",
             description="周报工作流",
-            internal_locator="/.boxteam/skills/report/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/report/SKILL.md",
+            internal_locator="/.bkyd/skills/report/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/report/SKILL.md",
         )
     )
     binding = _install_snapshot(manager, "report", "# 周报\n")
@@ -197,7 +199,7 @@ def test_skill_load_receipt_exposes_safe_display_uri_and_hash():
     assert receipt.status == "loaded"
     assert receipt.append_status == "appended"
     assert not hasattr(receipt, "internal_locator")
-    assert "/.boxteam" not in repr(receipt)
+    assert "/.bkyd" not in repr(receipt)
 
 
 def test_skill_load_repeat_snapshot_after_commit_is_already_active(source_seal_case):
@@ -249,7 +251,7 @@ async def test_skill_load_untrack_stops_tracking_without_reading_source(source_s
     assert result["status"] == "loaded"
     assert result["tracked"] is False
     # untrack 不重新解析 entry、不读取 source。
-    assert manager.observe("skill:debugging", "v2\n").status == "not_tracked"
+    assert manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "not_tracked"
 
 
 @pytest.mark.asyncio
@@ -275,8 +277,8 @@ def test_pending_delta_carries_content_hash_and_merged_provenance(source_seal_ca
     manager.load_skill("debugging", mode="tracked")
     source_seal_case.seal(manager)
 
-    assert manager.observe("skill:debugging", "v2\n").status == "accepted"
-    assert manager.observe("skill:debugging", "v3\n").status == "accepted"
+    assert manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "accepted"
+    assert manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n")).status == "accepted"
     batch = manager.prepare_pending()
     assert batch is not None
     (delta,) = batch.deltas
@@ -286,7 +288,7 @@ def test_pending_delta_carries_content_hash_and_merged_provenance(source_seal_ca
     assert delta.observation_provenance == (_sha("v2\n"), _sha("v3\n"))
 
     source_seal_case.seal(manager)
-    assert manager.observe("skill:debugging", "v4\n").status == "accepted"
+    assert manager.observe("skill:debugging", "v4\n", revision=source_content_hash("v4\n")).status == "accepted"
     batch2 = manager.prepare_pending()
     assert batch2 is not None
     (delta2,) = batch2.deltas
@@ -308,7 +310,7 @@ def test_same_normalized_name_register_overrides_index_and_untrack_stops_old(sou
             source_kind="skill",
             name=" debugging ",  # normalized 后同名
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
         )
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-next"
@@ -317,7 +319,7 @@ def test_same_normalized_name_register_overrides_index_and_untrack_stops_old(sou
     assert receipt.status == "loaded"
     assert receipt.tracked is False
     # 停止的是原 active registration(skill:debugging),不是新 catalog entry。
-    assert manager.observe("skill:debugging", "v2\n").status == "not_tracked"
+    assert manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "not_tracked"
 
     again = manager.load_skill("debugging", mode="untrack")
     assert again.status == "not_tracked"
@@ -343,15 +345,15 @@ def test_load_tracked_with_changed_effective_entry_rebinds_and_freezes_old(sourc
             source_kind="skill",
             name="debugging",
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
         )
     )
     binding = _install_snapshot(
         manager,
         "debugging",
         "v2\n",
-        display_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-next"
 
@@ -363,7 +365,7 @@ def test_load_tracked_with_changed_effective_entry_rebinds_and_freezes_old(sourc
     assert receipt.tracked is True
     assert receipt.display_uri == binding.display_uri
     # 旧 registration 冻结为 untracked：不再消费 revision。
-    assert manager.observe("skill:debugging", "v3\n").status == "not_tracked"
+    assert manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n")).status == "not_tracked"
     # 新 effective entry 追加完整 activation（非 delta），正文逐字为 v2。
     batch = manager.prepare_pending()
     assert batch is not None
@@ -382,7 +384,7 @@ def test_mode_write_failure_preserves_old_tracking_and_retry(source_seal_case, n
     _install_snapshot(manager, "debugging", "v1\n")
     manager.load_skill("debugging", mode="tracked")
     source_seal_case.seal(manager)
-    uri = "boxteam://workspace/test/resources/skills/debugging-next/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/debugging-next/SKILL.md"
     manager.register(ContextSourceDescriptor(
         source_id="skill:debugging-next", source_kind="skill", name="debugging",
         description="新来源", internal_locator=uri, resource_uri=uri,
@@ -416,7 +418,7 @@ def test_mode_write_failure_preserves_old_tracking_and_retry(source_seal_case, n
     controls = {state.source_id: state for state in saver.load_context_source_control_states(owner)}
     assert controls["skill:debugging"].tracking_status == "untracked"
     assert controls["skill:debugging-next"].tracking_status == "tracked"
-    assert controls["skill:debugging-next"].latest_revision == _revision("v2\n")
+    assert controls["skill:debugging-next"].latest_revision == source_content_hash("v2\n")
     reloaded = source_seal_case.manager()
     assert reloaded.source_observation_state("skill:debugging")[0] == "untracked"
     assert reloaded.source_observation_state("skill:debugging-next")[0] == "tracked"
@@ -431,10 +433,10 @@ def test_rebind_frozen_snapshot_registration_is_atomic(source_seal_case, new_vis
     _install_snapshot(manager, "debugging", "v1\n")
     manager.load_skill("debugging", mode="tracked")
     source_seal_case.seal(manager)
-    uri = "boxteam://workspace/test/resources/skills/new/SKILL.md"
+    uri = "backyard://workspace/test/resources/skills/new/SKILL.md"
     binding = SkillCatalogBinding(
         name="debugging", resource_id="entry:new:activation", entry_identity="entry:new",
-        display_uri=uri, activation_revision=_revision("v2\n"), body="v2\n",
+        display_uri=uri, activation_revision=source_content_hash("v2\n"), body="v2\n",
     )
     snapshot = SkillCatalogActivationSnapshot(catalog_revision="catalog-new", entries={"debugging": binding})
     if new_visible:
@@ -480,8 +482,8 @@ def test_load_restores_observed_unapplied_activation_after_restart(source_seal_c
         source_seal_case.seal(manager)
     binding = SkillCatalogBinding(
         name="debugging", resource_id="entry:new:activation", entry_identity="entry:new",
-        display_uri="boxteam://workspace/test/resources/skills/new/SKILL.md",
-        activation_revision=_revision("v2\n"), body="v2\n",
+        display_uri="backyard://workspace/test/resources/skills/new/SKILL.md",
+        activation_revision=source_content_hash("v2\n"), body="v2\n",
     )
     snapshot = SkillCatalogActivationSnapshot(catalog_revision="catalog-new", entries={"debugging": binding})
     # 真实 snapshot 入口只观察，尚未 seal；冷 manager 只恢复控制行，不带正文和 pending。
@@ -542,15 +544,15 @@ def test_snapshot_rebind_then_tracked_reuses_visible_entry(source_seal_case):
             source_kind="skill",
             name="debugging",
             description="新优先级 entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
         )
     )
     binding = _install_snapshot(
         manager,
         "debugging",
         "v2\n",
-        display_uri="boxteam://workspace/test/resources/skills/debugging-next/SKILL.md",
+        display_uri="backyard://workspace/test/resources/skills/debugging-next/SKILL.md",
     )
     snapshot_receipt = load_fixture_skill(manager, "debugging", "v2\n")
     assert snapshot_receipt.source_rebound is True
@@ -570,7 +572,7 @@ def test_snapshot_rebind_then_tracked_reuses_visible_entry(source_seal_case):
     assert receipt.tracked is True
     assert receipt.display_uri == binding.display_uri
     # 旧 registration 冻结为 untracked：不再消费 revision。
-    assert manager.observe("skill:debugging", "v3\n").status == "not_tracked"
+    assert manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n")).status == "not_tracked"
     # 新 registration 由本次 rebind 建立且为 tracked（此前为 untracked）。
     assert manager._sources["skill:debugging-next"].tracked is True
     # 无第二个 item 追加。
@@ -596,8 +598,8 @@ def test_load_tracked_duplicate_same_effective_entry_fails_closed(source_seal_ca
             source_kind="skill",
             name="debugging",
             description="同 entry 别名",
-            internal_locator="/.boxteam/skills/debugging/SKILL.md",
-            resource_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging/SKILL.md",
+            resource_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
         )
     )
     assert manager._source_ids_by_kind_and_name[("skill", "debugging")] == "skill:debugging-alias"
@@ -624,7 +626,7 @@ def test_load_tracked_with_multiple_active_registrations_fails_closed():
                 source_kind="skill",
                 name="debugging",
                 description="重复 registration",
-                internal_locator=f"/.boxteam/skills/{source_id}/SKILL.md",
+                internal_locator=f"/.bkyd/skills/{source_id}/SKILL.md",
             ),
             tracking_status="tracked",
         )
@@ -634,7 +636,7 @@ def test_load_tracked_with_multiple_active_registrations_fails_closed():
             source_kind="skill",
             name="debugging",
             description="当前 effective entry",
-            internal_locator="/.boxteam/skills/debugging-next/SKILL.md",
+            internal_locator="/.bkyd/skills/debugging-next/SKILL.md",
         )
     )
     _install_snapshot(manager, "debugging", "v1\n")
@@ -652,12 +654,12 @@ def test_register_tracked_source_consumes_event_observations(source_seal_case):
         source_kind="workspace_rules",
         name="RULES.md",
         description="工作区指令",
-        internal_locator="boxteam://workspace/test/resources/files/root/RULES.md",
-        resource_uri="boxteam://workspace/test/resources/files/root/RULES.md",
+        internal_locator="backyard://workspace/test/resources/files/root/RULES.md",
+        resource_uri="backyard://workspace/test/resources/files/root/RULES.md",
     )
     manager.register(descriptor, tracking_status="tracked")
 
-    assert manager.observe("workspace:rules", "# 指令\n").status == "accepted"
+    assert manager.observe("workspace:rules", "# 指令\n", revision=source_content_hash("# 指令\n")).status == "accepted"
     batch = manager.prepare_pending()
     assert batch is not None
     delta = batch.deltas[0]
@@ -680,31 +682,31 @@ def test_observation_results_distinguish_pending_and_restore_sealed_baseline(sou
     before = saver.get_context_assembly(owner.session_id, owner.thread_id, assembly_id=receipt.assembly_id)
     applied = saver.load_context_source_control_states(owner)[0].latest_visible_committed_revision
 
-    unchanged = manager.observe("skill:debugging", "v1\n")
+    unchanged = manager.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n"))
     assert unchanged.status == "unchanged" and not unchanged.pending
-    accepted = manager.observe("skill:debugging", "v2\n")
+    accepted = manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n"))
     assert accepted.status == "accepted" and accepted.pending
-    repeated = manager.observe("skill:debugging", "v2\n")
+    repeated = manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n"))
     assert repeated.status == "unchanged" and repeated.pending
     assert saver.load_context_source_control_states(owner)[0].latest_visible_committed_revision == applied
 
-    restored = manager.observe("skill:debugging", "v1\n")
+    restored = manager.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n"))
     assert restored.status == "baseline_restored" and not restored.pending
     assert manager.prepare_pending() is None
     assert saver.load_context_source_control_states(owner)[0].latest_visible_committed_revision == applied
     assert saver.get_context_assembly(owner.session_id, owner.thread_id, assembly_id=receipt.assembly_id) == before
 
     cold = source_seal_case.manager()
-    recovered = cold.observe("skill:debugging", "v1\n")
+    recovered = cold.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n"))
     assert recovered.status == "baseline_restored" and not recovered.pending
     recovered.require_tracked()
     assert cold.prepare_pending() is None
-    assert cold.observe("skill:debugging", "v1\n").status == "unchanged"
+    assert cold.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n")).status == "unchanged"
     with pytest.raises(TypeError, match="显式读取 status 或 pending"):
         bool(recovered)
 
     manager.load_skill("debugging", mode="untrack")
-    ignored = manager.observe("skill:debugging", "v3\n")
+    ignored = manager.observe("skill:debugging", "v3\n", revision=source_content_hash("v3\n"))
     assert ignored.status == "not_tracked" and not ignored.pending
     with pytest.raises(RuntimeError, match="context-source-not-tracked: source_id=skill:debugging"):
         ignored.require_tracked()
@@ -716,6 +718,6 @@ def test_untracked_observation_preserves_existing_snapshot_candidate(source_seal
     _install_snapshot(manager, "debugging", "v1\n")
     manager.load_skill("debugging", mode="snapshot")
     frozen = manager.prepare_pending()
-    result = manager.observe("skill:debugging", "v2\n")
+    result = manager.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n"))
     assert result.status == "not_tracked" and result.pending
     assert manager.prepare_pending() == frozen

@@ -1,6 +1,6 @@
 import type { WorkspaceDirectoryRevision, WorkspaceFileList } from "../types/backend";
 
-export const WORKSPACE_FILE_CHANGES_EVENT = "boxteam:workspace-file-changes";
+export const WORKSPACE_FILE_CHANGES_EVENT = "backyard:workspace-file-changes";
 
 export interface WorkspaceFileChangeNotice {
   path: string;

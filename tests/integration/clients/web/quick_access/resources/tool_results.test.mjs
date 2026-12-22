@@ -74,12 +74,12 @@ test('目录响应属于其他 Thread 时拒绝发布可接受候选', async () 
   expect(result.rows.some(row => row.label === 'AGENTS.md' && row.selectable)).toBe(true);
 });
 
-test('接受冻结工具结果身份并沿原 Thread 传递 typed boxteamMessage', async () => {
+test('接受冻结工具结果身份并沿原 Thread 传递 typed backyardMessage', async () => {
   const result = await exercise('freeze');
   expect(result.errors).toEqual([]); expect(lists(result)).toHaveLength(1);
   expect(result.opened).toEqual([{ owner: { ...result.owner, workspaceKey: JSON.stringify([result.owner.gatewayId, result.owner.workspaceId]),
     sessionId: result.sessionId, threadId: result.threadId, title: result.threadId }, group: -1,
-    options: { sourceGroup: 7, pinned: false, preserveFocus: false, boxteamMessage: result.items[0], viewState: { resourcesVisible: false } } }]);
+    options: { sourceGroup: 7, pinned: false, preserveFocus: false, backyardMessage: result.items[0], viewState: { resourcesVisible: false } } }]);
 });
 
 test('冷 Thread 允许 null source view 的空目录，且没有明确 Thread 时不扫描', async () => {

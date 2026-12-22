@@ -33,7 +33,7 @@ function startCommand(confirm, target = { gateway_id, workspace_id: members[0] }
     if (service === ILogService) return { error(details) { throw new Error(details); } };
     throw new Error('运行时命令不应取得视图服务');
   } };
-  return CommandsRegistry.getCommand('boxteam.workspace.safeRestart').handler(accessor, target);
+  return CommandsRegistry.getCommand('backyard.workspace.safeRestart').handler(accessor, target);
 }
 function observeGroup() {
   return keys.map(key => {

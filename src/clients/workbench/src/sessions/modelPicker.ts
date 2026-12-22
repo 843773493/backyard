@@ -65,8 +65,12 @@ export class ComposerModelPicker extends Disposable {
     await workspaceContext.ensureReady();
     const anchor = request.anchor;
     if (this._store.isDisposed || anchor && !anchor.checkVisibility()) throw new Error(t('composer.model.sourceGone'));
+    if (anchor && this.dropdown.close(anchor)) {
+      anchor.focus({ preventScroll: true });
+      return;
+    }
     this.hide();
-    const key = 'boxteam.modelPlanPicker.' + JSON.stringify([gatewayId, workspaceId]);
+    const key = 'backyard.modelPlanPicker.' + JSON.stringify([gatewayId, workspaceId]);
     const agentDirectory = AgentDirectory.forWorkspace(0, {
       gateway_id: gatewayId, workspace_id: workspaceId, gateway_connection_id: gatewayConnectionId,
     });
@@ -194,9 +198,9 @@ export class ComposerModelPicker extends Disposable {
           return {
             content: planHover(anchor.ownerDocument, plan),
             actions: [
-              { commandId: 'boxteam.modelPlan.favorite', label: t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'),
+              { commandId: 'backyard.modelPlan.favorite', label: t(favorite ? 'composer.model.unfavorite' : 'composer.model.favorite'),
                 iconClass: ThemeIcon.asClassName(favorite ? Codicon.starFull : Codicon.starEmpty), run: () => changePreference(id, 'favorite') },
-              ...(id !== agentDefault() ? [{ commandId: 'boxteam.modelPlan.hide', label: t(hidden ? 'composer.model.unhide' : 'composer.model.hide'),
+              ...(id !== agentDefault() ? [{ commandId: 'backyard.modelPlan.hide', label: t(hidden ? 'composer.model.unhide' : 'composer.model.hide'),
                 iconClass: ThemeIcon.asClassName(hidden ? Codicon.eye : Codicon.eyeClosed), run: () => changePreference(id, 'hide') }] : []),
             ],
           };

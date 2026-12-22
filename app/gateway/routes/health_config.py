@@ -14,7 +14,7 @@ from typing import Annotated, Literal
 from urllib.parse import quote, urlencode
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -318,9 +318,9 @@ async def restart_development_runtime(
                     detail="Gateway pending restart intent 已过期，请先显式 retry",
                 )
             restart_environment = {
-                "BOXTEAM_CONFIG_CANDIDATE_REF": intent.candidate_ref,
-                "BOXTEAM_CONFIG_GENERATION": intent.target_generation,
-                "BOXTEAM_CONFIG_FENCING_TOKEN": intent.fencing_token,
+                "BACKYARD_CONFIG_CANDIDATE_REF": intent.candidate_ref,
+                "BACKYARD_CONFIG_GENERATION": intent.target_generation,
+                "BACKYARD_CONFIG_FENCING_TOKEN": intent.fencing_token,
             }
     helper_process_id = start_development_restart(
         command,

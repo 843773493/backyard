@@ -14,6 +14,9 @@ from app.services.infrastructure.rollout_context.assembly.detail_identity import
     detail_ref_from_key,
     detail_ref_key,
 )
+from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
+)
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     current_scope,
     read_local_scopes,
@@ -35,6 +38,9 @@ _RETIRED_DETAIL = (
     "AND assembly.replay_retired_at IS NOT NULL) "
     "AND NOT EXISTS (SELECT 1 FROM context_assembly_selections selection WHERE selection.assembly_id=detail.assembly_id "
     "AND selection.detail_ref=detail.detail_ref AND selection.included=1)) OR ("
+    f"detail.assembly_id='{RESOURCE_BODY_OWNER}' "
+    "AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown') "
+    "AND detail.detail_ref NOT IN (SELECT detail_ref FROM resource_activation_bindings WHERE detail_ref IS NOT NULL)) OR ("
     "detail.retention_class IN ('resource_activation_payload','resource_activation_provenance') "
     "AND COALESCE((SELECT activation.payload_retired FROM resource_activation_snapshots activation "
     "WHERE activation.session_id=detail.session_id AND activation.thread_id=detail.thread_id "
@@ -146,7 +152,18 @@ def _referenced(
 
 
 class DetailRetentionMixin:
-    """GC 只允许处理无 sealed 引用的 detail，先持久标记再删除文件。"""
+    """GC 只允许在同一事务回收无封存引用的详情正文。"""
+
+    def next_context_detail_expiration(
+        self, session_id: str, thread_id: str, *, after: datetime,
+    ) -> datetime | None:
+        """已到期但仍有引用的详情等原引用释放时重新登记。"""
+        with self._storage.open_read_snapshot(session_id, thread_id, None) as snapshot:
+            value, = snapshot.connection.execute(
+                "SELECT MIN(expires_at) FROM context_plan_details WHERE status='available' AND expires_at>?",
+                (after.isoformat(),),
+            ).fetchone()
+        return datetime.fromisoformat(value) if value is not None else None
 
     def context_detail_gc_namespaces(
         self, session_id: str, thread_id: str, *, expired_before: datetime,
@@ -156,7 +173,7 @@ class DetailRetentionMixin:
             with self._storage.open_read_snapshot(session_id, thread_id, None) as snapshot:
                 rows = snapshot.connection.execute(
                     "SELECT DISTINCT checkpoint_ns FROM context_plan_details detail "
-                    "WHERE status IN ('available','unavailable') AND (expires_at < ? OR ("
+                    "WHERE status='available' AND (expires_at <= ? OR ("
                     + _RETIRED_DETAIL + ")) ORDER BY checkpoint_ns",
                     (expired_before.isoformat(),),
                 ).fetchall()
@@ -182,8 +199,8 @@ class DetailRetentionMixin:
                 rows = connection.execute(
                     "SELECT detail_ref,session_id,thread_id,assembly_id, (" + _RETIRED_DETAIL
                     + ") AS retired FROM context_plan_details detail WHERE checkpoint_ns=? "
-                    "AND status IN ('available','unavailable') "
-                    "AND (expires_at<? OR retired) ORDER BY detail_ref",
+                    "AND status='available' "
+                    "AND (expires_at<=? OR retired) ORDER BY detail_ref",
                     (checkpoint_ns, expired_before.isoformat()),
                 ).fetchall()
         except RolloutNotMaterializedError:
@@ -197,20 +214,6 @@ class DetailRetentionMixin:
                 raise ValueError("source-mismatch: detail manifest 不属于当前 rollout 的冻结本地 scope")
             result[ref] = bool(retired)
         return result
-
-    def forget_reclaimed_details(
-        self, session_id: str, thread_id: str, *, detail_refs: Iterable[DetailRef], checkpoint_ns: str,
-    ) -> None:
-        keys = tuple((detail_ref_key(ref), checkpoint_ns) for ref in detail_refs)
-        if not keys:
-            return
-        with self._storage.write_connection(session_id, thread_id, checkpoint_ns) as connection:
-            connection.executemany(
-                "DELETE FROM context_plan_details AS detail WHERE detail_ref=? AND checkpoint_ns=? "
-                "AND status='unavailable' AND (" + _RETIRED_DETAIL + ")",
-                keys,
-            )
-            connection.commit()
 
     def context_assembly_references_detail(
         self,
@@ -396,6 +399,10 @@ class DetailRetentionMixin:
                     connection, *owners[ref], checkpoint_ns, ref
                 )
             )
+            if any(ref.assembly_id == RESOURCE_BODY_OWNER for ref in ref_by_key.values()) and connection.execute(
+                "SELECT 1 FROM executions WHERE outcome='unknown' LIMIT 1"
+            ).fetchone() is not None:
+                raise RuntimeError("detail-retention-protected: 正在执行的请求可能正在登记共享资源正文")
             if protected:
                 raise RuntimeError(
                     "detail-retention-protected: committed context source 仍引用 detail: "
@@ -403,10 +410,15 @@ class DetailRetentionMixin:
                 )
             placeholders = ",".join("?" for _ in refs)
             result = connection.execute(
-                "UPDATE context_plan_details SET status = 'unavailable', availability = 'unavailable' "
+                "UPDATE context_plan_details SET status = 'unavailable', availability = 'unavailable', payload = NULL "
                 f"WHERE checkpoint_ns = ? AND detail_ref IN ({placeholders})",
                 (checkpoint_ns, *refs),
             )
             if result.rowcount != len(refs):
                 raise RuntimeError("detail tombstone 目标缺失或 identity 不一致")
+            connection.execute(
+                "DELETE FROM context_plan_details AS detail WHERE checkpoint_ns=? "
+                f"AND detail_ref IN ({placeholders}) AND (" + _RETIRED_DETAIL + ")",
+                (checkpoint_ns, *refs),
+            )
             connection.commit()

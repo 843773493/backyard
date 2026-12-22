@@ -36,7 +36,7 @@ test("未知异常保留原因、清除凭据且摘要有界", () => {
 
 test("安全诊断只读取HTTP已知字段，不遍历或序列化原协议data", () => {
   const detail = { code: "owner_denied", owner: "original-owner", reason: "policy_rejected", data: { toJSON() { throw new Error("不能序列化data"); } },
-    details: { source_uri: "boxteam://original/resources/config/workspace", issues: [
+    details: { source_uri: "backyard://original/resources/config/workspace", issues: [
       { path: ["field.with.dot", 1], path_exact: true, message: "必须是字符串 api_key=private-key" },
     ], privateData: { toJSON() { throw new Error("不能序列化任意details"); } } } };
   const failure = httpError(409, "Conflict", detail);
@@ -45,7 +45,7 @@ test("安全诊断只读取HTTP已知字段，不遍历或序列化原协议data
   const diagnostic = errorDiagnostic(failure);
   expect(diagnostic).toContain("code: owner_denied");
   expect(diagnostic).toContain("owner: original-owner");
-  expect(diagnostic).toContain("source_uri: boxteam://original/resources/config/workspace");
+  expect(diagnostic).toContain("source_uri: backyard://original/resources/config/workspace");
   expect(diagnostic).toContain('issue ["field.with.dot",1] (exact): 必须是字符串 api_key=[redacted]');
   expect(diagnostic).not.toContain("不能序列化data");
   expect(diagnostic).not.toContain("不能序列化任意details");

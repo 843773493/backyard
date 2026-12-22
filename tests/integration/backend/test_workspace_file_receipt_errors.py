@@ -31,13 +31,13 @@ async def test_corrupt_receipt_stays_explicit_and_never_replays_file_effect(
     directory.mkdir()
     port = integration_ports_for_file(Path(request.node.path)).port(0)
     backend = start_backend_process(workspace_root=str(workspace), port=port, log_name="receipt-backend")
-    database = workspace / ".boxteam/navigation/workspace-files.sqlite"
+    database = workspace / ".bkyd/navigation/workspace-files.sqlite"
     operation_id = "op_" + uuid4().hex
     evidence = []
     try:
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{port}", timeout=30,
-            headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": backend.workspace_id},
+            headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": backend.workspace_id},
         ) as client:
             listing = await client.get("/api/v1/workspace/files", params={"path": "receipt-case"})
             assert listing.status_code == 200, listing.text
@@ -121,7 +121,7 @@ async def test_corrupt_receipt_stays_explicit_and_never_replays_file_effect(
             assert replay.json()["data"] == receipt
             assert [path.name for path in directory.iterdir()] == ["created.txt"]
             assert (directory / "created.txt").read_bytes() == original_bytes
-        logs = (workspace / ".boxteam/logs/receipt-backend.stderr.log").read_text()
+        logs = (workspace / ".bkyd/logs/receipt-backend.stderr.log").read_text()
         assert "receipt-private" in logs and operation_id in logs
         (context.artifacts_dir / "receipt-errors.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",

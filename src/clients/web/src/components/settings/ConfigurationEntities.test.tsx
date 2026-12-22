@@ -5,8 +5,9 @@ import { act, create } from 'react-test-renderer';
 import { readFileSync } from 'node:fs';
 import { parse } from 'jsonc-parser';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
-import { ConfigurationEntities, localProfilePath } from './ConfigurationEntities';
+import { ConfigSourceDocumentDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import { ConfigurationEntities } from './ConfigurationEntities';
+import { localProfilePath } from './configurationDefinition';
 import { ConfigurationProxyFields } from './ConfigurationProxyFields.js';
 import { SearchDropdownField, type SearchDropdownChoice } from '../overlays/SearchDropdownField.js';
 import { ModelOptionFields, ModelRequestParameterFields } from './ModelOptionFields.js';
@@ -264,15 +265,21 @@ test('OAuth节点不误报缺少API密钥，显式预检后重置仅移除本地
   view.unmount();
 });
 
-test('配置和模型菜单传递精确身份，不在正文重复放删除按钮', () => {
-  const onShowActions = mock();
+test('当前来源的模型可从详情移除，继承模型不能在此删除', () => {
+  const onShowActions = mock(), onRemoveModel = mock();
   const view = create(<ConfigurationEntities selectedId="team" selectedModelId="main"
-    draft={providerDraft()} document={sourceDocument()} {...callbacks} onShowActions={onShowActions} />);
+    draft={providerDraft()} document={sourceDocument()} {...callbacks} onShowActions={onShowActions} onRemoveModel={onRemoveModel} />);
   const anchor = {} as HTMLElement;
   view.root.findByProps({ 'aria-label': t('configuration.entities.definitionActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   view.root.findByProps({ 'aria-label': t('configuration.entities.modelActions', 'my-model') }).props.onClick({ currentTarget: anchor });
   expect(onShowActions.mock.calls).toEqual([['team', undefined, anchor], ['team', 'main', anchor]]);
-  expect(view.root.findAllByType('button').some(button => button.children.includes(t('configuration.entities.copyModel')))).toBe(false);
+  const remove = () => view.root.findAllByType('button').filter(button => button.children.includes(t('configuration.entities.removeModel')));
+  expect(remove()).toHaveLength(1);
+  remove()[0].props.onClick();
+  expect(onRemoveModel.mock.calls).toEqual([['team', 'main']]);
+  view.update(<ConfigurationEntities selectedId="team" selectedModelId="alternate"
+    draft={providerDraft()} document={sourceDocument()} {...callbacks} onRemoveModel={onRemoveModel} />);
+  expect(remove()).toHaveLength(0);
   view.unmount();
 });
 

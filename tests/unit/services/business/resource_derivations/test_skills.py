@@ -15,7 +15,7 @@ from app.services.infrastructure.resource_platform.derivation.types import Seman
 def entries() -> tuple[SkillDerivationEntry, ...]:
     return tuple(SkillDerivationEntry(
         name="demo", layer=layer, entry_identity=f"entry:{layer}", source_id=f"source:{layer}",
-        display_uri=f"boxteam://workspace/owner/resources/skills/{layer}/SKILL.md",
+        display_uri=f"backyard://workspace/owner/resources/skills/{layer}/SKILL.md",
         priority=100 if layer == "network" else 0,
     ) for layer in ("inline", "network", "gateway", "workspace"))
 

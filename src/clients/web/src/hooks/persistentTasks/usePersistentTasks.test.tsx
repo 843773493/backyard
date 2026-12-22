@@ -9,7 +9,7 @@ const original: api.PersistentTaskDTO = {
   task_id: "task-one", workspace_id: "backend-one", revision: 1, definition_revision: 1, tokens_used: 0, time_used_seconds: 0, sync_version: 1,
   application_type: "persistent_task", application_version: "1", configuration: {
     name: "原任务", trigger: { type_id: "builtin.manual", version: "1", timezone: "UTC" }, condition: { type_id: "builtin.always", version: "1" },
-    context: { type_id: "builtin.literal", version: "1", content: "原内容" }, action: { type_id: "builtin.runtime_source", version: "1", target_uri: "boxteam://workspace/backend-one/resources/session/session-one/threads/thread-one", delivery_mode: "context_only", queue_dispatch_policy: "after_execution" },
+    context: { type_id: "builtin.literal", version: "1", content: "原内容" }, action: { type_id: "builtin.runtime_source", version: "1", target_uri: "backyard://workspace/backend-one/resources/session/session-one/threads/thread-one", delivery_mode: "context_only", queue_dispatch_policy: "after_execution" },
     policies: { completion: "continuous", misfire: "skip", match_mode: "each_match" },
   }, lifecycle: "active", phase: "waiting_trigger", recovering: false, created_at: "2026-10-27T00:00:00Z", updated_at: "2026-10-27T00:00:00Z",
 };

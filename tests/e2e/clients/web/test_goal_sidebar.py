@@ -29,19 +29,19 @@ def goal_sidebar_gateway(request: pytest.FixtureRequest):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     artifacts.mkdir()
-    prepared = os.getenv("BOXTEAM_GOAL_SIDEBAR_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_GOAL_SIDEBAR_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     reset_gateway_persistent_state(workspace_root=context.workspace_root)
     prepare_test_workspace(
         workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     gateway = start_gateway_process(
         workspace_root=context.workspace_root,
         default_backend_url=None,
         port=e2e_ports_for_file(Path(request.node.path)).port(21),
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets)},
     )
     try:
         yield gateway, artifacts
@@ -53,8 +53,8 @@ def test_goal_sidebar_through_real_workbench(goal_sidebar_gateway):
     gateway, artifacts = goal_sidebar_gateway
     environment = {
         **os.environ,
-        "BOXTEAM_E2E_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-        "BOXTEAM_E2E_ARTIFACTS": str(artifacts),
+        "BACKYARD_E2E_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+        "BACKYARD_E2E_ARTIFACTS": str(artifacts),
     }
     result = subprocess.run(
         ["node", "tests/e2e/clients/web/goal_sidebar.mjs"],

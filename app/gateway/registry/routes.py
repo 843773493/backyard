@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.backend_identity import validate_backend_id
 from app.core.path_utils import get_gateway_root
@@ -127,7 +127,7 @@ class RegistryRoutesMixin:
                 base_url = lease.remote.base_url
                 gateway_connection_id = lease.remote.connection_id
             headers = self.target_request_headers(target, gateway_connection_id=gateway_connection_id)
-            headers.update({"X-BoxTeam-Gateway-Id": self.gateway_id, "X-Request-ID": request_id})
+            headers.update({"X-Backyard-Gateway-Id": self.gateway_id, "X-Request-ID": request_id})
             yield WorkspaceQueryRoute(base_url.rstrip("/"), lease, headers)
         finally:
             self.release_route_reference(lease, streaming=False)
@@ -312,34 +312,42 @@ class RegistryRoutesMixin:
                 reference = RemoteGatewayReference(connection.connection_id, runtime)
                 self._hold_remote_gateway_reference(reference, streaming=streaming)
                 lease = replace(lease, remote=reference)
-        requests, streams = self._route_reference_counts.get(workspace_id, (0, 0))
+        requests, streams, observations = self._route_reference_counts.get(workspace_id, (0, 0, 0))
         if streaming:
             streams += 1
         else:
             requests += 1
-        self._route_reference_counts[workspace_id] = (requests, streams)
+        self._route_reference_counts[workspace_id] = (requests, streams, observations)
         return lease
-    def promote_route_reference(self, lease: WorkspaceRouteLease) -> None:
+    def promote_route_reference(self, lease: WorkspaceRouteLease, *, observation: bool = False) -> None:
         """已打开上游的普通引用转成长流，保留原代次及连接引用。"""
         key = (lease.gateway_id, lease.workspace_id)
-        requests, streams = self._route_reference_counts.get(key, (0, 0))
+        requests, streams, observations = self._route_reference_counts.get(key, (0, 0, 0))
         if requests == 0:
             raise RuntimeError(f"Gateway 路由引用不存在: {key}")
         if lease.remote is not None:
             self._hold_remote_gateway_reference(lease.remote, streaming=True)
             self.release_remote_gateway_reference(lease.remote, streaming=False)
-        self._route_reference_counts[key] = (requests - 1, streams + 1)
+        self._route_reference_counts[key] = (
+            (requests - 1, streams, observations + 1) if observation
+            else (requests - 1, streams + 1, observations)
+        )
     def release_route_reference(
         self,
         lease: WorkspaceRouteLease,
         *,
         streaming: bool,
+        observation: bool = False,
     ) -> None:
         """释放代理请求引用；计数不写入 registry 持久化快照。"""
 
         workspace_id = (lease.gateway_id, lease.workspace_id)
-        requests, streams = self._route_reference_counts.get(workspace_id, (0, 0))
-        if streaming:
+        requests, streams, observations = self._route_reference_counts.get(workspace_id, (0, 0, 0))
+        if observation:
+            if observations == 0:
+                raise RuntimeError(f"Gateway 观察引用重复释放: {workspace_id}")
+            observations -= 1
+        elif streaming:
             if streams == 0:
                 raise RuntimeError(f"Gateway 流引用重复释放: {workspace_id}")
             streams -= 1
@@ -347,27 +355,31 @@ class RegistryRoutesMixin:
             if requests == 0:
                 raise RuntimeError(f"Gateway 请求引用重复释放: {workspace_id}")
             requests -= 1
-        if requests or streams:
-            self._route_reference_counts[workspace_id] = (requests, streams)
+        if requests or streams or observations:
+            self._route_reference_counts[workspace_id] = (requests, streams, observations)
         else:
             self._route_reference_counts.pop(workspace_id, None)
         if lease.remote is not None:
             self.release_remote_gateway_reference(lease.remote, streaming=streaming)
-    def route_reference_counts(self, workspace_id: WorkspaceSelector) -> tuple[int, int]:
+    def route_reference_counts(
+        self, workspace_id: WorkspaceSelector, *, include_observations: bool = True,
+    ) -> tuple[int, int]:
         """返回当前 Gateway 代理持有的普通请求数与长连接数。"""
 
         workspace_id = self.workspace_key(workspace_id)
         self.resolve(workspace_id)
-        return self._route_reference_counts.get(workspace_id, (0, 0))
+        requests, streams, observations = self._route_reference_counts.get(workspace_id, (0, 0, 0))
+        return requests, streams + (observations if include_observations else 0)
     def _has_route_references(self, workspace_id: WorkspaceSelector) -> bool:
         workspace_id = self.workspace_key(workspace_id)
-        return any(self._route_reference_counts.get(workspace_id, (0, 0)))
+        return workspace_id in self._route_reference_counts
     def _assert_route_references_drained(self, workspace_id: WorkspaceSelector) -> None:
         workspace_id = self.workspace_key(workspace_id)
-        request_count, stream_count = self._route_reference_counts.get(
+        request_count, stream_count, observation_count = self._route_reference_counts.get(
             workspace_id,
-            (0, 0),
+            (0, 0, 0),
         )
+        stream_count += observation_count
         if request_count or stream_count:
             raise RuntimeError(
                 "Gateway 不能关闭仍有代理引用的工作区运行时，请先完成排空: "
@@ -463,14 +475,14 @@ class RegistryRoutesMixin:
                 raise ValueError("本机工作区归属不属于当前 Gateway")
             return {
                 "X-Local-Token": LOCAL_TOKEN,
-                "X-BoxTeam-Workspace-Id": target.workspace_id,
+                "X-Backyard-Workspace-Id": target.workspace_id,
             }
         connection = self.remote_connection_for_target(target, connection_id=gateway_connection_id)
         credential = FederationCredentialStore(
             storage_path=get_gateway_root() / "credentials" / "federation.json"
         ).get(connection.connection_id)
         return {
-            "X-BoxTeam-Federation-Token": credential.token,
-            "X-BoxTeam-Workspace-Id": target.workspace_id,
+            "X-Backyard-Federation-Token": credential.token,
+            "X-Backyard-Workspace-Id": target.workspace_id,
             TARGET_GATEWAY_ID_HEADER: target.gateway_id,
         }

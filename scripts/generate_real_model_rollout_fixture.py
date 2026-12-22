@@ -29,7 +29,7 @@ from langchain_core.utils.function_calling import convert_to_openai_tool
 from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.provider_api_mode import parse_provider_api_mode
-from app.agents.providers.openai_responses import BoxteamOpenAIResponsesModel
+from app.agents.providers.openai_responses import BackyardOpenAIResponsesModel
 from app.agents.providers.wire_finalize import (
     chat_wire_params,
     chat_wire_profile,
@@ -138,7 +138,7 @@ def _restore_generation_backup(workspace_root: Path) -> None:
         project_root=Path.cwd(),
     )
     with registry, catalog_provider_scope(registry):
-        resolver = get_session_path_resolver(workspace_root / ".boxteam" / "sessions")
+        resolver = get_session_path_resolver(workspace_root / ".bkyd" / "sessions")
         session_root = resolver.resolve_session_node(SESSION_ID)
         thread_node = resolver.resolve_thread_node(
             SESSION_ID, resolver.main_thread_id(SESSION_ID)
@@ -246,7 +246,7 @@ def _invoke_fixture_model(
         activation = asyncio.run(freeze())
         schemas = [convert_to_openai_tool(inspect_fixture)] if use_tools else []
         tool_set = ToolSetSnapshot(selection_revision=sha256_jcs(schemas), tools=schemas)
-        native = isinstance(model, BoxteamOpenAIResponsesModel)
+        native = isinstance(model, BackyardOpenAIResponsesModel)
         profile = responses_wire_profile(model) if native else chat_wire_profile(model)
         prepared = saver.prepare_context_for_provider(
             admission.session_id, admission.thread_id,
@@ -370,7 +370,7 @@ def generate(
         raise ValueError("tool_every 不能小于 0")
     inline_config_path = Path.cwd() / "configs" / "workspace_dev.jsonc"
     override_config_path = (
-        workspace_root / ".boxteam" / "workspace_real_model_override.jsonc"
+        workspace_root / ".bkyd" / "workspace_real_model_override.jsonc"
     )
     _inherit_running_provider_environment(
         _configured_environment_names((inline_config_path, override_config_path))
@@ -382,7 +382,7 @@ def generate(
         project_root=Path.cwd(),
     )
     with registry, catalog_provider_scope(registry):
-        sessions_dir = workspace_root / ".boxteam" / "sessions"
+        sessions_dir = workspace_root / ".bkyd" / "sessions"
         resolver = get_session_path_resolver(sessions_dir)
         resolver.initialize()
         session_dir = resolver.resolve_session_node(SESSION_ID)

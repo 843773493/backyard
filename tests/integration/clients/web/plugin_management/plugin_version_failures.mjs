@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_VERSION_FAILURE_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_VERSION_FAILURE_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], externalRequests: [], receipts: [], exitedPids: [] };
 let browser, page;
 async function scenario() {

@@ -6,22 +6,22 @@ import path from "node:path";
 import { closeServer, listenServer } from "./server-lifetime.mjs";
 
 export function gatewaySupervisorControlAddress(
-  boxteamHome,
+  backyardHome,
   { platform = process.platform, temporaryDirectory = tmpdir() } = {},
 ) {
-  if (typeof boxteamHome !== "string" || boxteamHome.trim() === "") return null;
+  if (typeof backyardHome !== "string" || backyardHome.trim() === "") return null;
   const paths = platform === "win32" ? path.win32 : path.posix;
-  const resolvedHome = paths.resolve(boxteamHome);
+  const resolvedHome = paths.resolve(backyardHome);
   const homeDigest = createHash("sha256")
     .update(resolvedHome).digest("hex").slice(0, 32);
   if (platform === "win32") {
     // 命名管道由内核管理，不创建、chmod或删除同名文件。
-    return String.raw`\\.\pipe\boxteam-gateway-supervisor-${homeDigest}`;
+    return String.raw`\\.\pipe\backyard-gateway-supervisor-${homeDigest}`;
   }
   const socketPath = paths.join(resolvedHome, "state", "gateway-supervisor.sock");
   if (Buffer.byteLength(socketPath) <= 100) return socketPath;
   const temporarySocketPath = paths.resolve(
-    temporaryDirectory, `boxteam-gateway-supervisor-${homeDigest}.sock`,
+    temporaryDirectory, `backyard-gateway-supervisor-${homeDigest}.sock`,
   );
   if (Buffer.byteLength(temporarySocketPath) > 100) {
     throw new Error(`Gateway supervisor control socket 路径超过 100 字节: ${temporarySocketPath}`);
@@ -29,7 +29,7 @@ export function gatewaySupervisorControlAddress(
   return temporarySocketPath;
 }
 
-export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop, onConnect }) {
+export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop, onConnect, onNpmUpdate }) {
   if (typeof address !== "string" || address.length === 0) {
     throw new TypeError("Gateway supervisor control socket 路径无效");
   }
@@ -80,6 +80,10 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
           if (payload?.operation === "connect") {
             if (typeof onConnect !== "function") throw new Error("Launcher 未提供实例连接入口");
             return onConnect(payload);
+          }
+          if (payload?.operation === "npm_update") {
+            if (!onNpmUpdate) throw new Error("Launcher 未提供 Linux 更新入口");
+            return onNpmUpdate(payload);
           }
           if (payload?.operation !== undefined) throw new Error("未知 Launcher 控制操作");
           return onHandoff(payload);

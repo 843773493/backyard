@@ -32,7 +32,7 @@ ThreadPane 继承原 `AbstractEditorWithViewState`，在释放 React 前由原 m
 
 宿主只传阅读恢复、临时预览或明确定位的意图，不重解 Transcript 节点。保存窗口或分屏取原 viewport controller 的阅读记录；预览期间取预览前位置，折叠替代和恢复失败不应把原记录写成当前 DOM 位置。
 
-Thread 当前定位由 ChatSurface 的单个互斥引用持有，Pane 只在原 selection／viewState 合同取快照；消息、请求和 Trace 的关闭都交同一宿主入口，将精确引用替换为当前可见阅读位置，不能在分屏复制时重新打开它。消息及阅读位置接受回到聊天视图，预览取消恢复原展示；viewState 恢复发布 PROGRAMMATIC，明确接受发布 NAVIGATION。
+Thread 当前定位由 ThreadEditorSurface 的单个互斥引用持有，Pane 只在原 selection／viewState 合同取快照；消息、请求和 Trace 的关闭都交同一宿主入口，将精确引用替换为当前可见阅读位置，不能在分屏复制时重新打开它。消息及阅读位置接受回到聊天视图，预览取消恢复原展示；viewState 恢复发布 PROGRAMMATIC，明确接受发布 NAVIGATION。
 
 大纲加载临时卸下阅读控制器时，取消仍立即恢复展示，阅读位置沿同一待执行导航在控制器就绪后恢复；后续明确接受替换该待执行导航。阅读控制器的 navigate 只负责位置，展示切换由宿主显式发起，不能在迟到恢复时重新打开已取消的预览。
 
@@ -46,13 +46,13 @@ Thread 当前定位由 ChatSurface 的单个互斥引用持有，Pane 只在原 
 
 Thread 宿主发起的文件引用、调试文件和新会话打开，传所属 groupId 为原生 sourceGroup；异步结果不改投后来激活的组，选组及锁定仍交原 finder。当前 Thread 内部切换保留明确目标组。
 
-消息及子 Thread 资源的上下文分支与导航菜单、Quick Access 共用 `boxteam.session.fork`，显式传递精确 Thread、消息和展示快照；原导航的 `useSessionForkDialog` 与生命周期 writer 唯一持有对话框和提交，Thread 不再重复挂载分支对话框。提交成功后按后端目标身份打开固定 Thread 标签。来源报告留在发起 Thread 的资源内，使用精确来源 Session、Thread、Execution，不以打开另一会话代替读取来源报告。
+消息及子 Thread 资源的上下文分支与导航菜单、Quick Access 共用 `backyard.session.fork`，显式传递精确 Thread、消息和展示快照；原导航的 `useSessionForkDialog` 与生命周期 writer 唯一持有对话框和提交，Thread 不再重复挂载分支对话框。提交成功后按后端目标身份打开固定 Thread 标签。来源报告留在发起 Thread 的资源内，使用精确来源 Session、Thread、Execution，不以打开另一会话代替读取来源报告。
 
 Thread 的浏览器视图、历史缓存及设置同步错误显式交给原版通知服务，并携带 Session／Thread 身份；Composer 状态和队列的诊断经原 ILogService 写入现有“窗口”输出通道，保留 Workspace／Session／Thread 身份，不新建日志注册表。错误只标记原控件，不增加状态栏卡片、入口、提示行或自动展开；不重新展示已移除的事件流重连状态提示。
 
 会话内 Browser 使用共享 attach 控件和既有会话侧区分隔线；选择 Browser 后画面取代资源列表，独立 Browser Editor 始终是可选宿主。元素拾取不写 Composer 草稿，复制由用户显式发起。
 
-Composer 只在原草稿恢复后向所属 ChatSurface 发布临时写入句柄；资源动作固定该实例，不通过 DOM、全局最近 Thread 或第二份持久存储附加。React 作用域变化或卸载使旧句柄失效，正文粘贴保留动作发起时的实际选择。
+Composer 只在原草稿恢复后向所属 ThreadEditorSurface 发布临时写入句柄；资源动作固定该实例，不通过 DOM、全局最近 Thread 或第二份持久存储附加。React 作用域变化或卸载使旧句柄失效，正文粘贴保留动作发起时的实际选择。
 
 有可信会话身份时，订阅断开或历史校准只阻止后端动作，不卸载 Composer 或隐藏草稿。只有实时 Thread 选择确认的归档状态才展示归档锁；重连后重新确认再开放提交，不重放草稿。未取得可信身份的冷打开继续使用原只读缓存或错误入口。
 共享会话运行时负责派生 Thread 动作是否可用，React 与原生命令不再用连接、归档字段或历史缓存自行组合。Composer 只解释当前入口不可用的原因，不把实时传输的每次重连当作会话通知。同一动作复用原执行入口；原生菜单和快捷键仅按需投影同一结果到所属作用域的 Context Key，不能用显示为已启用代替执行检查。

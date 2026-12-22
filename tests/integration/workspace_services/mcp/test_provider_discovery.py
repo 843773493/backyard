@@ -98,7 +98,9 @@ async def provider_case(
     workspace_settings = config["settings"]["workspace"]
     provider = workspace_settings["llm"]["providers"]["backup_3"]
     workspace_settings["llm"]["providers"] = {"backup_3": provider}
-    workspace_settings["llm"]["model_plans"]["default"].update({"primary": {"provider_id": "backup_3", "model_id": "default"}, "fallbacks": []})
+    workspace_settings["llm"]["model_plans"] = {
+        "default": workspace_settings["llm"]["model_plans"]["backup-3"],
+    }
     # 保留既有 Provider 请求设置；测试不增加采样、reasoning 或输出限制。
     workspace_settings["agents"]["default"]["tools"]["custom"] = [{"tool_id": "connections.manage"}]
     workspace_settings["agents"]["default"]["tools"]["confirmation_required"] = []
@@ -109,7 +111,7 @@ async def provider_case(
     backend = await asyncio.to_thread(
         start_backend_process, workspace_root=str(workspace), port=integration_backend_port,
         log_name="real-provider-discovery",
-        env_overrides={"BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
+        env_overrides={"BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{gateway_port}"},
     )
     try:
         gateway = await asyncio.to_thread(
@@ -135,9 +137,9 @@ async def provider_case(
                     expected_digest=hashlib.sha256(package.read_bytes()).hexdigest(),
                 )
                 await _publish(plugin_target, {"plugins": {
-                    "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
+                    "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                                                "plugin_id": "stdio", "enabled": True}]},
-                    "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+                    "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
                         "command": sys.executable,
                         "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                                  str(definitions), str(receipts)],
@@ -146,7 +148,7 @@ async def provider_case(
                 }, "mcp": {"servers": {"schema": {
                     "enabled": True, "transport": "plugin", "service": {
                         "gateway_id": gateway_id, "workspace_id": workspace_id,
-                        "package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
+                        "package_id": "backyard.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                         "plugin_id": "stdio", "service_id": "mcp",
                     },
                 }}}}, "mcp-provider-discovery-plugin")
@@ -178,7 +180,7 @@ async def _terminal(case: ProviderCase, job_id: str, ordinal: int) -> dict:
 
 
 def _audit_requests(case: ProviderCase, session: str, thread: str, job_ids: list[str]) -> list[dict]:
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     session_node = resolver.resolve_session_node(session)
     thread_node = resolver.resolve_thread_node(session, thread)
     logs = [json.loads(path.read_text(encoding="utf-8"))
@@ -254,7 +256,7 @@ async def test_real_provider_discovers_complete_schema_and_records_cache_usage(p
         assert metrics and all(row["error"] is None for row in metrics)
 
     with (
-        RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold,
+        RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold,
         session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
     ):
         checkpoint = await cold.aget_tuple(cast(RunnableConfig, build_checkpoint_config(thread)))

@@ -16,7 +16,7 @@ T = TypeVar("T")
 
 async def run_sync_shielded(operation: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """同步 I/O 交给 worker；取消须等 worker 结算后再释放调用方的准入。"""
-    from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+    from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
     def invoke() -> tuple[T] | BaseException:
         try:

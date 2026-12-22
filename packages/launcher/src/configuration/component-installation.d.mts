@@ -12,12 +12,12 @@ export function preparedGeneration(home: string, release: RuntimeRelease): Promi
 export function enabledNpmRelease(home: string, entry: string, release: RuntimeRelease): Promise<RuntimeRelease | null>;
 export function enableNpmRelease(home: string, entry: string, release: RuntimeRelease, selected: RuntimeRelease): Promise<void>;
 export function acceptNpmUpdate(options: {
-  boxteamHome: string; entry: string; release: RuntimeRelease & { channel: string }; current: RuntimeRelease;
+  backyardHome: string; entry: string; release: RuntimeRelease & { channel: string }; current: RuntimeRelease;
   candidate: RuntimeRelease; indexBytes: Buffer;
 }): Promise<{ assertCurrent(): Promise<void> } | null>;
 export function cleanRuntimeInstallations(home: string): Promise<void>;
 export function prepareRuntimeGeneration(options: {
-  boxteamHome: string; release: RuntimeRelease; pin?: boolean;
+  backyardHome: string; release: RuntimeRelease; pin?: boolean;
   readArchive?: (component: { id: string; archive_sha256: string; archive_bytes: number }) => Promise<string[]>;
   onComponent?: (event: { id: string; transferred: number; reused: boolean }) => void;
 }): Promise<string>;

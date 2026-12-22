@@ -288,7 +288,7 @@ class _ConcurrentHealthClient:
         workspace_id = f"00000000-0000-4000-8000-{port - 8099:012d}"
         assert headers == {
             "X-Local-Token": "local-dev-token",
-            "X-BoxTeam-Workspace-Id": workspace_id,
+            "X-Backyard-Workspace-Id": workspace_id,
         }
         type(self).active_requests += 1
         type(self).peak_requests = max(

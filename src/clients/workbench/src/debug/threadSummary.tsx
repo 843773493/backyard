@@ -5,7 +5,7 @@ import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
 import { useEffect, useState } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { observeNodeDebugSummary } from '../../../web/src/api/nodeDebug.js';
-import type { NodeDebugThreadSummaryDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { NodeDebugThreadSummaryDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { NodeDebugState } from '../../../web/src/types/backend.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
@@ -38,9 +38,9 @@ export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; co
     try {
       if (canAttach) {
         await commands.executeCommand('workbench.view.debug');
-        await commands.executeCommand('boxteam.debug.attach', owner, canAttach, state?.configuration_id);
+        await commands.executeCommand('backyard.debug.attach', owner, canAttach, state?.configuration_id);
       } else {
-        await commands.executeCommand('boxteam.debug.workspace', owner, state?.configuration_id);
+        await commands.executeCommand('backyard.debug.workspace', owner, state?.configuration_id);
       }
     } catch (cause) { setError(errorMessage(cause)); }
   };

@@ -23,7 +23,7 @@ function stoppingFixture() {
     signals: [], waits: [], removed: [],
   };
   const options = {
-    boxteamHome: fixtureHome,
+    backyardHome: fixtureHome,
     platform: "linux",
     readLockImpl: () => state.lock,
     removeLockImpl: (_home, token) => {
@@ -65,7 +65,7 @@ describe("Launcher 停止", () => {
       const lock = activeLock();
       lock.value.pid = pid;
       const result = await stopLauncher({
-        boxteamHome: fixtureHome, readLockImpl: () => lock, removeLockImpl: () => {},
+        backyardHome: fixtureHome, readLockImpl: () => lock, removeLockImpl: () => {},
         allowForce: false, timeoutMs: 1000,
       });
       expect(result).toEqual({ status: "stopped", pid });
@@ -98,7 +98,7 @@ describe("Launcher 停止", () => {
     };
     options.sleepImpl = async (milliseconds) => { state.waits.push(milliseconds); state.alive = false; };
     expect(await stopLauncher(options)).toEqual({ status: "stopped", pid: 1234 });
-    expect(requests).toEqual([{ boxteamHome: fixtureHome, targetLock: activeLock(), timeoutMs: 25 }]);
+    expect(requests).toEqual([{ backyardHome: fixtureHome, targetLock: activeLock(), timeoutMs: 25 }]);
     expect(state.signals).toEqual([]);
     expect(state.waits).toEqual([10]);
     expect(state.removed).toEqual(["lock-token"]);
@@ -114,6 +114,29 @@ describe("Launcher 停止", () => {
     expect(state.waits).toEqual([]);
     expect(state.removed).toEqual([]);
     expect(state.lock).toEqual(activeLock());
+  });
+
+  test.each([true, false])("Windows 等待锁删除须重新核实进程与锁，删除完成=%s", async (deleted) => {
+    const { state, options } = stoppingFixture();
+    const failure = new Error("读取锁失败", { cause: Object.assign(new Error("delete pending"), { code: "EPERM" }) });
+    options.platform = "win32";
+    options.timeoutMs = 1_000;
+    options.requestStopImpl = async () => { state.lock = null; };
+    options.readLockImpl = () => {
+      if (state.lock || (deleted && state.monotonicMs >= 10)) return state.lock;
+      throw failure;
+    };
+    const advance = options.sleepImpl;
+    options.sleepImpl = async (milliseconds) => { await advance(milliseconds); state.alive = state.monotonicMs < 20; };
+    if (deleted) {
+      expect(await stopLauncher(options)).toEqual({ status: "stopped", pid: 1234 });
+      expect(state.monotonicMs).toBe(20);
+    } else {
+      await expect(stopLauncher(options)).rejects.toBe(failure);
+      expect(state.monotonicMs).toBe(250);
+    }
+    expect(state.signals).toEqual([]);
+    expect(state.removed).toEqual([]);
   });
 
   test("Gateway 正常退出不等于 Launcher 已退出，耗尽原期限才进入强制阶段", async () => {
@@ -157,7 +180,7 @@ describe("Launcher 停止", () => {
   test("没有锁时不操作进程", async () => {
     const signals = [];
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => null,
       killImpl: (...args) => signals.push(args),
@@ -174,7 +197,7 @@ describe("Launcher 停止", () => {
     const removed = [];
     let now = 0;
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => lock,
       removeLockImpl: (home, token) => {
@@ -202,7 +225,7 @@ describe("Launcher 停止", () => {
   test("活动锁对应的进程不存在时只清理锁", async () => {
     let removed = false;
     const result = await stopLauncher({
-      boxteamHome: fixtureHome,
+      backyardHome: fixtureHome,
     platform: "linux",
       readLockImpl: () => activeLock(),
       removeLockImpl: () => {

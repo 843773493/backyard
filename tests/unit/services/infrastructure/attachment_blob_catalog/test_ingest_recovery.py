@@ -12,7 +12,7 @@ from pathlib import Path
 
 import portalocker
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -49,13 +49,13 @@ class RecoveryCase:
 @pytest.fixture
 async def recovery_case(tmp_path: Path, session_bundle_factory) -> AsyncIterator[RecoveryCase]:
     for identity in (SESSION_ID, PEER_ID):
-        session_bundle_factory(tmp_path / ".boxteam/sessions", identity)
-    with closing(AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".boxteam/resources.sqlite"))) as store:
+        session_bundle_factory(tmp_path / ".bkyd/sessions", identity)
+    with closing(AttachmentBlobStore(tmp_path, leases=ExternalResourceLeaseLedger(state_path=tmp_path / ".bkyd/resources.sqlite"))) as store:
         ref, = await store.persist_inline(SESSION_ID, [AttachmentRef(
             file_id="inline:recovery.txt", name="recovery.txt", content_type="text/plain",
             data_url="data:text/plain;base64,Y3dk",
         )], thread_id=store._path_resolver.main_thread_id(SESSION_ID), message_id="msg_recovery")
-        yield RecoveryCase(store, RolloutCheckpointSaver(tmp_path / ".boxteam/sessions", attachment_store=store), ref)
+        yield RecoveryCase(store, RolloutCheckpointSaver(tmp_path / ".bkyd/sessions", attachment_store=store), ref)
 
 
 @pytest.mark.parametrize("stage", ["catalog", "canonical", "settle"])

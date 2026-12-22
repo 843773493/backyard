@@ -8,7 +8,7 @@ import httpx
 import psutil
 import pytest
 
-from app.gateway.runtime import local_workspace
+from app.gateway.runtime import local_workspace, process_lifecycle
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
     ManagedBackendMember,
@@ -479,16 +479,22 @@ def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_e
         handle = AdoptedManagedProcess(pid=4321)
         monkeypatch.setattr(AdoptedManagedProcess, "is_alive", lambda self: "wait" not in calls)
         monkeypatch.setattr(AdoptedManagedProcess, "_close_target_is_alive", lambda self: "wait" not in calls)
-        def wait_closed(*_args, **_kwargs):
+        monkeypatch.setattr(process_lifecycle, "time", SimpleNamespace(monotonic=lambda: 100))
+
+        def wait_closed(is_alive, *, deadline):
+            assert is_alive()
+            assert deadline == 140
             calls.append("wait")
             return True
-        monkeypatch.setattr("app.gateway.runtime.process_lifecycle._wait_until_closed", wait_closed)
+
+        monkeypatch.setattr(process_lifecycle, "_wait_until_closed", wait_closed)
     else:
         process = managed_process_stub_factory(timeout_once=False)
         handle = ManagedProcess(process, _LogFile())
         monkeypatch.setattr(ManagedProcess, "_close_target_is_alive", lambda self: "wait" not in calls)
 
         def wait_closed(_handle, timeout):
+            assert timeout == 40
             process.wait(timeout)
             calls.append("wait")
 
@@ -505,6 +511,7 @@ def test_native_shutdown_transport_is_requested_once_and_still_waits_for_owned_e
         assert payload.process_id == 4321 and payload.backend_generation == contract.generation
         assert token == "test-local-token"
         calls.append("request")
+        return 32
 
     monkeypatch.setattr(local_workspace, "_request_runtime_shutdown", request_shutdown)
     monkeypatch.setattr(local_workspace, "get_gateway_local_token", lambda: "test-local-token")
@@ -520,12 +527,13 @@ def test_accepted_shutdown_reports_nonzero_process_exit(exit_notification_proces
     log_file = _LogFile()
     requests = []
 
-    def request_shutdown() -> None:
+    def request_shutdown() -> int:
         requests.append(process.pid)
         # 先接受请求，再由原进程返回清理失败；重试不能把它当成成功关闭。
         assert process.stdin is not None
         process.stdin.close()
         process.stdin = None
+        return 1
 
     handle = ManagedProcess(process, log_file, shutdown_request=request_shutdown)
     for _ in range(2):

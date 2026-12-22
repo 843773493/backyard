@@ -143,7 +143,7 @@ async def test_directory_failure_keeps_status_original_diagnostic_and_same_targe
         assert resolve_management_directory(Request({"type": "http", "app": directory_http_app}), listing.path) == directory_root
         assert str(directory_root) not in recovered.text
     assert (directory_root / "README.md").read_text() == "not a directory"
-    assert not (directory_root / ".boxteam").exists()
+    assert not (directory_root / ".bkyd").exists()
 
 
 def test_scan_local_directories_only_returns_sorted_directories(directory_root: Path) -> None:
@@ -183,7 +183,7 @@ async def test_directory_uri_native_and_relative_input_share_target_owner(
     assert resolve_management_directory(gateway_directory_request, relative.path) == directory_root / "alpha"
     parent = await _directory_listing(gateway_directory_request, listing.parent_path, limit=120)
     assert next(entry.path for entry in parent.entries if entry.name == listing.name) == listing.path
-    assert not (directory_root / ".boxteam").exists()
+    assert not (directory_root / ".bkyd").exists()
     state = gateway_directory_request.app.state.gateway_state
     state_path = state.path
     state.close()
@@ -268,7 +268,7 @@ async def test_native_colon_directory_selection_uses_selected_gateway(
     assert [entry.name for entry in result.entries] == ["child"]
     assert resolve_management_directory(gateway_directory_request, result.path) == selected
     assert str(directory_root) not in result.model_dump_json()
-    assert not (selected / ".boxteam").exists()
+    assert not (selected / ".bkyd").exists()
 
 
 @pytest.mark.asyncio
@@ -348,7 +348,7 @@ async def test_registration_http_consumes_selected_directory_uri(
     directory_registration_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import httpx
-    from boxteam_plugin_sdk.http import get_request_id
+    from backyard_plugin_sdk.http import get_request_id
 
     from app.gateway.auth import verify_gateway_token
     from app.gateway.routes._shared import get_registry
@@ -391,7 +391,7 @@ async def test_managed_registration_http_uses_target_directory_binding(
     directory_registration_request: Request, directory_root: Path, monkeypatch: pytest.MonkeyPatch, federated: bool,
 ) -> None:
     import httpx
-    from boxteam_plugin_sdk.http import get_request_id
+    from backyard_plugin_sdk.http import get_request_id
 
     from app.gateway.auth import verify_federation_token, verify_gateway_token
     from app.gateway.routes import federation, workspaces_managed

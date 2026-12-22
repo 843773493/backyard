@@ -21,7 +21,7 @@ from app.schemas.internal_v2.workspace_resource import (
 from tests.support.resource_owners.sessions import SESSION_A, THREAD_A, WORKSPACE_ID
 
 Resource = WorkspaceResourceDTO | SessionResourceDTO
-FILE_URI = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root/entry.txt"
+FILE_URI = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root/entry.txt"
 DISPLAY_METADATA = [
     {"nested": {"paths": ["/private/resource-secret"]}},
     {"checkpoint_path": r"C:\private\resource-secret"},

@@ -13,7 +13,10 @@ from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
     ToolExecutionEvidence,
 )
-from app.domain.itemized.identity.tool_call_identity import provider_tool_call_id
+from app.domain.itemized.identity.tool_call_identity import (
+    provider_tool_call_id,
+    scoped_tool_call_id,
+)
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.runtime import ModelCallRecord
 from app.services.infrastructure.message_stream_store import MessageStreamWriter
@@ -38,7 +41,12 @@ from app.services.orchestration.message_stream.tool_calls import (
 )
 
 NormalizedBlockObserver = Callable[[str, Mapping[str, object]], Awaitable[None]]
-CanonicalItemSink = Callable[[Sequence[CanonicalItemRecord]], Awaitable[None]]
+
+
+class CanonicalItemSink(Protocol):
+    async def __call__(self, items: Sequence[CanonicalItemRecord], *, context_selected: bool = True) -> None: ...
+
+
 ToolResultSink = Callable[[ToolResultCompletion], Awaitable[CanonicalItemRecord]]
 ModelCallRegistrar = Callable[[str, int, str], Awaitable[str | None]]
 class ModelCallOutcomeSink(Protocol):
@@ -149,7 +157,7 @@ class MessageStreamRuntime(
         identity = ItemProjectionIdentity(projection_message_id=assistant.id, model_call_id=model_call_id)
         for index, call in enumerate(assistant.tool_calls):
             provider_id = provider_tool_call_id(identity, call["id"])
-            call_id = self._scoped_tool_call_id(provider_id, model_call_id=model_call_id)
+            call_id = scoped_tool_call_id(model_call_id, provider_id)
             self._tool_call_order.append(call_id)
             self._tool_call_ids_by_index[(model_call_id, index)] = call_id
             self._tool_call_indexes_by_id[call_id] = index
@@ -186,7 +194,7 @@ class MessageStreamRuntime(
     def is_resumed_tool_call(self, model_call_id: str, tool_call_id: str) -> bool:
         """只有原 stream 已登记的工具 attempt 可能已执行，未开始的新调用仍可正常发送。"""
         provider_id = provider_tool_call_id(ItemProjectionIdentity(model_call_id=model_call_id), tool_call_id)
-        return self._scoped_tool_call_id(provider_id, model_call_id=model_call_id) in self._resuming_tool_executions
+        return scoped_tool_call_id(model_call_id, provider_id) in self._resuming_tool_executions
 
     def resumed_tool_execution_id(self, tool_call_id: str, callback_run_id: str) -> str:
         """续接原未终态 attempt；新 LangGraph callback ID 只用于本次事件关联。"""

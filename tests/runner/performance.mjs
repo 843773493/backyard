@@ -40,7 +40,7 @@ async function fingerprint(root) {
 
 export async function beginPerformance(root, suite, collection) {
   const started = new Date();
-  const runId = process.env.BOXTEAM_TEST_RUN_ID ?? `${started.getTime()}-${process.pid}`;
+  const runId = process.env.BACKYARD_TEST_RUN_ID ?? `${started.getTime()}-${process.pid}`;
   const runKey = `run-${createHash("sha1").update(runId).digest("hex").slice(0, 12)}`;
   const directory = path.join(root, "out/tests/runner/run-tests/artifacts", started.toISOString().slice(0, 10).replaceAll("-", "/"), runKey, suite.id);
   await mkdir(directory, { recursive: true });
@@ -52,10 +52,10 @@ export async function beginPerformance(root, suite, collection) {
       total_memory_bytes: os.totalmem(), available_memory_bytes: os.freemem() } };
   await writeFile(path.join(directory, "run.json"), `${JSON.stringify(receipt, null, 2)}\n`, { flag: "wx" });
   return { directory, receipt, clock: performance.now(), env: {
-    BOXTEAM_TEST_RUN_ID: runId, BOXTEAM_TEST_RUN_STARTED_AT: started.toISOString(),
-    BOXTEAM_TEST_PERF_MODE: collection.mode, BOXTEAM_TEST_PERF_DIR: directory,
-    BOXTEAM_TEST_PERF_LIMIT: String(collection.sample_limit_bytes),
-    BOXTEAM_TEST_PERF_TOOL: collection.tool ?? "",
+    BACKYARD_TEST_RUN_ID: runId, BACKYARD_TEST_RUN_STARTED_AT: started.toISOString(),
+    BACKYARD_TEST_PERF_MODE: collection.mode, BACKYARD_TEST_PERF_DIR: directory,
+    BACKYARD_TEST_PERF_LIMIT: String(collection.sample_limit_bytes),
+    BACKYARD_TEST_PERF_TOOL: collection.tool ?? "",
   } };
 }
 

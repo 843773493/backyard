@@ -46,7 +46,7 @@ hub/spoke 按连接方向解释；A、C 可各自通过 SSH 访问 B，同一 B 
 
 ## 不可修改内容
 
-- 不实现 Agent/Job/消息业务逻辑；不写工作区 `.boxteam` 业务数据。
+- 不实现 Agent/Job/消息业务逻辑；不写工作区 `.bkyd` 业务数据。
 - 不新增第二套 federation token 校验；凭据校验统一复用 `app/gateway/auth.py`。
 - 不把 channel/route/connection locator 写入 link、`GlobalThreadAddress` 或任何
   业务幂等键。

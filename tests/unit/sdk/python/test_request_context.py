@@ -1,7 +1,7 @@
 """SDK request_id 的唯一绑定、读取和嵌套恢复。"""
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     require_current_request_id,
     reset_current_request_id,

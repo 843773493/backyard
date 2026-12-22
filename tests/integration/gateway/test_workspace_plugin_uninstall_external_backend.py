@@ -56,7 +56,7 @@ def test_workspace_package_uninstall_reports_external_owner_and_keeps_package(
         gateway_id=gateway_id,
         path=str(package_path),
     )
-    package_root = context.boxteam_home_for_node(request.node.nodeid) / (
+    package_root = context.backyard_home_for_node(request.node.nodeid) / (
         "plugins/packages/workspace.declaration.proof/1.0.0"
     )
     uninstall = exchange("POST", "/api/gateway/service-plugins/uninstall", {

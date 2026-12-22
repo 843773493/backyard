@@ -127,7 +127,7 @@ async def test_backend_dtos_probe_published_contract_inside_lifecycle_lock(
         assert request.url.path == "/api/v1/health"
         return httpx.Response(200, json={
             "status": "ok",
-            "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             "backend_generation": graph.owner.contract.generation,
             "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
         })
@@ -166,7 +166,7 @@ async def test_member_mount_rollback_does_not_poison_health_of_published_sibling
         await mounting.wait()
         payload = {
             "status": "ok",
-            "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             "backend_generation": owner.contract.generation,
             "mount_manifest_digest": mounted_workspace_manifest_digest((*mounted, candidate)),
         }
@@ -209,7 +209,7 @@ async def test_old_dto_probe_cannot_mark_newly_published_owner_failed(
         entered.set()
         await release.wait()
         return httpx.Response(200, json={
-            "status": "ok", "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "status": "ok", "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             "backend_generation": "bad-old-proof",
             "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(old_contract)),
         })
@@ -249,7 +249,7 @@ async def test_dto_active_state_uses_snapshot_from_list_entry_during_health_prob
         await release.wait()
         return httpx.Response(200, json={
             "status": "ok",
-            "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             "backend_generation": graph.owner.contract.generation,
             "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(graph.owner.contract)),
         })
@@ -329,7 +329,7 @@ async def test_health_timeout_keeps_published_routes_and_recovers_on_next_check(
     def response(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         assert request.url.path == "/api/v1/health"
-        workspace_id = request.headers["X-BoxTeam-Workspace-Id"]
+        workspace_id = request.headers["X-Backyard-Workspace-Id"]
         if timed_out and workspace_id == target.workspace_id:
             raise timeout_type("probe deadline exceeded", request=request)
         return httpx.Response(200, json={
@@ -394,7 +394,7 @@ async def test_workspace_health_failure_does_not_retire_shared_backend(
 
     def response(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/health"
-        workspace_id = request.headers["X-BoxTeam-Workspace-Id"]
+        workspace_id = request.headers["X-Backyard-Workspace-Id"]
         generation = graph.owner.contract.generation
         if rejected and workspace_id == failing.workspace_id:
             if fault == "http":
@@ -488,7 +488,7 @@ async def test_health_failure_facts_reach_http_without_persistence(
         if fault_enabled and fault == "workspace":
             raise health_error
         return httpx.Response(200, json={
-            "status": "ok", "workspace_id": request.headers["X-BoxTeam-Workspace-Id"],
+            "status": "ok", "workspace_id": request.headers["X-Backyard-Workspace-Id"],
             "backend_generation": graph.owner.contract.generation,
         })
 

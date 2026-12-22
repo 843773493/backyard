@@ -76,7 +76,7 @@ async def debug_launch_context(tmp_path: Path) -> AsyncIterator[DebugLaunchConte
         session_id = await workspace.create_session("启动错误边界")
         (workspace.workspace_root / "entry.mjs").write_text("console.log(42);\n")
         store = NodeDebugSessionStore(
-            workspace.resolver, workspace_debug_directory=workspace.workspace_root / ".boxteam/debug/node",
+            workspace.resolver, workspace_debug_directory=workspace.workspace_root / ".bkyd/debug/node",
         )
         fixture = DebugLaunchContext(
             workspace, store, session_id, workspace.resolver.main_thread_id(session_id),

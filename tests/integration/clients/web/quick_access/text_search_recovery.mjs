@@ -6,9 +6,9 @@ import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 import { searchRequest, searchReceipt } from '../../../../support/workbench/search-observation.mjs';
 import { searchFault } from './query_faults.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const scenario = process.env.BOXTEAM_TEXT_SEARCH_SCENARIO ?? 'recovery';
-if (!base || !output || !process.env.BOXTEAM_RECOVERY_WORKSPACE_B) throw new Error('文本分支恢复缺少运行参数');
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const scenario = process.env.BACKYARD_TEXT_SEARCH_SCENARIO ?? 'recovery';
+if (!base || !output || !process.env.BACKYARD_RECOVERY_WORKSPACE_B) throw new Error('文本分支恢复缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_text_search_recovery.py');
 const result = { scenario, phase: 'initialize', pageErrors: [], requests: [], receipts: [], searchResponses: [], initialization: [], modelCalls: [],
   boundary: '真实Gateway/Workspace文件owner与正式Workbench；Gateway出站边界按精确workspace注入失败、取消或暂缓真实响应；身份场景每阶段只在产品HTTP读取边界注入一次401，不替换搜索调度、匹配、SSE或客户端状态' };
@@ -51,7 +51,7 @@ try {
   const session = (await api('/api/v1/sessions', { title: '文本分支恢复' })).data;
   await command('_workbench.open', session.uri);
   const initial = (await api('/api/gateway/workspaces?check_health=false')).data, a = initial.active_workspace;
-  await api('/api/gateway/managed-workspaces', { root_path: process.env.BOXTEAM_RECOVERY_WORKSPACE_B, name: '文本恢复B' });
+  await api('/api/gateway/managed-workspaces', { root_path: process.env.BACKYARD_RECOVERY_WORKSPACE_B, name: '文本恢复B' });
   const b = (await api('/api/gateway/workspaces?check_health=false')).data.items.find(item => item.name === '文本恢复B');
   expect(b.status).toBe('ready'); expect(b.workspace_id).not.toBe(a.workspace_id);
   await page.reload({ waitUntil: 'domcontentloaded' });
@@ -101,7 +101,7 @@ try {
       page.on('request', observeWrite); await page.route(pattern, expired);
       try {
         // 原命令先读取登记；requestJson 消费具名401广播身份失效，命令自己的守卫阻止后续激活。
-        const outcome = await command('boxteam.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
+        const outcome = await command('backyard.workspace.activate', { gatewayId: a.gateway_id, workspaceId: a.workspace_id })
           .then(() => ({ resolved: true }), error => ({ error: String(error) }));
         (result.invalidatedCommands ??= []).push({ phase, requestId, outcome, writes });
         expect(injected).toBe(true); expect(outcome.error).toContain('Gateway 或访问凭据已改变');
@@ -110,7 +110,7 @@ try {
     };
     await page.keyboard.press('Escape');
     await command('workbench.action.closeAllEditors');
-    await expect(page.locator('.boxteam-thread')).toHaveCount(0);
+    await expect(page.locator('.backyard-thread')).toHaveCount(0);
     await command('workbench.action.files.newUntitledFile');
     result.phase = 'retry-in-flight-before-identity-failure';
     await searchFault(page, 'identityretry', 'fail', ['file'], [a.workspace_id]);
@@ -145,7 +145,7 @@ try {
       useExcludeSettingsAndIgnoreFiles: false, contextLines: 0, onlyOpenEditors: false });
     const editor = page.locator('.search-editor');
     await expect(editor).toHaveCount(1);
-    const editorScope = await editor.locator('.boxteam-search-scope').innerText();
+    const editorScope = await editor.locator('.backyard-search-scope').innerText();
     await assertPending('identityeditor');
     result.phase = 'product-http-401-revokes-search-editor';
     await revokeIdentity('editor');
@@ -155,7 +155,7 @@ try {
     await searchFault(page, 'identityeditor', 'release', ['file']);
     result.phase = 'search-editor-new-query-keeps-original-scope';
     await expect(editor).toHaveCount(1);
-    await expect(editor.locator('.boxteam-search-scope')).toHaveText(editorScope);
+    await expect(editor.locator('.backyard-search-scope')).toHaveText(editorScope);
     const editorQuery = editor.getByRole('textbox', { name: '搜索: 键入搜索词，然后按 Enter 进行搜索', exact: true });
     await editorQuery.fill('identityafter'); await editorQuery.press('Enter');
     await expect(editor.locator('.monaco-editor .view-lines')).toContainText('identityafter A original');
@@ -213,7 +213,7 @@ try {
   await searchFault(page, 'textstale', 'delay_continuation', ['file'], [a.workspace_id]);
   await input.fill('%textstale');
   await expect.poll(async () => (await searchFault(page, 'textstale')).reads.some(read => read.workspace_id === a.workspace_id && read.cursor)).toBe(true);
-  await writeFile(resolve(process.env.BOXTEAM_RECOVERY_WORKSPACE_A, 'stale.txt'), 'textstale A replacement\n');
+  await writeFile(resolve(process.env.BACKYARD_RECOVERY_WORKSPACE_A, 'stale.txt'), 'textstale A replacement\n');
   await searchFault(page, 'textstale', 'release', ['file']);
   await expect(quick).toContainText('textstale B original'); await idle();
   await expect(quick).not.toContainText('textstale A original');

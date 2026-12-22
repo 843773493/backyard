@@ -18,6 +18,9 @@ from app.protocol.codecs.message_stream import (
     message_stream_to_json,
     message_stream_to_proto,
 )
+from app.services.infrastructure.rollout_context.assembly.content_store import (
+    _manifest_end,
+)
 from app.services.infrastructure.rollout_context.checkpoint.boundary.tool_protocol_boundary import (
     ToolProtocolBoundaryConflict,
 )
@@ -249,7 +252,17 @@ async def test_public_prefix_continues_at_exact_tool_items(
             storage, snapshot, captured_root=case.artifacts_dir / snapshot_id, snapshot_id=snapshot_id,
             selection=selection,
         )
+    # 同一个 Turn 有三个模型请求。工具处切点仍属于第二个请求。
+    source_requests = case.sql(session, thread, "SELECT assembly_id FROM context_assemblies ORDER BY rowid")
+    assert len(source_requests) == 3
+    expected_replay = source_requests[1]
     with closing(sqlite3.connect(artifact.captured_root / "rollout/index.sqlite")) as frozen:
+        assert frozen.execute(
+            "SELECT assembly_id FROM context_assemblies WHERE replay_retired_at IS NULL",
+        ).fetchall() == [expected_replay]
+        assert frozen.execute(
+            "SELECT assembly_id FROM context_assemblies WHERE replay_retired_at IS NOT NULL",
+        ).fetchall() == source_requests[:1]
         # 两种载体可同时记录同一调用，冻结索引必须清除每份载体的后到结果。
         assert set(frozen.execute(
             "SELECT assistant_message_sequence,tool_call_id,fork_missing_result_item_id,"
@@ -321,6 +334,9 @@ async def test_public_prefix_continues_at_exact_tool_items(
         child_thread = await _fork_exact_tool(case, deadlines, session, thread, view_id, anchor.item_id, key, independent_copy=True)
         copied = dict(case.sql(session, child_thread, _HEAD_MEMBERS_SQL))
         assert anchor.item_id in copied and last_result.item_id not in copied
+        assert case.sql(
+            session, child_thread, "SELECT assembly_id FROM context_assemblies WHERE replay_retired_at IS NULL",
+        ) == [expected_replay]
         assert (first_result.item_id in copied) == real
         if real:
             history = await case.client.post(f"/api/v1/sessions/{session}/threads/{child_thread}/history", json={
@@ -520,7 +536,12 @@ async def test_running_tool_forks_continue_before_source_settles(
         assert later_results.isdisjoint(dict(case.sql(session, child, _HEAD_MEMBERS_SQL)))
 
     saver = case.container.checkpointer
-    assembly_id, = saver.list_context_assembly_ids(session, result_branch, turn_id=branch_job["turn_id"])
+    (assembly_id,), = case.sql(
+        session, result_branch,
+        """SELECT assembly_id FROM context_assemblies
+        WHERE turn_id = ? AND status IN ('sealed', 'terminal') AND replay_retired_at IS NULL""",
+        (branch_job["turn_id"],),
+    )
     original_assembly = saver.get_context_assembly(session, result_branch, assembly_id=assembly_id)
     original_assembly.validate_hashes()
     original_wire = canonical_json_bytes(normalize_wire_request(request))
@@ -545,7 +566,7 @@ async def test_running_tool_forks_continue_before_source_settles(
         copies.append((mode, copy["session"]["session_id"], copy["thread_id"]))
 
     source_node = case.container.session_service.path_resolver.resolve_session_node(session)
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:fork-test"
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
                                                  wait_for_settlement=True)
     assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
@@ -613,7 +634,7 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
                for mode in ("full_rollout_copy", "last_completed_turn_fork")]
 
     source_node = case.container.session_service.path_resolver.resolve_session_node(session)
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:fork-test"
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:fork-test"
     deletion = await submit_navigation_operation(case.client, "delete_session", target_node_id=session,
                                                  wait_for_settlement=True)
     assert deletion["state"] == "committed" and deletion["settlement"] == "settled", deletion
@@ -638,7 +659,7 @@ async def test_detached_copies_keep_full_tool_output_after_source_deletion(
         assert any(content["content"] == LARGE_TEST_OUTPUT for content in detail.json()["data"]["contents"])
 
 
-@pytest.mark.parametrize("fault", ["revision", "manifest", "body_hash"])
+@pytest.mark.parametrize("fault", ["revision", "manifest", "body_length"])
 @pytest.mark.parametrize("source_case", [_GATEWAY_TOOLS], indirect=True)
 async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
@@ -694,7 +715,7 @@ async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
         jsonl = snapshot.captured_root / "rollout/rollout.jsonl"
         original = jsonl.read_bytes()
         assert b"task-history-answer-unique" in original
-        jsonl.write_bytes(original.replace(b"task-history-answer-unique", b"task-history-answer-tamper"))
+        jsonl.write_bytes(original[:-1])
         expected = "files hash/length 不一致"
 
     async def forbid_recapture(**_kwargs):
@@ -725,3 +746,55 @@ async def test_public_prefix_retry_rejects_corrupted_frozen_facts(
         "original_point": original_point.model_dump(), "snapshot_id": capture.snapshot_id,
         "marker_hash": marker_hash, "rejection": response.json(), "capture_root_exists": root.exists(),
     })
+
+
+@pytest.mark.parametrize("source_case", [_GATEWAY_TOOLS], indirect=True)
+async def test_prefix_rejects_damaged_request_after_successful_fork(
+    source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry,
+) -> None:
+    case = source_case
+    session, thread, _ = await _completed_parent(case)
+    anchor = _first_response_item(case, session, thread)
+    point = await case.client.get(f"/api/v1/sessions/{session}/fork-source-point", params={
+        "thread_id": thread, "item_id": anchor, "quick": True,
+    })
+    assert point.status_code == 200, point.text
+    source = point.json()["data"]
+    body = {
+        "mode": "view_prefix_fork", "source_uri": source["source_uri"],
+        "target_container_uri": source["child_container_uri"], "source_view_id": source["source_view_id"],
+        "anchor_item_id": anchor, "creation_kind": "new_session_main",
+    }
+    path = f"/api/v1/sessions/{session}/fork-context"
+    key = "request-check-before-corruption"
+    deadline = deadlines.for_operation(target=source["child_container_uri"], operation_key=key)
+    created = await deadline.wait(case.client.post(path, json={**body, "idempotency_key": key}), "发布原正文")
+    assert created.status_code == 200, created.text
+    deadline.complete()
+    target = created.json()["data"]
+    storage = case.container.checkpointer._storage.storage
+    copied_index = storage.index_path(target["session"]["session_id"], thread_id=target["thread_id"])
+    source_index = storage.index_path(session, thread_id=thread)
+    # 从实际已复制的封存选择取原件。只破坏精确请求，不改变同一行的清单、ID 或请求 hash。
+    with closing(sqlite3.connect(copied_index)) as copied:
+        assembly_id, original = copied.execute(
+            "SELECT assembly_id,snapshot_json FROM context_assemblies WHERE replay_retired_at IS NULL LIMIT 1",
+        ).fetchone()
+    boundary = _manifest_end(original)
+    assert len(original) > boundary
+    with closing(sqlite3.connect(source_index)) as writer, writer:
+        changed = writer.execute(
+            "UPDATE context_assemblies SET snapshot_json=? WHERE assembly_id=? AND snapshot_json=?",
+            (original[:boundary] + b"corrupt replay", assembly_id, original),
+        )
+        assert changed.rowcount == 1
+    key = "request-check-after-corruption"
+    deadline = deadlines.for_operation(target=source["child_container_uri"], operation_key=key)
+    rejected = await deadline.wait(case.client.post(path, json={**body, "idempotency_key": key}), "拒绝损坏精确请求")
+    assert rejected.status_code == 400, rejected.text
+    assert "精确正文损坏" in rejected.text
+    deadline.complete()
+    with closing(sqlite3.connect(copied_index)) as copied:
+        assert copied.execute(
+            "SELECT snapshot_json FROM context_assemblies WHERE assembly_id=?", (assembly_id,),
+        ).fetchone() == (original,)

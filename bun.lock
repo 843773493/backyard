@@ -3,10 +3,10 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "vscode-graph-agent",
+      "name": "backyard",
       "dependencies": {
-        "@boxteam/plugin-sdk": "workspace:*",
-        "@boxteam/ui": "workspace:*",
+        "@backyard/plugin-sdk": "workspace:*",
+        "@backyard/ui": "workspace:*",
       },
       "devDependencies": {
         "@axe-core/playwright": "4.14.1",
@@ -15,6 +15,7 @@
         "@bufbuild/protoc-gen-es": "^2.14.0",
         "@electron-internal/extract-zip": "1.0.8",
         "@electron/get": "^5.1.0",
+        "@electron/asar": "4.3.1",
         "@electron/packager": "^20.3.0",
         "@lickle/lock": "0.0.1",
         "@novnc/novnc": "1.7.0",
@@ -40,14 +41,14 @@
       },
     },
     "packages/ui": {
-      "name": "@boxteam/ui",
+      "name": "@backyard/ui",
       "version": "0.1.0",
       "devDependencies": {
         "playwright": "1.61.1",
       },
     },
     "sdk/node": {
-      "name": "@boxteam/plugin-sdk",
+      "name": "@backyard/plugin-sdk",
       "version": "0.0.61",
       "dependencies": {
         "@bufbuild/protobuf": "^2.14.0",
@@ -69,9 +70,9 @@
 
     "@babel/helper-validator-identifier": ["@babel/helper-validator-identifier@7.28.5", "", {}, "sha512-qSs4ifwzKJSV39ucNjsvc6WVHs6b7S03sOh2OcHF9UHfVPqWWALUsNUVzhSBiItjRZoLHx7nIarVjqKVusUZ1Q=="],
 
-    "@boxteam/plugin-sdk": ["@boxteam/plugin-sdk@workspace:sdk/node"],
+    "@backyard/plugin-sdk": ["@backyard/plugin-sdk@workspace:sdk/node"],
 
-    "@boxteam/ui": ["@boxteam/ui@workspace:packages/ui"],
+    "@backyard/ui": ["@backyard/ui@workspace:packages/ui"],
 
     "@bufbuild/buf": ["@bufbuild/buf@1.72.0", "", { "optionalDependencies": { "@bufbuild/buf-darwin-arm64": "1.72.0", "@bufbuild/buf-darwin-x64": "1.72.0", "@bufbuild/buf-linux-aarch64": "1.72.0", "@bufbuild/buf-linux-armv7": "1.72.0", "@bufbuild/buf-linux-x64": "1.72.0", "@bufbuild/buf-win32-arm64": "1.72.0", "@bufbuild/buf-win32-x64": "1.72.0" }, "bin": { "buf": "bin/buf", "protoc-gen-buf-lint": "bin/protoc-gen-buf-lint", "protoc-gen-buf-breaking": "bin/protoc-gen-buf-breaking" } }, "sha512-BwBKTX/WXkhAhqWJGrEKnqU03/4tK1O0OozSlwUMBCOEo8pLL3xu3M24RT3+umExEeM0wjlANO6axqGWMqtt4Q=="],
 

@@ -19,8 +19,8 @@ import { t } from '../../../shared/core/i18n/index.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { searchThreadHistoryMessages } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
-import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ChatSurface } from './threadChatSurface.js';
+import type { TurnMessageMatchDTO, TurnMessageSearchAnchor } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ThreadEditorSurface } from './threadEditorSurface.js';
 import { ThreadInput } from './threadInput.js';
 
 const scopes = [
@@ -47,7 +47,7 @@ export class ThreadFind extends SimpleFindWidget {
   private continuation?: { direction: Direction; cursor: string };
 
   constructor(container: HTMLElement, private readonly input: ThreadInput,
-    private readonly conversation: ChatSurface,
+    private readonly conversation: ThreadEditorSurface,
     @IContextViewService private readonly contextViews: IContextViewService,
     @IContextKeyService contextKeys: IContextKeyService,
     @IHoverService hover: IHoverService,
@@ -60,13 +60,13 @@ export class ThreadFind extends SimpleFindWidget {
       contextViews, contextKeys, hover, keybindings, configuration, accessibility);
     this.window = getWindow(container);
     this.root = this.getDomNode();
-    this.root.classList.add('boxteam-thread-find');
+    this.root.classList.add('backyard-thread-find');
     this.root.setAttribute('role', 'search');
     this.root.setAttribute('aria-label', t('thread.find.title'));
     this.root.hidden = true;
     const field = this.getFindInputDomNode();
     this.status = container.ownerDocument.createElement('span');
-    this.status.className = 'boxteam-thread-find-status';
+    this.status.className = 'backyard-thread-find-status';
     this.status.setAttribute('role', 'status');
     this.filters = this._register(new SimpleButton({
       label: t('thread.find.filters'), icon: Codicon.settingsGear, onTrigger: () => this.toggleFilters(),
@@ -189,7 +189,7 @@ export class ThreadFind extends SimpleFindWidget {
       render: container => {
         const disposables = new DisposableStore();
         const panel = container.appendChild(container.ownerDocument.createElement('div'));
-        panel.className = 'boxteam-thread-find-filters';
+        panel.className = 'backyard-thread-find-filters';
         bar = disposables.add(new ActionBar(panel, {
           ariaLabel: label,
           orientation: ActionsOrientation.VERTICAL,

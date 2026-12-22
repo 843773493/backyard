@@ -11,6 +11,7 @@ import {
  * @property {boolean} [interactive] 用户交互标记；是否并发由执行入口决定。
  * @property {{ action: string, source: object, pageId?: string, generation?: string }} [activity] 已准入的脱敏活动。
  * @property {number} transportOwnerRevision 接纳操作时冻结的传输授权版本，仅用于撤权检查。
+ * @property {{ transportOwnerRevision: number }} [transportGrant] WebSocket 原连接授权，范围撤权时仅续准仍合法的连接。
  */
 
 export class BrowserOperationQueue {
@@ -24,8 +25,8 @@ export class BrowserOperationQueue {
     this.operationRevision = Number(operationRevision || 0);
     /** @type {Promise<void>} 仅串行操作的尾部；无论前项成功或失败，后项都可进入。 */
     this.serialOperationTail = Promise.resolve();
-    /** @type {Set<Promise<unknown>>} 未结束的执行句柄，包含请求、原脚本及页面恢复，不是业务操作计数。 */
-    this.acceptedOperationExecutions = new Set();
+    /** @type {Map<Promise<unknown>, BrowserOperationOptions["transportGrant"]>} 未结束的执行及其原连接授权。 */
+    this.acceptedOperationExecutions = new Map();
   }
 
   /** @param {BrowserOperationOptions} options */
@@ -38,14 +39,15 @@ export class BrowserOperationQueue {
     return await this.submit(options, callback, false);
   }
 
-  async submit({ actor, action, visible = true, interactive = false, transportOwnerRevision, activity }, callback, serial) {
+  async submit({ actor, action, visible = true, interactive = false, transportOwnerRevision, transportGrant, activity }, callback, serial) {
     const operation = this.createOperation({ actor, action, visible, interactive });
+    const assertAuthorized = () => this.assertTransportOwnerRevision(transportGrant?.transportOwnerRevision ?? transportOwnerRevision);
     const execute = async () => {
       let started = false;
       let dispatched = false;
       let outcome;
       try {
-        this.assertTransportOwnerRevision(transportOwnerRevision);
+        assertAuthorized();
         await this.browserSession.prepareForOperation({ actor, action });
         this.browserSession.beginOperation(operation);
         started = true;
@@ -55,7 +57,7 @@ export class BrowserOperationQueue {
           this.browserSession.emit("state", this.browserSession.snapshot());
         }
         const activityRow = await this.beginActivity(operation, activity);
-        this.assertTransportOwnerRevision(transportOwnerRevision);
+        assertAuthorized();
         dispatched = true;
         const result = await callback();
         if (activityRow && result?.created_page_id) {
@@ -65,7 +67,7 @@ export class BrowserOperationQueue {
         outcome = "completed";
         const completed = { ...operation, status: outcome, completed_at: nowIso() };
         await this.finish(completed, serial && visible);
-        this.assertTransportOwnerRevision(transportOwnerRevision);
+        assertAuthorized();
         return result && typeof result === "object" && !Array.isArray(result)
           ? { ...result, operation: completed, operation_revision: operation.operation_revision }
           : { result, operation: completed, operation_revision: operation.operation_revision };
@@ -85,7 +87,7 @@ export class BrowserOperationQueue {
     };
     const execution = serial ? this.serialOperationTail.then(execute) : execute();
     if (serial) this.serialOperationTail = execution.then(() => undefined, () => undefined);
-    return await this.track(execution);
+    return await this.track(execution, transportGrant);
   }
 
   async beginActivity(operation, activity) {
@@ -102,8 +104,8 @@ export class BrowserOperationQueue {
     return row;
   }
 
-  async track(execution) {
-    this.acceptedOperationExecutions.add(execution);
+  async track(execution, transportGrant = undefined) {
+    this.acceptedOperationExecutions.set(execution, transportGrant);
     try {
       return await execution;
     } finally {
@@ -111,9 +113,14 @@ export class BrowserOperationQueue {
     }
   }
 
-  // false只表示本次等待超时；原Promise仍留在唯一集合中，由原执行链结束。
-  async drain(timeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS) {
-    return await drainBrowserExecutions(this.acceptedOperationExecutions, timeoutMs);
+  // false只表示本次等待超时；原执行仍在追踪表中，由原执行链结束。
+  async drain(timeoutMs = DEFAULT_OPERATION_DRAIN_TIMEOUT_MS, revokedConnectionsOnly = false) {
+    return await drainBrowserExecutions(() => {
+      if (!revokedConnectionsOnly) return [...this.acceptedOperationExecutions.keys()];
+      const revision = this.browserSession.transportOwnerRevision;
+      return [...this.acceptedOperationExecutions].flatMap(([execution, grant]) =>
+        grant && grant.transportOwnerRevision !== revision ? [execution] : []);
+    }, timeoutMs);
   }
 
   assertTransportOwnerRevision(transportOwnerRevision) {

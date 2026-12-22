@@ -18,7 +18,7 @@ class SessionResourceProviderProtocol(Protocol):
 
     kind: SessionResourceKind
 
-    def changes(self, session_id: str) -> AsyncIterator[object]: ...
+    def changes(self, session_id: str) -> AsyncIterator[frozenset[str] | None]: ...
 
     async def get_resource(self, session_id: str, resource_id: str) -> SessionResourceDTO: ...
 
@@ -27,6 +27,7 @@ class SessionResourceProviderProtocol(Protocol):
         session_id: str,
         *,
         include_history: bool = True,
+        resource_ids: frozenset[str] | None = None,
     ) -> list[SessionResourceDTO]: ...
 
     async def control(

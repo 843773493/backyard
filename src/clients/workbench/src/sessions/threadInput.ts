@@ -14,13 +14,13 @@ import { ModelPlanDirectory } from '../../../web/src/state/modelPlanState.js';
 import { compareSessionMetadata } from '../../../web/src/state/session/sessions.js';
 import type { IResourceEditorInput } from '../../upstream/src/vs/platform/editor/common/editor.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
-import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { TurnAttachmentDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { threadAttention } from './threadAttention.js';
 
 import type { ThreadEditorOptions } from './threadPane.js';
 
 export function threadOpenOptions(connectionId: string | undefined, options: ThreadEditorOptions): ThreadEditorOptions {
-  return connectionId ? { ...options, boxteamConnectionId: connectionId, forceReload: true } : options;
+  return connectionId ? { ...options, backyardConnectionId: connectionId, forceReload: true } : options;
 }
 
 export type ThreadResourceTab = 'files' | 'tasks' | 'connections' | 'threads' | 'teams' | 'debug';
@@ -64,8 +64,9 @@ export class ThreadInput extends EditorInput {
     this.modelPlanObservation.clear();
     this.owner.gatewayConnectionId = connectionId;
     ThreadInput.routeChanges.fire(this);
+    this.refreshLabelState();
   }
-  static readonly ID = 'boxteam.editor.thread';
+  static readonly ID = 'backyard.editor.thread';
   readonly resource: URI;
   restorable = true;
   resourcesVisible = false;
@@ -80,12 +81,12 @@ export class ThreadInput extends EditorInput {
   readonly onDidRefreshSession = this.sessionUpdates.event;
   private refreshedSession?: Session;
   private presentationGateway?: string;
+  private labelState: ReturnType<typeof threadAttention.labelState>;
   constructor(readonly owner: ThreadOwner) {
     super();
     this.resource = ThreadInput.resourceForOwner(owner);
-    this._register(threadAttention.onDidChange(key => {
-      if (key === this.resource.toString()) this._onDidChangeLabel.fire();
-    }));
+    this.labelState = threadAttention.labelState(this.resource.toString(), owner);
+    this._register(threadAttention.onDidChange(() => this.refreshLabelState()));
     this._register({ dispose: onGatewayTokenInvalidated(0, () => {
       this.presentationGateway = undefined;
       this.modelPlanObservation.clear();
@@ -96,12 +97,12 @@ export class ThreadInput extends EditorInput {
     }) });
   }
   static resourceForOwner(owner: ThreadTarget): URI {
-    return URI.from({ scheme: 'boxteam-thread', authority: owner.gatewayId,
+    return URI.from({ scheme: 'backyard-thread', authority: owner.gatewayId,
       path: `/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}` });
   }
   static ownerFromResource(resource: URI): Omit<ThreadOwner, 'workspaceKey' | 'title' | 'gatewayConnectionId'> {
     const [workspaceId, sessionId, threadId, extra] = resource.path.slice(1).split('/');
-    if (resource.scheme !== 'boxteam-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
+    if (resource.scheme !== 'backyard-thread' || !resource.authority || !workspaceId || !sessionId || !threadId
       || extra !== undefined || resource.query || resource.fragment) throw new Error(t('thread.restore.invalidResource'));
     return { gatewayId: resource.authority, workspaceId, sessionId, threadId };
   }
@@ -134,16 +135,37 @@ export class ThreadInput extends EditorInput {
   get typeId(): string { return ThreadInput.ID; }
   override get editorId(): string { return ThreadInput.ID; }
   override getName(): string { return this.owner.title; }
-  override getIcon() { return Codicon.commentDiscussion; }
+  private refreshLabelState(): void {
+    const current = this.labelState;
+    const next = threadAttention.labelState(this.resource.toString(), this.owner);
+    if (current.hasChildren === next.hasChildren && current.unread === next.unread && current.running === next.running
+      && current.descendantUnread === next.descendantUnread && current.descendantRunning === next.descendantRunning) return;
+    this.labelState = next;
+    this._onDidChangeLabel.fire();
+  }
+  override getIcon() { return this.labelState.hasChildren ? Codicon.commentDiscussion : Codicon.comment; }
+  get activity() {
+    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
+    return { unread: unread || descendantUnread, running: running || descendantRunning };
+  }
+  get activityDescription(): string {
+    const { unread, running, descendantUnread, descendantRunning } = this.labelState;
+    return [
+      unread && t('thread.attention.newReply'),
+      running && t('navigation.activity.running'),
+      descendantUnread && t('navigation.activity.unreadInside'),
+      descendantRunning && t('navigation.activity.runningInside'),
+    ].filter(Boolean).join(' · ');
+  }
   override getLabelExtraClasses(): string[] {
-    const key = this.resource.toString();
-    const classes = [threadAttention.tabKeyClass(key)];
-    if (threadAttention.has(key)) classes.push('boxteam-thread-unread');
+    const classes = [threadAttention.tabKeyClass(this.resource.toString())];
+    const { unread, running } = this.activity;
+    if (unread) classes.push('session-status-unread');
+    if (running) classes.push('session-status-running');
     return classes;
   }
   override getAriaLabel(): string {
-    return threadAttention.has(this.resource.toString())
-      ? `${this.getName()}, ${t('thread.attention.newReply')}` : this.getName();
+    return [this.getName(), this.activityDescription].filter(Boolean).join(', ');
   }
   get latestSession(): Session | undefined { return this.refreshedSession; }
   observeModelPlans(): void {
@@ -185,7 +207,8 @@ export class ThreadInput extends EditorInput {
   }
   override getTitle(verbosity = Verbosity.MEDIUM): string {
     if (verbosity === Verbosity.SHORT) return this.getName();
-    return [this.getName(), this.getDescription(), this.resource.toString()].filter(Boolean).join('\n');
+    const activity = verbosity === Verbosity.LONG ? this.activityDescription : undefined;
+    return [this.getName(), this.getDescription(), activity, this.resource.toString()].filter(Boolean).join('\n');
   }
   override copy(): ThreadInput {
     // 原版分屏复制输入；每个组持有自己的展示态，业务 owner 保持相同。

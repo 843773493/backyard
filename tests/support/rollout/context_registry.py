@@ -186,6 +186,7 @@ def restore_rollout_v49(connection: sqlite3.Connection) -> None:
     if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='context_view_blocks'").fetchone() is None:
         return
 
+    connection.execute("DROP TABLE IF EXISTS item_tool_output_refs")
     if connection.execute("SELECT 1 FROM sqlite_schema WHERE name='checkpoint_channel_bindings'").fetchone():
         connection.executescript("""
             UPDATE execution_queue AS queue SET input_json=json_set(
@@ -599,6 +600,15 @@ def restore_rollout_v45(connection: sqlite3.Connection) -> None:
 
 def restore_rollout_v44(connection: sqlite3.Connection) -> None:
     """用原建表资产还原 v44，再从现有真实 checkpoint 导出旧表数据。"""
+    if "payload" in {row[1] for row in connection.execute("PRAGMA table_info(context_plan_details)")}:
+        index = Path(connection.execute("PRAGMA database_list").fetchone()[2])
+        for relative, payload in connection.execute(
+            "SELECT relative_path,payload FROM context_plan_details WHERE payload IS NOT NULL",
+        ):
+            target = index.parent / Path(relative).relative_to("rollout")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+        connection.execute("ALTER TABLE context_plan_details DROP COLUMN payload")
     restore_rollout_v45(connection)
     package = "app.services.infrastructure.rollout_context.storage"
     rollout = load_sql(package, "migrations/rollout.sql")
@@ -684,7 +694,7 @@ def restore_rollout_v42(connection: sqlite3.Connection) -> None:
 def registry_db(request, session_bundle_factory):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     workspace = context.runtime_root_for_node(request.node.nodeid) / "workspace"
-    sessions = workspace / ".boxteam" / "sessions"
+    sessions = workspace / ".bkyd" / "sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     saver = RolloutCheckpointSaver(

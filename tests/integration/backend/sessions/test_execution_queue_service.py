@@ -163,9 +163,9 @@ async def test_legacy_queue_blocks_startup_preview_and_workspace_recovery(queue_
         source.execute("UPDATE database_meta SET schema_version=39")
     files = (index, index.with_name("rollout.jsonl"))
     original = [file.read_bytes() for file in files]
-    home = case.workspace.workspace_root.with_name("boxteam-home")
+    home = case.workspace.workspace_root.with_name("backyard-home")
     startup = {
-        "boxteam_home": home, "project_root": Path.cwd(), "gateway_root": home / "state/gateway",
+        "backyard_home": home, "project_root": Path.cwd(), "gateway_root": home / "state/gateway",
         "workspaces": (case.workspace.workspace_root,), "allow_incompatible_workspaces": True,
     }
     with pytest.raises(UnsupportedHistorySchemaError, match="rollout v39"):
@@ -333,14 +333,14 @@ async def test_cold_projection_reads_canonical_body_and_frozen_identity(queue_ca
     assert loaded.snapshot_version == batch.snapshot_version > 0
     assert (loaded.job_id, loaded.execution_binding, loaded.message_id) == (
         record.cursor.admission.job_id, record.input.execution_binding, record.input.message_id)
-    assert (loaded.gateway_id, loaded.request_id, loaded.message_metadata["boxteam_model_plan_id"]) == (
+    assert (loaded.gateway_id, loaded.request_id, loaded.message_metadata["backyard_model_plan_id"]) == (
         "frozen-gateway", "frozen-request", plan_id)
     assert loaded.turn_id == record.cursor.admission.turn_id
     assert loaded.content == case.messages.accepted_job_message(loaded).content
     public = (await case.store.snapshot(case.session, case.thread)).requests[0]
     if internal:
         assert public.content == "" and "不可变正文" not in public.model_dump_json()
-        assert "boxteam_model_plan_id" not in public.message_metadata
+        assert "backyard_model_plan_id" not in public.message_metadata
     else:
         assert public.content == loaded.content
     with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:

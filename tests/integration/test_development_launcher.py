@@ -19,7 +19,7 @@ def launcher_workspace(request: pytest.FixtureRequest) -> Path:
     return prepare_test_workspace(
         workspace_root=Path.cwd() / "out/tests/integration/test_development_launcher/workspace" / request.node.name,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
 
 
@@ -49,7 +49,7 @@ console.log(JSON.stringify([resolveBackendWorkspaceId(options), resolveBackendWo
 """, str(launcher_workspace), sys.executable)
     assert result.returncode == 0, result.stderr
     first, second = json.loads(result.stdout)
-    identity = json.loads((launcher_workspace / ".boxteam/workspace-identity.json").read_text())
+    identity = json.loads((launcher_workspace / ".bkyd/workspace-identity.json").read_text())
     assert first == second == identity["workspace_id"]
 
 

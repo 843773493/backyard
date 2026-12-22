@@ -28,6 +28,7 @@ from app.core.identifier import (
 from app.core.session_catalog_store._schema import _CREATION_RECORD_COLUMNS
 from app.core.session_catalog_store.contracts import (
     CatalogMaintenanceRequiredError,
+    CatalogNodeChange,
     SessionCatalogNode,
     SessionCreationPurpose,
     SessionCreationRecord,
@@ -38,6 +39,10 @@ from app.core.session_catalog_store.creation_envelope import (
 from app.core.session_catalog_store.creation_record_rows import (
     fetch_session_creation_record_row,
     session_creation_record_from_row,
+)
+from app.core.session_catalog_store.queries import (
+    _catalog_revision_in,
+    catalog_node_insertion_index,
 )
 from app.core.session_catalog_store.validators import (
     validate_operation_idempotency_key,
@@ -435,7 +440,8 @@ class CreationJournalMixin:
             raise ValueError(
                 f"session creation purpose 非法: {expected_purpose!r}"
             )
-        with self.write_transaction() as connection:
+        insertion = None
+        with self.write_transaction(committed_change=lambda: insertion) as connection:
             row = fetch_session_creation_record_row(connection, idempotency_key)
             if row is None:
                 raise KeyError(
@@ -534,6 +540,13 @@ class CreationJournalMixin:
                 "WHERE session_creation_idempotency_key = ?",
                 (datetime.now(UTC).isoformat(), idempotency_key),
             )
+            if expected_purpose == "normal":
+                insertion = CatalogNodeChange(
+                    revision=_catalog_revision_in(connection, 0),
+                    node_id=session_id,
+                    index=catalog_node_insertion_index(connection, node),
+                    parent_node_id=parent_node_id,
+                )
             return node
 
     def abort_creation_record(

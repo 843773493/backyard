@@ -12,13 +12,13 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const workspaceId = requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const gatewayId = requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
-const sessionId = requiredEnvironment("BOXTEAM_BROWSER_SESSION_ID");
-const turnId = requiredEnvironment("BOXTEAM_BROWSER_TURN_ID");
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const workspaceId = requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const gatewayId = requiredEnvironment("BACKYARD_BROWSER_GATEWAY_ID");
+const sessionId = requiredEnvironment("BACKYARD_BROWSER_SESSION_ID");
+const turnId = requiredEnvironment("BACKYARD_BROWSER_TURN_ID");
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const executablePath =
   process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
 
@@ -40,8 +40,8 @@ async function api(page, pathname, init = {}) {
     async ({ pathname: path, init: requestInit, token: localTokenValue, gatewayId, workspaceId }) => {
       const headers = new Headers(requestInit.headers ?? {});
       headers.set("X-Local-Token", localTokenValue);
-      headers.set("X-BoxTeam-Target-Gateway-Id", gatewayId);
-      headers.set("X-BoxTeam-Workspace-Id", workspaceId);
+      headers.set("X-Backyard-Target-Gateway-Id", gatewayId);
+      headers.set("X-Backyard-Workspace-Id", workspaceId);
       const response = await fetch(path, {
         ...requestInit,
         headers,
@@ -121,7 +121,7 @@ try {
   await page.waitForFunction(() => performance.getEntriesByName("code/didRestoreEditors", "mark").length > 0);
   await page.getByTestId(`workspace-node-${JSON.stringify([gatewayId, workspaceId])}`)
     .locator("..").locator(`button[data-session-id="${sessionId}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"]`);
   await expect(thread).toBeVisible();
   const boundaryTurn = thread.locator(`.chat-turn[data-turn-id="${turnId}"]`);
   await boundaryTurn.waitFor({ state: "visible", timeout: 30_000 });

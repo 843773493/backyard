@@ -6,7 +6,7 @@ from ipaddress import ip_address
 from typing import Literal
 from urllib.parse import urlsplit
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, HttpUrl
 
@@ -152,7 +152,7 @@ async def create_device_connection(
             connection_info=DeviceConnectionInfoDTO(
                 gateway_url=gateway_url,
                 federation_token=credential.token,
-                request_header="X-BoxTeam-Federation-Token",
+                request_header="X-Backyard-Federation-Token",
                 manifest_url=f"{gateway_url}/api/gateway/federation/manifest",
                 workspaces_url=f"{gateway_url}/api/gateway/federation/workspaces",
             ),

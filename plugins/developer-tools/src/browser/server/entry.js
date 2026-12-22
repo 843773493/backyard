@@ -1,6 +1,6 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { closeHttpServer, createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
+import { closeHttpServer, createJsonRequestReader } from "@backyard/plugin-sdk/http";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 
 import { BrowserManager, resolveRequiredWorkspaceRoot } from "./browserManager.js";
 import { validateWorkspaceId } from "./workspaceIdentity.js";
@@ -54,8 +54,8 @@ async function main() {
   manager.startArtifactPrune();
   manager.startResourceGovernor({
     policy: {
-      ...(process.env.BOXTEAM_BROWSER_IDLE_FREEZE_MS
-        ? { idleFreezeMs: parsePositiveInt(process.env.BOXTEAM_BROWSER_IDLE_FREEZE_MS, "BOXTEAM_BROWSER_IDLE_FREEZE_MS") }
+      ...(process.env.BACKYARD_BROWSER_IDLE_FREEZE_MS
+        ? { idleFreezeMs: parsePositiveInt(process.env.BACKYARD_BROWSER_IDLE_FREEZE_MS, "BACKYARD_BROWSER_IDLE_FREEZE_MS") }
         : {}),
     },
   });

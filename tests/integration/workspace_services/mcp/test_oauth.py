@@ -116,7 +116,7 @@ async def test_sdk_pkce_authorization_then_cold_start_and_expired_token_refresh(
     oauth_endpoint_factory, owner_factory, provider_factory,
 ):
     async with oauth_endpoint_factory() as endpoint:
-        credentials = endpoint.context.workspace_root / ".boxteam/credentials/mcp-oauth"
+        credentials = endpoint.context.workspace_root / ".bkyd/credentials/mcp-oauth"
         before = set(credentials.glob("*.json"))
         endpoint.expires_in = 1
         initial = owner_factory(endpoint)

@@ -32,7 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 import httpx
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     require_current_request_id,
     reset_current_request_id,
     set_current_request_id,

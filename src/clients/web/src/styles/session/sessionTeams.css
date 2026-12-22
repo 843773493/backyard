@@ -1,6 +1,6 @@
 .session-team-panel {
   position: relative;
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   overflow-wrap: anywhere;
   container-type: inline-size;
 }
@@ -16,25 +16,25 @@
 .session-team-panel .team-toolbar p { margin: 8px 0; flex: auto; }
 .session-team-panel header {
   padding: 12px 0 6px;
-  border-top: var(--bt-surface-border);
+  border-top: var(--bkyd-surface-border);
   margin-top: 10px;
 }
 .session-team-panel header:first-child { margin-top: 0; }
 .session-team-panel header strong { font-weight: 600; }
 .session-team-panel header > button { margin-inline-start: auto; }
 .session-team-panel small {
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 .session-team-panel .team-control {
   flex: 1 1 8em;
   min-width: 0;
   max-width: 100%;
   padding: 5px 6px;
-  border: 1px solid var(--bt-input-border, var(--bt-panel-border));
+  border: 1px solid var(--bkyd-input-border, var(--bkyd-panel-border));
   border-radius: 4px;
-  background: var(--bt-input-background);
-  color: var(--bt-input-foreground);
+  background: var(--bkyd-input-background);
+  color: var(--bkyd-input-foreground);
   font: inherit;
 }
 .session-team-panel .team-picker { flex-basis: 100%; padding: 6px 0; }
@@ -62,19 +62,19 @@
 }
 .session-team-panel :is(.team-open, .team-task > summary) > span:nth-child(2) { flex: 1; }
 .session-team-panel .team-open small { max-width: 40%; }
-.session-team-panel :is(.team-member, .team-task > summary):hover { background: var(--bt-hover-background); }
-.session-team-panel :focus-visible { outline: 1px solid var(--bt-focus-border); outline-offset: -1px; }
+.session-team-panel :is(.team-member, .team-task > summary):hover { background: var(--bkyd-hover-background); }
+.session-team-panel :focus-visible { outline: 1px solid var(--bkyd-focus-border); outline-offset: -1px; }
 .session-team-panel summary { cursor: pointer; }
 .session-team-panel .team-task[open] > summary > .codicon { transform: rotate(90deg); }
 .session-team-panel .team-task .team-open > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .session-team-panel .team-task[open] > summary > span:nth-child(2),
 .session-team-panel .team-task[open] .team-open > span { white-space: normal; }
-.session-team-panel [data-team-task-status="failed"] summary small { color: var(--bt-status-danger); }
-.session-team-panel [data-team-task-status="completed"] summary small { color: var(--bt-status-success); }
+.session-team-panel [data-team-task-status="failed"] summary small { color: var(--bkyd-status-danger); }
+.session-team-panel [data-team-task-status="completed"] summary small { color: var(--bkyd-status-success); }
 .session-team-panel .team-detail {
   margin: 4px 0 10px 12px;
   padding-inline-start: 10px;
-  border-inline-start: var(--bt-surface-border);
+  border-inline-start: var(--bkyd-surface-border);
   line-height: 1.6;
 }
 .session-team-panel .team-detail p { white-space: pre-wrap; margin-block: 6px; }

@@ -7,9 +7,9 @@ export interface InstalledUpdateSource {
 
 interface InstalledUpdateBridge {
   state(): Promise<InstalledUpdateState>;
-  check(): Promise<void>;
+  check(): Promise<boolean>;
   download(): Promise<void>;
-  install(): Promise<void>;
+  restart(): Promise<void>;
   cancel(): Promise<void>;
   source(): Promise<InstalledUpdateSource>;
   setSource(value: string | null): Promise<InstalledUpdateSource>;
@@ -17,5 +17,5 @@ interface InstalledUpdateBridge {
 }
 
 export function updateBridge() {
-  return (globalThis.window as (Window & { boxteamInstalledUpdates?: InstalledUpdateBridge }) | undefined)?.boxteamInstalledUpdates;
+  return (globalThis.window as (Window & { backyardInstalledUpdates?: InstalledUpdateBridge }) | undefined)?.backyardInstalledUpdates;
 }

@@ -66,9 +66,9 @@ describe("Workspace 会话活动 API", () => {
 
     const page = await listSessionActivity(48_201, workspaceTarget, { after: 6 });
     expect(page.items[0]?.event_seq).toBe(7);
-    expect(new Headers(request?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(request?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000001");
-    expect(new Headers(request?.headers).get("X-BoxTeam-Target-Gateway-Id"))
+    expect(new Headers(request?.headers).get("X-Backyard-Target-Gateway-Id"))
       .toBe("gateway-test");
   });
 

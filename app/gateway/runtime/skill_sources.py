@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.resource_uri import ParsedResourceUri, parse_resource_uri
 from app.core.shielded_cleanup import run_sync_shielded

@@ -52,11 +52,11 @@ class TerminalPluginClient:
         gateway_url: str | None = None, binding: PluginBinding | None = None,
     ) -> None:
         self._workspace_id = validate_workspace_id(workspace_id)
-        if binding is not None and (binding.package_id, binding.plugin_id) != ("boxteam.developer-tools", "terminal"):
-            raise ValueError("Terminal 客户端只能消费 boxteam.developer-tools/terminal 插件绑定")
+        if binding is not None and (binding.package_id, binding.plugin_id) != ("backyard.developer-tools", "terminal"):
+            raise ValueError("Terminal 客户端只能消费 backyard.developer-tools/terminal 插件绑定")
         self._config_service = config_service
         self._connection = GatewayTransportConnection(
-            gateway_url=gateway_url or os.environ.get("BOXTEAM_GATEWAY_URL"), config_service=config_service,
+            gateway_url=gateway_url or os.environ.get("BACKYARD_GATEWAY_URL"), config_service=config_service,
         )
         self._explicit_binding = binding
         self._binding: PluginBinding | None = None
@@ -81,7 +81,7 @@ class TerminalPluginClient:
             snapshot = self._config_service.get_snapshot()
             if self._revision != snapshot.revision:
                 bindings = workspace_plugin_bindings(snapshot.to_dict(), workspace_id=self._workspace_id)
-                self._binding = next((item for item in bindings if item.package_id == "boxteam.developer-tools"
+                self._binding = next((item for item in bindings if item.package_id == "backyard.developer-tools"
                     and item.plugin_id == "terminal"), None)
                 self._revision = snapshot.revision
             binding = self._binding
@@ -142,6 +142,7 @@ class TerminalPluginClient:
             self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
                 trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
         headers = plugin_headers(binding, streaming=True)
+        stage = "打开订阅"
         try:
             async with self._http_client.stream("GET", self._connection.resolve_gateway_url() + path,
                 params=plugin_query(binding),
@@ -152,6 +153,7 @@ class TerminalPluginClient:
                 response.raise_for_status()
                 if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
                     raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
+                stage = "读取事件"
                 async for line in response.aiter_lines():
                     event = json.loads(line)
                     if not isinstance(event, dict):
@@ -176,9 +178,10 @@ class TerminalPluginClient:
             raise TerminalRequestError(method="GET", path=path, status=error.response.status_code,
                 response_body=error.response.content.decode("utf-8", errors="replace")) from error
         except TimeoutException as error:
-            raise TimeoutError("终端状态事件流超过心跳等待期限") from error
+            raise TimeoutError(f"终端状态事件流超时（{stage}，{type(error).__name__}）") from error
         except RequestError as error:
-            raise ConnectionError("终端状态事件流断开；请查看工作区终端服务日志") from error
+            raise ConnectionError(f"终端状态事件流断开（{stage}，{type(error).__name__}）；"
+                                  "请查看 Gateway 和终端服务日志") from error
         raise ConnectionError("终端状态事件流已结束")
 
     async def read_terminal(self, terminal_id: str) -> dict[str, object]:

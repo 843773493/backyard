@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export const WORKBENCH_LIFECYCLE_MARKER = 'boxteam-test-native-lifecycle:';
+export const WORKBENCH_LIFECYCLE_MARKER = 'backyard-test-native-lifecycle:';
 
 /** 在真实 console 调用前记录 Error 对象身份，仍原样执行每一次错误输出。 */
 export function observeNativeShutdown(marker) {

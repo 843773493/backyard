@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
@@ -19,6 +19,7 @@ import {
 
 function fakeChild() {
   const child = new EventEmitter();
+  child.pid = process.pid + 1;
   child.exitCode = null;
   child.signalCode = null;
   child.killedWith = [];
@@ -28,7 +29,7 @@ function fakeChild() {
   return child;
 }
 
-const runtimeRoot = join(tmpdir(), "boxteam launcher supervisor fixture");
+const runtimeRoot = join(tmpdir(), "backyard launcher supervisor fixture");
 const pythonExecutable = process.platform === "win32"
   ? join(runtimeRoot, ".venv", "Scripts", "python.exe")
   : join(runtimeRoot, ".venv", "bin", "python");
@@ -65,7 +66,7 @@ describe("gateway supervisor", () => {
   test("开发版允许通过环境变量切换 Gateway 端口", () => {
     expect(
       gatewayEndpoint("source-development", {
-        BOXTEAM_GATEWAY_PORT: "38114",
+        BACKYARD_GATEWAY_PORT: "38114",
       }),
     ).toEqual({
       host: "127.0.0.1",
@@ -73,20 +74,20 @@ describe("gateway supervisor", () => {
       url: "http://127.0.0.1:38114",
     });
     expect(
-      gatewayEnvironment(runtime, { BOXTEAM_GATEWAY_PORT: "38114" })
-        .BOXTEAM_GATEWAY_URL,
+      gatewayEnvironment(runtime, { BACKYARD_GATEWAY_PORT: "38114" })
+        .BACKYARD_GATEWAY_URL,
     ).toBe("http://127.0.0.1:38114");
   });
 
   test("向 Gateway 传入 manifest 资源", () => {
     const environment = gatewayEnvironment(runtime, {});
 
-    expect(environment.BOXTEAM_RUNTIME_MANIFEST).toBe(runtime.manifestPath);
-    expect(environment.BOXTEAM_NODE_BIN).toBe(runtime.nodeExecutable);
+    expect(environment.BACKYARD_RUNTIME_MANIFEST).toBe(runtime.manifestPath);
+    expect(environment.BACKYARD_NODE_BIN).toBe(runtime.nodeExecutable);
     expect(environment.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH).toBe(
       runtime.chromiumExecutable,
     );
-    expect(environment.BOXTEAM_GATEWAY_URL).toBe("http://127.0.0.1:8014");
+    expect(environment.BACKYARD_GATEWAY_URL).toBe("http://127.0.0.1:8014");
   });
 
   test("普通恢复只加载 active，pending 启动只传递不透明三元组", () => {
@@ -107,21 +108,21 @@ describe("gateway supervisor", () => {
     expect(pending.candidateRef).toBe("candidate-ref");
     expect(pending.generation).toBe("generation-2");
     expect(pending.fencingToken).toBe("fence-2");
-    expect(pendingEnvironment.BOXTEAM_CONFIG_CANDIDATE_REF).toBe(
+    expect(pendingEnvironment.BACKYARD_CONFIG_CANDIDATE_REF).toBe(
       "candidate-ref",
     );
-    expect(pendingEnvironment.BOXTEAM_CONFIG_PAYLOAD).toBeUndefined();
+    expect(pendingEnvironment.BACKYARD_CONFIG_PAYLOAD).toBeUndefined();
   });
 
   test("拒绝不完整的 Gateway pending 启动契约", () => {
     expect(() =>
       gatewayStartupContract({
-        BOXTEAM_CONFIG_CANDIDATE_REF: "candidate-ref",
+        BACKYARD_CONFIG_CANDIDATE_REF: "candidate-ref",
       }),
     ).toThrow("Gateway generation");
     expect(() =>
       gatewayStartupContract({
-        BOXTEAM_CONFIG_GENERATION: "generation-2",
+        BACKYARD_CONFIG_GENERATION: "generation-2",
       }),
     ).toThrow("不完整");
   });
@@ -151,10 +152,10 @@ describe("gateway supervisor", () => {
       "--timeout-graceful-shutdown",
       "2",
     ]);
-    expect(calls[0].options.env.BOXTEAM_GATEWAY_URL).toBe(
+    expect(calls[0].options.env.BACKYARD_GATEWAY_URL).toBe(
       "http://127.0.0.1:8014",
     );
-    expect(calls[0].options.env.BOXTEAM_DEFAULT_BACKEND_PORT).toBe("8010");
+    expect(calls[0].options.env.BACKYARD_DEFAULT_BACKEND_PORT).toBe("8010");
     expect(calls[0].options.allowWindowsBreakaway).toBe(process.platform === "win32");
   });
 
@@ -166,7 +167,7 @@ describe("gateway supervisor", () => {
         environment: {},
         platform,
         spawnProcess(_command, options) {
-          breakawayValues.push([options.allowWindowsBreakaway, options.env.BOXTEAM_GATEWAY_PROCESS_JOB]);
+          breakawayValues.push([options.allowWindowsBreakaway, options.env.BACKYARD_GATEWAY_PROCESS_JOB]);
           return fakeChild();
         },
       });
@@ -266,7 +267,7 @@ describe("gateway supervisor", () => {
     child.stderr = new EventEmitter();
     const resultPromise = superviseGateway({
       runtime,
-      environment: { BOXTEAM_GATEWAY_PORT: "38114" },
+      environment: { BACKYARD_GATEWAY_PORT: "38114" },
       openBrowser: false,
       spawnProcess() {
         setTimeout(() => {
@@ -278,11 +279,7 @@ describe("gateway supervisor", () => {
         }, 20);
         return ownedProcessFixture(child);
       },
-      fetchImpl: async () => ({
-        ok: true,
-        status: 200,
-        statusText: "OK",
-      }),
+      fetchImpl: async () => Response.json({ data: { process_id: child.pid } }),
       logger: createRuntimeLogger("launcher", "test", { write: (value) => output.push(value) }),
       gatewayStdout: { write: (value) => gatewayOutput.push(value) },
       gatewayStderr: { write: (value) => gatewayOutput.push(value) },
@@ -318,7 +315,7 @@ describe("gateway supervisor", () => {
       },
       fetchImpl: async (url) => {
         healthUrls.push(url);
-        return { ok: true, status: 200, statusText: "OK" };
+        return Response.json({ data: { process_id: child.pid } });
       },
       logger: createRuntimeLogger("launcher", "test", { write() {} }),
       processObject,
@@ -336,10 +333,10 @@ describe("gateway supervisor", () => {
     const children = [];
     const output = [];
     const pendingEnvironment = {
-      BOXTEAM_GATEWAY_PORT: "38115",
-      BOXTEAM_CONFIG_CANDIDATE_REF: "candidate-ref",
-      BOXTEAM_CONFIG_GENERATION: "generation-2",
-      BOXTEAM_CONFIG_FENCING_TOKEN: "fence-2",
+      BACKYARD_GATEWAY_PORT: "38115",
+      BACKYARD_CONFIG_CANDIDATE_REF: "candidate-ref",
+      BACKYARD_CONFIG_GENERATION: "generation-2",
+      BACKYARD_CONFIG_FENCING_TOKEN: "fence-2",
     };
     const resultPromise = superviseGateway({
       runtime,
@@ -366,22 +363,22 @@ describe("gateway supervisor", () => {
       fetchImpl: async () =>
         children.length === 1
           ? { ok: false, status: 503, statusText: "pending failed" }
-          : { ok: true, status: 200, statusText: "OK" },
+          : Response.json({ data: { process_id: children.at(-1).child.pid } }),
       logger: createRuntimeLogger("launcher", "test", { write: (value) => output.push(String(value)) }),
       processObject: new EventEmitter(),
     });
 
     expect(await resultPromise).toBe(0);
     expect(children).toHaveLength(2);
-    expect(children[0].environment.BOXTEAM_CONFIG_CANDIDATE_REF).toBe(
+    expect(children[0].environment.BACKYARD_CONFIG_CANDIDATE_REF).toBe(
       "candidate-ref",
     );
     expect(
-      children[1].environment.BOXTEAM_CONFIG_CANDIDATE_REF,
+      children[1].environment.BACKYARD_CONFIG_CANDIDATE_REF,
     ).toBeUndefined();
-    expect(children[1].environment.BOXTEAM_CONFIG_GENERATION).toBeUndefined();
+    expect(children[1].environment.BACKYARD_CONFIG_GENERATION).toBeUndefined();
     expect(
-      children[1].environment.BOXTEAM_CONFIG_FENCING_TOKEN,
+      children[1].environment.BACKYARD_CONFIG_FENCING_TOKEN,
     ).toBeUndefined();
     expect(output.join("")).toContain("回退 active snapshot");
   });
@@ -406,10 +403,10 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
     desktop.unref = () => {};
     const calls = [];
     const result = superviseGateway({
-      runtime: { ...runtime, distribution: "standalone", desktopExecutable: "/installed/runtime/desktop/boxteam.exe" },
+      runtime: { ...runtime, distribution: "standalone", desktopExecutable: "/installed/runtime/desktop/backyard.exe" },
       environment: {}, processObject: new EventEmitter(),
       logger: createRuntimeLogger("launcher", "test", { write() { return true; } }),
-      fetchImpl: async () => { ready = true; return { ok: true, status: 200 }; },
+      fetchImpl: async () => { ready = true; return Response.json({ data: { process_id: gateway.pid } }); },
       spawnProcess([command, ...args], options) {
         calls.push({ command, args, options });
         return ownedProcessFixture(gateway);
@@ -417,7 +414,7 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
       spawnImpl(command, args, options) {
         calls.push({ command, args, options });
         expect(ready).toBe(true);
-        expect(command).toBe("/installed/runtime/desktop/boxteam.exe");
+        expect(command).toBe("/installed/runtime/desktop/backyard.exe");
         expect(args).toEqual(["--gateway=http://127.0.0.1:8014",
           ...(process.platform === "win32" ? ["--installed-tray"] : [])]);
         expect(options.detached).toBe(true);

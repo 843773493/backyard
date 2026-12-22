@@ -5,9 +5,9 @@ import { TestRunContext } from '../../../harness/js/run-context.mjs';
 import { Perf } from '../../../harness/js/performance.mjs';
 import { observePage } from '../../../harness/js/browser-performance.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL;
-const resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const locale = process.env.BOXTEAM_TEST_DISPLAY_LOCALE ?? 'zh-cn';
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL;
+const resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const locale = process.env.BACKYARD_TEST_DISPLAY_LOCALE ?? 'zh-cn';
 if (!['zh-cn', 'en'].includes(locale)) throw new Error(`未知显示语言：${locale}`);
 if (!baseUrl || !resultPath) throw new Error('延迟验收缺少隔离 Gateway 或产物目录');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_interactive_latency.py');
@@ -32,7 +32,7 @@ async function api(path, data) {
     const started = performance.now();
     const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': token, 'Content-Type': 'application/json',
-        ...(route ? { 'X-BoxTeam-Target-Gateway-Id': route.gateway_id, 'X-BoxTeam-Workspace-Id': route.workspace_id } : {}) },
+        ...(route ? { 'X-Backyard-Target-Gateway-Id': route.gateway_id, 'X-Backyard-Workspace-Id': route.workspace_id } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data) });
     const text = await response.text(), body = JSON.parse(text);
     return { body, status: response.status, ok: response.ok, requestHeader: response.headers.get('x-request-id'),
@@ -190,7 +190,7 @@ try {
     await command('workbench.action.closeAllEditors');
     const name = `latency-${String(index).padStart(3, '0')}.txt`;
     const uri = await page.evaluate(({ gatewayId, workspaceId, root, name }) =>
-      globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: gatewayId,
+      globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: gatewayId,
         path: `/${workspaceId}/${encodeURIComponent(root)}/${name}` }).toString(),
     { gatewayId: health.gateway_id, workspaceId: workspace.workspace_id, root: roots.workspace_uri, name });
     const started = performance.now();
@@ -238,7 +238,7 @@ try {
       return url.pathname === `/api/v1/sessions/${owner.sessionId}/bootstrap`
         && url.searchParams.get('thread_id') === owner.threadId;
     }, { timeout: 15_000 }), pick.click()]);
-    const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspace.workspace_id}"]`
+    const thread = page.locator(`section.backyard-thread[data-workspace-id="${workspace.workspace_id}"]`
       + `[data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
     await expect(thread.getByTestId('composer-input')).toBeVisible({ timeout: 15_000 });
     await expect(thread.getByTestId('composer-input')).toBeEditable();

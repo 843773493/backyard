@@ -15,7 +15,7 @@ export function transformLocalHistory(root, path, contents, replaceOnce) {
     // 业务文件沿原本地历史保存、命令和时间线；不能投影为容器工作区而丢失 Gateway 归属。
     if (path === join(upstream, 'src/vs/workbench/services/workingCopy/common/workingCopyHistoryTracker.ts')) {
       contents = replaceOnce(contents, 'resource.scheme !== this.pathService.defaultUriScheme &&',
-        "resource.scheme !== this.pathService.defaultUriScheme && resource.scheme !== 'boxteam-file' &&");
+        "resource.scheme !== this.pathService.defaultUriScheme && resource.scheme !== 'backyard-file' &&");
     }
     if (path === join(upstream, 'src/vs/workbench/services/workingCopy/common/workingCopyBackupService.ts')) {
       // 备份属于恢复数据；损坏或拒读不能吞成缺失，再以磁盘正文冒充恢复成功。
@@ -94,7 +94,7 @@ export class WorkingCopyHistoryModel {`);
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/localHistory/browser/localHistoryCommands.ts')) {
       contents = replaceOnce(contents, 'resource?.scheme !== pathService.defaultUriScheme && resource?.scheme !== Schemas.vscodeUserData',
-        "resource?.scheme !== pathService.defaultUriScheme && resource?.scheme !== 'boxteam-file' && resource?.scheme !== Schemas.vscodeUserData");
+        "resource?.scheme !== pathService.defaultUriScheme && resource?.scheme !== 'backyard-file' && resource?.scheme !== Schemas.vscodeUserData");
       // 读取失败先结清原选择器；新建历史的异步接受错误交原对话框展示。
       for (const [declaration, read, disposable] of [
         ['const resources', 'new ResourceSet(await workingCopyHistoryService.getAll(cts.token))', 'resourcePickerDisposables'],
@@ -109,23 +109,23 @@ export class WorkingCopyHistoryModel {`);
     }
     if (path === join(upstream, 'src/vs/workbench/contrib/localHistory/browser/localHistoryTimeline.ts')) {
       contents = replaceOnce(contents, 'uri.scheme === this.pathService.defaultUriScheme || uri.scheme === Schemas.vscodeUserData',
-        "uri.scheme === this.pathService.defaultUriScheme || uri.scheme === 'boxteam-file' || uri.scheme === Schemas.vscodeUserData");
+        "uri.scheme === this.pathService.defaultUriScheme || uri.scheme === 'backyard-file' || uri.scheme === Schemas.vscodeUserData");
     }
     if (path === join(upstream, 'src/vs/workbench/services/history/browser/historyService.ts')) {
       // 已有稳定输入与 resolver 的项目资源沿原历史存储；不为最近记录另建账本。
       contents = replaceOnce(contents, "import { mainWindow } from '../../../../base/browser/window.js';",
-        "import { mainWindow } from '../../../../base/browser/window.js';\n\nconst boxteamHistorySchemes = new Set(['boxteam-thread', 'boxteam-file', 'boxteam-source', 'boxteam-git-comparison']);");
+        "import { mainWindow } from '../../../../base/browser/window.js';\n\nconst backyardHistorySchemes = new Set(['backyard-thread', 'backyard-file', 'backyard-source', 'backyard-git-comparison']);");
       contents = replaceOnce(contents, 'resource?.scheme === this.pathService.defaultUriScheme;',
-        'resource?.scheme === this.pathService.defaultUriScheme || !!resource && boxteamHistorySchemes.has(resource.scheme);');
+        'resource?.scheme === this.pathService.defaultUriScheme || !!resource && backyardHistorySchemes.has(resource.scheme);');
       // Thread 与只读内容由原编辑器 resolver 管理，不要求虚假的文件系统 Provider 才能去重。
       contents = replaceOnce(contents, '!this.fileService.hasProvider(inputResource)) {',
-        '!this.fileService.hasProvider(inputResource) && !boxteamHistorySchemes.has(inputResource.scheme)) {');
+        '!this.fileService.hasProvider(inputResource) && !backyardHistorySchemes.has(inputResource.scheme)) {');
     }
     if (path === join(upstream, 'src/vs/workbench/common/editor/textResourceEditorInput.ts')) {
       // 来源与更改已有稳定引用和原输入工厂；历史只保存引用，不复制模型正文。
       contents = replaceOnce(contents, '\n\toverride getName(): string {', `
   override toUntyped(): IUntypedEditorInput | undefined {
-    if (this.resource.scheme !== 'boxteam-source' && this.resource.scheme !== 'boxteam-git-comparison') return super.toUntyped();
+    if (this.resource.scheme !== 'backyard-source' && this.resource.scheme !== 'backyard-git-comparison') return super.toUntyped();
     return { resource: this.resource, label: this.getName(), description: this.getDescription(), options: { override: this.editorId } };
   }
 

@@ -49,7 +49,7 @@ def private_api(empty_workspace_scope: tuple[str, Path]) -> Iterator[tuple[TestC
         application.dependency_overrides[verify_local_token] = lambda: "local"
         payload = {"target": {"kind": "workspace", "gateway_id": GATEWAY, "workspace_id": workspace_id},
                    "server_id": "secure", "header_name": "Authorization", "endpoint": "https://service.test/mcp", "value": SECRET}
-        with TestClient(application, headers={"X-BoxTeam-Gateway-Id": GATEWAY, "X-Request-ID": "private-api"}) as client:
+        with TestClient(application, headers={"X-Backyard-Gateway-Id": GATEWAY, "X-Request-ID": "private-api"}) as client:
             yield client, payload, root
     assert not owner.started
 
@@ -68,7 +68,7 @@ def test_private_write_returns_only_bound_ref_and_preserves_existing_configurati
         key: payload[key] for key in ("server_id", "header_name", "endpoint")
     }
     assert SECRET not in first.text and "value" not in reference
-    assert not (root / ".boxteam/workspace.jsonc").exists()
+    assert not (root / ".bkyd/workspace.jsonc").exists()
     second = client.post("/api/v1/mcp/private-headers", json={**payload, "value": "Bearer rotated"})
     assert second.status_code == 200 and second.json()["data"]["version"] != reference["version"]
 
@@ -87,7 +87,7 @@ def test_private_write_rejects_invalid_input_without_response_or_log_disclosure(
     assert response.status_code == 422
     assert SECRET not in response.text and SECRET not in caplog.text
     assert "private-url-password" not in response.text and "private-url-password" not in caplog.text
-    assert not (root / ".boxteam/credentials/mcp-headers").exists()
+    assert not (root / ".bkyd/credentials/mcp-headers").exists()
 
 
 def test_private_write_never_retargets_another_workspace_or_gateway(private_api):
@@ -98,4 +98,4 @@ def test_private_write_never_retargets_another_workspace_or_gateway(private_api)
     ):
         response = client.post("/api/v1/mcp/private-headers", json={**payload, "target": target})
         assert response.status_code == 409 and SECRET not in response.text
-    assert not (root / ".boxteam/credentials/mcp-headers").exists()
+    assert not (root / ".bkyd/credentials/mcp-headers").exists()

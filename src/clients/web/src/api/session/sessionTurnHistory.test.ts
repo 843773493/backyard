@@ -20,8 +20,8 @@ function installSessionApiFetchMock(...[handler, options]: Parameters<typeof ins
   installSessionApiFetch((request) => {
     expect(request.path.startsWith("/api/v1/sessions/")).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     businessRequests.push(request.path);
     return handler(request);
   }, options);
@@ -46,7 +46,7 @@ describe("Turn 历史 API client", () => {
     const requests: Array<{ path: string; body: unknown; workspace: string | null }> = [];
     const reference = { item_id: "item-1", content_hash: "a".repeat(64), start_codepoint: 2, end_codepoint: 5 };
     installSessionApiFetchMock(({ path, init }) => {
-      requests.push({ path, body: JSON.parse(String(init?.body)), workspace: new Headers(init?.headers).get("X-BoxTeam-Workspace-Id") });
+      requests.push({ path, body: JSON.parse(String(init?.body)), workspace: new Headers(init?.headers).get("X-Backyard-Workspace-Id") });
       return apiResponse(path.endsWith("/search")
         ? { session_id: "ses_api", thread_id: "thread_child", items: [], cursor: null, complete: true,
           limited_reason: null, scanned_items: 0, scanned_bytes: 0 }

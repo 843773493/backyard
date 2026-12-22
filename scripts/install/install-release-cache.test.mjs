@@ -104,7 +104,7 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
   fs.mkdirSync(path.join(projectRoot, "sdk"), { recursive: true });
   fs.mkdirSync(path.join(projectRoot, "packaging/archives"), { recursive: true });
   fs.mkdirSync(path.join(projectRoot, "packaging/installers"), { recursive: true });
-  process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
+  process.env.BACKYARD_PROJECT_ROOT = projectRoot;
   const { buildReleaseInstallCommand, ensureCurrentLocalPackage } = await import(scriptUrl);
   const { computeBuildInputFingerprint } = await import(new URL("../../packaging/runtime/build-input-fingerprint.mjs", scriptUrl));
   const command = buildReleaseInstallCommand({ projectRoot, version: "1.2.3", architecture: "x64",
@@ -120,7 +120,7 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
     platform: targetPlatform, version: command.version,
     source_fingerprint: computeBuildInputFingerprint({ projectRoot, targetPlatform }),
     npm_components: [{
-      filename: `boxteam-runtime-${targetPlatform}-node-0.0.0-sha256.h${"a".repeat(64)}.tgz`,
+      filename: `backyard-runtime-${targetPlatform}-node-0.0.0-sha256.h${"a".repeat(64)}.tgz`,
       sha256: createHash("sha256").update("component").digest("hex"),
     }],
     install_tarballs: {
@@ -164,7 +164,7 @@ async function observeLocalRelease(scriptUrl, targetPlatform, scenario) {
           assert.equal(executable, process.execPath);
           assert.deepEqual(args, [command.buildScript]);
           assert.equal(options.cwd, projectRoot);
-          assert.deepEqual(options.env, { FIXTURE_BUILD: "1", BOXTEAM_PROJECT_ROOT: projectRoot });
+          assert.deepEqual(options.env, { FIXTURE_BUILD: "1", BACKYARD_PROJECT_ROOT: projectRoot });
           if (scenario === "failed-build") return { status: 17 };
           phase = "rebuilt";
           const rebuilt = structuredClone(metadata);

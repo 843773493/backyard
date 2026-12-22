@@ -58,9 +58,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     config = commentjson.loads(source.read_text(encoding="utf-8"))
     workspace_settings = config["settings"]["workspace"]
     secret_id = f"sec_{uuid4().hex}"
-    inline = commentjson.loads(Path("configs/workspace_inline.jsonc").read_text(encoding="utf-8"))
-    provider_ids = list({**inline["settings"]["workspace"]["llm"]["providers"],
-                         **workspace_settings["llm"]["providers"]})
+    provider_ids = list(workspace_settings["llm"]["providers"])
     provider_ids.extend(f"catalog-{index}" for index in range(20 - len(provider_ids)))
     model_ids = ["default", "backup", "catalog-only", *(f"model-{index}" for index in range(7))]
     providers = {provider_id: {
@@ -73,7 +71,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     providers["primary"]["models"]["backup"]["name"] = "备用助手"
     options = deepcopy(config["profiles"]["provider.primary"]["settings"]["model_options"])
     options.update({"endpoint": catalog.endpoint, "api_key": f"secret:{secret_id}"})
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     prepare_test_home(home)
     user_source = home / "config/workspace.jsonc"
     inherited_fallbacks = [{"provider_id": "primary", "model_id": name} for name in ("backup", "catalog-only")]
@@ -83,7 +81,10 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
             "protocol": "responses", "supports_reasoning": {},
             "model_info": {"supports_function_calling": True, "supports_reasoning": False},
         }
-        shared_llm["model_plans"] = {"default": {"fallbacks": inherited_fallbacks}}
+        shared_llm["model_plans"] = {"default": {
+            "name": "用户级方案", "primary": {"provider_id": "primary", "model_id": "default"},
+            "fallbacks": inherited_fallbacks,
+        }}
     user_source.write_text(json.dumps({
         "config_version": 7, "extends": "builtin:workspace",
         "settings": {"workspace": {"llm": shared_llm}},
@@ -118,19 +119,19 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
     source.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     original_source = source.read_bytes()
     backend = await asyncio.to_thread(start_backend_process, workspace_root=str(workspace), port=backend_port,
-        boxteam_home=home, artifacts_dir=context.artifacts_dir / "backend", log_name="model-picker-backend",
+        backyard_home=home, artifacts_dir=context.artifacts_dir / "backend", log_name="model-picker-backend",
         refresh_user_configuration=False)
     try:
         gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
-            default_backend_url=f"http://127.0.0.1:{backend.port}", port=gateway_port, boxteam_home=home,
-            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(probe_web_assets)})
+            default_backend_url=f"http://127.0.0.1:{backend.port}", port=gateway_port, backyard_home=home,
+            artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(probe_web_assets)})
         try:
             first_reads = []
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS) as client:
                 created = await client.post("/api/gateway/secrets", json={"id": secret_id, "name": "模型目录共享凭据", "value": "fixture-model-key"})
                 created.raise_for_status()
                 gateway_id = created.json()["data"]["gateway_id"]
-                owner_headers = {"X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": read_workspace_id(workspace)}
+                owner_headers = {"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": read_workspace_id(workspace)}
                 for path in (f"/api/v1/workspaces/{read_workspace_id(workspace)}/model-plans", "/api/v1/config/sources", "/api/v1/config/sources/workspace_root_mutable_override"):
                     started = time.perf_counter()
                     response = await client.get(path, headers=owner_headers)
@@ -149,7 +150,7 @@ async def test_model_picker_uses_native_controls_and_backend_identity(
                 result = await asyncio.to_thread(subprocess.run, command, cwd=Path.cwd(), capture_output=True,
                     text=True, check=False, timeout=190, env=os.environ | temporary | {
                         "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                        "BOXTEAM_MODEL_PICKER_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
+                        "BACKYARD_MODEL_PICKER_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
                             "artifacts": str(context.artifacts_dir), "firstReads": first_reads, "scenario": scenario,
                             "cdpPort": cdp_port}),
                     })

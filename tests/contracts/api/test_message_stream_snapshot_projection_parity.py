@@ -46,7 +46,7 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     workspace_root = output_root / "workspace"
     if workspace_root.exists():
         shutil.rmtree(workspace_root)
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     session_id = "ses_019bef80066f7038ae8e88ccb2e5e2ea"

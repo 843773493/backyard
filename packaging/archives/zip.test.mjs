@@ -36,7 +36,7 @@ function python(artifacts, script, args) {
 
 test("流式 ZIP 保留便携版顶层、空目录、二进制内容、权限和链接目标", async () => {
   const { workspace, artifacts } = scenario("roundtrip");
-  const source = path.join(workspace, "boxteam 便携版 & %");
+  const source = path.join(workspace, "backyard 便携版 & %");
   mkdirSync(path.join(source, "中文 目录", "空目录"), { recursive: true });
   const binary = Buffer.alloc(2 * 1024 * 1024);
   for (let index = 0; index < binary.length; index++) binary[index] = index % 251;

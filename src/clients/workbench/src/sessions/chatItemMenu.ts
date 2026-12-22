@@ -33,7 +33,7 @@ export class ChatItemMenu extends Disposable {
       }
       const link = action?.();
       return { content: table, position: { hoverPosition: position === 'side' ? HoverPosition.RIGHT : HoverPosition.ABOVE },
-        ...(link ? { additionalClasses: ['boxteam-chat-request-hover'], actions: [{ label: link.label, commandId: 'boxteam.chat.openModelRequest',
+        ...(link ? { additionalClasses: ['backyard-chat-request-hover'], actions: [{ label: link.label, commandId: 'backyard.chat.openModelRequest',
           run: () => { void link.run().catch(error => {
             if (!isCancellationError(error) && !isErrorReported(error)) this.notifications.error(errorSummary(error));
           }); } }], persistence: { hideOnHover: false }, trapFocus: true } : {}) };
@@ -59,7 +59,7 @@ export class ChatItemMenu extends Disposable {
     source.focus({ preventScroll: true });
     const menuActions = (items: readonly ChatItemMenuAction[]) => items.flatMap((action, index) => [
       ...(index && action.separatorBefore ? [new Separator()] : []),
-      toAction({ ...action, id: `boxteam.chat.${action.id}`, run: async () => {
+      toAction({ ...action, id: `backyard.chat.${action.id}`, run: async () => {
         if (this._store.isDisposed) throw new Error(t('chat.itemMenu.sourceGone'));
         await action.run();
       } }),
@@ -68,9 +68,9 @@ export class ChatItemMenu extends Disposable {
       actionRunner: this.runner,
       getAnchor: () => anchor,
       autoSelectItem: anchor === source,
-      getMenuClassName: () => compact ? 'boxteam-chat-item-menu boxteam-chat-item-menu-compact' : 'boxteam-chat-item-menu',
+      getMenuClassName: () => compact ? 'backyard-chat-item-menu backyard-chat-item-menu-compact' : 'backyard-chat-item-menu',
       getActions: () => Separator.join(menuActions(actions), submenus?.map(submenu =>
-        new SubmenuAction(`boxteam.chat.${submenu.id}`, submenu.label, menuActions(submenu.actions))) ?? []),
+        new SubmenuAction(`backyard.chat.${submenu.id}`, submenu.label, menuActions(submenu.actions))) ?? []),
       onHide: () => {
         this.opened = false;
         this.bindings.clear();
@@ -96,9 +96,9 @@ export class ChatItemMenu extends Disposable {
       if (!row) return;
       if (decoration) {
         const icon = row.ownerDocument.createElement('span');
-        icon.classList.add('boxteam-chat-menu-icon', ...ThemeIcon.asClassNameArray({ id: decoration.icon }));
+        icon.classList.add('backyard-chat-menu-icon', ...ThemeIcon.asClassNameArray({ id: decoration.icon }));
         icon.setAttribute('aria-hidden', 'true');
-        if (decoration.tone) row.dataset.boxteamMenuTone = decoration.tone;
+        if (decoration.tone) row.dataset.backyardMenuTone = decoration.tone;
         row.prepend(icon);
       }
       if (content) bindTooltip(row, content, HoverPosition.RIGHT);

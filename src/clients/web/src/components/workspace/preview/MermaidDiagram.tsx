@@ -29,7 +29,7 @@ export default function MermaidDiagram({ source }: { source: string }) {
   }, [diagramId, source]);
 
   if (!pending && "error" in result) {
-    return <div className="workspace-markdown-mermaid-error bt-error-notice" role="alert">
+    return <div className="workspace-markdown-mermaid-error bkyd-error-notice" role="alert">
       <strong>{t("workspace.markdown.mermaid.renderFailed")}</strong>
       <pre>{result.error}</pre>
       <details><summary>{t("workspace.markdown.mermaid.source")}</summary><pre>{source}</pre></details>

@@ -224,7 +224,7 @@ describe("Composer /compact 命令", () => {
           session_id: "session",
           workspace_id: "workspace",
           resource_identity: "fixture-session",
-          uri: "boxteam://workspace/workspace/resources/session/session",
+          uri: "backyard://workspace/workspace/resources/session/session",
           scope: "workspace",
           title: "压缩测试",
           archived_at: undefined,

@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 import commentjson
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -74,20 +74,20 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
     gateway_local_token_supplier: Callable[[], str],
 ):
     # TODO：目标补齐发行配置引用的 Provider 凭据后，复验完整路由与注册表重启链路。
-    if os.getenv("BOXTEAM_RUN_DOCKER_GATEWAY_E2E") != "1":
-        pytest.skip("设置 BOXTEAM_RUN_DOCKER_GATEWAY_E2E=1 后运行 Docker SSH 跨端 e2e")
+    if os.getenv("BACKYARD_RUN_DOCKER_GATEWAY_E2E") != "1":
+        pytest.skip("设置 BACKYARD_RUN_DOCKER_GATEWAY_E2E=1 后运行 Docker SSH 跨端 e2e")
     docker_error = docker_daemon_error()
     if docker_error is not None:
         pytest.skip(f"Docker daemon 当前不可访问: {docker_error}")
 
     port_block = e2e_ports_for_file(Path(request.node.fspath))
     local_workspace = Path(e2e_workspace_root_path).resolve()
-    boxteam_home = local_workspace.parent / "boxteam-home"
+    backyard_home = local_workspace.parent / "backyard-home"
     gateway_port = port_block.port(21)
     remote_gateway_port = port_block.port(23)
     tunnel_port_range = (port_block.port(30), port_block.port(39))
     remote_workspace_path = docker_e2e_paths.remote_workspace
-    remote_boxteam_home = docker_e2e_paths.remote_boxteam_home
+    remote_backyard_home = docker_e2e_paths.remote_backyard_home
 
     gateway: GatewayProcess | None = None
     remote_gateway_pid: str | None = None
@@ -105,17 +105,17 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
             target=docker_target,
             remote_workspace_path=remote_workspace_path,
             remote_gateway_port=remote_gateway_port,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
         remote_gateway_id, remote_workspace_id = read_remote_workspace_owner(
             docker_target,
             remote_workspace_path=remote_workspace_path,
-            remote_boxteam_home=remote_boxteam_home,
+            remote_backyard_home=remote_backyard_home,
         )
         remote_owner = {"gateway_id": remote_gateway_id, "workspace_id": remote_workspace_id}
         remote_headers = {
-            "X-BoxTeam-Workspace-Id": remote_workspace_id,
-            "X-BoxTeam-Target-Gateway-Id": remote_gateway_id,
+            "X-Backyard-Workspace-Id": remote_workspace_id,
+            "X-Backyard-Target-Gateway-Id": remote_gateway_id,
         }
         write_gateway_remote_gateway_config(
             workspace_root=local_workspace,
@@ -127,12 +127,12 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
         )
         gateway = start_gateway_process(
             workspace_root=local_workspace,
-            boxteam_home=boxteam_home,
+            backyard_home=backyard_home,
             default_backend_url=None,
             port=gateway_port,
             ssh_tunnel_port_range=tunnel_port_range,
             extra_env={
-                "BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
+                "BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
                     docker_target.known_hosts_path
                 ),
             },
@@ -190,7 +190,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
             configured_connection = next(
                 item
                 for item in ssh_connections_response.json()["data"]["items"]
-                if item["source"] == "boxteam"
+                if item["source"] == "backyard"
                 and item["connection_id"] in {
                     connection["gateway_connection_id"] for connection in remote_connections
                 }
@@ -305,7 +305,7 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
 
         close_gateway_process(gateway)
         gateway = None
-        config_path = boxteam_home / "config" / "gateway.jsonc"
+        config_path = backyard_home / "config" / "gateway.jsonc"
         config_payload = commentjson.loads(config_path.read_text(encoding="utf-8"))
         config_payload.setdefault("settings", {}).setdefault("gateway", {})["workspaces"] = []
         config_path.write_text(
@@ -314,12 +314,12 @@ async def test_gateway_federates_complete_remote_gateway_through_docker(
         )
         gateway = start_gateway_process(
             workspace_root=local_workspace,
-            boxteam_home=boxteam_home,
+            backyard_home=backyard_home,
             default_backend_url=None,
             port=gateway_port,
             ssh_tunnel_port_range=tunnel_port_range,
             extra_env={
-                "BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
+                "BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE": str(
                     docker_target.known_hosts_path
                 ),
             },

@@ -57,13 +57,13 @@ async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_
                 "updates": {"mode": "manual"}}]
     config["settings"]["workspace"].setdefault("resources", {}).setdefault("skill_sources", {})["sources"] = sources
     config_path.write_text(json.dumps(config, ensure_ascii=False))
-    home = workspace.parent / "boxteam-home"
+    home = workspace.parent / "backyard-home"
     port = integration_ports_for_file(Path(request.node.fspath)).port(13)
     base_url = f"http://127.0.0.1:{port}"
 
     def start(label: str):
         return start_gateway_process(
-            workspace_root=workspace, default_backend_url=None, port=port, boxteam_home=home,
+            workspace_root=workspace, default_backend_url=None, port=port, backyard_home=home,
             artifacts_dir=artifacts / label, extra_env=state.environment,
             asgi_app="tests.support.e2e_control.gateway_app:app",
         )
@@ -75,13 +75,13 @@ async def test_private_http_skill_updates_rebinds_explicitly_and_replays_frozen_
             info = await client.get("/api/v1/workspace")
             assert info.status_code == 200, info.text
             assert len(source.requests) == 1
-            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             created = await client.post("/api/v1/sessions", json={"title": "Private HTTP Skill"})
             assert created.status_code == 200, created.text
             session_id = created.json()["data"]["session_id"]
             thread_id = (await client.get(f"/api/v1/sessions/{session_id}/main-thread")).json()["data"]["thread_id"]
             calls = state.plan(session_id, thread_id, _skill_reply("private_initial", tracked=True), _text_reply("PRIVATE_INITIAL_OK"))
-            uri = f"boxteam://workspace/{workspace_id}/resources/skills/http_private-one/SKILL.md"
+            uri = f"backyard://workspace/{workspace_id}/resources/skills/http_private-one/SKILL.md"
             refresh_path = "/api/v1/resources/skill-sources/refresh"
             phase = "model.response_ready"
             state.control.arm(calls[0], phase)

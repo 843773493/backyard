@@ -265,7 +265,7 @@ def test_pending_runtime_wakeups_keep_admission_order_after_restart(
             )
             message = _internal_notice(intent.message_id)
             message.response_metadata["created_at"] = created_at
-            message.response_metadata["boxteam_model_plan_id"] = "default"
+            message.response_metadata["backyard_model_plan_id"] = "default"
             accepted.append(saver.commit_runtime_source_wakeup(
                 wakeup, intent=intent, message=message, task_trigger="follow_up",
             ))

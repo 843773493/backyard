@@ -7,8 +7,8 @@ function check(value, message) { if (!value) throw new Error(message); }
 function required(name) { const value = process.env[name]; check(value, `缺少环境变量 ${name}`); return value; }
 
 async function runBrowser() {
-  const fixture = JSON.parse(required('BOXTEAM_BROWSER_FIXTURE'));
-  const base = required('BOXTEAM_BROWSER_BASE_URL');
+  const fixture = JSON.parse(required('BACKYARD_BROWSER_FIXTURE'));
+  const base = required('BACKYARD_BROWSER_BASE_URL');
   const result = { classification: 'Integration', phase: 'prepare',
     boundary: '正式 Workbench、真实 Gateway 与原生 Profile；只预备旧虚拟文件原件',
     pageErrors: [], consoleErrors: [], network: [], closes: [], profileObservations: [] };
@@ -28,7 +28,7 @@ async function runBrowser() {
   const api = (path, owner) => page.evaluate(async ({ path, owner }) => {
     const token = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
     const response = await fetch(path, { headers: { 'X-Local-Token': token,
-      ...(owner ? { 'X-BoxTeam-Workspace-Id': owner.workspaceId, 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId } : {}) } });
+      ...(owner ? { 'X-Backyard-Workspace-Id': owner.workspaceId, 'X-Backyard-Target-Gateway-Id': owner.gatewayId } : {}) } });
     const payload = await response.json();
     if (!response.ok || payload.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, payload }));
     return payload;
@@ -61,7 +61,7 @@ async function runBrowser() {
   async function protectedSettings() {
     return {
       user: (await userEntries()).filter(entry => /\/settings\.json$/.test(entry.path)),
-      local: (await readStore('boxteam-workbench-files', 'files')).filter(entry => entry.path === legacyPath),
+      local: (await readStore('backyard-workbench-files', 'files')).filter(entry => entry.path === legacyPath),
     };
   }
   async function openSettings(id) {
@@ -166,7 +166,7 @@ async function runBrowser() {
     // 只注入旧版已经保存的文件原件，实际配置读取、保存和刷新继续走产品。
     await page.evaluate(async ({ path, text }) => {
       const db = await new Promise((resolve, reject) => {
-        const request = indexedDB.open('boxteam-workbench-files', 1);
+        const request = indexedDB.open('backyard-workbench-files', 1);
         request.onupgradeneeded = () => request.result.createObjectStore('files');
         request.onsuccess = () => resolve(request.result);
         request.onerror = () => reject(request.error);
@@ -199,7 +199,7 @@ async function runBrowser() {
     result.localSettingsNotDuplicated = true; result.profileSettingsIsolated = true;
     const folders = {};
     for (const [label, owner] of Object.entries(fixture.owners)) folders[label] = await page.evaluate(owner =>
-      globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: owner.gatewayId,
+      globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
         path: `/${owner.workspaceId}/${encodeURIComponent(owner.root)}` }).toString(), owner);
     result.folderUris = folders;
     result.phase = 'legacy-project-links-preserve-native-profile';
@@ -241,12 +241,12 @@ async function runBrowser() {
     const failures = [];
     if (page && !page.isClosed()) {
       try { result.pageText = await page.locator('body').innerText({ timeout: 5000 }); } catch (error) { failures.push(error); }
-      try { await page.screenshot({ path: required('BOXTEAM_BROWSER_SCREENSHOT_PATH'), fullPage: true, timeout: 5000 }); }
+      try { await page.screenshot({ path: required('BACKYARD_BROWSER_SCREENSHOT_PATH'), fullPage: true, timeout: 5000 }); }
       catch (error) { failures.push(error); }
     }
     try { await run.close(); } catch (error) { failures.push(error); }
     result.diagnosticErrors = failures.map(String);
-    try { await writeFile(required('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n'); }
+    try { await writeFile(required('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2) + '\n'); }
     catch (error) { failures.push(error); }
     if (failures.length) throw new AggregateError(failure ? [failure, ...failures] : failures, '配置缓存场景、诊断或清理失败');
   }

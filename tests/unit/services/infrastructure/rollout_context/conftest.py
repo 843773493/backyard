@@ -92,7 +92,7 @@ def source_seal_case(
     frozen_provider_wire: Callable[[str, str], dict[str, object]],
     frozen_provider_activation: Callable[..., dict[str, object]],
 ) -> SourceSealCase:
-    sessions = tmp_path / ".boxteam" / "sessions"
+    sessions = tmp_path / ".bkyd" / "sessions"
     session = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session)
     saver = RolloutCheckpointSaver(sessions)

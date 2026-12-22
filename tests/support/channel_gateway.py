@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import commentjson
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -39,7 +39,7 @@ _PACKAGE_ID = "proof.channel-fixture"
 _PACKAGE_VERSION = "1.0.0"
 _PLUGIN_ID = "fixture"
 _PROVIDER_ID = "fixture.mock"
-HISTORICAL_CHANNEL_PACKAGE = "boxteam.gateway-channels"
+HISTORICAL_CHANNEL_PACKAGE = "backyard.gateway-channels"
 HISTORICAL_CHANNEL_PLUGIN = "channels"
 HISTORICAL_CHANNEL_PROVIDER = "channels.qq"
 _ALTERNATE_PACKAGE_ID = "proof.channel-fixture-alt"
@@ -52,7 +52,7 @@ _RAW_REPLY_TAIL = "CHANNEL_RAW_CONTENT_TAIL_7f0c4e"
 @dataclass(frozen=True, slots=True)
 class ChannelGatewayCase:
     context: TestRunContext
-    boxteam_home: Path
+    backyard_home: Path
     client: httpx.AsyncClient
     gateway_id: str
     workspace_id: str
@@ -98,7 +98,7 @@ def _run_bun(
 
 
 def prepare_channel_provider_package(context: TestRunContext) -> Path:
-    supplied = os.getenv("BOXTEAM_TEST_PREPARED_CHANNEL_PROVIDER_DIR")
+    supplied = os.getenv("BACKYARD_TEST_PREPARED_CHANNEL_PROVIDER_DIR")
     output = Path(supplied).resolve(strict=True) if supplied else context.run_root / "artifacts/prepared-channel-providers"
     bun = shutil.which("bun")
     node = shutil.which("node")
@@ -320,7 +320,7 @@ async def channel_gateway_case(
     backend_port, gateway_port = ports.port(0), ports.port(20)
     gateway_url = f"http://127.0.0.1:{gateway_port}"
     workspace = _prepare_workspace(context, gateway_url)
-    home = context.boxteam_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
     runtime_root = context.runtime_root_for_node(request.node.nodeid)
     with model_stream_replay(
         context.artifacts_dir,
@@ -331,12 +331,12 @@ async def channel_gateway_case(
             workspace_root=workspace,
             default_backend_url=None,
             port=gateway_port,
-            boxteam_home=home,
+            backyard_home=home,
             artifacts_dir=context.artifacts_dir / "gateway",
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env={
                 **replay.environment,
-                "BOXTEAM_DEFAULT_BACKEND_PORT": str(backend_port),
+                "BACKYARD_DEFAULT_BACKEND_PORT": str(backend_port),
                 "CHANNEL_MODEL_REPLAY_KEY": "replay-only-not-a-credential",
             },
         )
@@ -357,9 +357,9 @@ async def channel_gateway_case(
                     raise RuntimeError(f"通道装具缺少本 Gateway 的 active Workspace: {active}")
                 workspace_id = active["workspace_id"]
                 client.headers.update({
-                    "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                    "X-BoxTeam-Gateway-Id": gateway_id,
-                    "X-BoxTeam-Workspace-Id": workspace_id,
+                    "X-Backyard-Target-Gateway-Id": gateway_id,
+                    "X-Backyard-Gateway-Id": gateway_id,
+                    "X-Backyard-Workspace-Id": workspace_id,
                 })
                 await install_plugin_async(
                     lambda path, payload: client.post(path, json=payload),
@@ -384,7 +384,7 @@ async def channel_gateway_case(
 
                 yield ChannelGatewayCase(
                     context=context,
-                    boxteam_home=home,
+                    backyard_home=home,
                     client=client,
                     gateway_id=gateway_id,
                     workspace_id=workspace_id,

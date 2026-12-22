@@ -86,7 +86,7 @@ export function useSessionResourceTreeNavigation({
     setDropTargetKey(null);
     setDropTargetZone(null);
     event.dataTransfer.effectAllowed = "move";
-    event.dataTransfer.setData("application/x-boxteam-session-resource", JSON.stringify(item));
+    event.dataTransfer.setData("application/x-backyard-session-resource", JSON.stringify(item));
     event.dataTransfer.setData("text/plain", item.nodeId);
   };
 

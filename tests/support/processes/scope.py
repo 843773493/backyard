@@ -59,7 +59,7 @@ class TestProcessScope:
 
 
 _ACTIVE_TEST_PROCESS_SCOPE: ContextVar[TestProcessScope | None] = ContextVar(
-    "boxteam_test_process_scope",
+    "backyard_test_process_scope",
     default=None,
 )
 

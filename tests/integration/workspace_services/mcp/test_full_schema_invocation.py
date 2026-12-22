@@ -6,7 +6,7 @@ import asyncio
 import json
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import ToolMessage
 
 from app.agents.model_tool_schema import export_model_tool_json_schema
@@ -65,7 +65,7 @@ async def test_real_http_lifecycle_is_owned_across_distinct_caller_tasks(
         for runtime in runtimes:
             record = case.owner._leases.get(runtime.connection_ref)
             assert record is not None and record.status == "running" and record.process is None
-            cold = ExternalResourceLeaseLedger(state_path=case.workspace_root / ".boxteam/resources.sqlite")
+            cold = ExternalResourceLeaseLedger(state_path=case.workspace_root / ".bkyd/resources.sqlite")
             assert cold.get(runtime.connection_ref) == record
         case.publish({"type": "object", "required": ["text"]})
         await asyncio.create_task(case.owner.relist_servers_without_notifications())

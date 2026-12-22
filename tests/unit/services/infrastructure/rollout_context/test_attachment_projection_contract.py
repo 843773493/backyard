@@ -16,8 +16,8 @@ from app.services.infrastructure.rollout_context.checkpoint.projection.attachmen
 
 @pytest.fixture
 def attachment_projection_case():
-    source = "boxteam://source/workspace/ws-1/resources/attachments/att_" + "1" * 32
-    target = "boxteam://target/workspace/ws-2/resources/attachments/att_" + "2" * 32
+    source = "backyard://source/workspace/ws-1/resources/attachments/att_" + "1" * 32
+    target = "backyard://target/workspace/ws-2/resources/attachments/att_" + "2" * 32
     file_id = source + "/derived/%E5%88%86%E6%9E%90.txt"
     metadata = {"origin": "generated", "kind": "attachment_manifest", "schema_version": 1,
                 "file_id": file_id, "path": file_id, "directory_uri": source}
@@ -73,7 +73,7 @@ def test_projection_rejects_conflicting_source_directory(attachment_projection_c
 
 
 def test_legacy_manifest_same_owner_keeps_original_text():
-    uri = "boxteam://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "1" * 32
+    uri = "backyard://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "1" * 32
     block = {"type": "text", "text": f"<attachment id='{uri}' path='{uri}'>",
              "metadata": {"origin": "generated", "kind": "attachment_manifest", "schema_version": 1, "file_id": uri, "path": uri}}
     owner = RolloutAttachmentProjection(lambda session, thread, file_id: {"file_id": file_id, "availability": "available"})
@@ -82,7 +82,7 @@ def test_legacy_manifest_same_owner_keeps_original_text():
 
 def test_fork_reference_collection_accepts_both_histories_and_rejects_directory(attachment_projection_case):
     source, _, _, _, _ = attachment_projection_case
-    legacy = "boxteam://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "2" * 32
+    legacy = "backyard://workspace/ws-1/resources/session/ses_019c3635a6c278efb831fe265bdcd656/attachments/att_" + "2" * 32
     references = ((source + "/original/content", 1), (legacy, 0))
     assert _attachment_references(references) == tuple((uri, bool(required)) for uri, required in references)
     with pytest.raises(ValueError):
@@ -102,7 +102,7 @@ def test_projection_rejects_conflicting_target_directory(attachment_projection_c
 
 def test_regular_file_projection_keeps_reference_and_generated_blocks_without_directory_owner(attachment_projection_case):
     _, _, payload, calls, owner = attachment_projection_case
-    uri = "boxteam://source/workspace/ws-1/resources/files/root/%E6%96%87%E4%BB%B6.txt"
+    uri = "backyard://source/workspace/ws-1/resources/files/root/%E6%96%87%E4%BB%B6.txt"
     metadata = {"origin": "generated", "kind": "attachment_manifest", "schema_version": 1, "file_id": uri, "path": uri}
     manifest = {"type": "text", "text": f"<attachment id='{uri}' path='{uri}'>", "metadata": metadata}
     payload["attachments"].insert(0, {"file_id": uri, "name": "文件.txt"})
@@ -119,8 +119,8 @@ def test_regular_file_projection_keeps_reference_and_generated_blocks_without_di
 
 
 @pytest.mark.parametrize("uri", ["/etc/hosts", "relative.txt", "C:\\Users\\file.txt",
-                                  "boxteam://workspace/ws-1/resources/files/root",
-                                  "boxteam://workspace/ws-1/resources/config/workspace"])
+                                  "backyard://workspace/ws-1/resources/files/root",
+                                  "backyard://workspace/ws-1/resources/config/workspace"])
 def test_non_file_references_cannot_bypass_projection_or_fork_validation(uri):
     owner = RolloutAttachmentProjection(lambda *args: pytest.fail("非法引用不得调用目录 owner"))
     metadata = {"origin": "generated", "kind": "attachment_preview", "schema_version": 1, "file_id": uri, "path": uri}
@@ -131,8 +131,8 @@ def test_non_file_references_cannot_bypass_projection_or_fork_validation(uri):
         _attachment_references(((uri, 1),))
 
 
-@pytest.mark.parametrize("target", ["/private/original", "boxteam://workspace/ws-2/resources/files/root/a.txt",
-                                     "boxteam://workspace/ws-2/resources/attachments/att_" + "2" * 32])
+@pytest.mark.parametrize("target", ["/private/original", "backyard://workspace/ws-2/resources/files/root/a.txt",
+                                     "backyard://workspace/ws-2/resources/attachments/att_" + "2" * 32])
 def test_directory_projection_rejects_invalid_receipt_even_without_directory_field(attachment_projection_case, target):
     _, _, payload, _, _ = attachment_projection_case
     owner = RolloutAttachmentProjection(lambda *args: {"file_id": target})
@@ -144,8 +144,8 @@ def test_directory_projection_rejects_invalid_receipt_even_without_directory_fie
 
 @pytest.mark.parametrize("field", ["reference", "metadata", "manifest"])
 def test_regular_file_cannot_claim_managed_directory(field):
-    uri = "boxteam://workspace/ws-1/resources/files/root/a.txt"
-    directory = "boxteam://workspace/ws-1/resources/files/root"
+    uri = "backyard://workspace/ws-1/resources/files/root/a.txt"
+    directory = "backyard://workspace/ws-1/resources/files/root"
     metadata = {"origin": "generated", "kind": "attachment_manifest", "schema_version": 1, "file_id": uri, "path": uri}
     payload = {"attachments": [{"file_id": uri}], "content": [
         {"type": "text", "text": f'<attachment id="{uri}" path="{uri}">', "metadata": metadata},

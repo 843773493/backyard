@@ -554,16 +554,16 @@ class RolloutViewMembershipMixin:
             )}
             context_order = [item_id for item_id in context_order if item_id not in unapplied_steers]
             if parent_view_id is not None:
-                # checkpoint、rewind 和历史投影都沿来源选集保留截断输出的排除事实。
-                steered_outputs = {row[0] for row in connection.execute(
+                # 重建选集不能重新采用来源 view 已排除的失败或截断模型输出。
+                excluded_outputs = {row[0] for row in connection.execute(
                     "SELECT member.item_id FROM context_view_items member "
                     "JOIN item_catalog i ON i.item_id=member.item_id JOIN model_calls m "
                     "ON m.model_call_id=json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id') "
-                    "WHERE member.view_id=? AND member.context_selected=0 AND m.outcome='interrupted' "
+                    "WHERE member.view_id=? AND member.context_selected=0 AND m.outcome IN ('interrupted','failed') "
                     f"AND i.item_id IN ({placeholders})",
                     (parent_view_id, *candidate_item_ids),
                 )}
-                context_order = [item_id for item_id in context_order if item_id not in steered_outputs]
+                context_order = [item_id for item_id in context_order if item_id not in excluded_outputs]
             context_ordinals = {item_id: ordinal for ordinal, item_id in enumerate(context_order)}
             # 展示坐标跨普通 checkpoint 保持稳定；不可见 backing 也保留原行，
             # 使连续空 checkpoint 不丢失高水位，且不会因 raw message 候选而复活。

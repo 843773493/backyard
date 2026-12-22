@@ -2,36 +2,43 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { observeSessionControl } from "../../api/session/sessions";
 import { errorMessage } from "../../utils/errorMessage";
 
-// 同一编辑器共享会话控制库的失效通知，各目录独立读取、取消和报告错误。
-export function useSessionControl(port: number, workspaceId: string, sessionId: string, enabled: boolean) {
+export type SessionSource = { port: number; workspaceId: string; sessionId: string };
+
+export interface SessionDirectorySnapshot<T> {
+  data: T | undefined;
+  error: string | null;
+  loading: boolean;
+  refresh(): void;
+}
+
+export function useSessionDirectory<T, S>(
+  { port, workspaceId, sessionId }: SessionSource,
+  enabled: boolean,
+  directory: "child_threads" | "teams",
+  scope: S,
+  read: (source: SessionSource, scope: S, signal: AbortSignal) => Promise<T>,
+): SessionDirectorySnapshot<T> {
   const source = useMemo(() => enabled ? { port, workspaceId, sessionId } : null, [port, workspaceId, sessionId, enabled]);
-  const [event, setEvent] = useState<{ source: SessionSource; error?: string }>();
+  const [observation, setObservation] = useState<{ source: SessionSource; error?: string }>();
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!source) return;
     const controller = new AbortController();
     void observeSessionControl(source.port, source.workspaceId, source.sessionId, controller.signal, () => {
-      if (!controller.signal.aborted) setEvent({ source });
-    }).catch(error => {
-      if (!controller.signal.aborted) setEvent({ source, error: errorMessage(error) });
+      if (!controller.signal.aborted) setObservation({ source });
+    }, directory).catch(error => {
+      if (!controller.signal.aborted) setObservation({ source, error: errorMessage(error) });
     });
     return () => controller.abort();
-  }, [source]);
-  return source && event?.source === source ? event : null;
-}
+  }, [source, directory, attempt]);
 
-export type SessionDirectoryInvalidation = ReturnType<typeof useSessionControl>;
-export type SessionSource = { port: number; workspaceId: string; sessionId: string };
-
-export function useSessionDirectory<T, S>(event: SessionDirectoryInvalidation, scope: S,
-  read: (source: SessionSource, scope: S, signal: AbortSignal) => Promise<T>) {
-  const source = event?.source;
   const [snapshot, setSnapshot] = useState<{ source: SessionSource; scope: S; data?: T; error?: string }>();
-  const refresh = useRef<() => void>(() => {});
+  const fetchSnapshot = useRef<() => void>(() => {});
   useEffect(() => {
     if (!source) return;
     const controller = new AbortController();
     let reading = false, dirty = false;
-    refresh.current = async () => {
+    fetchSnapshot.current = async () => {
       if (reading) { dirty = true; return; }
       reading = true;
       do {
@@ -41,17 +48,23 @@ export function useSessionDirectory<T, S>(event: SessionDirectoryInvalidation, s
           if (!controller.signal.aborted) setSnapshot({ source, scope, data });
         } catch (error) {
           if (!controller.signal.aborted) setSnapshot(previous => ({
-            source, scope, data: previous?.source === source && previous.scope === scope ? previous.data : undefined, error: errorMessage(error),
+            source, scope, data: previous?.source === source && previous.scope === scope ? previous.data : undefined,
+            error: errorMessage(error),
           }));
         }
       } while (dirty && !controller.signal.aborted);
       reading = false;
     };
-    return () => { controller.abort(); refresh.current = () => {}; };
+    return () => { controller.abort(); fetchSnapshot.current = () => {}; };
   }, [source, scope, read]);
-  const retry = useCallback(() => refresh.current(), []);
-  useEffect(() => { if (event) retry(); }, [event, scope, read, retry]);
+
+  const observed = source && observation?.source === source ? observation : null;
+  useEffect(() => { if (observed) fetchSnapshot.current(); }, [observed, scope, read]);
+  const refresh = useCallback(() => {
+    if (observed?.error) setAttempt(value => value + 1);
+    else fetchSnapshot.current();
+  }, [observed]);
   const current = snapshot && snapshot.source === source && snapshot.scope === scope ? snapshot : null;
-  const error = current?.error ?? event?.error ?? null;
-  return { data: current?.data, error, loading: !current && !error, refresh: retry };
+  const error = current?.error ?? observed?.error ?? null;
+  return { data: current?.data, error, loading: !current && !error, refresh };
 }

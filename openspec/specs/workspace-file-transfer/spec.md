@@ -2,7 +2,7 @@
 
 ## Purpose
 
-在工作台统一显示普通文件传输进度和真实结果，复用 copyparty 的可恢复传输能力，保留 BoxTeam 的资源定位、权限与发布语义。
+在工作台统一显示普通文件传输进度和真实结果，复用 copyparty 的可恢复传输能力，保留 Backyard 的资源定位、权限与发布语义。
 
 ## Requirements
 

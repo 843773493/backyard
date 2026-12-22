@@ -33,7 +33,7 @@ export function buildMcpStdioDirectory(options) {
     ...options, sdk,
     packageRoot: path.join(projectRoot, "plugins/mcp-stdio"),
     cacheRoot: path.join(projectRoot, "out/plugin-dependencies/mcp-stdio"),
-    processBinding: path.join(projectRoot, "packages/process-runtime/bindings/python/boxteam_process_runtime.py"),
+    processBinding: path.join(projectRoot, "packages/process-runtime/bindings/python/backyard_process_runtime.py"),
   });
 }
 
@@ -49,7 +49,7 @@ export async function packMcpStdio(options) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  const projectRoot = process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd();
+  const projectRoot = process.env.BACKYARD_PROJECT_ROOT ?? process.cwd();
   const options = parseArguments(process.argv.slice(2));
   await packMcpStdio({ projectRoot, ...options });
   console.log(`MCP stdio 插件 ZIP 已生成: ${options.output}`);

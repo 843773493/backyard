@@ -10,15 +10,17 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Protocol
 
+from app.core.config_migration_guard import ROLLOUT_V84_MIGRATION_JOURNAL
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import require_current_session_thread_owner
+from app.core.shielded_cleanup import run_sync_shielded
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.session_catalog import SharedForkSegment
@@ -68,6 +70,9 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 from app.services.infrastructure.rollout_context.storage.rollout_maintenance_owner import (
     RolloutMaintenanceOwner,
 )
+from app.services.infrastructure.rollout_context.storage.schema import (
+    DEFERRED_ROLLOUT_SCHEMA_VERSIONS,
+)
 from app.services.infrastructure.rollout_context.storage.serialization import (
     RolloutSerializationMixin,
 )
@@ -109,6 +114,7 @@ class RolloutStorage(
         message_codec: MessageCodec | None = None,
         fork_recovery: Callable[[str, str, str, sqlite3.Connection, Path], None],
         initialize_activation: Callable[[sqlite3.Connection], None],
+        register_history_prune: Callable[[str, str], None] | None = None,
     ) -> None:
         self.sessions_dir = Path(sessions_dir).resolve()
         self._path_resolver = get_session_path_resolver(self.sessions_dir)
@@ -122,6 +128,7 @@ class RolloutStorage(
         self._maintenance_owner = RolloutMaintenanceOwner(self)
         self._fork_recovery = fork_recovery
         self._initialize_activation = initialize_activation
+        self._register_history_prune = register_history_prune
 
     @property
     def workspace_id(self) -> str:
@@ -217,7 +224,8 @@ class RolloutStorage(
     ) -> sqlite3.Connection:
         if not isinstance(checkpoint_ns, str):
             raise TypeError("rollout checkpoint_ns 必须是字符串")
-        if not read_only and self.fork_paths.source_snapshot(session_id) is not None:
+        frozen_source = self.fork_paths.source_snapshot(session_id) is not None
+        if not read_only and frozen_source:
             raise RuntimeError(
                 "fork frozen source snapshot 禁止可写 SQLite 连接: "
                 f"session_id={session_id}, thread_id={thread_id}, checkpoint_ns={checkpoint_ns!r}"
@@ -226,14 +234,93 @@ class RolloutStorage(
         index_path = self.index_path(
             session_id, checkpoint_ns, thread_id=owner_thread_id
         )
-        return _RolloutSQLiteConnection.open(
+        connection = _RolloutSQLiteConnection.open(
             index_path, read_only=read_only,
-            frozen_source=self.fork_paths.source_snapshot(session_id) is not None,
+            frozen_source=frozen_source,
         )
+        if not read_only:
+            try:
+                pending = self._thread_rollout_journal(index_path).exists() or self._deferred_rollout_version(connection)
+            except BaseException:
+                connection.close()
+                raise
+            if pending:
+                connection.close()
+                self._upgrade_thread_rollout(session_id, owner_thread_id, checkpoint_ns)
+                return _RolloutSQLiteConnection.open(index_path, read_only=read_only, frozen_source=False)
+        return connection
+
+    @staticmethod
+    def _deferred_rollout_version(connection: sqlite3.Connection) -> int | None:
+        try:
+            row = connection.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()
+        except sqlite3.OperationalError as error:
+            if str(error) in {"no such table: database_meta", "no such column: schema_version"}:
+                return None  # 空库或早期结构由原打开和初始化入口裁决。
+            raise
+        if row is not None and row[0] in DEFERRED_ROLLOUT_SCHEMA_VERSIONS:
+            return row[0]
+        return None
+
+    @staticmethod
+    def _thread_rollout_journal(index: Path) -> Path:
+        return index.with_name(ROLLOUT_V84_MIGRATION_JOURNAL)
+
+    def _upgrade_thread_rollout(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> None:
+        # 只在旧库首次实际使用时加载维护入口；独占锁内由原计划复核版本和 owner。
+        from configs.maintenance.session_history import migrate_thread_rollout
+
+        with self._lock(thread_id, checkpoint_ns, session_id=session_id).migration():
+            index = self.index_path(session_id, checkpoint_ns, thread_id=thread_id)
+            self.register_history_prune(session_id, thread_id)
+            migrate_thread_rollout(self.sessions_dir.parent.parent, index, session_id, thread_id)
+
+    def _rollout_upgrade_pending_under_lock(self, session_id: str, thread_id: str, checkpoint_ns: str) -> bool:
+        if self.fork_paths.source_snapshot(session_id) is not None:
+            return False
+        with self._path_resolver.thread_resolution_scope():
+            index = self.index_path(session_id, checkpoint_ns, thread_id=thread_id)
+            if not index.exists():
+                return False
+            with self._connect(
+                thread_id, checkpoint_ns, session_id=session_id, read_only=True,
+            ) as connection:
+                return self._thread_rollout_journal(index).exists() or self._deferred_rollout_version(connection) is not None
+
+    def thread_rollout_upgrade_pending(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> bool:
+        lock = self.read_lock(session_id, thread_id, checkpoint_ns)
+        lock.acquire()
+        try:
+            return self._rollout_upgrade_pending_under_lock(session_id, thread_id, checkpoint_ns)
+        finally:
+            lock.release()
+
+    @asynccontextmanager
+    async def read_lease(
+        self, session_id: str, thread_id: str, checkpoint_ns: str, *, allow_unmaterialized: bool,
+    ) -> AsyncIterator[None]:
+        try:
+            lock = self.read_lock(session_id, thread_id, checkpoint_ns)
+        except RolloutNotMaterializedError:
+            if not allow_unmaterialized:
+                raise
+            yield
+            return
+        async with lock:
+            if not await run_sync_shielded(
+                self._rollout_upgrade_pending_under_lock, session_id, thread_id, checkpoint_ns,
+            ):
+                yield
+                return
+        # 必须先释放共享锁，让独占转换和同步首读使用同一条队列。
+        await run_sync_shielded(self._upgrade_thread_rollout, session_id, thread_id, checkpoint_ns)
+        async with lock:
+            yield
 
     @contextmanager
     def write_connection(
         self, session_id: str, thread_id: str, checkpoint_ns: str = "",
+        *, history_prune: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """普通写入只核当前边界；首次建库、崩溃恢复和完整审计由 initialize 负责。"""
         session_id = strict_text(session_id, field="session_id")
@@ -268,9 +355,16 @@ class RolloutStorage(
                 # 普通写入不截断未知尾部；恢复须先完整审计，再按权威边界回收。
                 if size != offset:
                     raise RuntimeError(f"recovery_required: rollout.jsonl 存在未恢复尾部: file={size}, committed={offset}")
+                if history_prune:
+                    self.register_history_prune(session_id, thread_id)
                 self._ensure_namespace_state(connection, checkpoint_ns, utc_now_text())
                 connection.commit()
                 yield connection
+
+    def register_history_prune(self, session_id: str, thread_id: str) -> None:
+        """在原 Thread 写锁或复制发布的独占 Session 锁内登记。"""
+        if self._register_history_prune is not None:
+            self._register_history_prune(session_id, thread_id)
 
     @staticmethod
     def _snapshot_connection(snapshot: RolloutReadSnapshot) -> sqlite3.Connection:
@@ -288,6 +382,7 @@ class RolloutStorage(
         *,
         snapshot: RolloutReadSnapshot | None = None,
         connection: sqlite3.Connection | None = None,
+        stable_metadata: bool = False,
     ) -> Iterator[sqlite3.Connection]:
         """复用严格快照；writer 可借用自己已持锁的事务连接。"""
         if snapshot is not None:
@@ -308,7 +403,9 @@ class RolloutStorage(
             yield connection
         else:
             # 定位与正文读取属于同次操作；共用已验证目录，退出后下一次读取重新校验。
-            with self._path_resolver.thread_resolution_scope(), self.open_read_snapshot(session_id, thread_id, checkpoint_ns) as owned:
+            with self._path_resolver.thread_resolution_scope(), self._maintenance_owner.open_read_snapshot(
+                session_id, thread_id, checkpoint_ns, stable_metadata=stable_metadata,
+            ) as owned:
                 yield owned.connection
 
     def backup_index(self, thread_id: str, checkpoint_ns: str='', *, session_id: str, destination: str | Path | None=None) -> Path:
@@ -355,7 +452,8 @@ class RolloutStorage(
     def notify_thread_task_changed(self, session_id: str, thread_id: str) -> None:
         if thread_id != self.main_thread_id(session_id):
             control_path = self.fork_paths.session_node(session_id) / CONTROL_DATABASE_NAME
-            SessionControlStore.notify_change(control_path)
+            SessionControlStore.notify_change(control_path, topic="child_threads")
+            SessionControlStore.notify_change(control_path, topic="teams")
 
     def _is_removed_rollout_layout(self, root: Path) -> bool:
         return self._maintenance_owner._is_removed_rollout_layout(root)

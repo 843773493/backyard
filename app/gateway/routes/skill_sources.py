@@ -6,7 +6,7 @@ import asyncio
 import time
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response
 
 from app.gateway.auth import verify_gateway_token

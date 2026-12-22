@@ -440,10 +440,10 @@ describe("会话目录编排链路", () => {
 
 describe("上下文分支候选与冻结重试", () => {
   const sourcePointFixture = (overrides: Partial<SessionForkSourcePoint> = {}): SessionForkSourcePoint => ({
-    source_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/tid-source",
+    source_uri: "backyard://workspace/ws-source/resources/session/ses-source/threads/tid-source",
     source_view_id: "view-source", source_view_revision: 9, anchor_item_id: "item-source",
-    child_container_uri: "boxteam://workspace/ws-source/resources/session/ses-source",
-    main_container_uri: "boxteam://workspace/ws-source/resources/session",
+    child_container_uri: "backyard://workspace/ws-source/resources/session/ses-source",
+    main_container_uri: "backyard://workspace/ws-source/resources/session",
     title: "用户来源名称-1", source_title: "用户来源名称", source_agent_id: "default", goal_available: false, resources: [], live_resources: [],
     resource_mode: "view_prefix_fork", resource_anchor_mode: "inclusive", ...overrides,
   });
@@ -530,7 +530,7 @@ describe("上下文分支候选与冻结重试", () => {
     let pending!: Promise<void>;
     const request: SessionForkRequest = {
       ...forkRequest(), creation_kind: "new_session_main",
-      target_container_uri: "boxteam://gateway-remote/workspace/ws-target/resources/session",
+      target_container_uri: "backyard://gateway-remote/workspace/ws-target/resources/session",
     };
     await act(async () => { pending = mounted.hook().submitForkDialog(request); });
     invalidated = true;
@@ -538,7 +538,7 @@ describe("上下文分支候选与冻结重试", () => {
     expect(mounted.hook().forkDialog!.submitting).toBe(true); expect(completed).toBe(false);
     await expect(mounted.hook().forkSession(workspaceKey("ws-other"), "other")).rejects.toThrow("正在提交");
     const point = sourcePointFixture();
-    const sessionUri = "boxteam://gateway-remote/workspace/ws-target/resources/session/ses-target";
+    const sessionUri = "backyard://gateway-remote/workspace/ws-target/resources/session/ses-target";
     const result: SessionForkResult = {
       thread_id: "published-thread", thread_uri: `${sessionUri}/threads/published-thread`,
       title: "用户来源名称-1", resources: [], creation_kind: "new_session_main", target_gateway_id: "gateway-remote",
@@ -614,7 +614,7 @@ describe("上下文分支候选与冻结重试", () => {
     let pendingCurrent!: Promise<void>;
     await act(async () => { pendingOld = mounted.hook().updateForkDialogSelection({ mode: "last_completed_turn_fork" }); });
     await act(async () => { pendingCurrent = mounted.hook().updateForkDialogSelection({ mode: "full_rollout_copy" }); });
-    await act(async () => { await mounted.hook().updateForkDialogSelection({ targetContainerUri: "boxteam://gateway-c/workspace/ws-target/resources/session" }); });
+    await act(async () => { await mounted.hook().updateForkDialogSelection({ targetContainerUri: "backyard://gateway-c/workspace/ws-target/resources/session" }); });
     expect(read.mock.calls).toHaveLength(3);
     const request: SessionForkRequest = {
       idempotency_key: mounted.hook().forkDialog!.idempotencyKey,
@@ -626,7 +626,7 @@ describe("上下文分支候选与冻结重试", () => {
     await act(async () => { await mounted.hook().submitForkDialog(request); });
     expect(submissions).toEqual([]);
     const current = sourcePointFixture({ anchor_item_id: null, resource_mode: "full_rollout_copy", resources: [{
-      resource_uri: "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_526468c69b637b128bacbc68e83b284b/attachments/att_b7ce3abba40fd6a19282a0da38ea7c9d", name: "当前附件",
+      resource_uri: "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_526468c69b637b128bacbc68e83b284b/attachments/att_b7ce3abba40fd6a19282a0da38ea7c9d", name: "当前附件",
       content_type: "text/plain", availability: "available", required_for_context: false,
     }] });
     await act(async () => { finishCurrent(current); await pendingCurrent; });
@@ -795,7 +795,7 @@ describe("上下文分支候选与冻结重试", () => {
       title: "用户来源名称-1",
       session: { session_id: "ses-source", workspace_id: "ws-source", resource_identity: "session:ws-source:ses-source",
         uri: sourcePointFixture().child_container_uri, scope: "workspace", title: "来源", archived_at: undefined, created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z", title_source: "default", kind: "normal" },
-      thread_id: "tid-published", thread_uri: "boxteam://workspace/ws-source/resources/session/ses-source/threads/tid-published",
+      thread_id: "tid-published", thread_uri: "backyard://workspace/ws-source/resources/session/ses-source/threads/tid-published",
       target_gateway_id: "gateway_test",
       creation_kind: "new_child_thread", source_uri: sourcePointFixture().source_uri, source_view_id: "view-source", source_view_revision: 9,
       anchor_item_id: "item-source", mode: "view_prefix_fork", goal_id: null, resources: [{

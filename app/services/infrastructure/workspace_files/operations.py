@@ -70,7 +70,7 @@ logger = logging.getLogger(__name__)
 DirectoryObservation = tuple[WorkspaceDirectoryKeyDTO, str, str, bool]
 DirectoryChange = tuple[WorkspaceDirectoryKeyDTO, int, bool]
 _RELOCATIONS = {"move", "delete"}
-_STAGE_PREFIX = ".boxteam-file-"
+_STAGE_PREFIX = ".backyard-file-"
 _STAGE_NAME = re.compile(rf"{re.escape(_STAGE_PREFIX)}(op_[0-9a-f]{{32}})-(\d{{1,5}})")
 
 
@@ -96,7 +96,7 @@ class WorkspaceFileOperations:
         self.gateway_url = gateway_url
         # 一个已验证的 workspace worker 执行原有序意图；所有 scope 别名、源/目标
         # 与祖先链共享此 OS 执行归属，CAS 仍只核受影响目录。
-        self._holder = OperationHolderGate(workspace / ".boxteam/sessions", namespace="workspace_files")
+        self._holder = OperationHolderGate(workspace / ".bkyd/sessions", namespace="workspace_files")
         self._accept_lock = asyncio.Lock()
         self._changed = asyncio.Event()
         self._ready = asyncio.Event()
@@ -104,7 +104,7 @@ class WorkspaceFileOperations:
         self._worker: asyncio.Task[None] | None = None
         self.worker_state = "stopped"
         self.worker_error: str | None = None
-        self._incoming = workspace / ".boxteam/navigation/workspace-files-staging"
+        self._incoming = workspace / ".bkyd/navigation/workspace-files-staging"
         self.upload_receiver = WorkspaceUploadReceiver(self, attachment_uploads)
         self.server_sender = WorkspaceServerFileSender(self)
         self.transfer_changes = CommittedFileChanges[str]("transfers")

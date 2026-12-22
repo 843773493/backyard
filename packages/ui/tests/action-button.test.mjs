@@ -6,11 +6,11 @@ test("独立文档在窄工具栏保留按钮名称、焦点、键盘操作和�
     hostname: "127.0.0.1", port: 0,
     fetch(request) {
       if (new URL(request.url).pathname === "/action-button.css") {
-        return new Response(Bun.file(new URL(import.meta.resolve("@boxteam/ui/action-button.css"))));
+        return new Response(Bun.file(new URL(import.meta.resolve("@backyard/ui/action-button.css"))));
       }
       return new Response(`<!doctype html>
         <link rel="stylesheet" href="/action-button.css">
-        <section style="width: 360px; container: bt-action-toolbar / inline-size">
+        <section style="width: 360px; container: bkyd-action-toolbar / inline-size">
           <button class="button-with-icon" data-compact-label aria-label="刷新">
             <span class="codicon" aria-hidden="true">↻</span><span class="button-label">刷新</span>
           </button>
@@ -31,7 +31,7 @@ test("独立文档在窄工具栏保留按钮名称、焦点、键盘操作和�
     await page.keyboard.press("Tab");
     expect(await button.evaluate(node => node.matches(":focus-visible"))).toBe(true);
     const oldFocus = await button.evaluate(node => getComputedStyle(node).outlineColor);
-    await toolbar.evaluate(node => node.style.setProperty("--bt-focus-border", "#124567"));
+    await toolbar.evaluate(node => node.style.setProperty("--bkyd-focus-border", "#124567"));
     expect(await button.evaluate(node => getComputedStyle(node).outlineColor)).toBe("rgb(18, 69, 103)");
     expect(oldFocus).not.toBe("rgb(18, 69, 103)");
     await button.evaluate(node => {

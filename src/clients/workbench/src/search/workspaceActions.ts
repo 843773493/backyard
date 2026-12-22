@@ -15,8 +15,8 @@ import { t } from '../../../shared/core/i18n/index.js';
 import messages from '../../../shared/core/i18n/messages/en.json';
 
 export const workspaceActionCommands = {
-  activate: 'boxteam.workspace.activate', reconnect: 'boxteam.workspace.reconnect',
-  details: 'boxteam.workspace.details', manageBackend: 'boxteam.workspace.manageBackend',
+  activate: 'backyard.workspace.activate', reconnect: 'backyard.workspace.reconnect',
+  details: 'backyard.workspace.details', manageBackend: 'backyard.workspace.manageBackend',
 } as const;
 export type WorkspaceAction = keyof typeof workspaceActionCommands;
 export type WorkspaceActionHandlers = Record<Exclude<WorkspaceAction, 'manageBackend'>, (workspaceKey: string) => Promise<void>>;
@@ -42,7 +42,7 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
     if (!owner) {
       if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.workspaceAction.registrationPending'));
       const resource = EditorResourceAccessor.getCanonicalUri(editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
-      if (resource?.scheme.startsWith('boxteam-') || initial.activeId !== null) owner = captureSearchOwner(editors);
+      if (resource?.scheme.startsWith('backyard-') || initial.activeId !== null) owner = captureSearchOwner(editors);
       else {
         // 无明确发起目标时只让用户选择，不猜同名或最近使用的工作区。
         const selected = await quickInput.pick(initial.workspaces.map(workspace => ({
@@ -62,10 +62,10 @@ async function runWorkspaceAction(accessor: ServicesAccessor, action: WorkspaceA
     if (action === 'manageBackend' && !target.managed) throw new Error(t('workbench.workspaceAction.notManaged'));
     if (action === 'reconnect' && target.connection_kind !== 'remote_gateway') throw new Error(t('workbench.workspaceAction.notRemote'));
     if (action === 'manageBackend') {
-      await commands.executeCommand('boxteam.gateway.runtime', target.gateway_id, target.workspace_id);
+      await commands.executeCommand('backyard.gateway.runtime', target.gateway_id, target.workspace_id);
       return;
     }
-    const view = await views.openView<SessionNavigation>('boxteam.sessions', false);
+    const view = await views.openView<SessionNavigation>('backyard.sessions', false);
     assertAccess();
     if (!view) throw new Error(t('workbench.workspaceAction.navigationUnavailable'));
     await view.runWorkspaceAction(action, gatewayWorkspaceKey(targetOwner), assertAccess);

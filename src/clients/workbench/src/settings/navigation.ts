@@ -18,7 +18,7 @@ import { ITargetSettingsContext } from './scope.js';
 import { captureSettingsLocation } from './sources/editor.js';
 import type { TargetSettingsLocation } from './scope.js';
 import { settingsSourceScope, type SourceDocument } from './sources/sourceOwner.js';
-import { settingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
+import { isLocalSettingsCategory, settingsSections, settingsCategories, settingsGroupLabel, type AgentSharedGroup, type SettingsCategory, type SettingsScope } from './categories.js';
 import { createManagementTargetLifecycle, managementGateway, managementWorkspace,
   selectManagementTarget, type ManagementTarget } from '../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../workspace/managementTargetSelect.js';
@@ -40,7 +40,7 @@ const compactCategories = settingsCategories.flatMap(category => {
 
 /** 功能沿原 TOC 导航；范围只决定当前功能编辑哪个正式来源，不改变运行或导航状态。 */
 export class SettingsCategoryNavigation extends Disposable {
-  private readonly nodes = settingsCategories.map(category => new SettingsTreeGroupElement(`boxteam.settings.category.${category.id}`, undefined, t(category.label), 0, false));
+  private readonly nodes = settingsCategories.map(category => new SettingsTreeGroupElement(`backyard.settings.category.${category.id}`, undefined, t(category.label), 0, false));
   private readonly tocGroups = new Map<string, SettingsTreeGroupElement>();
   private readonly nodeGroups = new Map<string, { category: SettingsCategory; groupId: string }>();
   private currentRoot: SettingsTreeGroupElement | undefined;
@@ -173,7 +173,7 @@ export class SettingsCategoryNavigation extends Disposable {
   get selectedNode(): SettingsTreeGroupElement { return this.nodes[settingsCategories.findIndex(item => item.id === this.category)]; }
   groupId(id: string): string | undefined { return this.nodeGroups.get(id)?.groupId; }
   navigationNode(id: string): SettingsTreeGroupElement | undefined {
-    return this.tocGroups.get(`boxteam.settings.navigation.${this.category}.${id}`);
+    return this.tocGroups.get(`backyard.settings.navigation.${this.category}.${id}`);
   }
   private workspaces(target: ManagementTarget) {
     return workspaceContext.getSnapshot().workspaces.filter(item => item.gateway_id === target.gateway_id);
@@ -190,7 +190,7 @@ export class SettingsCategoryNavigation extends Disposable {
     if (this.workspaceId) this.rememberedWorkspaces.set(targetKey(this.currentTarget()), this.workspaceId);
     this.update();
   }
-  get supportsSource(): boolean { return this.category === 'client' || this.accepts(this.category, this.scope); }
+  get supportsSource(): boolean { return isLocalSettingsCategory(this.category) || this.accepts(this.category, this.scope); }
   private accepts(category: SettingsCategory, scope: SettingsScope): boolean {
     return settingsCategories.some(item => item.id === category && (item.scopes as readonly SettingsScope[]).includes(scope));
   }
@@ -207,7 +207,7 @@ export class SettingsCategoryNavigation extends Disposable {
   }
   setNarrow(narrow: boolean): void { this.categoryControl.hidden = !narrow; }
   categoryForNode(element: SettingsTreeGroupElement | null) {
-    const id = element && (settingsCategories.find(category => `boxteam.settings.category.${category.id}` === element.id)?.id
+    const id = element && (settingsCategories.find(category => `backyard.settings.category.${category.id}` === element.id)?.id
       ?? this.nodeGroups.get(element.id)?.category);
     return settingsCategories.find(category => category.id === id);
   }
@@ -222,7 +222,7 @@ export class SettingsCategoryNavigation extends Disposable {
     this.currentRoot = root;
     // 导航节点只保存名称与身份；来源模型只用于右侧过滤。
     const nodeFor = (category: SettingsCategory, groupId: string, label: string, level: number): SettingsTreeGroupElement => {
-      const id = `boxteam.settings.navigation.${category}.${groupId}`;
+      const id = `backyard.settings.navigation.${category}.${groupId}`;
       let node = this.tocGroups.get(id);
       if (!node) {
         node = this._register(new SettingsTreeGroupElement(id, undefined, label, level, false));
@@ -248,7 +248,7 @@ export class SettingsCategoryNavigation extends Disposable {
       };
     });
   }
-  get filter(): SettingsTreeGroupElement | undefined { return this.category === 'client' ? undefined : this.nodes.find(node => node.id === `boxteam.settings.category.${this.category}`); }
+  get filter(): SettingsTreeGroupElement | undefined { return isLocalSettingsCategory(this.category) ? undefined : this.selectedNode; }
   private updateCategory(section?: string): void {
     const index = compactCategories.findIndex(item => item.category === this.category && item.section === section);
     this.categorySelector.setOptions(compactCategories, index === -1 ? compactCategories.findIndex(item => item.category === this.category) : index);
@@ -304,7 +304,7 @@ export class SettingsCategoryNavigation extends Disposable {
   async openCategory(category: SettingsCategory, section?: string): Promise<void> {
     this.opening.value?.cancel();
     const activeSource = Boolean(this.context.target);
-    const needsSource = category !== 'client' && this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
+    const needsSource = this.accepts(category, this.scope) && (this.scope !== 'workspace' || Boolean(this.workspaceId));
     if (needsSource !== activeSource) {
       await this.open(category, undefined, this.scope, this.workspaceId, false, section);
       return;
@@ -335,7 +335,7 @@ export class SettingsCategoryNavigation extends Disposable {
         ?? (sameTarget ? previous.workspace_id : undefined)
         ?? (this.workspaces(target).length ? managementWorkspace('settings', target).workspace_id : undefined);
       let captured: Awaited<ReturnType<typeof captureSettingsLocation>>;
-      if (category !== 'client' && this.accepts(category, scope) && (scope === 'gateway' || workspace)) {
+      if (this.accepts(category, scope) && (scope === 'gateway' || workspace)) {
         const retained = !select && sameTarget && (scope !== 'workspace' || workspaceId === previous.workspace_id);
         captured = await captureSettingsLocation(this.parent, request.token, target, {
           workspace_id: workspace, source_key: retained ? previous.source_key : undefined,

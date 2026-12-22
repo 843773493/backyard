@@ -39,7 +39,7 @@ async def test_startup_failure_requires_native_tree_exit_before_receipt(
         (service.control / "fail-sink").touch()
     headers = service.headers
     payload = {"workspace_id": service.workspace_id, "owner_revision": 7, "command": sys.executable}
-    state_file = service.root / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = service.root / ".bkyd/terminal-manager/terminals.sqlite"
     async with httpx.AsyncClient(base_url=service.url, headers=headers, timeout=15) as client:
         peer = await client.post("/api/terminals", json=payload | {
             "terminal_id": peer_id, "args": ["-c", "import time; time.sleep(300)"],
@@ -124,7 +124,7 @@ async def test_cwd_rejection_keeps_not_created_receipt_and_same_target_retry(
     headers = service.headers
     file = service.root / "not-a-directory.txt"
     file.write_text("不能因诊断故障改写原件", encoding="utf-8")
-    state_file = service.root / ".boxteam/terminal-manager/terminals.sqlite"
+    state_file = service.root / ".bkyd/terminal-manager/terminals.sqlite"
     original_state = read_terminal_state(state_file)
     if fail_sink:
         (service.control / "fail-sink").touch()
@@ -208,7 +208,7 @@ async def test_native_stop_receipt_settles_original_creation(
                 "resource_id": terminal_id, "workspace_id": service.workspace_id, "owner_revision": 7,
                 "outcome": "failed", "resource": snapshot,
             }
-        record, = read_terminal_state(service.root / ".boxteam/terminal-manager/terminals.sqlite")["terminals"]
+        record, = read_terminal_state(service.root / ".bkyd/terminal-manager/terminals.sqlite")["terminals"]
         assert all(snapshot[key] == value for key, value in record.items() if key != "buffer_dimensions")
         if lose_proof:
             stopped = await client.post(f"/api/terminals/{terminal_id}/kill", json={})

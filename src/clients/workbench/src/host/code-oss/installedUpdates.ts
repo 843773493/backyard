@@ -1,7 +1,6 @@
 import { Emitter } from '../../../upstream/src/vs/base/common/event.js';
 import { Disposable, toDisposable } from '../../../upstream/src/vs/base/common/lifecycle.js';
 import { CommandsRegistry } from '../../../upstream/src/vs/platform/commands/common/commands.js';
-import { InstantiationType, registerSingleton } from '../../../upstream/src/vs/platform/instantiation/common/extensions.js';
 import { IUpdateService, State, UpdateType } from '../../../upstream/src/vs/platform/update/common/update.js';
 import type { InstalledUpdateState } from '../../../../electron/main/installed-updates.mjs';
 import { updateBridge } from './installedUpdateBridge.js';
@@ -14,31 +13,36 @@ interface PreparationDetails {
   downloadBudget?: number;
   reused?: number;
   error?: string;
+  preparing?: boolean;
+  backgroundError?: boolean;
 }
 
 export function installedUpdateDetails(state: State): PreparationDetails | undefined {
-  return (state as State & { boxteamPreparation?: PreparationDetails }).boxteamPreparation;
+  return (state as State & { backyardPreparation?: PreparationDetails }).backyardPreparation;
 }
 
 function toWorkbenchState(value: InstalledUpdateState): State {
   const release = 'release' in value ? { version: value.release.commit, productVersion: value.release.version } : undefined;
   switch (value.phase) {
-    case 'idle': return State.Idle(UpdateType.Setup, value.error, value.current);
+    case 'idle': return Object.assign(State.Idle(UpdateType.Setup, value.error), {
+      backyardPreparation: { backgroundError: value.backgroundError },
+    });
     case 'checking': return State.CheckingForUpdates(true);
     case 'cancelling': return State.Cancelling;
     case 'available': return Object.assign(State.AvailableForDownload(release!), {
-      boxteamPreparation: { downloadBudget: value.release.bytes },
+      backyardPreparation: { downloadBudget: value.release.bytes },
     });
     case 'downloading': return Object.assign(
       State.Downloading(release, true, false, value.progress?.received, value.progress?.planned, value.started),
-      { boxteamPreparation: { reused: value.progress?.reused } },
+      { backyardPreparation: { reused: value.progress?.reused } },
     );
-    case 'ready': return Object.assign(State.Downloaded(release!, true, false), { boxteamPreparation: { error: value.error } });
-    case 'installing': return State.Updating(release!, true);
+    case 'preparing': return Object.assign(State.Updating(release!, true), { backyardPreparation: { preparing: true } });
+    case 'ready': return Object.assign(State.Ready(release!, true, false), { backyardPreparation: { error: value.error } });
+    case 'restarting': return State.Restarting(release!);
   }
 }
 
-class InstalledUpdateService extends Disposable implements IUpdateService {
+export class InstalledUpdateService extends Disposable implements IUpdateService {
   declare readonly _serviceBrand: undefined;
   private readonly bridge = updateBridge()!;
   private readonly updates = this._register(new Emitter<State>());
@@ -53,7 +57,7 @@ class InstalledUpdateService extends Disposable implements IUpdateService {
       seenEvent = true;
       this.setState(toWorkbenchState(value));
     })));
-    this._register(CommandsRegistry.registerCommand('boxteam.update.cancel', () => this.bridge.cancel()));
+    this._register(CommandsRegistry.registerCommand('backyard.update.cancel', () => this.bridge.cancel()));
     void this.bridge.state().then(value => {
       if (!seenEvent) this.setState(toWorkbenchState(value));
     }, error => {
@@ -67,18 +71,17 @@ class InstalledUpdateService extends Disposable implements IUpdateService {
   }
 
   async checkForUpdates(explicit: boolean): Promise<void> {
-    if (explicit) await this.bridge.check();
+    if (explicit && await this.bridge.check()) {
+      // 只向发起检查的窗口交付一次提示，共享快照继续表示空闲。
+      this.updates.fire(State.Idle(UpdateType.Setup, undefined, true));
+    }
   }
   async downloadUpdate(explicit: boolean): Promise<void> {
     if (explicit) await this.bridge.download();
   }
-  applyUpdate(): Promise<void> { return this.bridge.install(); }
-  quitAndInstall(): Promise<void> { return this.applyUpdate(); }
+  async applyUpdate(): Promise<void> {}
+  quitAndInstall(): Promise<void> { return this.bridge.restart(); }
   async isLatestVersion(): Promise<undefined> { return undefined; }
   async setInternalOrg(): Promise<void> {}
   async _applySpecificUpdate(): Promise<void> { throw new Error('请用完整 Windows 安装包离线安装。'); }
-}
-
-export function registerInstalledUpdateService(): void {
-  if (hasInstalledUpdates()) registerSingleton(IUpdateService, InstalledUpdateService, InstantiationType.Delayed);
 }

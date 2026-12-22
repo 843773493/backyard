@@ -64,9 +64,9 @@ def test_product_skill_associations_require_actual_browser_or_debug_producer() -
     for tool, plugin_id in zip(tools, ("browser", "debugging"), strict=True):
         source = SkillToolSource(
             name=f"{plugin_id}-guide", source_id="gateway-source", entry_identity=f"plugin:{plugin_id}",
-            display_uri="boxteam://gateway/target/resources/skills/guide/SKILL.md",
+            display_uri="backyard://gateway/target/resources/skills/guide/SKILL.md",
             plugin=PluginSkillSourceDTO(
-                package_id="boxteam.developer-tools", package_version="0.1.0", plugin_id=plugin_id,
+                package_id="backyard.developer-tools", package_version="0.1.0", plugin_id=plugin_id,
                 package_digest="a" * 64, contribution_id="guide",
                 tool_bindings=[PluginToolBinding(tool_id=tool.name, contract_version=1)],
             ),

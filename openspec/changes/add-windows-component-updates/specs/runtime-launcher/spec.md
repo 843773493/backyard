@@ -6,7 +6,7 @@ Linux x64 GNU 的常驻 Launcher 与受管服务 SHALL 固定从完整运行时�
 
 #### Scenario: 更新过程中仍有旧实例使用
 
-- **WHEN** 用户在 BoxTeam 运行时安装新版，随后尝试普通启动再显式重启
+- **WHEN** 用户在 Backyard 运行时安装新版，随后尝试普通启动再显式重启
 - **THEN** 普通启动报告已运行版本，显式重启在预检通过后使用完整目标代，实际工作台可继续打开已有会话
 
 #### Scenario: 新版本可回滚但未就绪
@@ -16,7 +16,7 @@ Linux x64 GNU 的常驻 Launcher 与受管服务 SHALL 固定从完整运行时�
 
 #### Scenario: 两个 npm 安装入口选择不同版本
 
-- **WHEN** 两个 npm prefix 的 BoxTeam 各自指向不同精确版本并使用同一 Home
+- **WHEN** 两个 npm prefix 的 Backyard 各自指向不同精确版本并使用同一 Home
 - **THEN** 每个入口解析自身的精确版本及归属，无法证明拥有的运行实例继续运行
 
 #### Scenario: npm 目标尚未准备好
@@ -31,7 +31,7 @@ Linux x64 GNU 的常驻 Launcher 与受管服务 SHALL 固定从完整运行时�
 
 ### Requirement: 本机 Launcher 定时更新 Linux 渠道版本
 
-跟随签名渠道且开启自动更新的 Linux npm 运行实例 SHALL 在 Launcher 启动约五分钟后首次检查，此后每小时检查一次。同一安装归属和 Home SHALL 只有一个调度，通过运行时代自带的 npm CLI 查询 `boxteam@latest`，获取该版本的 npm 平台包和缺失组件，复用签名验证、组件准备和原切换事务。定时检查及下载 MUST NOT 阻塞启动或中断正在运行的用户工作。准备完成后，在原生命周期可安全停止时 SHALL 自动切换。关闭自动更新或显式固定版本 SHALL 保持当前选择，手动操作继续可用。用户或远程管理入口通过目标机固定的 Launcher 更新命令触发同一流程，命令 SHALL 返回目标、实际运行版本和结果。
+跟随签名渠道且开启自动更新的 Linux npm 运行实例 SHALL 在 Launcher 启动约五分钟后首次检查，此后每小时检查一次。同一安装归属和 Home SHALL 只有一个调度，通过运行时代自带的 npm CLI 查询安装记录对应的 npm 包的 `latest`（`backyard-ai` 或 `backyard-ai-insiders`），获取该版本同发行类别的 npm 平台包和缺失组件，复用签名验证、组件准备和原切换事务。定时检查及下载 MUST NOT 阻塞启动或中断正在运行的用户工作。准备完成后，在原生命周期可安全停止时 SHALL 自动切换。关闭自动更新或显式固定版本 SHALL 保持当前选择，手动操作继续可用。用户或远程管理入口通过目标机固定的 Launcher 更新命令触发同一流程，命令 SHALL 返回目标、实际运行版本和结果。
 
 #### Scenario: 无需 npm 更新完成后台切换
 

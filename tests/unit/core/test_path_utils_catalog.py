@@ -23,7 +23,7 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 
 def make_standard_workspace(tmp_path: Path) -> tuple[Path, Path]:
     workspace_root = tmp_path / "workspace"
-    return workspace_root, workspace_root / ".boxteam" / "sessions"
+    return workspace_root, workspace_root / ".bkyd" / "sessions"
 
 
 def seed_legacy_index(sessions_root: Path) -> Path:
@@ -147,7 +147,7 @@ def test_workspace_identity_is_created_and_bound(tmp_path):
     assert isinstance(resolver, SessionCatalogPathResolver)
     assert resolver._workspace_id == expected_id
     identity = json.loads(
-        (workspace_root / ".boxteam" / "workspace-identity.json").read_text(
+        (workspace_root / ".bkyd" / "workspace-identity.json").read_text(
             encoding="utf-8"
         )
     )
@@ -162,7 +162,7 @@ def test_convenience_functions_route_through_catalog_factory(tmp_path):
         get_session_path_resolver()
         session_id = f"ses_{create_uuid_hex()}"
         session_dir = seed_catalog_session_bundle(
-            workspace_root / ".boxteam" / "sessions",
+            workspace_root / ".bkyd" / "sessions",
             session_id,
             title="便捷函数会话",
         ).directory

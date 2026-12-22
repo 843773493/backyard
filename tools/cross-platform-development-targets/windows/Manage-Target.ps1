@@ -33,8 +33,8 @@ function Resolve-ProfileHome(
         Require-AbsolutePath $Override
         return $Override
     }
-    if ($Profile -eq "development") { return (Join-Path $TargetHome ".boxteams-dev") }
-    if ($Profile -eq "installed") { return (Join-Path $TargetHome ".boxteams") }
+    if ($Profile -eq "development") { return (Join-Path $TargetHome ".backyard-dev") }
+    if ($Profile -eq "installed") { return (Join-Path $TargetHome ".backyard") }
     Fail-Target "未知运行 profile: $Profile"
 }
 
@@ -70,8 +70,8 @@ function Invoke-TargetAction([string[]]$Arguments) {
             Require-AbsolutePath $Artifacts
             Require-AbsolutePath $TargetHome
             New-Item -ItemType Directory -Force -Path $Repository, $Artifacts | Out-Null
-            New-Item -ItemType Directory -Force -Path (Join-Path $TargetHome ".boxteams-dev\boxteam_workspace") | Out-Null
-            New-Item -ItemType Directory -Force -Path (Join-Path $TargetHome ".boxteams\boxteam_workspace") | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $TargetHome ".backyard-dev\backyard_workspace") | Out-Null
+            New-Item -ItemType Directory -Force -Path (Join-Path $TargetHome ".backyard\backyard_workspace") | Out-Null
             if (-not (Test-Path -LiteralPath (Join-Path $Repository ".git"))) {
                 git -C $Repository init
                 Assert-NativeCommand "git init"
@@ -94,7 +94,7 @@ function Invoke-TargetAction([string[]]$Arguments) {
             if ($Dirty.Count -gt 0) { Fail-Target "目标工作区包含本地修改，拒绝激活: $($Dirty -join '; ')" }
             git -C $Repository show-ref --verify --quiet $SnapshotRef
             if ($LASTEXITCODE -ne 0) { Fail-Target "快照引用不存在: $SnapshotRef" }
-            git -C $Repository checkout -B boxteam-host-snapshot $SnapshotRef
+            git -C $Repository checkout -B backyard-host-snapshot $SnapshotRef
             Assert-NativeCommand "git checkout"
             git -C $Repository rev-parse HEAD
             Assert-NativeCommand "git rev-parse"
@@ -102,7 +102,7 @@ function Invoke-TargetAction([string[]]$Arguments) {
         "latest-snapshot" {
             $Repository = $Values[0]
             Require-Repository $Repository
-            $SnapshotRef = @(git -C $Repository for-each-ref --sort=-creatordate --format="%(refname)" refs/boxteam/snapshots | Select-Object -First 1)
+            $SnapshotRef = @(git -C $Repository for-each-ref --sort=-creatordate --format="%(refname)" refs/backyard/snapshots | Select-Object -First 1)
             if (-not $SnapshotRef) { Fail-Target "目标仓库没有已推送快照" }
             Write-Output $SnapshotRef
         }
@@ -162,7 +162,7 @@ function Invoke-TargetAction([string[]]$Arguments) {
                 $Python = Join-Path $Repository ".venv\Scripts\python.exe"
                 if (-not (Test-Path -LiteralPath $Python)) { Fail-Target "uv 未生成 Windows .venv Python: $Python" }
                 $LockHash = (Get-FileHash uv.lock -Algorithm SHA256).Hash.ToLowerInvariant()
-                "platform=windows`nlocks=$LockHash" | Set-Content -LiteralPath (Join-Path $Repository ".venv\.boxteam-target-metadata") -Encoding UTF8
+                "platform=windows`nlocks=$LockHash" | Set-Content -LiteralPath (Join-Path $Repository ".venv\.backyard-target-metadata") -Encoding UTF8
                 Write-Output $Python
             } finally {
                 Pop-Location
@@ -171,9 +171,9 @@ function Invoke-TargetAction([string[]]$Arguments) {
         "start" {
             $Repository, $TargetHome, $Artifacts, $Profile, $HomeOverride, $WorkspaceOverride = $Values
             Require-Repository $Repository
-            $BoxTeamHome = Resolve-ProfileHome $TargetHome $Profile $HomeOverride
-            $Workspace = if ($WorkspaceOverride) { $WorkspaceOverride } else { Join-Path $BoxTeamHome "boxteam_workspace" }
-            New-Item -ItemType Directory -Force -Path $BoxTeamHome, $Workspace, (Join-Path $Artifacts "runtime\$Profile") | Out-Null
+            $BackyardHome = Resolve-ProfileHome $TargetHome $Profile $HomeOverride
+            $Workspace = if ($WorkspaceOverride) { $WorkspaceOverride } else { Join-Path $BackyardHome "backyard_workspace" }
+            New-Item -ItemType Directory -Force -Path $BackyardHome, $Workspace, (Join-Path $Artifacts "runtime\$Profile") | Out-Null
             $PortsInUse = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { @(8002,8010,8011,8012,8013,8014,8015,8016) -contains $_.LocalPort }
             if ($PortsInUse) { Fail-Target "开发服务端口已被占用" }
             $Log = Join-Path $Artifacts "runtime\$Profile\services.log"
@@ -181,16 +181,16 @@ function Invoke-TargetAction([string[]]$Arguments) {
                 $Python = Join-Path $Repository ".venv\Scripts\python.exe"
                 if (-not (Test-Path $Python)) { Fail-Target "目标 .venv 尚未初始化" }
                 $Environment = @{
-                    BOXTEAM_PROJECT_ROOT = $Repository
-                    BOXTEAM_HOME = $BoxTeamHome
-                    BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT = $Workspace
-                    BOXTEAM_PYTHON_BIN = $Python
+                    BACKYARD_PROJECT_ROOT = $Repository
+                    BACKYARD_HOME = $BackyardHome
+                    BACKYARD_DEFAULT_USER_WORKSPACE_ROOT = $Workspace
+                    BACKYARD_PYTHON_BIN = $Python
                     # 管理入口的 start/status/stop 共用固定端口，不能继承宿主 .env 的偏移。
-                    BOXTEAM_DEV_PORT_OFFSET = "0"
+                    BACKYARD_DEV_PORT_OFFSET = "0"
                     # TODO: 在真实 Windows VMware 目标验证统一服务日志的 detached 文件句柄生命周期。
-                    BOXTEAM_SERVICE_LOG_PATH = $Log
+                    BACKYARD_SERVICE_LOG_PATH = $Log
                     UV_PROJECT_ENVIRONMENT = (Join-Path $Repository ".venv")
-                    BOXTEAM_DEV_LOCAL_ONLY = "1"
+                    BACKYARD_DEV_LOCAL_ONLY = "1"
                 }
                 foreach ($Pair in $Environment.GetEnumerator()) { [Environment]::SetEnvironmentVariable($Pair.Key, $Pair.Value, "Process") }
                 # dev 的 launcher 自己分离 manager 并等待就绪；外层不得提前返回成功。
@@ -201,13 +201,13 @@ function Invoke-TargetAction([string[]]$Arguments) {
                     Assert-NativeCommand "开发服务启动"
                 } finally { Pop-Location }
             } else {
-                $env:BOXTEAM_HOME = $BoxTeamHome
-                $env:BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT = $Workspace
+                $env:BACKYARD_HOME = $BackyardHome
+                $env:BACKYARD_DEFAULT_USER_WORKSPACE_ROOT = $Workspace
                 # TODO: 在真实 Windows VMware 目标验证 installed 启动与外层控制输出分流。
-                $env:BOXTEAM_SERVICE_LOG_PATH = $Log
-                Start-Process -FilePath "boxteam.cmd" -ArgumentList @("start", "--no-open") -RedirectStandardOutput "$Log.launcher.stdout" -RedirectStandardError "$Log.launcher.stderr" -WindowStyle Hidden
+                $env:BACKYARD_SERVICE_LOG_PATH = $Log
+                Start-Process -FilePath "bkyd.cmd" -ArgumentList @("start", "--no-open") -RedirectStandardOutput "$Log.launcher.stdout" -RedirectStandardError "$Log.launcher.stderr" -WindowStyle Hidden
             }
-            Write-Output (@{ profile = $Profile; boxteam_home = $BoxTeamHome; workspace = $Workspace } | ConvertTo-Json -Compress)
+            Write-Output (@{ profile = $Profile; backyard_home = $BackyardHome; workspace = $Workspace } | ConvertTo-Json -Compress)
         }
         "stop" { Stop-DevelopmentPorts $Values[0] }
         "status" {
@@ -221,8 +221,8 @@ function Invoke-TargetAction([string[]]$Arguments) {
         "test" {
             $Repository, $TargetHome, $Profile, $HomeOverride, $WorkspaceOverride = $Values[0..4]
             $TestArgs = @($Values | Select-Object -Skip 5)
-            $env:BOXTEAM_HOME = Resolve-ProfileHome $TargetHome $Profile $HomeOverride
-            $env:WORKSPACE_ROOT = if ($WorkspaceOverride) { $WorkspaceOverride } else { Join-Path $env:BOXTEAM_HOME "boxteam_workspace" }
+            $env:BACKYARD_HOME = Resolve-ProfileHome $TargetHome $Profile $HomeOverride
+            $env:WORKSPACE_ROOT = if ($WorkspaceOverride) { $WorkspaceOverride } else { Join-Path $env:BACKYARD_HOME "backyard_workspace" }
             Push-Location $Repository
             try {
                 & (Join-Path $Repository ".venv\Scripts\python.exe") tools/cross-platform-development-targets/windows/run-tests.py @TestArgs
@@ -233,7 +233,7 @@ function Invoke-TargetAction([string[]]$Arguments) {
             $Artifacts, $Archive = $Values
             Require-AbsolutePath $Artifacts
             Require-AbsolutePath $Archive
-            $TemporaryArchive = Join-Path ([System.IO.Path]::GetTempPath()) ("boxteam-target-artifacts-{0}.zip" -f [guid]::NewGuid())
+            $TemporaryArchive = Join-Path ([System.IO.Path]::GetTempPath()) ("backyard-target-artifacts-{0}.zip" -f [guid]::NewGuid())
             try {
                 Compress-Archive -Path (Join-Path $Artifacts "*") -DestinationPath $TemporaryArchive -Force
                 Move-Item -LiteralPath $TemporaryArchive -Destination $Archive -Force
@@ -246,6 +246,6 @@ function Invoke-TargetAction([string[]]$Arguments) {
     }
 }
 
-if (-not $env:BOXTEAM_TARGET_ARGUMENTS_BASE64) { Fail-Target "缺少结构化动作参数" }
-$Decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:BOXTEAM_TARGET_ARGUMENTS_BASE64)) | ConvertFrom-Json
+if (-not $env:BACKYARD_TARGET_ARGUMENTS_BASE64) { Fail-Target "缺少结构化动作参数" }
+$Decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($env:BACKYARD_TARGET_ARGUMENTS_BASE64)) | ConvertFrom-Json
 Invoke-TargetAction @($Decoded)

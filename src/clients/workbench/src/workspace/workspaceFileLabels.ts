@@ -20,10 +20,10 @@ class WorkspaceFileLabels extends Disposable {
     };
     for (const home of [
       // 到文件根或 Git 比较侧为止都是路由身份；只展示根内的真实相对路径。
-      URI.from({ scheme: 'boxteam-file', path: '/${workspaceId}/${fileRoot}' }),
+      URI.from({ scheme: 'backyard-file', path: '/${workspaceId}/${fileRoot}' }),
       URI.from({ scheme: gitComparisonScheme, path: '/${workspaceId}/${repositoryId}/${group}/${side}' }),
     ]) this._register(labels.registerFormatter({ home, onDidChangeFormatting: changed.event, formatting }));
   }
 }
 
-registerWorkbenchContribution2('boxteam.workspaceFileLabels', WorkspaceFileLabels, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.workspaceFileLabels', WorkspaceFileLabels, WorkbenchPhase.BlockRestore);

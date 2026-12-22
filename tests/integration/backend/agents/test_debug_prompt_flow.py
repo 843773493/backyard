@@ -87,7 +87,7 @@ async def test_corrupt_debug_storage_http_errors_keep_owner_without_native_locat
     """冷入口实际读取损坏原件，错误回执不能复制底层位置或原始输入。"""
     workspace_root = Path(integration_workspace_root_path)
     resolver = get_session_path_resolver(
-        workspace_root / ".boxteam/sessions", workspace_id=read_workspace_id(workspace_root),
+        workspace_root / ".bkyd/sessions", workspace_id=read_workspace_id(workspace_root),
     )
     store = NodeDebugSessionStore(resolver)
     for corruption in ("json", "owner"):
@@ -131,7 +131,7 @@ async def test_corrupt_debug_storage_http_errors_keep_owner_without_native_locat
 
 
 @pytest.mark.asyncio
-async def test_save_boxteam_debug_configuration_without_starting(
+async def test_save_backyard_debug_configuration_without_starting(
     scripted_client: httpx.AsyncClient,
     integration_workspace_root_path: str,
     scripted_model_replay: ScriptedModelState,
@@ -151,7 +151,7 @@ async def test_save_boxteam_debug_configuration_without_starting(
     submitted = await scripted_client.post(
         f"/api/v1/sessions/{session_id}/messages",
         json=with_message_run_operation_id({
-            "message": {"content": f"给 {entry.name} 保存一个 BoxTeam 调试配置，不要运行。"},
+            "message": {"content": f"给 {entry.name} 保存一个 Backyard 调试配置，不要运行。"},
             "run": {"mode": "single_agent", "agent_id": "default"},
         }),
     )
@@ -170,7 +170,7 @@ async def test_save_boxteam_debug_configuration_without_starting(
     assert '"tool_name":"create_debug_configuration"' in skill_message
     assert "`search_tools(" in skill_message and "`input_schema`" in skill_message
     assert '"arguments_schema"' not in skill_message
-    assert ".boxteam" not in skill_message
+    assert ".bkyd" not in skill_message
 
     traces = await scripted_client.get(f"/api/v1/sessions/{session_id}/traces")
     assert traces.status_code == 200, traces.text
@@ -226,7 +226,7 @@ async def test_prompt_drives_agent_debug_tools_through_real_backend(
     assert "先看状态再行动" in skill_text
     assert "invalid_breakpoints" in skill_text
     assert "不需要先交接控制权" in skill_text
-    assert ".boxteam" not in skill_text
+    assert ".bkyd" not in skill_text
 
     create_response = await scripted_client.post(
         "/api/v1/sessions",

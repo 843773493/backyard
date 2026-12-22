@@ -335,8 +335,8 @@ class NodeDebugService(
         url = f"{base_url}/api/gateway/service-plugins/debugger-contributions"
         headers = {
             "X-Local-Token": get_gateway_local_token(),
-            "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Target-Gateway-Id": gateway_id,
+            "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Target-Gateway-Id": gateway_id,
             GATEWAY_ID_HEADER: gateway_id,
             "X-Request-ID": request_id,
         }

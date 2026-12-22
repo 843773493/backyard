@@ -15,7 +15,7 @@ import { installSessionApiFetchMock, unwrapSessionApiFetch } from "./session/ses
 
 const OWNER = { gatewayId: "gateway-files", workspaceId: "00000000-0000-4000-8000-000000000061" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const ROOT = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
+const ROOT = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
 
 const intent: WorkspaceFileMutationIntent = { client_operation_id: "op_00000000000040008000000000000001",
   client_sequence: 1, expected_directory_revision: 1, depends_on: [], created_by_operation_id: null,
@@ -30,8 +30,8 @@ function installFetchMock(respond: () => Response, pathname = "/api/v1/workspace
   installSessionApiFetchMock(({ path, method, init }) => {
     expect(path).toBe(pathname);
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     requests.push(`${method} ${path}`);
     return respond();
   }, { credentialToken: "files-token" });
@@ -80,7 +80,7 @@ describe("工作区文件列表 API 的 items 契约", () => {
 
 describe("原文件 HEAD 的 MIME 契约", () => {
   test("保留完整 owner 与规范路径，只消费 MIME 响应头", async () => {
-    const path = `boxteam://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/attachments/att_media/original/content`;
+    const path = `backyard://${OWNER.gatewayId}/workspace/${OWNER.workspaceId}/resources/attachments/att_media/original/content`;
     const response = new Response("正文不得被消费", { headers: { "Content-Type": "Image/PNG; charset=binary" } });
     const controller = new AbortController();
     installSessionApiFetchMock(({ url, method, init }) => {
@@ -88,8 +88,8 @@ describe("原文件 HEAD 的 MIME 契约", () => {
       expect(target.pathname).toBe("/api/v1/workspace/files/raw");
       expect(target.searchParams.get("path")).toBe(path);
       expect(method).toBe("HEAD");
-      expect(new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-      expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+      expect(new Headers(init?.headers).get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+      expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
       expect(init?.signal?.aborted).toBe(false);
       return response;
     });

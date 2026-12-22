@@ -9,7 +9,7 @@ from types import MappingProxyType
 from typing import Literal, cast
 from urllib.parse import quote, unquote, urlsplit
 
-from boxteam_plugin_sdk.failures import validation_issues
+from backyard_plugin_sdk.failures import validation_issues
 from jsonpointer import resolve_pointer
 from jsonschema import Draft202012Validator, ValidationError, validators
 from referencing import Registry
@@ -245,7 +245,7 @@ class ConfigGraph:
     def _document(self, path: Path) -> Mapping[str, ConfigValue]:
         if path in self._documents:
             return self._documents[path]
-        if self.domain == "gateway" and ".boxteam" in path.parts:
+        if self.domain == "gateway" and ".bkyd" in path.parts:
             raise PermissionError("Gateway 禁止读取工作区配置来源")
         if not self._authorize_source(path):
             raise PermissionError("配置来源不在当前 owner 的可读范围")

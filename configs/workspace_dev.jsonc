@@ -4,6 +4,14 @@
   "extends": "builtin:workspace",
   "settings": {
     "workspace": {
+      "logging": {
+        "llm_requests": {
+          "retention": {
+            "max_records": 128,
+            "max_bytes": 67108864
+          }
+        }
+      },
       "plugins": {
         "runtime": {
           "entries": []
@@ -27,6 +35,23 @@
           "overrides": {
             "mcp_tool_catalog": "turn"
           }
+        }
+      },
+      "agents": {
+        "default": {
+          "model_plan_id": "default"
+        },
+        "coder": {
+          "model_plan_id": "default"
+        },
+        "reviewer": {
+          "model_plan_id": "default"
+        },
+        "researcher": {
+          "model_plan_id": "default"
+        },
+        "memory": {
+          "model_plan_id": "default"
         }
       },
       "llm": {
@@ -55,8 +80,8 @@
                 "model_id": "default"
               },
               {
-                "provider_id": "newapi_deepseek",
-                "model_id": "default"
+                "provider_id": "backup_3",
+                "model_id": "deepseek-v4.1-flash-1017"
               },
               {
                 "provider_id": "DeepSeek-V4.1-Flash",
@@ -67,6 +92,7 @@
         },
         "providers": {
           "primary": {
+            "name": "OpenCode Zen",
             "models": {
               "default": {
                 "model": "big-pickle",
@@ -76,6 +102,7 @@
             "config_ref": "#/profiles/provider.primary"
           },
           "backup_1": {
+            "name": "Kilo Gateway",
             "models": {
               "default": {
                 "model": "openrouter/free",
@@ -85,6 +112,7 @@
             "config_ref": "#/profiles/provider.backup_1"
           },
           "backup_2": {
+            "name": "OpenRouter",
             "models": {
               "default": {
                 "model": "openrouter/free",
@@ -94,15 +122,21 @@
             "config_ref": "#/profiles/provider.backup_2"
           },
           "backup_3": {
+            "name": "New API",
             "models": {
               "default": {
                 "model": "gpt-6-luna",
-                "config_ref": "context:provider/backup_3"
+                "config_ref": "#/profiles/model.backup_3.default"
+              },
+              "deepseek-v4.1-flash-1017": {
+                "model": "deepseek-v4.1-flash-1017",
+                "config_ref": "#/profiles/model.backup_3.deepseek-v4.1-flash-1017"
               }
             },
             "config_ref": "#/profiles/provider.backup_3"
           },
           "backup_4": {
+            "name": "Codex（ChatGPT 登录）",
             "models": {
               "default": {
                 "model": "gpt-6-luna",
@@ -111,16 +145,8 @@
             },
             "config_ref": "#/profiles/provider.backup_4"
           },
-          "newapi_deepseek": {
-            "models": {
-              "default": {
-                "model": "deepseek-v4.1-flash-1017",
-                "config_ref": "context:provider/newapi_deepseek"
-              }
-            },
-            "config_ref": "#/profiles/provider.newapi_deepseek"
-          },
           "DeepSeek-V4.1-Flash": {
+            "name": "DeepSeek（内网）",
             "models": {
               "default": {
                 "model": "DeepSeek-V4.1-Flash",
@@ -305,7 +331,17 @@
           "endpoint": "https://newapi.hyf2333.top/v1",
           "custom_llm_provider": "openai",
           "api_mode": {
-            "protocol": "responses",
+            "protocol": "responses"
+          },
+          "api_key": "${CCTQ_API_KEY}"
+        }
+      }
+    },
+    "model.backup_3.default": {
+      "extends": "context:provider/backup_3",
+      "settings": {
+        "model_options": {
+          "api_mode": {
             "model_info": {
               "supports_vision": true,
               "supports_function_calling": true,
@@ -324,7 +360,6 @@
               "encrypted_content": "same_source"
             }
           },
-          "api_key": "${CCTQ_API_KEY}",
           "request_options": {
             "parameters": {
               "reasoning": {
@@ -374,12 +409,10 @@
         }
       }
     },
-    "provider.newapi_deepseek": {
-      "extends": "context:workspace",
+    "model.backup_3.deepseek-v4.1-flash-1017": {
+      "extends": "context:provider/backup_3",
       "settings": {
         "model_options": {
-          "endpoint": "https://newapi.hyf2333.top/v1",
-          "custom_llm_provider": "openai",
           "api_mode": {
             "protocol": "chat_completions",
             "model_info": {
@@ -391,7 +424,7 @@
               "reasoning_content": true
             }
           },
-          "api_key": "${CCTQ_API_KEY}",
+          "api_key": "${HYF_NEW_API_KEY}",
           "request_options": {
             "parameters": {
               "reasoning_effort": "xhigh"

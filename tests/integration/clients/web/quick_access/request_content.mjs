@@ -7,8 +7,8 @@ import { testControl } from '../../../../support/e2e_control/browser_client.mjs'
 import { confirmContentCategories } from './default_interactions.mjs';
 import { newOperationId } from '../../../../support/operation_ids.mjs';
 
-const base = process.env.BOXTEAM_BROWSER_BASE_URL, output = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const screenshot = process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH;
+const base = process.env.BACKYARD_BROWSER_BASE_URL, output = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const screenshot = process.env.BACKYARD_BROWSER_SCREENSHOT_PATH;
 if (!base || !output || !screenshot) throw new Error('请求搜索验收缺少隔离目标或产物路径');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_request_content.py');
 const result = { classification: 'Integration', phase: 'prepare', pageErrors: [], searches: [], locations: [], fullLogs: [],
@@ -41,7 +41,7 @@ try {
   const session = await api('/api/v1/sessions', { title: '请求原文定位验收' });
   const main = (await api(`/api/v1/sessions/${session.session_id}/main-thread`)).thread_id;
   await testControl({ action: 'plan_model', session_id: session.session_id, thread_id: main,
-    interactions: [JSON.parse(process.env.BOXTEAM_REQUEST_SEARCH_INTERACTION)] });
+    interactions: [JSON.parse(process.env.BACKYARD_REQUEST_SEARCH_INTERACTION)] });
   const query = '请求定位😀词';
   const accepted = await api(`/api/v1/sessions/${session.session_id}/threads/${main}/messages`,
     { operation_id: newOperationId(), message: { content: `开头😀\n${query}，再次${query}\n结束` }, run: {} });
@@ -52,6 +52,7 @@ try {
   }, { timeout: 30_000 }).toBe('completed');
   await page.reload({ waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('workspace-navigation-root-drop-target')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole('button', { name: '请求原文定位验收', exact: true })).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(async ({ id, args }) => { await globalThis.workbench.commands.executeCommand(id, ...args); }, { id, args });
   const quick = page.locator('.quick-input-widget');
   await command('workbench.action.quickOpen', 'content ' + query);
@@ -71,7 +72,7 @@ try {
     'data-quick-input-id', await candidates.first().getAttribute('data-quick-input-id'));
   await expect(quick.locator('input')).toBeFocused();
   await page.keyboard.press('Enter');
-  const pane = page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${main}"]`);
+  const pane = page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${main}"]`);
   const mark = pane.getByLabel('请求日志命中原文').locator('mark');
   await expect(mark).toHaveText(query);
   await expect(pane.locator('.request-log-card')).toContainText('响应预览');
@@ -144,9 +145,9 @@ try {
   await command('workbench.action.quickOpen', 'content ' + query); await openSearch();
   const beforeDeletion = result.searches.length;
   // 搜索和定位均使用真实记录；此处仅注入原文件删除，不新增产品清理入口。
-  result.deletion = JSON.parse(execFileSync(process.env.BOXTEAM_BROWSER_PYTHON,
+  result.deletion = JSON.parse(execFileSync(process.env.BACKYARD_BROWSER_PYTHON,
     ['-m', 'tests.integration.clients.web.quick_access.record_deletion', 'request',
-      process.env.BOXTEAM_BROWSER_WORKSPACE, JSON.stringify(first), output + '.removed-original'], { encoding: 'utf8', timeout: 15_000 }));
+      process.env.BACKYARD_BROWSER_WORKSPACE, JSON.stringify(first), output + '.removed-original'], { encoding: 'utf8', timeout: 15_000 }));
   expect(result.deletion).toMatchObject({ category: 'request', exists_after: false });
   expect(result.deletion.removed_bytes).toBeGreaterThan(0);
   const deleted = page.waitForResponse(response => response.url().endsWith('/llm-request-logs/locate') && response.status() === 409);

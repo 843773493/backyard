@@ -37,6 +37,14 @@ from tests.integration.backend.sessions.navigation.test_public_errors import (
     startup_container as startup_container,  # noqa: PLC0414
 )
 
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
+
+
+async def _listed_child_thread_ids(client: httpx.AsyncClient, session_id: str) -> list[str]:
+    response = await client.get(f"/api/v1/sessions/{session_id}/child-threads")
+    assert response.status_code == 200, response.text
+    return [item["thread_id"] for item in response.json()["data"]["items"]]
+
 
 @pytest.fixture
 async def deletion_case(navigation_api: tuple[AppContainer, httpx.AsyncClient, str]):
@@ -177,7 +185,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert replayed.status_code == 200
     assert replayed.json()["data"] == refused
     assert (await read_receipt(child, refused["operation_id"])).status_code == 409
-    hidden = await read_receipt(main, refused["operation_id"], headers={"X-BoxTeam-Navigation-Actor": "user:peer"})
+    hidden = await read_receipt(main, refused["operation_id"], headers={"X-Backyard-Navigation-Actor": "user:peer"})
     assert hidden.status_code == 200 and hidden.json()["data"] is None
     unknown = await read_receipt(main, create_prefixed_id("op"))
     assert unknown.status_code == 200 and unknown.json()["data"] is None
@@ -193,7 +201,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     assert (await read_receipt(child, overlap["operation_id"])).json()["data"] == overlap
     conflict = await client.put(f"/api/v1/sessions/{session}/threads/{sibling}/deletion", json=request)
     assert conflict.status_code == 409
-    assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+    assert (await _listed_child_thread_ids(client, session)) == [sibling]
     new_queue = await pending()
     assert new_queue["snapshot_version"] == old_queue["snapshot_version"] + 1
     assert {entry["thread_id"] for entry in new_queue["requests"]} == {sibling}
@@ -284,7 +292,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     main_path = resolver.resolve_thread_node(session, main)
     deletion = container.thread_deletion
     team = container.team_service
-    fanout = container.team_fanout_service
+    fanout = container.team_plugin.fanout
     requester = {"requester_session_id": session, "requester_thread_id": main}
     await fanout.start()
     try:
@@ -332,7 +340,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     ]
     assert await read(source, preview["operation_id"]) == preview
     assert all(path.is_dir() for path in paths.values())
-    assert {item.thread_id for item in (await sessions.list_child_threads(session)).items} == {source, dependent}
+    assert set(await _listed_child_thread_ids(client, session)) == {source, dependent}
 
     cleanup = deletion._cleanup
     child_started, release_child, root_started = asyncio.Event(), asyncio.Event(), asyncio.Event()
@@ -363,7 +371,7 @@ async def test_shared_fork_delete_confirms_and_drains_descendant_before_source(d
     monkeypatch.setattr(deletion, "_cleanup", fail_first_root)
     confirmed = await delete(source, preview_operation_id=preview["operation_id"])
     assert confirmed["state"] == "deleting"
-    assert (await sessions.list_child_threads(session)).items == []
+    assert (await _listed_child_thread_ids(client, session)) == []
     try:
         await asyncio.wait_for(child_started.wait(), 8)
         assert all(path.is_dir() for path in paths.values())
@@ -481,7 +489,7 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
     sessions = container.session_service
     main = await sessions.resolve_main_thread(session)
     team = container.team_service
-    fanout = container.team_fanout_service
+    fanout = container.team_plugin.fanout
     await fanout.start()
     try:
         requester = {"requester_session_id": session, "requester_thread_id": main}
@@ -536,7 +544,7 @@ async def test_delete_completes_before_team_settles_original_member(deletion_cas
                         await asyncio.sleep(0.02)
                 current = await team.get_board(**requester, team_id=board.team_id)
                 assert any(member.thread_id == child for member in current.members)
-                assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+                assert (await _listed_child_thread_ids(client, session)) == [sibling]
             finally:
                 if not recover:
                     resume_registration.set()
@@ -610,7 +618,7 @@ async def test_notification_failure_does_not_interrupt_committed_deletion(
             await asyncio.sleep(0.02)
     assert reason in caplog.text and operation in caplog.text
     assert not child_path.exists()
-    assert [item.thread_id for item in (await sessions.list_child_threads(session)).items] == [sibling]
+    assert (await _listed_child_thread_ids(client, session)) == [sibling]
 
 
 @pytest.mark.parametrize("child_first, fail_parent", [(True, False), (False, False), (True, True)],
@@ -801,7 +809,7 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
             if parent_committed:
                 assert not directory.exists() and not sibling_started.is_set()
             else:
-                identity = (client.headers["X-BoxTeam-Gateway-Id"], client.headers["X-BoxTeam-Navigation-Actor"], deletion)
+                identity = (client.headers["X-Backyard-Gateway-Id"], client.headers["X-Backyard-Navigation-Actor"], deletion)
                 async with asyncio.timeout(5):
                     while True:
                         recovered = await resumed.thread_deletion.read(session, child, identity)
@@ -899,6 +907,17 @@ async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion
     target_stream = await store.open(session_id=session, thread_id=child, turn_id=turn)
     sibling_writer = await store.open(session_id=session, thread_id=sibling, turn_id=sibling_turn)
     base = f"/api/v1/sessions/{session}"
+    log_route = f"{base}/llm-request-logs"
+    log_owner = container.llm_request_log_reader
+    records = {}
+    for thread_id in (child, sibling):
+        log_owner.append(session, thread_id, "agent", "deletion-check",
+                         json.dumps({"session_id": session, "timestamp": 1000,
+                                     "request": {"thread": thread_id}, "response": {}}).encode(),
+                         logged_at=1000, model_call_ids={"deletion-check"}, message_ids=set())
+        lookup = f"{base}/threads/{thread_id}/llm-request-logs/by-model-call/deletion-check"
+        match = (await client.get(lookup)).raise_for_status().json()["data"]
+        records[thread_id] = match["reference"]["file_name"]
     stream = f"{base}/turns/{turn}/message-stream"
     target = {"thread_id": child}
     sibling_stream = f"{base}/turns/{sibling_turn}/message-stream/snapshot"
@@ -946,6 +965,10 @@ async def test_thread_delete_closes_observers_and_waits_for_finite_read(deletion
                     break
                 await asyncio.sleep(0.02)
         assert not child_path.exists()
+        assert (await client.get(f"{log_route}/{records[child]}")).status_code == 404
+        assert (await client.get(f"{log_route}/{records[sibling]}")).raise_for_status().json()["data"]["request"]["thread"] == sibling
+        summaries = (await client.get(log_route)).raise_for_status().json()["data"]
+        assert [row["file_name"] for row in summaries["items"]] == [records[sibling]]
         assert (await client.get(sibling_stream, params={"thread_id": sibling})).raise_for_status().json()["data"]["thread_id"] == sibling
         assert not sibling_observation.done() and store._subscriptions.get(sibling_writer.turn_stream_id)
     finally:

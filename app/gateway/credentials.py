@@ -20,6 +20,7 @@ class FederationCredential:
     peer_gateway_id: str
     token: str
     expires_at: datetime
+    issued_via_ssh_pairing: bool = False
 
     @property
     def expired(self) -> bool:
@@ -38,12 +39,14 @@ class FederationCredentialStore:
         connection_id: str,
         peer_gateway_id: str,
         lifetime: timedelta = timedelta(days=30),
+        issued_via_ssh_pairing: bool = False,
     ) -> FederationCredential:
         credential = FederationCredential(
             connection_id=connection_id,
             peer_gateway_id=peer_gateway_id,
             token=secrets.token_urlsafe(48),
             expires_at=datetime.now(UTC) + lifetime,
+            issued_via_ssh_pairing=issued_via_ssh_pairing,
         )
         self.put(credential)
         return credential
@@ -115,11 +118,17 @@ class FederationCredentialStore:
                 raise ValueError("联邦凭据文件版本非法")
             result: dict[str, FederationCredential] = {}
             for item in payload.get("credentials", []):
+                if not isinstance(item, dict):
+                    raise TypeError("联邦凭据记录必须是对象")
+                issued_via_ssh_pairing = item.get("issued_via_ssh_pairing", False)
+                if not isinstance(issued_via_ssh_pairing, bool):
+                    raise TypeError("联邦凭据的 SSH 配对标记必须是布尔值")
                 credential = FederationCredential(
                     connection_id=str(item["connection_id"]),
                     peer_gateway_id=str(item["peer_gateway_id"]),
                     token=str(item["token"]),
                     expires_at=datetime.fromisoformat(str(item["expires_at"])),
+                    issued_via_ssh_pairing=issued_via_ssh_pairing,
                 )
                 result[credential.connection_id] = credential
             return result
@@ -135,6 +144,7 @@ class FederationCredentialStore:
                     "peer_gateway_id": item.peer_gateway_id,
                     "token": item.token,
                     "expires_at": item.expires_at.isoformat(),
+                    "issued_via_ssh_pairing": item.issued_via_ssh_pairing,
                 }
                 for item in credentials.values()
             ],

@@ -3,7 +3,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { QuickForkDestination } from "../../types/frontend";
 import { copyTextToClipboard } from "../../utils/clipboard";
-import type { ContextContentReferenceDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ContextContentReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { AttachmentRef } from "../../types/backend";
 import { terminalToolTarget } from "../../state/display/toolDisplay";
 
@@ -81,6 +81,7 @@ export function useChatHover(rows: readonly ChatHoverRow[], position?: "side", a
 }
 export type ChatItemMenuHandlers = Pick<React.HTMLAttributes<HTMLElement>,
   "tabIndex" | "aria-haspopup" | "aria-label" | "onContextMenu" | "onKeyDown">;
+const pendingMenu = new WeakMap<Document, AbortController>();
 
 export function copyItemAction(text: string, tooltip = t("chat.itemMenu.copyHint")): ChatItemMenuAction {
   return { id: "copyItem", label: t("chat.itemMenu.copy"), tooltip, enabled: text.length > 0,
@@ -107,7 +108,7 @@ export function forkItemActions(run?: (quickDestination?: QuickForkDestination) 
 
 /** 在现有根节点接线；动作及选区只在打开菜单时读取，不为每项挂载浮层。 */
 export function useChatItemMenu(
-  getActions: () => ChatItemMenuAction[], enabled = true, getTarget?: () => ChatItemTarget | undefined,
+  getActions: () => ChatItemMenuAction[] | Promise<ChatItemMenuAction[]>, enabled = true, getTarget?: () => ChatItemTarget | undefined,
   onVisibilityChange?: ChatItemMenuRequest["onVisibilityChange"],
 ): ChatItemMenuHandlers {
   const showMenu = React.useContext(ChatItemMenuContext);
@@ -120,7 +121,7 @@ export function useChatItemMenu(
     if (target.closest('input, textarea, [contenteditable="true"], .monaco-editor')) return;
     const link = target.closest('a[href]');
     if (link && link !== source && !(source === target && target.tagName === "IMG")) return;
-    const actions = getActions();
+    const available = getActions();
     const selection = source.ownerDocument.getSelection();
     const root = source.getRootNode();
     // 普通选区端点会被重定位到 ShadowRoot 宿主，使用组合范围取得真实端点。
@@ -128,17 +129,37 @@ export function useChatItemMenu(
     const selectedText = selection && range
       && source.contains(range.startContainer) && source.contains(range.endContainer)
       ? selection.toString() : "";
-    if (selectedText) actions.unshift({
+    const copySelection: ChatItemMenuAction[] = selectedText ? [{
       id: "copySelection", label: t("chat.itemMenu.copySelection"), tooltip: t("chat.itemMenu.copySelectionHint"),
       run: () => copyTextToClipboard(selectedText),
-    });
-    if (actions.length === 0) return;
+    }] : [];
+    if (Array.isArray(available) && available.length === 0 && copySelection.length === 0) return;
     event.preventDefault();
     event.stopPropagation();
     const pointer = event as React.MouseEvent<HTMLElement>;
     const targetItem = getTarget?.();
-    showMenu({ source, target: targetItem && owner ? { ...targetItem, ...owner } : undefined,
-      anchor: keyboard ? source : { x: pointer.clientX, y: pointer.clientY }, actions, onVisibilityChange });
+    const document = source.ownerDocument;
+    const anchor = keyboard ? source : { x: pointer.clientX, y: pointer.clientY };
+    pendingMenu.get(document)?.abort();
+    const show = (actions: ChatItemMenuAction[]) => {
+      if (source.isConnected && actions.length + copySelection.length > 0) showMenu({
+        source, target: targetItem && owner ? { ...targetItem, ...owner } : undefined,
+        anchor, actions: [...copySelection, ...actions], onVisibilityChange,
+      });
+    };
+    if (Array.isArray(available)) { show(available); return; }
+    const pending = new AbortController();
+    pendingMenu.set(document, pending);
+    const cancel = () => pending.abort();
+    document.addEventListener("pointerdown", cancel, { capture: true, signal: pending.signal });
+    document.addEventListener("keydown", cancel, { capture: true, signal: pending.signal });
+    void available.then(actions => {
+      if (!pending.signal.aborted) show(actions);
+    }).catch(error => {
+      if (!pending.signal.aborted) show([{
+        id: "unavailable", label: t("chat.itemMenu.referenceUnavailable"), tooltip: String(error), enabled: false, run() {},
+      }]);
+    }).finally(cancel);
   };
   return !showMenu || !enabled ? {} : {
     tabIndex: 0,

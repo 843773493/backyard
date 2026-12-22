@@ -12,8 +12,8 @@ export async function verifySourceDocuments({ page, command, api, result, owner,
     const navigationPath = path === '/api/v1/resources/navigation'
       || /^\/api\/v1\/workspaces\/[^/]+\/resources\/navigation$/.test(path);
     const body = request.method() === 'POST' && navigationPath ? request.postDataJSON() : undefined;
-    if (body?.operation === 'read') reads.push({ ...body, gatewayId: request.headers()['x-boxteam-target-gateway-id'],
-      workspaceId: request.headers()['x-boxteam-workspace-id'] });
+    if (body?.operation === 'read') reads.push({ ...body, gatewayId: request.headers()['x-backyard-target-gateway-id'],
+      workspaceId: request.headers()['x-backyard-workspace-id'] });
     const observed = searchRequest(request);
     if (observed?.path === '/api/gateway/search' || body?.operation === 'search'
       || ['/api/v1/session-catalog/search', '/api/v1/session-threads/search'].includes(path)) queries.push(observed);
@@ -35,7 +35,7 @@ export async function verifySourceDocuments({ page, command, api, result, owner,
     result.phase = 'canonical-readonly-source-documents';
     const other = await api('/api/v1/workspace', owner.secondaryOwner);
     expect(other.workspace_id).toBe(owner.secondaryOwner.workspaceId);
-    const prefix = workspaceId => `boxteam://${owner.gatewayId}/workspace/${workspaceId}/resources/`;
+    const prefix = workspaceId => `backyard://${owner.gatewayId}/workspace/${workspaceId}/resources/`;
     const agentsA = prefix(owner.workspaceId) + 'agent-spec/root/AGENTS.md';
     const agentsB = prefix(other.workspace_id) + 'agent-spec/root/AGENTS.md';
     const skillB = prefix(other.workspace_id) + 'skills/quick-source/SKILL.md';
@@ -69,7 +69,7 @@ export async function verifySourceDocuments({ page, command, api, result, owner,
     const receipt = await searchReceipt(await completed);
     expect(receipt.status).toBe(200);
     expect(receipt.summary.state).toBe('complete');
-    const history = quick.locator('[data-quick-input-id^="boxteam-source:"]');
+    const history = quick.locator('[data-quick-input-id^="backyard-source:"]');
     await expect(history).toHaveCount(1);
     await history.click();
     await expect(quick).not.toBeVisible();
@@ -93,7 +93,7 @@ export async function verifySourceDocuments({ page, command, api, result, owner,
     expect(reads.filter(read => read.uri === skill.uri && read.gatewayId === owner.secondaryOwner.gatewayId && read.workspaceId === owner.secondaryOwner.workspaceId)).toHaveLength(2);
     expect(reads.every(read => read.read_format === 'auto')).toBe(true);
     expect(writes).toEqual([]);
-    expect(await readFile(join(process.env.BOXTEAM_CATALOG_WORKSPACE, 'other/AGENTS.md'), 'utf8')).toContain('source AGENTS B');
+    expect(await readFile(join(process.env.BACKYARD_CATALOG_WORKSPACE, 'other/AGENTS.md'), 'utf8')).toContain('source AGENTS B');
     result.sourceDocuments = { readonly: true, exactOwners: true, historyIsolated: true, reopenReadsOwner: true,
       noMutationOrExecution: true, reads, queries, writes };
   } finally { page.off('request', observe); }

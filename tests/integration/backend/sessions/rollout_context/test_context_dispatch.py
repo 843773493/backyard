@@ -54,6 +54,7 @@ from app.services.infrastructure.rollout_context.runtime.detail_manifest import 
     DetailRecord,
 )
 from tests.harness.python.run_context import TestRunContext
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 
@@ -63,7 +64,7 @@ def dispatch_session(
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> Iterator[tuple[RolloutCheckpointSaver, str, str, Path]]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     saver = RolloutCheckpointSaver(sessions)
@@ -102,7 +103,7 @@ def dispatch_manager(dispatch_session) -> ContextSourceManager:
     manager.register(ContextSourceDescriptor(
         source_id="agents:dispatch", source_kind="workspace_agents",
         name="dispatch policy", description="当前模型调用来源",
-        internal_locator="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+        internal_locator="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
     ), tracking_status="tracked")
     return manager
 
@@ -472,15 +473,14 @@ def test_gc_protects_sealed_selection_detail_even_with_stale_candidate( frozen_p
     entry = next(entry for entry in plan.selection if entry.contribution_id)
     detail_ref = entry.detail_ref
     assert isinstance(detail_ref, DetailRef)
-    manifest = saver._storage.assemblies.get_context_plan_detail(session_id, saver._storage.storage.main_thread_id(session_id), detail_ref=detail_ref)
     session = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, saver._storage.storage.main_thread_id(session_id),
     )
-    target = session / str(manifest.relative_path)
+    target = DetailPayload(session, detail_ref)
     assert saver._storage.assemblies.context_assembly_references_detail(session_id, saver._storage.storage.main_thread_id(session_id), assembly_id=str(plan.assembly_id), detail_ref=detail_ref)
     expired = datetime.now(UTC) + timedelta(days=365)
     assert saver.gc_context_plan_details(session_id, saver._storage.storage.main_thread_id(session_id), expired_before=expired) == ()
-    assert target.is_file()
+    assert target.exists()
 
     # 模拟 GC 候选检查后发生 seal：即便候选已过时，tombstone 写锁内仍须保护引用。
     monkeypatch.setattr(
@@ -490,7 +490,7 @@ def test_gc_protects_sealed_selection_detail_even_with_stale_candidate( frozen_p
     )
     with pytest.raises(RuntimeError, match="detail-retention-protected"):
         saver.gc_context_plan_details(session_id, saver._storage.storage.main_thread_id(session_id), expired_before=expired)
-    assert target.is_file()
+    assert target.exists()
     restored = RolloutCheckpointSaver(sessions)._storage.assemblies.get_context_plan_detail(session_id, RolloutCheckpointSaver(sessions)._storage.storage.main_thread_id(session_id), detail_ref=detail_ref)
     assert restored.status == restored.availability == "available"
 

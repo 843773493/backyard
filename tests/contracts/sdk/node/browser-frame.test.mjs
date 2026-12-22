@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeBrowserBinaryFrame, encodeBrowserBinaryFrame } from "@boxteam/plugin-sdk/browser-protocol";
+import { decodeBrowserBinaryFrame, encodeBrowserBinaryFrame } from "@backyard/plugin-sdk/browser-protocol";
 
 // 从迁移前的插件编码器取得，包含多字节 UTF-8 元数据和最短 JPEG 样本。
 const wire = Buffer.concat([

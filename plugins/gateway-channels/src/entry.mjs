@@ -1,9 +1,9 @@
 import http from "node:http";
 
-import { failureMessage, formatFailureDiagnostic } from "@boxteam/plugin-sdk/failures";
-import { closeHttpServer, createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
+import { failureMessage, formatFailureDiagnostic } from "@backyard/plugin-sdk/failures";
+import { closeHttpServer, createJsonRequestReader } from "@backyard/plugin-sdk/http";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
 
 import { ChannelProviderOwner } from "./accounts.mjs";
 import { credentials } from "./shared.mjs";

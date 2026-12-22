@@ -28,7 +28,7 @@ __all__ = ["native_dispatch_workspace"]
 
 @pytest.fixture
 def internal_binding_case(native_dispatch_workspace, session_bundle_factory):
-    sessions = native_dispatch_workspace / ".boxteam/sessions"
+    sessions = native_dispatch_workspace / ".bkyd/sessions"
     source, target = (f"ses_{create_uuid_hex()}" for _ in range(2))
     for session in (source, target):
         session_bundle_factory(sessions, session)

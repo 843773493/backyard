@@ -17,7 +17,7 @@ export function receiveResourceAppearance(kind, resourceId, apply) {
   let requestId;
   const announce = () => {
     if (ready && requestId) window.parent.postMessage({
-      type: `boxteam.${kind}.ready`, resourceId, documentId, url: location.href, requestId,
+      type: `backyard.${kind}.ready`, resourceId, documentId, url: location.href, requestId,
     }, location.origin);
   };
   window.addEventListener('message', event => {
@@ -25,16 +25,16 @@ export function receiveResourceAppearance(kind, resourceId, apply) {
     if (event.origin !== location.origin || !event.source
       || (event.source !== window.parent && event.source !== window.parent.opener)) return;
     const message = event.data;
-    if (message?.type === `boxteam.${kind}.appearance.request` && message.url === location.href) {
+    if (message?.type === `backyard.${kind}.appearance.request` && message.url === location.href) {
       requestId = message.requestId;
       announce();
     }
-    if (message?.type !== `boxteam.${kind}.theme` || message.resourceId !== resourceId
+    if (message?.type !== `backyard.${kind}.theme` || message.resourceId !== resourceId
       || message.documentId !== documentId) return;
     const root = document.documentElement;
     root.style.colorScheme = message.scheme;
     for (const role of resourceAppearanceColors) {
-      const property = `--bt-${role}`;
+      const property = `--bkyd-${role}`;
       if (message.colors?.[role]) root.style.setProperty(property, message.colors[role]);
       else root.style.removeProperty(property);
     }

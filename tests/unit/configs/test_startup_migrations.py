@@ -7,6 +7,7 @@ import os
 import shutil
 import sqlite3
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -21,7 +22,7 @@ from app.core.session_control_store import (
     SessionControlSchemaVersionError,
     SessionControlStore,
 )
-from app.core.sqlite_state import SQLiteProcessOwnership
+from app.core.sqlite_state import SQLiteProcessOwnership, SQLiteStateDatabase
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.hashing import sha256_jcs
 from app.gateway.control.gateway_state import (
@@ -35,6 +36,13 @@ from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
+from app.services.infrastructure.session_trace.trace_database import (
+    TRACE_SCHEMA_VERSION,
+    TraceDatabase,
+)
+from app.services.infrastructure.session_trace.trace_database import (
+    _migrations as trace_migrations,
+)
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
@@ -44,10 +52,10 @@ from configs.maintenance.session_history import (
     LEGACY_THREAD_DELETION_JOURNAL,
     PENDING_DELETE_CONTROL_JOURNAL,
     REPLAY_HEADER_INDEX_JOURNAL,
+    ROLLOUT_STORAGE_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_DELETION_JOURNAL,
-    THREAD_NOTICES_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
@@ -64,6 +72,7 @@ from tests.support.rollout.context_registry import (
     restore_rollout_v42,
     restore_rollout_v46,
 )
+from tests.support.workspaces import write_model_fixture_inline
 from tests.unit.configs.conftest import LegacyGateway
 
 
@@ -99,9 +108,9 @@ def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipt
 @pytest.fixture
 def startup_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd())])
     return home
 
 
@@ -130,7 +139,7 @@ def rollout_v37_schema() -> Callable[[sqlite3.Connection], None]:
 def pre_archive_session(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
     workspace = tmp_path / "workspace"
     workspace_id = load_or_create_workspace_id(workspace)
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     moment = datetime(2026, 11, 29, tzinfo=UTC)
     session_id, thread_id = session_id_at(moment), thread_id_at(moment)
     locator = f"sessions/{moment:%Y/%m/%d}/{session_id}"
@@ -187,7 +196,7 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], interrupt: bool,
 ) -> None:
     workspace, catalog, control, session_id, thread_id = pre_archive_session
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     originals = {path: path.read_bytes() for path in (catalog, control)}
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
@@ -196,7 +205,7 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     assert not startup_home.exists()
 
     monkeypatch.setattr("sys.argv", arguments)
-    journal = workspace / ".boxteam" / SESSION_ARCHIVE_JOURNAL
+    journal = workspace / ".bkyd" / SESSION_ARCHIVE_JOURNAL
     if interrupt:
         with monkeypatch.context() as patch:
             atomic_write = publisher.atomic_write
@@ -220,7 +229,7 @@ def test_initialize_upgrades_session_archive_and_resumes_publication(
     assert json.loads(capsys.readouterr().out)["upgrades"]["session_history"]["state"] == "completed"
     record = json.loads(journal.read_text())
     assert {Path(asset["path"]): Path(asset["before"]).read_bytes() for asset in record["assets"]} == originals
-    with closing(SessionCatalogStore(catalog, workspace / ".boxteam/sessions", read_only=True)) as store:
+    with closing(SessionCatalogStore(catalog, workspace / ".bkyd/sessions", read_only=True)) as store:
         node = store.get_node(session_id)
         assert (node.display_name, node.main_thread_id, node.archived_at) == ("旧会话", thread_id, None)
     with closing(SessionControlStore(control)) as store:
@@ -240,7 +249,7 @@ def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
     startup_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace = tmp_path / "source-v15"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     base = seed_catalog_session_bundle(sessions, session_id_at(datetime(2026, 12, 1, tzinfo=UTC)))
     child = seed_catalog_session_bundle(sessions, session_id_at(datetime(2026, 12, 2, tzinfo=UTC)))
     catalog = sessions.parent / "navigation/session-catalog.sqlite"
@@ -273,7 +282,7 @@ def test_initialize_upgrades_v15_local_fork_lineage_and_control_before_serving(
             source.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
             source.execute("PRAGMA user_version=26")
     originals = {path: path.read_bytes() for path in (catalog, *controls)}
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["workspace_copy"]["state"] == "migration_required"
@@ -305,12 +314,65 @@ def test_initialize_rejects_unrecognized_session_control_before_writing(
     with closing(sqlite3.connect(control)) as source, source:
         source.execute("PRAGMA user_version=999")
     originals = {path: path.read_bytes() for path in (catalog, control)}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace)])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--workspace", str(workspace)])
     with pytest.raises(ValueError, match="要求会话控制库 v24，实际 v999"):
         main()
     assert {path: path.read_bytes() for path in originals} == originals
-    assert not (workspace / ".boxteam" / SESSION_ARCHIVE_JOURNAL).exists()
+    assert not (workspace / ".bkyd" / SESSION_ARCHIVE_JOURNAL).exists()
     assert not startup_home.exists()
+
+
+def test_initialize_leaves_trace_v3_for_first_access(
+    tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    workspace = tmp_path / "workspace"
+    bundle = seed_catalog_session_bundle(
+        workspace / ".bkyd/sessions", session_id_at(datetime(2026, 12, 1, tzinfo=UTC)),
+    )
+    path = bundle.directory / "logs/traces/trace.sqlite"
+    raw = json.dumps({"event_id": "evt_old", "job_id": "job_old", "type": "text_delta"}) + "\n"
+    with (
+        SQLiteStateDatabase(path=path, schema_version=3, migrations=trace_migrations()[:3]) as source,
+        closing(source.connection()) as connection,
+    ):
+        connection.execute("INSERT INTO trace_events(start,raw) VALUES(0,?)", (raw,))
+    original = path.read_bytes()
+    cold = seed_catalog_session_bundle(
+        workspace / ".bkyd/sessions", session_id_at(datetime(2026, 12, 2, tzinfo=UTC)),
+    ).directory / "logs/traces/trace.sqlite"
+    cold.parent.mkdir(parents=True)
+    shutil.copyfile(path, cold)
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
+    monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
+    main()
+    assert "session_trace" not in json.loads(capsys.readouterr().out)["upgrades"]
+
+    monkeypatch.setattr("sys.argv", arguments)
+    main()
+    assert "session_trace" not in json.loads(capsys.readouterr().out)["upgrades"]
+    assert path.read_bytes() == cold.read_bytes() == original
+    assert not list(path.parent.glob("trace.sqlite.v*.bak"))
+
+    def open_trace(write: bool) -> int:
+        with TraceDatabase(path).connection(write=write) as db:
+            assert db is not None
+            return db.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reader = pool.submit(open_trace, False)
+        writer = pool.submit(open_trace, True)
+        assert reader.result() == writer.result() == TRACE_SCHEMA_VERSION
+    assert cold.read_bytes() == original
+    backup, = path.parent.glob("trace.sqlite.v3-*.bak")
+    with closing(sqlite3.connect(path)) as connection:
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (TRACE_SCHEMA_VERSION,)
+        assert connection.execute("SELECT start,end,raw FROM trace_events").fetchone() == (0, len(raw.encode()), raw)
+    with closing(sqlite3.connect(backup)) as connection:
+        assert connection.execute("SELECT MAX(version) FROM schema_migrations").fetchone() == (3,)
+        assert connection.execute("SELECT raw FROM trace_events").fetchone() == (raw,)
+    main()
+    assert json.loads(capsys.readouterr().out)["upgrades"] == {}
+    assert list(path.parent.glob("trace.sqlite.v*.bak")) == [backup]
 
 
 def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
@@ -318,7 +380,7 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     rollout_v37_schema: Callable[[sqlite3.Connection], None],
 ) -> None:
     workspace = tmp_path / "workspace"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     bundle = seed_catalog_session_bundle(sessions, session_id)
     thread_id = bundle.main_thread_id
@@ -334,11 +396,11 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
         connection.execute("DROP INDEX checkpoint_view_namespace_commit")
     sqlite_before, jsonl_before = index.read_bytes(), jsonl.read_bytes()
     jsonl_time = jsonl.stat().st_mtime_ns
-    journal = workspace / ".boxteam" / FORK_INDEX_JOURNAL
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    journal = workspace / ".bkyd" / FORK_INDEX_JOURNAL
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
 
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
-    with pytest.raises(ValueError, match="会话命名升级不支持 rollout v37"):
+    with pytest.raises(ValueError, match="会话历史升级不支持 rollout v37"):
         main()
     with pytest.raises(RuntimeError, match=f"current=37, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
@@ -381,24 +443,26 @@ def test_initialize_accepts_current_rollout_without_migration(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace = tmp_path / "workspace"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     session = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     thread = seed_catalog_session_bundle(sessions, session).main_thread_id
     storage = RolloutContextStore(sessions).storage
     storage.initialize(session, thread_id=thread)
     index = storage.index_path(session, thread_id=thread)
     before = index.read_bytes()
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace)])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--workspace", str(workspace)])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
     assert index.read_bytes() == before and startup_home.is_dir()
 
 
-def test_initialize_upgrades_supported_session_naming_history_and_retains_backups(
+@pytest.mark.parametrize(("source_version", "control_version"), [(40, 27), (41, 27), (41, 28)])
+def test_initialize_upgrades_control_and_defers_naming_history(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    source_version: int, control_version: int,
 ) -> None:
     workspace = tmp_path / "workspace"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     bundle = seed_catalog_session_bundle(sessions, session_id)
     thread_id = bundle.main_thread_id
@@ -409,51 +473,61 @@ def test_initialize_upgrades_supported_session_naming_history_and_retains_backup
     control = index.parents[3] / "session-control.sqlite"
     with closing(sqlite3.connect(control)) as connection, connection:
         _restore_old_control_shape(connection)
-        connection.execute("DROP TRIGGER thread_catalog_revision_title")
-        connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
-        connection.execute("PRAGMA user_version=27")
+        if control_version == 27:
+            connection.execute("DROP TRIGGER thread_catalog_revision_title")
+            connection.execute("ALTER TABLE thread_catalog DROP COLUMN display_title")
+        connection.execute(f"PRAGMA user_version={control_version}")
+    stage, journal_name = "session_naming", SESSION_NAMING_JOURNAL
+    if control_version == 28:
+        (workspace / ".bkyd" / SESSION_NAMING_JOURNAL).write_text('{"state":"completed"}', encoding="utf-8")
+        stage, journal_name = "thread_reasoning_effort", THREAD_REASONING_EFFORT_JOURNAL
     with closing(sqlite3.connect(index)) as connection, connection:
         restore_rollout_v42(connection)
-        for trigger in ("context_block_text_insert", "context_view_text_insert",
-                        "context_view_text_update", "context_view_text_delete", "context_view_text_final"):
-            connection.execute(f"DROP TRIGGER {trigger}")
-        connection.execute("DROP TABLE context_view_text_bounds")
-        connection.execute("DROP TABLE context_block_text_bounds")
-        connection.execute("DROP VIEW context_text_members")
-        connection.execute("DROP INDEX execution_queue_first_human_text")
-        connection.execute("ALTER TABLE execution_queue DROP COLUMN human_text_admitted")
+        if source_version == 40:
+            for trigger in ("context_block_text_insert", "context_view_text_insert",
+                            "context_view_text_update", "context_view_text_delete", "context_view_text_final"):
+                connection.execute(f"DROP TRIGGER {trigger}")
+            connection.execute("DROP TABLE context_view_text_bounds")
+            connection.execute("DROP TABLE context_block_text_bounds")
+            connection.execute("DROP VIEW context_text_members")
+            connection.execute("DROP INDEX execution_queue_first_human_text")
+            connection.execute("ALTER TABLE execution_queue DROP COLUMN human_text_admitted")
         connection.execute("DROP TABLE thread_notice_acknowledgements")
-        connection.execute("UPDATE database_meta SET schema_version=40")
+        connection.execute("UPDATE database_meta SET schema_version=?", (source_version,))
+        name = f"rollout_sqlite_v{source_version}"
         connection.execute(
-            "UPDATE schema_migrations SET to_version=40, migration_name='rollout_sqlite_v40',migration_checksum=?",
-            (sha256(b"rollout_sqlite_v40").hexdigest(),),
+            "UPDATE schema_migrations SET to_version=?, migration_name=?, migration_checksum=?",
+            (source_version, name, sha256(name.encode()).hexdigest()),
         )
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     before = {path: path.read_bytes() for path in (control, index, jsonl)}
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
-    assert json.loads(capsys.readouterr().out)["upgrades"]["session_naming"]["state"] == "migration_required"
-    journal = workspace / ".boxteam" / SESSION_NAMING_JOURNAL
+    assert json.loads(capsys.readouterr().out)["upgrades"][stage]["state"] == "migration_required"
+    journal = workspace / ".bkyd" / journal_name
     assert not journal.exists() and not startup_home.exists()
     assert {path: path.read_bytes() for path in before} == before
 
     monkeypatch.setattr("sys.argv", arguments)
     main()
     upgrades = json.loads(capsys.readouterr().out)["upgrades"]
-    assert upgrades["session_naming"]["state"] == "completed"
-    assert upgrades["thread_notices"]["state"] == "completed"
-    assert upgrades["rollout_storage"]["state"] == "completed"
-    notices_journal = json.loads((workspace / ".boxteam" / THREAD_NOTICES_JOURNAL).read_bytes())
-    with closing(sqlite3.connect(notices_journal["assets"][0]["before"])) as original:
-        assert original.execute("SELECT schema_version FROM database_meta").fetchone() == (41,)
-        assert original.execute("SELECT 1 FROM sqlite_schema WHERE name='thread_notice_acknowledgements'").fetchone() is None
+    assert upgrades[stage]["state"] == "completed"
+    assert upgrades["thread_deletion"]["workspaces"] == [str(workspace)]
+    assert "thread_notices" not in upgrades and "rollout_storage" not in upgrades
     completed = json.loads(journal.read_bytes())
     assert {Path(entry["path"]): Path(entry["before"]).read_bytes()
-            for entry in completed["assets"]} == {control: before[control], index: before[index]}
+            for entry in completed["assets"]} == {control: before[control]}
+    assert index.read_bytes() == before[index]
+    with RolloutCheckpointSaver(sessions) as saver:
+        assert saver.execution_queue_snapshot(session_id, thread_id, validate_inputs=True).entries == ()
+    assert index.read_bytes() == before[index]
     with closing(SessionControlStore(control, read_only=True)) as opened, storage.read_connection(session_id, thread_id) as rollout:
         assert opened.get_main_thread()["thread_id"] == thread_id
         assert rollout.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert rollout.execute("SELECT COUNT(*) FROM thread_notice_acknowledgements").fetchone() == (0,)
+    migrated, = (workspace / ".bkyd/session-history-migrations").glob(f"*/{ROLLOUT_STORAGE_JOURNAL}")
+    original, = json.loads(migrated.read_bytes())["assets"]
+    assert Path(original["before"]).read_bytes() == before[index]
     assert jsonl.read_bytes() == before[jsonl]
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
@@ -466,7 +540,7 @@ def test_initialize_upgrades_thread_deletion(
 ) -> None:
     workspace = tmp_path / "workspace"
     session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
-    bundle = seed_catalog_session_bundle(workspace / ".boxteam/sessions", session)
+    bundle = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session)
     control = bundle.directory / "session-control.sqlite"
     message = {
         "message_id": "old-mail", "session_id": session, "thread_id": bundle.main_thread_id,
@@ -474,7 +548,7 @@ def test_initialize_upgrades_thread_deletion(
         "payload": {}, "timestamp": "2026-12-01T00:00:00Z",
     }
     old_message = {**message, "agent_id": "test"}
-    legacy_journal = workspace / ".boxteam" / LEGACY_THREAD_DELETION_JOURNAL
+    legacy_journal = workspace / ".bkyd" / LEGACY_THREAD_DELETION_JOURNAL
     prior_receipt = b'{"state":"completed","format_version":1}'
     with closing(sqlite3.connect(control)) as source, source:
         _restore_old_control_shape(source, has_delete_receipts=version == 30)
@@ -494,7 +568,7 @@ def test_initialize_upgrades_thread_deletion(
         )
         source.execute(f"PRAGMA user_version={version}")
     original = control.read_bytes()
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["thread_deletion"]["state"] == "migration_required"
@@ -503,7 +577,7 @@ def test_initialize_upgrades_thread_deletion(
     monkeypatch.setattr("sys.argv", arguments)
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["thread_deletion"]["state"] == "completed"
-    journal = json.loads((workspace / ".boxteam" / THREAD_DELETION_JOURNAL).read_bytes())
+    journal = json.loads((workspace / ".bkyd" / THREAD_DELETION_JOURNAL).read_bytes())
     assert [(Path(entry["path"]), Path(entry["before"]).read_bytes()) for entry in journal["assets"]] == [(control, original)]
     with closing(SessionControlStore(control, read_only=True)) as opened, closing(sqlite3.connect(control)) as source:
         assert opened.get_main_thread()["thread_id"] == bundle.main_thread_id
@@ -526,14 +600,14 @@ def test_initialize_reports_unmapped_control_history_before_writing(
 ) -> None:
     workspace = tmp_path / "workspace"
     session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
-    bundle = seed_catalog_session_bundle(workspace / ".boxteam/sessions", session)
+    bundle = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session)
     control = bundle.directory / "session-control.sqlite"
     with closing(sqlite3.connect(control)) as source, source:
         _restore_old_control_shape(source)
         source.execute("INSERT INTO collaboration_boards VALUES ('old-team', 1, '{}')")
         source.execute("PRAGMA user_version=29")
     original = control.read_bytes()
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--workspace", str(workspace), "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--workspace", str(workspace), "--preview"])
     with pytest.raises(UnsupportedHistorySchemaError, match="collaboration_boards.*保留原件"):
         main()
     assert control.read_bytes() == original and not startup_home.exists()
@@ -543,7 +617,7 @@ async def test_initialize_upgrades_pending_delete_after_previous_upgrade_complet
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace = tmp_path / "workspace"
-    box = workspace / ".boxteam"
+    box = workspace / ".bkyd"
     sessions = box / "sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     bundle = seed_catalog_session_bundle(sessions, session_id)
@@ -573,7 +647,7 @@ async def test_initialize_upgrades_pending_delete_after_previous_upgrade_complet
     for path in prior_journals:
         path.write_text('{"state":"completed"}', encoding="utf-8")
     journal = box / PENDING_DELETE_CONTROL_JOURNAL
-    argv = ["boxteam", "initialize", "--workspace", str(workspace)]
+    argv = ["backyard", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*argv, "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["pending_delete_control"]["state"] == "migration_required"
@@ -604,7 +678,7 @@ def test_explicit_request_budget_index_upgrade_preserves_original(
     tmp_path: Path, rollout_v37_schema: Callable[[sqlite3.Connection], None],
 ) -> None:
     workspace = tmp_path / "workspace"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
     with RolloutCheckpointSaver(sessions) as saver:
@@ -640,7 +714,7 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     rollout_v37_schema: Callable[[sqlite3.Connection], None], interrupted_step: str,
 ) -> None:
     workspace = tmp_path / "workspace"
-    sessions = workspace / ".boxteam/sessions"
+    sessions = workspace / ".bkyd/sessions"
     session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
     thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
     storage = RolloutContextStore(sessions).storage
@@ -654,14 +728,14 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
         migrate_session_history(workspace, replay_header_index=True)
     before, body = index.read_bytes(), jsonl.read_bytes()
     body_mtime = jsonl.stat().st_mtime_ns
-    journal = workspace / ".boxteam" / (
+    journal = workspace / ".bkyd" / (
         REPLAY_HEADER_INDEX_JOURNAL if interrupted_step == "replay_header_index"
         else TURNLESS_EXECUTION_INDEX_JOURNAL
     )
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     old_version = 37 if interrupted_step == "replay_header_index" else 38
-    with pytest.raises(ValueError, match=f"会话命名升级不支持 rollout v{old_version}"):
+    with pytest.raises(ValueError, match=f"会话历史升级不支持 rollout v{old_version}"):
         main()
     with pytest.raises(RuntimeError, match=f"current={old_version}, target={ROLLOUT_SCHEMA_VERSION}"), storage.read_connection(session_id, thread_id):
         pytest.fail("旧 rollout 不能被当前 Workspace 打开")
@@ -711,8 +785,8 @@ def test_startup_rollout_index_upgrade_resumes_and_restores(
     "journal_location,expected",
     [
         ("home/config/.model-plans-migration.json", "configs.maintenance.model_plans"),
-        ("workspace/.boxteam/.session-queue-dispatch-migration.json", "--queue-dispatch"),
-        ("workspace/.boxteam/.session-history-migration.json", "configs.maintenance.session_history"),
+        ("workspace/.bkyd/.session-queue-dispatch-migration.json", "--queue-dispatch"),
+        ("workspace/.bkyd/.session-history-migration.json", "configs.maintenance.session_history"),
     ],
 )
 @pytest.mark.parametrize("preview", [True, False])
@@ -724,7 +798,7 @@ def test_startup_preflight_blocks_offline_journal_before_markers_are_published(t
     journal.write_text(state)
     with pytest.raises(RuntimeError, match=expected):
         prepare_startup_migrations(
-            boxteam_home=tmp_path / "home", project_root=Path.cwd(),
+            backyard_home=tmp_path / "home", project_root=Path.cwd(),
             gateway_root=tmp_path / "home/state/gateway", workspaces=(workspace,), preview=preview,
         )
     assert [path for path in tmp_path.rglob("*") if path.is_file()] == [journal]
@@ -787,7 +861,7 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
     if recover_candidate:
         workspace.mkdir()
         monkeypatch.setattr("sys.argv", [
-            "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
+            "backyard", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
         ])
         inline = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
         payload = {"config_version": WORKSPACE_CONFIG_VERSION, **inline["settings"]["workspace"], "network": inline["settings"]["network"]}
@@ -828,16 +902,16 @@ def test_current_configuration_fanout_only_blocks_an_actual_migration(
 
 
 def test_gateway_upgrade_validates_workspace_source_environment_refs_as_configuration(
-    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
     workspace = startup_home / "workspace"
     workspace.mkdir(parents=True)
     monkeypatch.setattr("sys.argv", [
-        "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
+        "backyard", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
     ])
     main()
     capsys.readouterr()
-    payload = read_jsonc_object(Path.cwd() / "configs/workspace_inline.jsonc")
+    payload = read_jsonc_object(write_model_fixture_inline(tmp_path / "workspace_inline.jsonc"))
     with WorkspaceStateStore(workspace_root=workspace) as store:
         source = store.sync_config_source(
             config_key="inline:0", uri=None, config_version=WORKSPACE_CONFIG_VERSION, presence="present",
@@ -859,7 +933,7 @@ def test_initialize_absent_source_upgrades_only_its_old_version(
     workspace = startup_home / "workspace"
     workspace.mkdir(parents=True)
     monkeypatch.setattr("sys.argv", [
-        "boxteam", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
+        "backyard", "initialize", "--project-root", str(Path.cwd()), "--workspace", str(workspace),
     ])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
@@ -907,7 +981,7 @@ def test_initialize_rejects_legacy_models_without_an_accepted_baseline(
     path.parent.mkdir(parents=True)
     original = ('// 保留原始注释\n' + json.dumps(legacy_model_configuration)).encode()
     path.write_bytes(original)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", *(["--preview"] if preview else [])])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
     assert list(path.parent.iterdir()) == [path]
@@ -926,7 +1000,7 @@ def test_initialize_preserves_unsupported_workspace_source_before_installation(
     original = ('// 用户原始注释\n' + json.dumps({"config_version": version, "logger": {"level": "debug"}})).encode()
     path.write_bytes(original)
     before = {file: file.read_bytes() for file in startup_home.rglob("*") if file.is_file()}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", *(["--preview"] if preview else [])])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
     assert {file: file.read_bytes() for file in startup_home.rglob("*") if file.is_file()} == before
@@ -939,7 +1013,7 @@ def test_initialize_automatically_migrates_supported_identity_and_preserves_back
 ) -> None:
     case = legacy_gateway
     original = case.dump()
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd())])
     main()
     upgrades = json.loads(capsys.readouterr().out)["upgrades"]
     result = upgrades["workspace_identity"]
@@ -978,7 +1052,7 @@ def test_initialize_preserves_explicit_restore_direction(
     journal_path.write_text(json.dumps(journal), encoding="utf-8")
     if state == "restored":
         commit_workspace_identity_migration(gateway_root=case.root, project_root=Path.cwd(), restore=True)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd())])
     with pytest.raises(RuntimeError, match="回退"):
         main()
     assert case.dump() == original
@@ -1013,14 +1087,14 @@ def test_live_gateway_upgrade_preflight_is_read_only_then_initialization_applies
     path = config / "gateway.jsonc"
     original = b'{"config_version":4,"logging":{"runtime":{"level":"debug"}}}\n'
     path.write_bytes(original)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrade_required"] is True
     assert list(config.iterdir()) == [path] and path.read_bytes() == original
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize"])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["configuration"]["state"] == "completed"
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview"])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrade_required"] is False
 
@@ -1041,7 +1115,7 @@ def test_registered_legacy_layout_checks_all_sources_before_any_write(
 ) -> None:
     case = legacy_gateway
     workspace = case.directory / "workspace-0"
-    legacy = workspace / ".boxteam/workspace.jsonc"
+    legacy = workspace / ".bkyd/workspace.jsonc"
     legacy.write_text(json.dumps({**legacy_workspace_payload, "config_version": WORKSPACE_CONFIG_VERSION}), encoding="utf-8")
     config = case.directory / "home/config"
     config.mkdir(parents=True)
@@ -1053,9 +1127,9 @@ def test_registered_legacy_layout_checks_all_sources_before_any_write(
                 connection.execute("DROP TABLE guest_tracking")
             connection.commit()
     elif fault == "resource_ledger":
-        (workspace / ".boxteam/resources.json").write_text('{"records":[{}],"leases":[]}', encoding="utf-8")
+        (workspace / ".bkyd/resources.json").write_text('{"records":[{}],"leases":[]}', encoding="utf-8")
     elif fault == "identity_conflict":
-        identity_path = workspace / ".boxteam/workspace-identity.json"
+        identity_path = workspace / ".bkyd/workspace-identity.json"
         identity = json.loads(identity_path.read_text(encoding="utf-8"))
         identity["workspace_id"] = case.metadata["workspaces"]["gw_local_1"]["workspace_id"]
         identity_path.write_text(json.dumps(identity), encoding="utf-8")
@@ -1068,7 +1142,7 @@ def test_registered_legacy_layout_checks_all_sources_before_any_write(
         (config / "gateway.jsonc").write_text(json.dumps(payloads[fault]), encoding="utf-8")
     before = {path.relative_to(case.directory): path.read_bytes() if path.is_file() else None
               for path in case.directory.rglob("*")}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd()),
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd()),
                                     *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match=reason):
         main()
@@ -1102,7 +1176,7 @@ def test_unsettled_identity_is_rejected_before_gateway_configuration_publish(
         connection.commit()
     before = {path.relative_to(case.directory): path.read_bytes() if path.is_file() else None
               for path in case.directory.rglob("*")}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd()),
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd()),
                                     *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match="身份迁移存在冲突或未结算来源"):
         main()
@@ -1123,7 +1197,7 @@ def test_unverified_remote_is_rejected_before_gateway_configuration_publish(
     (config / "gateway.jsonc").write_text(json.dumps(payload), encoding="utf-8")
     before = {path.relative_to(case.directory): path.read_bytes() if path.is_file() else None
               for path in case.directory.rglob("*")}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd()),
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd()),
                                     *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match="remote_identity_probe_failed"):
         main()
@@ -1143,10 +1217,10 @@ def test_only_live_preview_defers_generation_settlement_to_original_stop(
         )
         connection.commit()
     before = case.dump()
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--preview", "--project-root", str(Path.cwd())])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--preview", "--project-root", str(Path.cwd())])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"]["workspace_identity"] == {"state": "migration_required"}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd())])
     with pytest.raises(ValueError, match="unsettled_control_state"):
         main()
     assert case.dump() == before
@@ -1159,10 +1233,10 @@ def test_legacy_workspace_layout_is_preserved_without_an_accepted_baseline(
 ) -> None:
     config = startup_home / "config"
     config.mkdir(parents=True)
-    legacy = config / "boxteam.jsonc"
+    legacy = config / "backyard.jsonc"
     legacy.write_text(json.dumps(legacy_workspace_payload), encoding="utf-8")
     original = legacy.read_bytes()
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", *(["--preview"] if preview else [])])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", *(["--preview"] if preview else [])])
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
     assert list(startup_home.rglob("*")) == [config, legacy]
@@ -1177,10 +1251,10 @@ def test_registered_and_explicit_workspace_layout_refuses_before_identity_public
 ) -> None:
     case = legacy_gateway
     workspace = case.directory / "workspace-0"
-    source = workspace / ".boxteam/boxteam.jsonc"
+    source = workspace / ".bkyd/backyard.jsonc"
     source.write_text(json.dumps(legacy_workspace_payload), encoding="utf-8")
     before = {path: path.read_bytes() for path in case.directory.rglob("*") if path.is_file()}
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd()),
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd()),
                                     "--workspace", str(workspace)])
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
@@ -1202,7 +1276,7 @@ def test_initialize_resumes_original_identity_plan_after_publish_interruption(
             raise OSError("身份发布中断")
         original_write(path, content, mode)
 
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--project-root", str(Path.cwd())])
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--project-root", str(Path.cwd())])
     with monkeypatch.context() as patch:
         patch.setattr(publisher, "atomic_write", interrupt)
         with pytest.raises(OSError, match="身份发布中断"):
@@ -1211,7 +1285,7 @@ def test_initialize_resumes_original_identity_plan_after_publish_interruption(
     assert frozen["state"] == state
     backups = {path: path.read_bytes() for path in Path(frozen["backup_root"]).rglob("*") if path.is_file()}
     with monkeypatch.context() as patch:
-        patch.setattr("sys.argv", ["boxteam", "initialize", "--preview"])
+        patch.setattr("sys.argv", ["backyard", "initialize", "--preview"])
         main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {"recovery": {"state": "migration_required"}}
     assert json.loads(journal_path.read_text(encoding="utf-8")) == frozen
@@ -1233,16 +1307,16 @@ def test_old_home_source_is_not_moved_before_other_config_is_checked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy_workspace_payload: dict[str, object], preview: bool,
 ) -> None:
     home = tmp_path / "user-home"
-    source = home / ".boxteam/boxteam.jsonc"
+    source = home / ".bkyd/backyard.jsonc"
     source.parent.mkdir(parents=True)
     source.write_text(json.dumps(legacy_workspace_payload), encoding="utf-8")
-    config = home / ".boxteams/config"
+    config = home / ".backyard/config"
     config.mkdir(parents=True)
     (config / "workspace_local.jsonc").write_text('{"config_version":999}', encoding="utf-8")
-    monkeypatch.delenv("BOXTEAM_HOME", raising=False)
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    monkeypatch.delenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--home", str(home),
+    monkeypatch.delenv("BACKYARD_HOME", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    monkeypatch.delenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--home", str(home),
                                     *(["--preview"] if preview else [])])
     before = {path.relative_to(home): path.read_bytes() if path.is_file() else None for path in home.rglob("*")}
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
@@ -1265,10 +1339,10 @@ def test_startup_loads_gateway_root_from_env_without_overriding_inherited_value(
         connection.commit()
     config = startup_home / "config"
     config.mkdir()
-    (config / ".env").write_text(f"BOXTEAM_GATEWAY_ROOT={root}\n", encoding="utf-8")
+    (config / ".env").write_text(f"BACKYARD_GATEWAY_ROOT={root}\n", encoding="utf-8")
     if inherited:
-        monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(startup_home / "inherited-gateway"))
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", *(["--preview"] if preview else [])])
+        monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(startup_home / "inherited-gateway"))
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", *(["--preview"] if preview else [])])
     before = database.read_bytes()
     if inherited:
         main()
@@ -1287,23 +1361,23 @@ def test_selected_gateway_checks_extra_old_gateway_before_moving_it(
 ) -> None:
     case = legacy_gateway
     home = case.directory / "user-home"
-    boxteam_home = home / ".boxteams"
-    legacy_gateway_root = boxteam_home / "boxteam_workspace/.boxteam/gateway"
+    backyard_home = home / ".backyard"
+    legacy_gateway_root = backyard_home / "backyard_workspace/.bkyd/gateway"
     shutil.copytree(case.root, legacy_gateway_root)
     with closing(sqlite3.connect(legacy_gateway_root / "gateway.sqlite")) as connection:
         connection.execute("INSERT INTO schema_migrations VALUES (?, 'future')", (len(_GATEWAY_MIGRATIONS) + 1,))
         connection.commit()
     workspace = case.directory / "workspace-0"
-    (workspace / ".boxteam/workspace.jsonc").write_text(
+    (workspace / ".bkyd/workspace.jsonc").write_text(
         json.dumps({**legacy_workspace_payload, "config_version": WORKSPACE_CONFIG_VERSION}), encoding="utf-8",
     )
-    config = boxteam_home / "config"
+    config = backyard_home / "config"
     config.mkdir()
-    (config / ".env").write_text(f"BOXTEAM_GATEWAY_ROOT={case.directory / 'selected-gateway'}\n", encoding="utf-8")
-    monkeypatch.delenv("BOXTEAM_HOME", raising=False)
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
-    monkeypatch.delenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--home", str(home),
+    (config / ".env").write_text(f"BACKYARD_GATEWAY_ROOT={case.directory / 'selected-gateway'}\n", encoding="utf-8")
+    monkeypatch.delenv("BACKYARD_HOME", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
+    monkeypatch.delenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--home", str(home),
                                     *(["--preview"] if preview else [])])
     before = {path.relative_to(case.directory): path.read_bytes() if path.is_file() else None
               for path in case.directory.rglob("*")}
@@ -1317,11 +1391,11 @@ def test_initialize_previews_and_retires_only_empty_resource_ledger(
     startup_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     workspace = tmp_path / "workspace"
-    ledger = workspace / ".boxteam/resources.json"
+    ledger = workspace / ".bkyd/resources.json"
     ledger.parent.mkdir(parents=True)
     original = b'{\n  "records": [], "leases": []\n}\n'
     ledger.write_bytes(original)
-    arguments = ["boxteam", "initialize", "--workspace", str(workspace)]
+    arguments = ["backyard", "initialize", "--workspace", str(workspace)]
     monkeypatch.setattr("sys.argv", [*arguments, "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {"empty_resource_ledgers": {
@@ -1336,7 +1410,7 @@ def test_initialize_previews_and_retires_only_empty_resource_ledger(
     }
     assert not ledger.exists()
     assert ledger.with_name("resources.json.retired-empty.bak").read_bytes() == original
-    assert not (workspace / ".boxteam/resources.sqlite").exists()
-    assert not (workspace / ".boxteam/state/workspace.sqlite").exists()
+    assert not (workspace / ".bkyd/resources.sqlite").exists()
+    assert not (workspace / ".bkyd/state/workspace.sqlite").exists()
     main()
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}

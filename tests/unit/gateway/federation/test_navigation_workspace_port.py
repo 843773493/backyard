@@ -25,7 +25,7 @@ from tests.unit.gateway.test_federation_workspace_port import (
 )
 
 GATEWAY_ID = "gateway_3097a8378d6e2c98a52a687e4a004769"
-URI = f"boxteam://{GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
+URI = f"backyard://{GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
 TARGET: dict[str, object] = {"gateway_id": GATEWAY_ID, "uri": URI}
 BODY: dict[str, object] = {"source_gateway_id": "gateway_source", "navigation_target": TARGET,
                           "navigation": {"uri": URI, "operation": "list"}}
@@ -55,8 +55,8 @@ def native_executors(http_context: _HTTPContext, tmp_path: Path, monkeypatch: py
 async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(
     http_context: _HTTPContext, native_executors: GatewayWorkspaceRegistry, tmp_path: Path, selection: str,
 ) -> None:
-    native = f"boxteam://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
-    qualified = native.replace("boxteam://", f"boxteam://{GATEWAY_ID}/")
+    native = f"backyard://gateway/{GATEWAY_ID}/resources/files/01900000000070008000000000000001"
+    qualified = native.replace("backyard://", f"backyard://{GATEWAY_ID}/")
     target = {"gateway_id": GATEWAY_ID, "uri": qualified}
     body = {"source_gateway_id": "gateway_source", "navigation_target": target,
             "navigation": {"uri": qualified, "operation": "list"}}
@@ -82,20 +82,20 @@ async def test_native_navigation_uses_local_executor_and_preserves_gateway_root(
     assert result["node"]["uri"] == native
     request, = http_context.requests
     assert request.url.host == ("later.test" if selection == "explicit" else "native.test")
-    assert request.headers["X-BoxTeam-Workspace-Id"] == (WORKSPACE_ID if selection == "explicit" else executor_id)
+    assert request.headers["X-Backyard-Workspace-Id"] == (WORKSPACE_ID if selection == "explicit" else executor_id)
     assert json.loads(request.content)["uri"] == native
     assert all(native_executors.route_reference_counts(target.key) == (0, 0) for target in native_executors.targets())
 
 
 async def test_navigation_calls_fixed_workspace_owner_with_remaining_budget(http_context: _HTTPContext) -> None:
-    normalized = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+    normalized = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
     http_context.data["data"] = {"node": {"uri": normalized, "resource_shape": "directory", "operations": ["describe", "list"], "child_path": "file_segments"}}
     result = await http_context.port.execute(operation="read", target=TARGET, body=BODY, origin="gateway_source", timeout=2.5)
     assert result["node"]["uri"] == normalized
     request = http_context.requests[0]
     assert request.url.path == "/api/v1/resources/navigation"
-    assert request.headers["X-BoxTeam-Workspace-Id"] == WORKSPACE_ID
-    assert request.headers["X-BoxTeam-Communication-Origin"] == "gateway_source"
+    assert request.headers["X-Backyard-Workspace-Id"] == WORKSPACE_ID
+    assert request.headers["X-Backyard-Communication-Origin"] == "gateway_source"
     assert json.loads(request.content)["uri"] == normalized
     assert set(request.extensions["timeout"].values()) == {2.5}
 

@@ -31,7 +31,7 @@ describe("会话目录写后读取范围", () => {
     installSessionApiFetchMock(({ url, path, init }) => {
       const query = new URL(url).searchParams;
       expect(query.get("minimum_catalog_revision")).toBe("105");
-      expect(new Headers(init?.headers).get("X-BoxTeam-Catalog-Revision")).toBe("known-projection");
+      expect(new Headers(init?.headers).get("X-Backyard-Catalog-Revision")).toBe("known-projection");
       paths.push(path);
       if (path.endsWith("/export")) {
         expect(query.getAll("node_id")).toEqual(["folder-a"]);
@@ -93,9 +93,9 @@ describe("会话目录节点合法性校验", () => {
     });
     const page = await listSessionCatalogChildren(48_401, workspaceTarget);
     expect(page.items[0]?.node_id).toBe("cnode_1");
-    expect(new Headers(request?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(request?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000001");
-    expect(new Headers(request?.headers).get("X-BoxTeam-Target-Gateway-Id"))
+    expect(new Headers(request?.headers).get("X-Backyard-Target-Gateway-Id"))
       .toBe("gateway-test");
   });
 

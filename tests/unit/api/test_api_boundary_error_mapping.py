@@ -211,7 +211,7 @@ def test_context_internal_validation_is_server_failure_without_echo(
     service.error = captured.value
     response = client.post(f"/api/v1/context/{operation}", json=_context_body(operation))
     assert response.status_code == 500, response.text
-    uri_reason = "URI 不得包含反斜杠" if "\\" in native else "URI 只接受 boxteam:// scheme"
+    uri_reason = "URI 不得包含反斜杠" if "\\" in native else "URI 只接受 backyard:// scheme"
     assert response.json() == {"code": 500, "message": "请求处理失败: stage=http_request, error=ValidationError, "
                                    f"reason=['display_uri']: Value error, {uri_reason} (value_error); "
                                    "['<extra>']: Extra inputs are not permitted (extra_forbidden)",
@@ -237,7 +237,7 @@ def test_context_internal_serialization_is_server_failure_without_echo(
     client, service = context_boundary_client
     digest = "sha256:jcs:v1:" + "a" * 64
     resource = SessionContextResourceDTO.model_validate({
-        "display_uri": "boxteam://workspace/context-publication/resources/files/root/file.txt",
+        "display_uri": "backyard://workspace/context-publication/resources/files/root/file.txt",
         "resource_kind": "file", "owner_scope": "workspace", "facet": "content",
         "revision": digest, "availability": "available", "provenance_ref": {"token": digest},
     }).model_copy(update={"display_uri": native})

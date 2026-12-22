@@ -10,7 +10,7 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Body,
@@ -250,10 +250,7 @@ async def add_local_workspace(
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=500, detail=failure_detail(error, stage="workspace_create", label="工作区挂载失败")) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(check_health=False),
-        ),
+        data=await registry.workspace_directory(check_health=False),
         request_id=request_id,
     )
 
@@ -297,10 +294,7 @@ async def add_remote_gateway(
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(),
         request_id=request_id,
     )
 
@@ -365,10 +359,7 @@ async def set_default_workspace(
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            items=await registry.list_dtos(check_health=False),
-            active_workspace=registry.active_workspace_dto,
-        ),
+        data=await registry.workspace_directory(check_health=False),
         request_id=request_id,
     )
 
@@ -444,10 +435,7 @@ async def reconnect_workspace(
                 )
         raise HTTPException(status_code=502, detail=detail) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(),
         request_id=request_id,
     )
 
@@ -478,7 +466,7 @@ async def start_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_start", label="工作区启动失败")) from error
@@ -525,7 +513,7 @@ async def stop_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_stop", label="工作区关闭失败")) from error
@@ -563,7 +551,7 @@ async def safe_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),
@@ -608,7 +596,7 @@ async def force_restart_managed_workspace_backend(
             workspace_key,
             request_id=request_id,
             group_request=payload,
-            gateway_connection_id=request.headers.get("X-BoxTeam-Gateway-Connection-Id"),
+            gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
             authorize_configuration_write=partial(
                 require_federation_capability, request, auth, "configuration_write",
             ),
@@ -659,10 +647,7 @@ async def probe_external_workspace_backend(
             registry.mark_connection_error(workspace_key, detail)
         raise HTTPException(status_code=502, detail=detail) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(),
         request_id=request_id,
     )
 
@@ -682,10 +667,7 @@ async def reorder_workspaces(
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(),
         request_id=request_id,
     )
 
@@ -715,10 +697,7 @@ async def update_workspace(
     except KeyError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(check_health=False),
         request_id=request_id,
     )
 
@@ -760,9 +739,6 @@ async def remove_workspace(
     except (OSError, RuntimeError, httpx.HTTPError) as error:
         raise HTTPException(status_code=502, detail=failure_detail(error, stage="workspace_remove", label="工作区删除失败")) from error
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(),
-        ),
+        data=await registry.workspace_directory(),
         request_id=request_id,
     )

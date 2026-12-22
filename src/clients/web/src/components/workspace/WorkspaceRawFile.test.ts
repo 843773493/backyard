@@ -48,8 +48,8 @@ describe("工作区原始文件 API", () => {
     );
     const headers = new Headers(request.init?.headers);
     expect(headers.get("X-Local-Token")).toBe("raw-token");
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(RAW_OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(RAW_OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(RAW_OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(RAW_OWNER.workspaceId);
     expect(blob.type).toBe("image/png");
     expect(blob.size).toBe(4);
     // 原生文件读取直接复用本机凭据，不创建其它访问身份。
@@ -100,8 +100,8 @@ describe("工作区原始文件 API", () => {
     const request = businessRequest(requests, "/api/v1/workspace/files/raw");
     const headers = new Headers(request.init?.headers);
     expect(headers.get("Range")).toBe("bytes=1-2");
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(RANGE_OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(RANGE_OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(RANGE_OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(RANGE_OWNER.workspaceId);
     expect(headers.get("X-Local-Token")).toBe("raw-token");
   });
 });
@@ -157,7 +157,7 @@ async function withPendingRawBody(check: (context: {
 
 describe("普通文件真实 HTTP 正文的取消与身份", () => {
   const owner = { gatewayId: "gateway-raw-lifetime", workspaceId: "00000000-0000-4000-8000-000000000062" };
-  const path = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/body.bin`;
+  const path = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/body.bin`;
   test.each([
     ["调用方取消／完整正文", false, false], ["调用方取消／Range", false, true],
     ["身份失效／完整正文", true, false], ["身份失效／Range", true, true],
@@ -178,8 +178,8 @@ describe("普通文件真实 HTTP 正文的取消与身份", () => {
         expect(context.request().signal.aborted).toBe(true);
         await awaitWithAbort(context.disconnected, AbortSignal.timeout(1_000));
         expect(context.request().url.searchParams.get("path")).toBe(path);
-        expect(context.request().headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(owner.gatewayId);
-        expect(context.request().headers.get("X-BoxTeam-Workspace-Id")).toBe(owner.workspaceId);
+        expect(context.request().headers.get("X-Backyard-Target-Gateway-Id")).toBe(owner.gatewayId);
+        expect(context.request().headers.get("X-Backyard-Workspace-Id")).toBe(owner.workspaceId);
         expect(context.request().headers.get("Range")).toBe(range ? "bytes=0-1" : null);
       } finally { context.complete(); await outcome; }
     });

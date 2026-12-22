@@ -31,7 +31,7 @@ def runtime_context_decision(
         decision_kind="base" if state else "observe_pending", revision=sha256_jcs({"content": message.content, "metadata": message.metadata}),
         tracking_status="tracked" if state else None, pending_only=True, content=message.content,
         item_id=item_id, turn_scope="ambient",
-        extensions={"boxteam.checkpoint.annotations": {
+        extensions={"backyard.checkpoint.annotations": {
             "extension_version": "1", "protection": "public", "value": dict(message.metadata),
         }},
     )

@@ -97,7 +97,7 @@ def integration_workspace_config_path(
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     # 目标后端反向查询 Gateway Skill 来源也必须指向本测试控制面。
     with pytest.MonkeyPatch.context() as environment:
-        environment.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{scripted_debug_gateway_port}")
+        environment.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{scripted_debug_gateway_port}")
         yield str(config_path)
 
 
@@ -122,9 +122,9 @@ async def result_client(
     )
     definitions = result_server_receipts_path.with_name("definitions.json")
     plugin_configuration = {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
+        "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": prepared_mcp_stdio_version,
                                    "plugin_id": "stdio", "enabled": True}]},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             "command": sys.executable,
             "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"),
                      str(definitions), str(result_server_receipts_path)],
@@ -134,7 +134,7 @@ async def result_client(
     await _publish(target, {"plugins": plugin_configuration, "mcp": {"servers": {"result": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": gateway_id, "workspace_id": workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": prepared_mcp_stdio_version,
+            "package_id": "backyard.mcp-stdio", "package_version": prepared_mcp_stdio_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"mcp-result-plugin-{request.node.name}")
@@ -191,7 +191,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
         assert media["content"][offset + 1]["image_url"]["url"] == f"data:image/png;base64,{RESULT_IMAGE_BASE64}"
         assert media["content"][offset + 2]["input_audio"] == {"data": RESULT_AUDIO_BASE64, "format": "wav"}
     workspace = Path(integration_workspace_root_path)
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         items = cold._storage.storage.read_items(session, thread)
         for record in records:
             identity = record["identity"]
@@ -219,7 +219,7 @@ async def test_product_discovery_parallel_results_and_cold_checkpoint(
         assert counts == {records[1]["identity"]["model_call_id"]}
     receipts = [json.loads(line) for line in result_server_receipts_path.read_text().splitlines()]
     assert sorted(receipt["arguments"]["result_mode"] for receipt in receipts) == ["error", "success"]
-    ledger = read_lease_snapshot(workspace / ".boxteam/resources.sqlite")
+    ledger = read_lease_snapshot(workspace / ".bkyd/resources.sqlite")
     qualifications = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session
                       and lease["lease_id"].startswith("mcp-prepared:")]
     assert len(qualifications) == len(records)
@@ -288,7 +288,7 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
                        if message.get("role") == "tool" and message.get("tool_call_id") == calls[1]["id"])
     assert json.loads(last_result["content"])["retryable"] is False
     workspace = Path(integration_workspace_root_path)
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         items = cold._storage.storage.read_items(session, thread)
         results = [item for item in items if item.semantic_kind == "tool_result" and item.tool_call_id.endswith(calls[1]["id"])]
         # 现有合同分别保存 request projection 与执行 attempt，不能合并两者身份。
@@ -315,7 +315,7 @@ async def test_product_progress_then_disconnect_keeps_unknown_in_cold_history(
             assembly.validate_hashes()
     received = [json.loads(line) for line in result_server_receipts_path.read_text().splitlines()]
     assert len([row for row in received if row["arguments"].get("call_mode") == "disconnect"]) == 1
-    ledger = read_lease_snapshot(workspace / ".boxteam/resources.sqlite")
+    ledger = read_lease_snapshot(workspace / ".bkyd/resources.sqlite")
     qualifications = [lease for lease in ledger["leases"] if lease["holder_session_id"] == session
                       and lease["lease_id"].startswith("mcp-prepared:")]
     # 断线后的最后一个模型请求仍能说明失败；失效连接已无新的执行资格。

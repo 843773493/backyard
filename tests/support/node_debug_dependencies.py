@@ -23,7 +23,7 @@ def node_debug_binding_snapshot() -> NodeDebugBindingSnapshotDTO:
         type="node_inspector",
         gateway_id="gateway_test",
         workspace_id="00000000-0000-4000-8000-000000000001",
-        package_id="boxteam.debugging",
+        package_id="backyard.debugging",
         plugin_id="debugging",
         package_version="1.0.0",
         package_digest="0" * 64,

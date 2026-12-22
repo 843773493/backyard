@@ -24,7 +24,7 @@ WORKSPACE_ID = "00000000-0000-4000-8000-000000000001"
 @pytest.fixture(autouse=True)
 def _hermetic_gateway_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     """隔离 Gateway 控制面根目录并清掉本机代理环境变量，避免污染真实用户数据。"""
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(tmp_path / "gateway_root"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(tmp_path / "gateway_root"))
     for name in (
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -46,7 +46,7 @@ def _make_request(
     workspace_id: str,
     target_gateway_id: str | None = None,
 ) -> Request:
-    headers = [(b"x-boxteam-workspace-id", workspace_id.encode())]
+    headers = [(b"x-backyard-workspace-id", workspace_id.encode())]
     if target_gateway_id is not None:
         headers.append((TARGET_GATEWAY_ID_HEADER.lower().encode(), target_gateway_id.encode()))
     request = Request(
@@ -108,8 +108,8 @@ async def test_local_proxy_validates_and_forwards_canonical_workspace_identity(
         assert response.status_code == 200
         outgoing, = forwarded
         assert outgoing.url.path == f"/api/v1/workspaces/{WORKSPACE_ID}/workspace"
-        assert outgoing.headers["x-boxteam-workspace-id"] == WORKSPACE_ID
-        assert outgoing.headers["X-BoxTeam-Gateway-Id"] == registry.gateway_id
+        assert outgoing.headers["x-backyard-workspace-id"] == WORKSPACE_ID
+        assert outgoing.headers["X-Backyard-Gateway-Id"] == registry.gateway_id
         assert outgoing.headers["X-Request-ID"] == "req_route_ref"
         assert isinstance(response, StreamingResponse)
         assert registry.route_reference_counts(target.key) == (1, 0)

@@ -18,7 +18,7 @@ export async function verifyInstalledWorkspace(url) {
   const active = catalog.items?.find((item) => item.workspace_id === selected?.workspace_id && item.gateway_id === selected?.gateway_id);
   if (!active?.workspace_id) throw new Error("实际 Gateway 没有可用工作区");
   const workspace = await json("/api/v1/workspace", { ...headers,
-    "X-BoxTeam-Workspace-Id": active.workspace_id, "X-BoxTeam-Target-Gateway-Id": active.gateway_id });
+    "X-Backyard-Workspace-Id": active.workspace_id, "X-Backyard-Target-Gateway-Id": active.gateway_id });
   const page = await fetch(new URL("/", url), { signal });
   if (!page.ok || !(await page.text()).includes('id="workbench"')) {
     throw new Error(`Gateway 未提供内置工作台: HTTP ${page.status}`);

@@ -33,7 +33,7 @@ test("工作区信息只按完整 owner 收集子节点，JSON 保留原生 UUID
   expect(extractWorkspaceSelectionFromClipboardText(gatewayWorkspaceKey(otherParent))).toBe(gatewayWorkspaceKey(otherParent));
 });
 
-test.each([parentId, "gw_parent", '{"kind":"boxteam_workspace_information","workspace":{"workspace_id":"uuid"}}'])(
+test.each([parentId, "gw_parent", '{"kind":"backyard_workspace_information","workspace":{"workspace_id":"uuid"}}'])(
   "缺少 Gateway 的剪贴板内容不补当前工作区：%s", text => {
     expect(() => extractWorkspaceSelectionFromClipboardText(text)).toThrow("Gateway／UUID");
   },

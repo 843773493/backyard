@@ -65,9 +65,9 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     await install_plugin_async(lambda path, payload: case.client.post(path, json=payload),
         gateway_id=case.gateway_id, path=str(prepared_mcp_stdio_package))
     await _publish(case, {"plugins": {
-        "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+        "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "enabled": True}]},
-        "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+        "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
             "command": sys.executable, "args": server_args, "cwd": str(Path.cwd()),
         }}}},
     }}, f"loss-enable-{boundary}")
@@ -75,7 +75,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     await _publish(case, {"mcp": {"servers": {"probe": {
         "enabled": True, "transport": "plugin", "service": {
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+            "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
             "plugin_id": "stdio", "service_id": "mcp",
         },
     }}}}, f"loss-connect-{boundary}")
@@ -183,7 +183,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         failed = await _plugin(case, state="failed")
         assert failed["binding"]["enabled"] is True
         assert failed["instance"] == original_plugin["instance"]
-        old_route = (f"/api/gateway/service-plugins/boxteam.mcp-stdio/stdio/instances/"
+        old_route = (f"/api/gateway/service-plugins/backyard.mcp-stdio/stdio/instances/"
             f"{original_plugin['instance']['instance_id']}/services/mcp/?package_version={case.package_version}"
             f"&workspace_id={case.workspace_id}")
         rejected = await case.client.post(old_route, json={"jsonrpc": "2.0", "id": "old-instance", "method": "tools/list"})
@@ -191,7 +191,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
         assert (await _plugin(case, state="failed"))["instance"] == original_plugin["instance"], "状态或业务访问不能重启插件"
         restarted_plugin = await case.client.post("/api/gateway/service-plugins/restart", json={
             "gateway_id": case.gateway_id, "workspace_id": case.workspace_id,
-            "package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
+            "package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio",
             "revision": failed["revision"],
         })
         restarted_plugin.raise_for_status()
@@ -228,7 +228,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
     assert [row["arguments"] for row in actual if not row.get("cancelled")] == ([
         {"proof": "lost", "call_mode": "wait"},
     ] if boundary == "inflight" else []) + [{"proof": "new"}] + ([{"proof": "after-plugin-crash"}] if resumed_job else [])
-    with RolloutCheckpointSaver(case.workspace_root / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace_root / ".bkyd/sessions") as cold:
         with cold._storage.storage.read_connection(session, thread) as connection:
             executions = connection.execute("SELECT job_id,outcome FROM executions ORDER BY created_at").fetchall()
         assert executions == [(lost_job, "execution_lost"), (new_job, "completed")] + ([(resumed_job, "completed")] if resumed_job else [])
@@ -251,7 +251,7 @@ async def test_backend_loss_keeps_plugin_and_never_replays_original_call(
             assembly.validate_hashes()
     await _publish(case, {"mcp": {"servers": {}}, "plugins": {"runtime": {"entries": []}}}, "loss-unbind")
     response = await case.client.post("/api/gateway/service-plugins/uninstall", json={
-        "gateway_id": case.gateway_id, "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+        "gateway_id": case.gateway_id, "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
     })
     response.raise_for_status()
     assert receipts.is_file(), "物理卸载不能删除业务收据"

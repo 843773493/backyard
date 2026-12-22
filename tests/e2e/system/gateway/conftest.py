@@ -34,16 +34,16 @@ def docker_e2e_paths(request: pytest.FixtureRequest) -> GatewayTargetE2EPaths:
         / "default_test_workspace",
     )
     container_test_root = (
-        f"/opt/boxteam-dev/repository/out/tests/{relative_test_path.as_posix()}"
+        f"/opt/backyard-dev/repository/out/tests/{relative_test_path.as_posix()}"
     )
     container_remote_workspace = f"{container_test_root}/workspace"
-    container_boxteam_home = f"{container_test_root}/artifacts/home"
+    container_backyard_home = f"{container_test_root}/artifacts/home"
     return GatewayTargetE2EPaths(
         root=root,
         local_workspace=local_workspace,
         artifacts=artifacts,
         remote_workspace=container_remote_workspace,
-        remote_boxteam_home=container_boxteam_home,
+        remote_backyard_home=container_backyard_home,
     )
 
 

@@ -63,7 +63,7 @@ class CanonicalItemSink:
         self._on_history_changed = on_history_changed
         self._on_items_committed = on_items_committed
 
-    async def append(self, items: Sequence[object]) -> None:
+    async def append(self, items: Sequence[object], *, context_selected: bool = True) -> None:
         typed_items = tuple(
             item for item in items if isinstance(item, CanonicalItemRecord)
         )
@@ -76,7 +76,7 @@ class CanonicalItemSink:
         def commit() -> None:
             self._append_items(
                 self._session_id, typed_items, thread_id=self._thread_id,
-                checkpoint_ns=self._checkpoint_ns,
+                checkpoint_ns=self._checkpoint_ns, context_selected=context_selected,
             )
             self._observe_committed(typed_items)
 

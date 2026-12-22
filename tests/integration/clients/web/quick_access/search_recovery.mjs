@@ -56,17 +56,17 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   }).toBe(true);
   result.editorBackupFacts = [ownerA, ownerB].map((owner, index) => {
     const backup = backups.find(backup => backup.text.includes(`backup-only-${index === 0 ? 'A' : 'B'} 🧪`));
-    const metadata = JSON.parse(backup.text.split('\n').find(line => line.startsWith('# BoxTeamScope: ')).slice('# BoxTeamScope: '.length));
+    const metadata = JSON.parse(backup.text.split('\n').find(line => line.startsWith('# BackyardScope: ')).slice('# BackyardScope: '.length));
     expect(metadata.workspaces.map(target => [target.gatewayId, target.workspaceId, target.rootUri])).toEqual([
       [owner.gatewayId, owner.workspaceId, owner.root],
     ]);
     return { key: backup.key, scope: metadata };
   });
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   const beforeRestore = result.searches.length;
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(a.locator('.boxteam-search-scope')).toContainText('home');
-  await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+  await expect(a.locator('.backyard-search-scope')).toContainText('home');
+  await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
   await expect(lines(a)).toContainText('backup-only-A 🧪');
   await expect(lines(b)).toContainText('backup-only-B 🧪');
   // 未保存的自定义正文仅存在原 backup，恢复不能靠重新搜索生成。
@@ -98,7 +98,7 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
     await command('_workbench.open', await fileUri(ownerB), [1, { pinned: true }]);
     await command('search.action.openEditor', { query: 'foreign-buffer', location: 'reuse', triggerSearch: true,
       contextLines: 0, useExcludeSettingsAndIgnoreFiles: false, onlyOpenEditors: false });
-    await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+    await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
     await expect(lines(b)).toContainText('foreign-buffer quickscope');
     release();
     await expect.poll(() => page.evaluate(() => globalThis.lateSearchOpen)).toEqual({ done: true });
@@ -129,7 +129,7 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   const observeAdmission = request => {
     if (request.method() !== 'POST' || new URL(request.url()).pathname !== '/api/v1/workspace/files/references') return;
     const headers = request.headers();
-    admissions.push({ gatewayId: headers['x-boxteam-target-gateway-id'], workspaceId: headers['x-boxteam-workspace-id'],
+    admissions.push({ gatewayId: headers['x-backyard-target-gateway-id'], workspaceId: headers['x-backyard-workspace-id'],
       paths: request.postDataJSON().paths });
   };
   // 文件引用先准入原 owner；失效时不得再分发搜索或改投复用原路径的 C。
@@ -137,7 +137,7 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   page.on('request', observeAdmission);
   try {
     const rejectedResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/workspace/files/references'
-      && response.request().headers()['x-boxteam-workspace-id'] === ownerB.workspaceId);
+      && response.request().headers()['x-backyard-workspace-id'] === ownerB.workspaceId);
     await input(b).fill('quickscope');
     await input(b).press('Enter');
     const rejected = await rejectedResponse;
@@ -166,7 +166,7 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
     expect(admissions.flatMap(request => request.paths)).toContain(ownerB.root + '/quick-scope.txt');
     expect((await searchFault(page, 'quickscope')).reads).toEqual([]);
     expect(result.searches.slice(beforeMissing)).toEqual([]);
-    await expect(b.locator('.boxteam-search-scope')).toContainText('搜索隔离 B');
+    await expect(b.locator('.backyard-search-scope')).toContainText('搜索隔离 B');
     await expect(input(b)).toHaveValue('quickscope');
     expect(await lines(b).allTextContents()).toEqual(previousResults);
     result.editorRejectedOwner = { gatewayId: ownerB.gatewayId, workspaceId: ownerB.workspaceId,
@@ -185,9 +185,9 @@ export async function verifySearchRecovery({ page, command, api, result, fileUri
   expect(relocated.workspace_id).toBe(ownerB.workspaceId);
   await rerun(b, 'quickscope', 'foreign-buffer quickscope', ownerB);
   await expect(lines(b)).not.toContainText('replacement-C');
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await expect(b.locator('.boxteam-search-scope')).toContainText('迁移后的搜索隔离 B');
+  await expect(b.locator('.backyard-search-scope')).toContainText('迁移后的搜索隔离 B');
   await rerun(a, 'dirtyword', 'dirtyword quickscope', ownerA);
   await rerun(b, 'quickscope', 'foreign-buffer quickscope', ownerB);
   await expect(lines(b)).not.toContainText('replacement-C');

@@ -57,7 +57,7 @@ def browser_backend(
             port=port_block.port(0),
             log_name="browser-view-backend",
             asgi_app="tests.support.e2e_control.backend_app:app",
-            env_overrides={**replay.environment, "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}"},
+            env_overrides={**replay.environment, "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}"},
         )
         try:
             yield f"http://127.0.0.1:{backend.port}", workspace_root, replay

@@ -16,13 +16,13 @@
   justify-content: space-between;
   gap: 10px;
   padding: 0 8px;
-  border-bottom: var(--bt-surface-border);
+  border-bottom: var(--bkyd-surface-border);
   flex: 0 0 auto;
   min-width: 0;
 }
 
 .agent-state-title {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   font-weight: 700;
   min-width: 0;
   overflow: hidden;
@@ -36,8 +36,8 @@
   gap: 8px;
   flex: 0 1 auto;
   min-width: 0;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   white-space: nowrap;
 }
 
@@ -49,39 +49,17 @@
 .agent-state-debug-note {
   margin: 8px 12px;
   padding: 8px 10px;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
-  background: var(--bt-selection-muted-background);
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  background: var(--bkyd-selection-muted-background);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
   flex: 0 0 auto;
 }
 
 /* 非法 JSONL 行的可见诊断：原文快照是排查 checkpoint 的唯一依据，不能被静默丢弃。 */
-.agent-state-invalid-lines {
-  flex: 0 0 auto;
-  margin: 0 12px 8px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: var(--bt-font-size);
-  line-height: 1.45;
-}
-
-.agent-state-invalid-lines summary {
-  width: max-content;
-  margin-top: 4px;
-  cursor: pointer;
-}
-
-.agent-state-invalid-lines code {
-  display: block;
-  max-height: 90px;
-  margin-top: 4px;
-  overflow: auto;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
+.agent-state-panel > .diagnostic-details { flex: none; margin: 0 12px 8px; }
 
 .agent-state-summary {
   margin: 0 12px 8px;
@@ -94,10 +72,10 @@
 
 .agent-state-summary div {
   min-width: 0;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
   padding: 8px;
-  background: var(--bt-input-background);
+  background: var(--bkyd-input-background);
 }
 
 .agent-state-summary span,
@@ -109,15 +87,15 @@
 
 .agent-state-summary span {
   margin-bottom: 4px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .agent-state-summary strong {
   max-height: 7.5em;
   overflow: auto;
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
 }
 
 @container (max-width: 760px) {
@@ -130,13 +108,13 @@
   flex: 1 0 120px;
   min-height: 0;
   margin: 0 12px 12px;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 6px;
   overflow: auto;
   scrollbar-gutter: stable;
   scrollbar-width: thin;
-  scrollbar-color: var(--bt-scrollbar-background) transparent;
-  background: var(--bt-surface-background);
+  scrollbar-color: var(--bkyd-scrollbar-background) transparent;
+  background: var(--bkyd-surface-background);
 }
 
 .agent-state-raw:not([open]) {
@@ -148,9 +126,9 @@
   top: 0;
   cursor: pointer;
   padding: 8px 10px;
-  color: var(--bt-text-muted);
-  background: var(--bt-input-background);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-reading-foreground);
+  background: var(--bkyd-sticky-background);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .agent-state-jsonl {
@@ -159,17 +137,17 @@
   padding: 12px;
   white-space: pre-wrap;
   word-break: break-word;
-  background: var(--bt-surface-background);
-  color: var(--bt-text-primary);
+  background: var(--bkyd-surface-background);
+  color: var(--bkyd-text-primary);
   font-family: var(
-    --bt-font-family-mono,
+    --bkyd-font-family-mono,
     ui-monospace,
     SFMono-Regular,
     Consolas,
     "Liberation Mono",
     monospace
   );
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   line-height: 1.55;
 }
 
@@ -184,11 +162,11 @@
 
 .agent-state-raw::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: var(--bt-scrollbar-background);
+  background: var(--bkyd-scrollbar-background);
 }
 
 .agent-state-raw::-webkit-scrollbar-thumb:hover {
-  background: var(--bt-scrollbar-hover-background);
+  background: var(--bkyd-scrollbar-hover-background);
 }
 
 .agent-state-list {
@@ -199,13 +177,13 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: var(--bt-surface-background);
+  background: var(--bkyd-surface-background);
 }
 
 .agent-state-card {
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
   border-radius: 8px;
-  background: var(--bt-input-background);
+  background: var(--bkyd-input-background);
   padding: 10px;
   display: flex;
   flex-direction: column;
@@ -231,9 +209,9 @@
 }
 
 .agent-state-role {
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
 }
 
 .agent-state-type,
@@ -245,9 +223,9 @@
   white-space: nowrap;
   border-radius: 999px;
   padding: 2px 7px;
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-text-muted);
-  background: color-mix(in srgb, var(--bt-text-primary) 7%, transparent);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-muted);
+  background: color-mix(in srgb, var(--bkyd-text-primary) 7%, transparent);
 }
 
 .agent-state-blocks,
@@ -263,8 +241,8 @@
 .agent-state-tool,
 .agent-state-attachment {
   border-radius: 6px;
-  border: var(--bt-surface-border);
-  background: color-mix(in srgb, var(--bt-surface-background) 78%, transparent);
+  border: var(--bkyd-surface-border);
+  background: color-mix(in srgb, var(--bkyd-surface-background) 78%, transparent);
   overflow: hidden;
   min-width: 0;
 }
@@ -274,8 +252,8 @@
   flex-wrap: wrap;
   gap: 6px;
   padding: 7px 8px;
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-muted);
 }
 
 .agent-state-attachment span {
@@ -284,7 +262,7 @@
 }
 
 .agent-state-attachment-name {
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   font-weight: 700;
 }
 
@@ -302,7 +280,7 @@
   flex: 0 0 64px;
   object-fit: cover;
   border-radius: 6px;
-  border: var(--bt-surface-border);
+  border: var(--bkyd-surface-border);
 }
 
 .agent-state-image-meta {
@@ -310,8 +288,8 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
 }
 
 .agent-state-image-meta span {
@@ -322,15 +300,15 @@
 }
 
 .agent-state-block.block-image {
-  border-color: color-mix(in srgb, var(--bt-focus-border) 45%, var(--bt-border));
+  border-color: color-mix(in srgb, var(--bkyd-focus-border) 45%, var(--bkyd-border));
 }
 
 .agent-state-block-label {
   padding: 5px 8px;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
-  color: var(--bt-text-muted);
-  border-bottom: var(--bt-surface-border);
+  color: var(--bkyd-text-muted);
+  border-bottom: var(--bkyd-surface-border);
 }
 
 .agent-state-block pre,
@@ -342,29 +320,29 @@
   white-space: pre-wrap;
   word-break: break-word;
   font-family: var(
-    --bt-font-family-mono,
+    --bkyd-font-family-mono,
     ui-monospace,
     SFMono-Regular,
     Consolas,
     "Liberation Mono",
     monospace
   );
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   line-height: 1.5;
 }
 
 .agent-state-block.block-reasoning {
-  border-color: color-mix(in srgb, var(--bt-status-warning) 45%, transparent);
+  border-color: color-mix(in srgb, var(--bkyd-status-warning) 45%, transparent);
 }
 
 .agent-state-block.block-reasoning .agent-state-block-label {
-  color: var(--bt-status-warning);
+  color: var(--bkyd-status-warning);
 }
 
 .agent-state-tool-head {
   justify-content: space-between;
   padding: 6px 8px;
-  border-bottom: var(--bt-surface-border);
+  border-bottom: var(--bkyd-surface-border);
 }
 
 .agent-state-tool-name {
@@ -372,14 +350,14 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--bt-font-size-small);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
-  color: var(--bt-button-background);
+  color: var(--bkyd-button-background);
 }
 
 .agent-state-tool-result-id {
-  font-size: var(--bt-font-size-small);
-  color: var(--bt-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  color: var(--bkyd-text-muted);
   word-break: break-all;
 }
 

@@ -24,7 +24,7 @@ from tests.support.gateway_config import (
 from tests.support.plugin_package import native_plugin_target
 
 DEVELOPER_TOOLS_PLUGIN_IDS = frozenset({"terminal", "browser", "debugging"})
-DEVELOPER_TOOLS_PACKAGE_ID = "boxteam.developer-tools"
+DEVELOPER_TOOLS_PACKAGE_ID = "backyard.developer-tools"
 
 
 def prepared_developer_tools_installation(package_root: Path) -> InstalledPluginPackage:
@@ -36,14 +36,14 @@ def prepared_developer_tools_installation(package_root: Path) -> InstalledPlugin
 
 
 def seed_developer_tools_package(
-    package_root: Path, boxteam_home: Path, *, workspace_defaults: bool = False,
+    package_root: Path, backyard_home: Path, *, workspace_defaults: bool = False,
 ) -> Path:
     """为只验运行的场景播种已安装制品，按需启用新工作区默认绑定。"""
     installed = prepared_developer_tools_installation(package_root)
     package_id, version = installed.manifest.package_id, installed.manifest.version
-    boxteam_home = boxteam_home.resolve()
-    observe_test_path(boxteam_home, "workspace")
-    target_store = PluginPackageStore(boxteam_home / "plugins" / "packages")
+    backyard_home = backyard_home.resolve()
+    observe_test_path(backyard_home, "workspace")
+    target_store = PluginPackageStore(backyard_home / "plugins" / "packages")
     target = target_store.root / package_id / version
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(installed.root, target)
@@ -51,7 +51,7 @@ def seed_developer_tools_package(
         builtin = read_jsonc_object(Path.cwd() / "configs/gateway_inline.jsonc")
         entries = builtin["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
         selected = [dict(entry, package_version=version) for entry in entries if entry["package_id"] == package_id]
-        set_test_workspace_plugin_defaults(prepare_test_home(boxteam_home), selected)
+        set_test_workspace_plugin_defaults(prepare_test_home(backyard_home), selected)
     return target
 
 
@@ -81,7 +81,7 @@ async def enable_developer_tools_plugins(
     if not plugin_ids or len(set(plugin_ids)) != len(plugin_ids) or set(plugin_ids) - DEVELOPER_TOOLS_PLUGIN_IDS:
         raise ValueError(f"开发工具插件列表无效: {plugin_ids}")
     await wait_for_workspace_plugin_handoff(client, gateway_id=gateway_id, workspace_id=workspace_id)
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Target-Gateway-Id": gateway_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Target-Gateway-Id": gateway_id}
     source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     loaded = await client.get(source_path, headers=headers)
     loaded.raise_for_status()
@@ -129,7 +129,7 @@ def prepare_developer_tools_configuration(
 ) -> None:
     """设置隔离 Workspace 的 Gateway URL，并为所选开发工具预置绑定。"""
 
-    config_path = workspace_root / ".boxteam" / "workspace.jsonc"
+    config_path = workspace_root / ".bkyd" / "workspace.jsonc"
     config_path.parent.mkdir(parents=True, exist_ok=True)
     config = commentjson.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {
         "config_version": WORKSPACE_CONFIG_VERSION,
@@ -179,7 +179,7 @@ def prepare_developer_tools_configuration(
 
 def build_developer_tools_package(project_root: Path, archive: Path, *, receipt: Path | None = None) -> None:
     bun = shutil.which("bun")
-    node = os.environ.get("BOXTEAM_NODE_BIN") or shutil.which("node")
+    node = os.environ.get("BACKYARD_NODE_BIN") or shutil.which("node")
     if not bun or not node:
         raise RuntimeError("开发工具插件打包需要 Bun 和目标 Node")
     subprocess.run(

@@ -14,10 +14,12 @@ class RuntimeShutdownRequest(BaseModel):
 
 class RuntimeShutdownAccepted(RuntimeShutdownRequest):
     accepted: Literal[True]
+    grace_period_seconds: int = Field(gt=0)
 
 
 class RuntimeWorkspaceMountRequest(RuntimeShutdownRequest):
     workspace_root: str = Field(min_length=1)
+    plugin_creation: dict[str, object] | None = None
 
 
 class RuntimeWorkspaceMembership(RuntimeShutdownRequest):

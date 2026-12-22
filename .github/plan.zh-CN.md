@@ -87,9 +87,9 @@
 创建一个能防止后期重写的仓库结构：
 
 ```text
-src\proto\boxteam\agent_phase1.proto
-src\proto\boxteam\agent_phase2.proto
-src\proto\boxteam\agent_phase3.proto
+src\proto\backyard\agent_phase1.proto
+src\proto\backyard\agent_phase2.proto
+src\proto\backyard\agent_phase3.proto
 /services
   /gateway
   /stateless-agent

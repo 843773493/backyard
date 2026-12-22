@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import psutil
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.filesystem import _permissions as file_permissions
 from app.gateway.runtime import process_lifecycle, process_logs
@@ -361,7 +361,7 @@ def test_long_working_directory_starts_in_the_original_directory(
 @pytest.fixture
 def logged_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     handles = []
-    monkeypatch.setenv("BOXTEAM_LAUNCHER_CONTROL", json.dumps({"pid": os.getppid()}))
+    monkeypatch.setenv("BACKYARD_LAUNCHER_CONTROL", json.dumps({"pid": os.getppid()}))
 
     def start(script: str = "import time; time.sleep(60)", *, role: str = "backend", instance: int = 12345):
         store = ProcessLogStore(tmp_path / "logs", contract=replace(load_runtime_log_contract(), max_bytes=1))
@@ -638,7 +638,7 @@ def test_process_state_verifies_inherited_descriptors(
         command = [sys.executable, "-c", """
 from dataclasses import asdict
 import json
-from boxteam_plugin_sdk.logging import configure_application_logging, runtime_logging_state
+from backyard_plugin_sdk.logging import configure_application_logging, runtime_logging_state
 configure_application_logging(service='backend')
 print(json.dumps(asdict(runtime_logging_state())), flush=True)
 """]
@@ -646,7 +646,7 @@ print(json.dumps(asdict(runtime_logging_state())), flush=True)
         node = shutil.which("node")
         assert node is not None
         command = [node, "--input-type=module", "--eval", """
-import { runtimeLoggingState } from '@boxteam/plugin-sdk/logging';
+import { runtimeLoggingState } from '@backyard/plugin-sdk/logging';
 console.log(JSON.stringify(runtimeLoggingState('terminal')));
 """]
     store = ProcessLogStore(tmp_path)
@@ -659,7 +659,7 @@ console.log(JSON.stringify(runtimeLoggingState('terminal')));
             other.write_text("other", encoding="utf-8")
             sink["path"] = str(other)
         result = subprocess.run(
-            command, env={**os.environ, "PYTHONIOENCODING": "utf-8", "BOXTEAM_RUNTIME_LOG_SINK": json.dumps(sink)},
+            command, env={**os.environ, "PYTHONIOENCODING": "utf-8", "BACKYARD_RUNTIME_LOG_SINK": json.dumps(sink)},
             stdout=subprocess.PIPE if mismatch == "stdout" else stream,
             stderr=subprocess.PIPE if mismatch == "stderr" else stream,
             check=False, text=True, encoding="utf-8", timeout=15,
@@ -729,7 +729,7 @@ if {handoff!r}: process.release_handoff()
 os._exit(0)
 """
     result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
-        env={**os.environ, "BOXTEAM_LAUNCHER_CONTROL": json.dumps({"pid": os.getpid()})}, check=False, timeout=10)
+        env={**os.environ, "BACKYARD_LAUNCHER_CONTROL": json.dumps({"pid": os.getpid()})}, check=False, timeout=10)
     assert result.returncode == 0, result.stderr
     store = ProcessLogStore(tmp_path)
     path = store.path_for("backend", 12345)

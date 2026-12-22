@@ -1,6 +1,6 @@
 ## Context
 
-固定 Code OSS 上游的 SCM 面板通过 Git 扩展贡献输入框、菜单和命令；扩展在 Node 宿主调用实际 Git CLI。BoxTeam 的 Web 和 Electron renderer 共用 Workbench，目标可以通过 Gateway 位于另一台机器。现在 `workspace/sourceControl.ts` 接的是自己的只读 Provider，且构建转换强制显示单仓库行；工作区后端已有 Git 根识别、状态、按需比较和共享观察。
+固定 Code OSS 上游的 SCM 面板通过 Git 扩展贡献输入框、菜单和命令；扩展在 Node 宿主调用实际 Git CLI。Backyard 的 Web 和 Electron renderer 共用 Workbench，目标可以通过 Gateway 位于另一台机器。现在 `workspace/sourceControl.ts` 接的是自己的只读 Provider，且构建转换强制显示单仓库行；工作区后端已有 Git 根识别、状态、按需比较和共享观察。
 
 ## Goals / Non-Goals
 
@@ -29,7 +29,7 @@
 | `extensions/git/src/commands.ts` 的合并／变基引用选择 | 引用项依赖扩展宿主的本地化、时间格式、配置和仓库对象 | 复用引用分组、当前分支／远端排除、上游项和引用行渲染；沿 Workbench Quick Pick 及 `git.showReferenceDetails` 读取目标引用。继续／中止消费同一状态快照中的实际 Git 操作状态；不维护客户端合并记录。 |
 | `extensions/git/src/model.ts` | 仓库发现引用 Node 文件系统和本机 workspace | 提取父仓库通知的方法体；发现归目标 Git owner，提示及设置由 Workbench 提供。 |
 | `extensions/git/src/repository.ts`、`src/vs/workbench/contrib/scm` | 扩展仓库运行在 Node，不能在 renderer 直连目标的 Git 进程 | 读取目标仓库状态，通过原 `ISCMProvider` 接入原生布局、资源组与提交输入；复用上游活动栏计数，提交提示直接使用状态中的活动分支；打开文件和比较复用上游菜单及 Workbench 设置，Git 对象侧交按需文本 provider，可写文件侧归现有文件 provider。 |
-| `src/vs/workbench/contrib/scm/browser/activity.ts`、`scmViewPane.ts` 和 `scmViewService.ts` | 上游从 `file:` 路径取仓库名，并使用原生窗口的工作区目录计算路径说明 | BoxTeam 仓库用目标端提供的仓库名和仓库根内相对路径，原状态栏、树行、键盘搜索及辅助技术标签沿用同一显示信息。执行仍使用原资源 URI。 |
+| `src/vs/workbench/contrib/scm/browser/activity.ts`、`scmViewPane.ts` 和 `scmViewService.ts` | 上游从 `file:` 路径取仓库名，并使用原生窗口的工作区目录计算路径说明 | Backyard 仓库用目标端提供的仓库名和仓库根内相对路径，原状态栏、树行、键盘搜索及辅助技术标签沿用同一显示信息。执行仍使用原资源 URI。 |
 | `extensions/git/src/statusbar.ts`、`actionButton.ts`、`postCommitCommands.ts` | 按钮决策依赖 Node 仓库实例、扩展宿主配置和事件 | 提取适用的上游呈现决策，不改原生 SCM 控件。分支、upstream 和领先／落后来自同一次完整状态读取；Worktree 文件比较等按路径读取无需计算分支差距。提交后同步沿用原仓库与提交前读取的发布选项，用户在提交期间切换工作区不会改投。 |
 | `extensions/git/src/commands.ts` 的分支保护 | 固定上游的 Picomatch 2 使用 Node `path` 和 `process` | 复用上游保护确认和按钮决策，浏览器用 Workbench 锁文件已有的 Picomatch 4 POSIX 入口匹配 Git 引用名。普通 glob 渠道不依赖入口平台，极端 glob 仍可能受 Picomatch 主版本差异影响。 |
 | `extensions/git/package.json` 的图谱引用动作与多文件 Diff 工具栏 | 动作收到上游扩展仓库对象或 Git URI | 保留原生菜单、子菜单和工具栏上下文；图谱创建分支绑定所选完整提交，本地分支和标签的删除交同一目标 Git owner。标签删除绑定原标签对象，多文件 Diff 的暂存或取消暂存沿用该文件所在的原分组和 Git 工作树。 |
@@ -47,9 +47,9 @@
 
 两个接缝足够：Workbench 的 Git 工作区来源接产品工作区选择；需要文件系统、Git 进程、凭据或网络的动作交实际目标后端。通过原生接口接回领域状态，不在浏览器重写 Git 语义或建立第二个状态 owner。移除旧只读 Provider 的独有 UI／菜单以及强制显示仓库行的特判，保留单一生效的 Git 前端链路。仓库根身份、暂存区、提交、分支、历史和冲突优先用对应的上游入口展示，不新增产品版按钮、状态行或对话框。
 
-未投影的固定上游命令包括三个入口机 OS 文件定位命令、三个扩展宿主 API、将远端编辑会话继续到入口机克隆的命令，以及菜单条件写为 `false` 的 `git.unstageChange`。Workbench 仍通过上游的选区取消暂存和原生资源管理器定位。入口机 Git 的可执行文件发现、旧版本提示、终端认证、AskPass 和 GitHub 认证属于上游本机扩展的运行职责，目标工作区继续使用该机器的 Git、Git 配置及原凭据链。目标 Git 直接返回失败、完整状态及已确认后的修改；浏览器保留原生诊断通道，不读取任意 Git stdout、不隐藏不完整状态，也不在目标回执之前改写 index 镜像。上游的 AI 共同作者设置依赖其编辑归因服务，BoxTeam 不据此修改提交说明。
+未投影的固定上游命令包括三个入口机 OS 文件定位命令、三个扩展宿主 API、将远端编辑会话继续到入口机克隆的命令，以及菜单条件写为 `false` 的 `git.unstageChange`。Workbench 仍通过上游的选区取消暂存和原生资源管理器定位。入口机 Git 的可执行文件发现、旧版本提示、终端认证、AskPass 和 GitHub 认证属于上游本机扩展的运行职责，目标工作区继续使用该机器的 Git、Git 配置及原凭据链。目标 Git 直接返回失败、完整状态及已确认后的修改；浏览器保留原生诊断通道，不读取任意 Git stdout、不隐藏不完整状态，也不在目标回执之前改写 index 镜像。上游的 AI 共同作者设置依赖其编辑归因服务，Backyard 不据此修改提交说明。
 
-上游 `workspace.workspaceFolders`、配置范围、文件／仓库选择器和打开目录命令在 Git 接缝内映射所选目标；不修改 Workbench 全局 workspace。Workbench 沿原 `git.*` 设置与默认值解析有效配置，按动作传递必要选项，目标磁盘上的 Git 配置仍由 Git 解释；不把二者合为一份，也不加 BoxTeam 专用的重复开关。命令从文件或编辑器发起时沿其真实 owner 查找仓库，不能用当前焦点或当前浏览选择覆盖资源自身归属；没有明确目标的命令按原选择器流程解析。
+上游 `workspace.workspaceFolders`、配置范围、文件／仓库选择器和打开目录命令在 Git 接缝内映射所选目标；不修改 Workbench 全局 workspace。Workbench 沿原 `git.*` 设置与默认值解析有效配置，按动作传递必要选项，目标磁盘上的 Git 配置仍由 Git 解释；不把二者合为一份，也不加 Backyard 专用的重复开关。命令从文件或编辑器发起时沿其真实 owner 查找仓库，不能用当前焦点或当前浏览选择覆盖资源自身归属；没有明确目标的命令按原选择器流程解析。
 
 工作区后端扩展既有 Git owner；Web/Electron 经同源 `/api/v1/workspace/git/*` 调用有类型的状态、比较、分支查询和操作。Gateway 只透传。不要在浏览器加载 Node Git 扩展、让 Electron 在入口机器另跑一套 Git，或额外引入远程 VS Code 扩展宿主。操作以发起时冻结的目标为准：对已有仓库操作绑定实际工作树；初始化和克隆等入口由选定目标上的目录能力执行，再以新仓库实际身份打开或登记，不要求调用方提供还不存在的仓库 ID。Worktree 创建／打开同理使用显式目的地，不能让上游的本机对话框或 `openFolder` 改投入口机器。文件级参数为该仓库的确切条目（含删除和重命名的原／新路径），分支和 remote 使用目标端选项或明确受支持的类型化输入，不接收原始命令、shell 拼接、任意 cwd 或环境；URL 只在克隆、添加 remote 等本就接受 URL 的显式动作出现。
 

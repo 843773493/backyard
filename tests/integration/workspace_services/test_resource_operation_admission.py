@@ -188,7 +188,7 @@ async def test_terminal_cwd_resolution_does_not_block_peer_http_or_change_native
                     patch.setattr(Path, "resolve", waiting)
                     creating = asyncio.create_task(client.post("/api/v1/resources/terminals", json={
                         "session_id": sid, "retention_scope": "thread", "cwd_relative": cwd,
-                    }, headers={"X-BoxTeam-Gateway-Id": gateway_id}))
+                    }, headers={"X-Backyard-Gateway-Id": gateway_id}))
                     try:
                         await asyncio.wait_for(entered.wait(), 7)
                         assert not expired and not creating.done()

@@ -12,7 +12,7 @@ from datetime import timedelta
 from typing import Literal, TypeVar
 
 import anyio
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain_core.tools import BaseTool
 from pydantic import BaseModel
 

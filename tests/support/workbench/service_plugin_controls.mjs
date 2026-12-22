@@ -17,7 +17,7 @@ export async function selectPluginTarget(page, name) {
 
 export async function selectManagementTargetOption(page, selector, name) {
   await selector.click();
-  const list = page.locator('.boxteam-search-dropdown').getByRole('listbox');
+  const list = page.locator('.backyard-search-dropdown').getByRole('listbox');
   await list.getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
   await list.waitFor({ state: 'hidden' });
 }

@@ -37,28 +37,44 @@ export async function readBrowserView<T>(key: string): Promise<T | undefined> {
 }
 
 /** 读改写共用一个事务，多个 Tab／窗口更新不同字段时不会丢失彼此的修改。 */
-export async function updateBrowserView<T>(key: string, update: (current: T | undefined) => T | undefined): Promise<T | undefined> {
+export async function updateBrowserView<T>(
+  key: string, update: (current: T | undefined, sources: readonly unknown[]) => T | undefined,
+  consumeKeys: readonly string[] = [],
+): Promise<T | undefined> {
+  const [value] = await updateBrowserViews([key, ...consumeKeys], ([current, ...sources]) => [
+    update(current as T | undefined, sources), ...consumeKeys.map(() => undefined),
+  ]);
+  return value as T | undefined;
+}
+
+/** 关联记录需要一起提交时，共用原浏览器视图事务。 */
+export async function updateBrowserViews(keys: readonly [string, ...string[]],
+  update: (current: readonly unknown[]) => readonly unknown[]): Promise<readonly unknown[]> {
   const db = await openBrowserViewDatabase();
   return new Promise((resolve, reject) => {
     const transaction = db.transaction(STORE, "readwrite");
     const store = transaction.objectStore(STORE);
-    const request = store.get(key) as IDBRequest<T | undefined>;
-    let value: T | undefined;
+    const requests = keys.map(key => store.get(key));
+    const changed: string[] = [];
+    let values: readonly unknown[] = [];
     let failure: unknown;
-    let changed = false;
-    request.onsuccess = () => {
+    requests[requests.length - 1]!.onsuccess = () => {
       try {
-        value = update(request.result);
-        if (value === request.result) return;
-        changed = true;
-        if (value === undefined) store.delete(key);
-        else store.put(value, key);
+        const current = requests.map(request => request.result as unknown);
+        values = update(current);
+        keys.forEach((key, index) => {
+          const value = values[index];
+          if (value === current[index]) return;
+          changed.push(key);
+          if (value === undefined) store.delete(key);
+          else store.put(value, key);
+        });
       } catch (error) {
         failure = error;
         transaction.abort();
       }
     };
-    transaction.oncomplete = () => { if (changed) publishChange(key); resolve(value); };
+    transaction.oncomplete = () => { for (const key of changed) publishChange(key); resolve(values); };
     transaction.onabort = () => reject(failure ?? new Error(`保存浏览器视图失败：${transaction.error?.message}`));
   });
 }

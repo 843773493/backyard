@@ -6,7 +6,7 @@ export function normalizePathname(request) {
 }
 
 export function isAgentRequest(request) {
-  return String(request.headers["x-boxteam-actor"] || "").startsWith("agent");
+  return String(request.headers["x-backyard-actor"] || "").startsWith("agent");
 }
 
 const activityActions = new Set([
@@ -21,7 +21,7 @@ export function activityFacts(browser, action, entry, request) {
   if (!browser.persistent || !activityActions.has(action)) return undefined;
   let source = { kind: "user" };
   if (request && isAgentRequest(request)) {
-    const raw = request.headers["x-boxteam-browser-activity"];
+    const raw = request.headers["x-backyard-browser-activity"];
     if (typeof raw !== "string" || raw.length > 2048) throw new Error("持久 Browser 操作缺少实际 Agent 执行身份");
     const facts = JSON.parse(Buffer.from(raw, "base64url").toString());
     source = { kind: "agent" };
@@ -36,7 +36,7 @@ export function activityFacts(browser, action, entry, request) {
 }
 
 export function requestWorkspace(request, url, mountedId) {
-  const header = request.headers["x-boxteam-workspace-id"];
+  const header = request.headers["x-backyard-workspace-id"];
   const queries = url.searchParams.getAll("workspace_id");
   if (Array.isArray(header) || queries.length > 1 || (header && queries[0] && header !== queries[0])) {
     const error = new Error("Browser workspace_id 请求载体冲突");

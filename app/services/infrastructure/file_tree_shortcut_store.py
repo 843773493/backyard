@@ -22,7 +22,7 @@ from app.services.infrastructure.workspace_files.migrations.v2_json_to_v3_json i
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
-_SESSION_FAVORITES_VERSION: Annotated[int, "boxteam.version:workspace.session-file-favorites.json"] = 3
+_SESSION_FAVORITES_VERSION: Annotated[int, "backyard.version:workspace.session-file-favorites.json"] = 3
 
 
 class FileTreeShortcutStore:
@@ -38,7 +38,7 @@ class FileTreeShortcutStore:
         self._path_resolver = path_resolver
         self._file_paths = file_paths
         self._workspace_shortcuts_path = (
-            workspace_root.resolve() / ".boxteam" / "ui" / "file-tree-shortcuts.json"
+            workspace_root.resolve() / ".bkyd" / "ui" / "file-tree-shortcuts.json"
         )
         self._workspace_shortcuts_lock = Lock()
         self._initialize_session_snapshots()

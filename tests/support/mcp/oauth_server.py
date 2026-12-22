@@ -80,11 +80,11 @@ class OAuthEndpoint:
     async def register(self, request: Request) -> Response:
         self.registrations += 1
         self.metadata = OAuthClientMetadata.model_validate(await request.json())
-        return JSONResponse({**self.metadata.model_dump(mode="json"), "client_id": "boxteam-test-client"}, status_code=201)
+        return JSONResponse({**self.metadata.model_dump(mode="json"), "client_id": "backyard-test-client"}, status_code=201)
 
     async def authorize(self, request: Request) -> Response:
         values = dict(request.query_params)
-        if (values.get("client_id") != "boxteam-test-client" or values.get("code_challenge_method") != "S256"
+        if (values.get("client_id") != "backyard-test-client" or values.get("code_challenge_method") != "S256"
                 or self.metadata is None
                 or values.get("redirect_uri") not in [str(uri) for uri in self.metadata.redirect_uris or []]):
             return Response(status_code=400)

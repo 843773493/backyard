@@ -19,7 +19,7 @@ import { errorMessage, isErrorReported } from '../../../web/src/utils/errorMessa
 import { getGatewayClientRecovery } from '../../../web/src/api/gateway/clientRecovery.js';
 import type { WorkspaceIdentityRecoveryReport } from '../../../web/src/state/workspaceIdentityMigration/recovery.js';
 
-const commandId = 'boxteam.localData.manage';
+const commandId = 'backyard.localData.manage';
 
 /** 只有宿主汇总数据库通知；业务 owner 仍持有原意图与持久化事务。 */
 class LocalDataContribution extends Disposable {
@@ -45,7 +45,7 @@ class LocalDataContribution extends Disposable {
         const receipt = await getGatewayClientRecovery(0);
         if (disposed) return;
         if (!receipt.workspace_identity) throw new Error(t('localData.noRecoveryReceipt'));
-        const report = (await commands.executeCommand<WorkspaceIdentityRecoveryReport>('boxteam.workspaceIdentity.importRecovery', receipt.workspace_identity, { automatic: true }))!;
+        const report = (await commands.executeCommand<WorkspaceIdentityRecoveryReport>('backyard.workspaceIdentity.importRecovery', receipt.workspace_identity, { automatic: true }))!;
         const issues = report.batches.flatMap(batch => batch.issues.map(issue => `${batch.storage} / ${issue.key}：${issue.message}`));
         if (issues.length) throw new Error(issues.join('\n'));
       } catch (cause) {
@@ -64,7 +64,7 @@ class LocalDataContribution extends Disposable {
     this._register({ dispose: () => { disposed = true; for (const entry of shown.values()) entry.handle.close(); } });
   }
 }
-registerWorkbenchContribution2('boxteam.localData', LocalDataContribution, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.localData', LocalDataContribution, WorkbenchPhase.BlockRestore);
 
 registerAction2(class extends Action2 {
   constructor() {
@@ -84,14 +84,14 @@ registerAction2(class extends Action2 {
       { label: t('workbench.identityRecovery.import'), description: t('localData.importHint'), database: undefined },
     ], { title: t('localData.manage'), placeHolder: t('localData.choose') });
     if (!selected) return;
-    if (!selected.database) { await commands.executeCommand('boxteam.workspaceIdentity.importRecovery'); return; }
+    if (!selected.database) { await commands.executeCommand('backyard.workspaceIdentity.importRecovery'); return; }
     const database = selected.database;
     const { result } = await dialogs.prompt({ type: database.error ? 'error' : 'info', message: t(database.label),
       detail: [database.name, selected.description, selected.detail, t('localData.boundary')].join('\n\n'),
       buttons: [ { label: t('localData.retry'), run: () => 'retry' },
         { label: t('workbench.identityRecovery.import'), run: () => 'import' },
         { label: t('localData.reload'), run: () => 'reload' } ], cancelButton: true });
-    if (result === 'import') await commands.executeCommand('boxteam.workspaceIdentity.importRecovery');
+    if (result === 'import') await commands.executeCommand('backyard.workspaceIdentity.importRecovery');
     if (result === 'reload') await host.reload();
     if (result === 'retry') {
       try {

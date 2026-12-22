@@ -464,7 +464,7 @@ async def test_remote_fork_rejects_a_different_published_source_owner(
 
 
 @pytest.mark.parametrize(
-    "changed", [{"source_uri": "boxteam://invalid"}, {"thread_id": "invalid%thread"}],
+    "changed", [{"source_uri": "backyard://invalid"}, {"thread_id": "invalid%thread"}],
     ids=["source-uri", "target-thread"],
 )
 async def test_remote_fork_classifies_malformed_response_identity_as_protocol_failure(

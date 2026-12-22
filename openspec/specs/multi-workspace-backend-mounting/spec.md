@@ -1,12 +1,12 @@
 ## Purpose
 
-定义「一个后端进程挂载多个工作区」这一运行形态的**workspace 身份层**：进程内权威的已挂载工作区注册表、workspace 身份在 HTTP API 上的显式寻址载体、工作区根目录与 `.boxteam/` 数据目录的定位规则、按 workspace_id 分区的进程级资源边界、Gateway 显式传目标的角色变化，以及破坏性迁移与回滚边界。本 capability 是 workspace 身份在寻址层的唯一 owner，只引用「统一资源寻址」change 的 `作用域 / scope`、`拒绝码 / rejection code` 与术语（含`资源身份 / ResourceIdentity`、`资源 URI`、`真实路径 / real path`、`三层分离 / three-layer separation`、`网关授权段 / gateway authority`、`星型解析 / star-topology resolution`），不重新定义 URI 语法。
+定义「一个后端进程挂载多个工作区」这一运行形态的**workspace 身份层**：进程内权威的已挂载工作区注册表、workspace 身份在 HTTP API 上的显式寻址载体、工作区根目录与 `.bkyd/` 数据目录的定位规则、按 workspace_id 分区的进程级资源边界、Gateway 显式传目标的角色变化，以及破坏性迁移与回滚边界。本 capability 是 workspace 身份在寻址层的唯一 owner，只引用「统一资源寻址」change 的 `作用域 / scope`、`拒绝码 / rejection code` 与术语（含`资源身份 / ResourceIdentity`、`资源 URI`、`真实路径 / real path`、`三层分离 / three-layer separation`、`网关授权段 / gateway authority`、`星型解析 / star-topology resolution`），不重新定义 URI 语法。
 
 ## Requirements
 
 ### Requirement: 进程内必须维护权威的已挂载工作区注册表
 
-一个工作区后端进程 MUST 维护当前 generation 的**已挂载工作区 runtime 注册表**，每项按稳定 `workspace_id` 对应已挂载根目录。该 registry 是本 generation 内请求解析的权威 runtime view，但 MUST NOT 持久化物理根或成为根绑定来源；根 MUST 来自下述唯一原生 Gateway binding。工作区根目录与 `.boxteam/` 数据目录的定位 MUST 由「显式 workspace_id → 当前 runtime registry」得出，MUST NOT 依赖进程级单例、环境变量或「当前激活工作区」推断。
+一个工作区后端进程 MUST 维护当前 generation 的**已挂载工作区 runtime 注册表**，每项按稳定 `workspace_id` 对应已挂载根目录。该 registry 是本 generation 内请求解析的权威 runtime view，但 MUST NOT 持久化物理根或成为根绑定来源；根 MUST 来自下述唯一原生 Gateway binding。工作区根目录与 `.bkyd/` 数据目录的定位 MUST 由「显式 workspace_id → 当前 runtime registry」得出，MUST NOT 依赖进程级单例、环境变量或「当前激活工作区」推断。
 
 #### Scenario: 两个工作区同进程挂载
 
@@ -20,7 +20,7 @@
 
 #### Scenario: 根目录解析无进程级前提
 
-- **WHEN** 后端需要某工作区的根目录或 `.boxteam/` 数据目录
+- **WHEN** 后端需要某工作区的根目录或 `.bkyd/` 数据目录
 - **THEN** 它 MUST 以显式 `workspace_id` 查当前 generation runtime registry 得到，MUST NOT 读取进程级全局工作区根；runtime 项缺失时必须报错，不扫描磁盘寻找根
 
 ### Requirement: 工作区物理根必须绑定到唯一原生 Gateway
@@ -29,9 +29,11 @@
 
 用户授权的任意外部工作区注册与冷启动 MUST 保留。本机管理请求使用现有本地 managed token；该 token 代表本 Gateway 的管理权限，允许在本机注册、替换或移除 root binding。不得为此另建 RBAC、权限注册表或路径 ACL。
 
-远端注册、替换或移除 MUST 由承载目标工作区的原生 Gateway 做最终授权决定。该 Gateway MUST 复用唯一既有 `permissions.federation` policy owner（`FederationPolicyStore`）；它 MUST 从已认证的 federation peer 身份调用既有 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 派生 `principal_ref`，并要求现有策略规则显式允许 `capability="managed_workspace_admin"`。该权限按接收请求的目标 Gateway 授予，不按 workspace、路径或工作区资源 ACL 授予；首次注册时 `workspace_id` 尚不存在，授权判定 MUST 仅依赖已认证 peer principal 和该目标 Gateway 的 policy。不得新增第二个 policy owner、RBAC/权限注册表或路径 ACL。该 capability 的配置 schema、规范化/snapshot/evaluator 与全部注册、替换、移除调用方 MUST 在同一迁移批次闭合。
+远端工作区目录选择、注册、替换、移除和受管后端重启 MUST 由承载目标的原生 Gateway 使用现有 `FederationPolicyStore` 判定 `managed_workspace_admin`。该 Gateway MUST 从已认证的 federation peer 身份调用 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 派生 `principal_ref`。授权依据为目标 Gateway 自身的凭据签发记录和联邦策略，首次注册无需 `workspace_id`。
 
-`permissions.federation.default_effect="allow"` 对既有 `discovery|send|read|wait|reply|transit` 通信能力的含义与默认值 MUST 保持不变，但 MUST NOT 授予 `managed_workspace_admin`；只有命中以该 peer `principal_ref` 为主体的显式 `effect="allow"` 规则才能授予它。peer 配对成功或拥有 discovery/read 等通信权限 MUST NOT 推导管理权限。发往 relay 的请求 MUST 由 relay 透明转送，relay MUST NOT 替目标 Gateway 作出授权决定或把本地规则当作目标授权。未获授权的远端操作 MUST 在写入前返回 HTTP 403，且不得修改 root binding registry、managed Backend group 合同、成员集合或 generation。
+有权访问目标 Gateway 实例身份和凭据库的系统账号通过 SSH 在该实例完成配对时，目标 Gateway MUST 在本地签发记录标记该凭据，并默认授予该凭据的正向 `managed_workspace_admin`。已有凭据缺少签发标记时，拨号端可在升级后显式重新连接取得新凭据。目标 Gateway 匹配的显式规则优先于该默认值。
+
+普通联邦凭据 MUST 命中以认证 peer `principal_ref` 为主体的显式 `effect="allow"` 规则才可使用 `managed_workspace_admin`。`permissions.federation.default_effect` 继续作用于既有通信能力。relay MUST 透明转送，由目标 Gateway 作最终判权。未获授权的远端操作 MUST 在写入前返回 HTTP 403。
 
 注册请求携带用户提供的物理根时，原生 Gateway owner MUST 按上述权限合同核验后才写入唯一 binding；中继 Gateway MUST NOT 保存第二份根绑定或把该根作为联邦资源 projection 的定位依据。物理根 MUST NOT 编码进 URI，也 MUST NOT 由扫描、默认路径、同名路径或其它推测产生。读取/解析资源的权限 MUST NOT 推导创建、替换或移除 root binding 的授权。
 
@@ -42,15 +44,20 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 - **WHEN** 调用方使用本 Gateway 现有本地 managed token 请求注册、替换或移除本 Gateway 所管理 target 的 root binding
 - **THEN** 该 token 代表本 Gateway 的管理权限，由本机原生 Gateway owner 执行变更并只在唯一 registry 持久化 root；不要求另配 federation rule 或第二套权限记录
 
-#### Scenario: 远端管理操作由目标 Gateway 的显式 policy 授权
+#### Scenario: SSH 配对默认开放正向工作区管理
+
+- **WHEN** A 通过有权访问 B 的 Gateway 实例的系统账号完成 SSH 配对，并用 B 签发的凭据浏览添加工作区所用的目录或提交工作区管理操作
+- **THEN** B 默认允许 `managed_workspace_admin`，由 B 执行实际操作；匹配的显式 deny 优先
+
+#### Scenario: 普通联邦管理操作由目标 Gateway 的显式 policy 授权
 
 - **WHEN** 已认证的 federation peer 请求注册、替换或移除工作区 root binding，接收该请求的原生 Gateway policy 对 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 显式允许 `managed_workspace_admin`
 - **THEN** 目标 Gateway 按其本地 policy 作最终授权决定并执行唯一 registry 变更；若请求经过 relay，relay 只转送请求，不代替目标作授权
 
-#### Scenario: 默认通信允许或 peer 配对不授予 root 管理权限
+#### Scenario: 普通联邦凭据需要独立的工作区管理授权
 
-- **WHEN** 已认证 peer 已配对，且 `default_effect="allow"` 或显式规则允许其 discovery/read，但没有匹配该 peer 的 `managed_workspace_admin` 显式 allow 规则；该 peer 尝试注册、替换或移除 root binding
-- **THEN** 原生目标 Gateway MUST 在写入前返回 HTTP 403；root binding registry、managed Backend group 合同、成员集合与 generation 均保持不变。有效认证、配对、资源读取权限及通用默认 allow MUST NOT 被视为管理授权
+- **WHEN** peer 使用普通凭据，且 `default_effect="allow"` 或显式规则允许其 discovery/read，但没有匹配该 peer 的 `managed_workspace_admin` 显式 allow 规则；该 peer 尝试注册、替换或移除 root binding
+- **THEN** 原生目标 Gateway MUST 在写入前返回 HTTP 403
 
 #### Scenario: 冷启动只使用登记根绑定
 
@@ -64,7 +71,7 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 
 ### Requirement: workspace 身份必须由显式寻址载体承载
 
-按工作区维度操作的 HTTP API MUST 显式携带 workspace 身份。规范载体 MUST 是路径段 `/api/v1/workspaces/{workspace_id}/...`；Gateway 内部代理层 MAY 使用 `X-BoxTeam-Workspace-Id` 请求头作为等价载体。两个载体 MUST 指向同一注册表项，MUST NOT 各自为政或产生不同的解析结果。
+按工作区维度操作的 HTTP API MUST 显式携带 workspace 身份。规范载体 MUST 是路径段 `/api/v1/workspaces/{workspace_id}/...`；Gateway 内部代理层 MAY 使用 `X-Backyard-Workspace-Id` 请求头作为等价载体。两个载体 MUST 指向同一注册表项，MUST NOT 各自为政或产生不同的解析结果。
 
 #### Scenario: 路径段与头一致
 

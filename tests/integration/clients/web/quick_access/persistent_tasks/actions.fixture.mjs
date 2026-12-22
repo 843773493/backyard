@@ -24,7 +24,7 @@ const record = index => ({
   configuration: { name: 'Needle 持久任务', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', content: '仅检查' },
     action: { type_id: 'builtin.runtime_source', version: '1',
-      target_uri: `boxteam://workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
+      target_uri: `backyard://workspace/${owners[index].workspaceId}/resources/session/session/threads/thread`, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
     policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' } },
 });
 
@@ -42,9 +42,9 @@ export async function persistentTaskContract(mode) {
   if (mode === 'unsupported-edit') records[0].configuration.trigger.version = '999';
   const success = data => Response.json({ code: 0, request_id: 'task-contract', data }, { headers: { 'X-Request-ID': 'task-contract' } });
   installSessionApiFetchMock(({ path, method, init }) => {
-    const headers = new Headers(init?.headers), index = headers.get('X-BoxTeam-Target-Gateway-Id') === owners[1].gatewayId ? 1 : 0;
+    const headers = new Headers(init?.headers), index = headers.get('X-Backyard-Target-Gateway-Id') === owners[1].gatewayId ? 1 : 0;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    requests.push({ path, method, owner: headers.get('X-BoxTeam-Target-Gateway-Id'), body });
+    requests.push({ path, method, owner: headers.get('X-Backyard-Target-Gateway-Id'), body });
     if (path === '/api/gateway/workspaces') {
       workspacesCalls++;
       if (mode === 'command-gateway-returned' && workspacesCalls > 1) {

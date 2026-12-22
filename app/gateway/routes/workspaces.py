@@ -6,7 +6,7 @@ import asyncio
 from functools import partial
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -129,9 +129,33 @@ async def list_workspaces(
 ):
     await _wait_for_managed_runtime_restores(request)
     return APIResponse(
-        data=GatewayWorkspaceListDTO(
-            active_workspace=registry.active_workspace_dto,
-            items=await registry.list_dtos(check_health=check_health),
-        ),
+        data=await registry.workspace_directory(check_health=check_health),
         request_id=request_id,
     )
+
+
+@router.get("/api/gateway/workspaces/events", response_class=StreamingResponse, responses=event_responses(
+    "入口 Gateway 工作区目录；订阅和提交后返回当前权威目录，不发起健康探测",
+    {"snapshot": GatewayWorkspaceListDTO},
+))
+async def watch_workspaces(
+    request: Request,
+    _: Annotated[str, Depends(verify_gateway_token)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+):
+    await _wait_for_managed_runtime_restores(request)
+
+    async def snapshots():
+        changed = asyncio.Event()
+        registry.add_commit_observer(changed.set)
+        try:
+            while True:
+                changed.clear()
+                data = await registry.workspace_directory(check_health=False)
+                yield encode_event("snapshot", data)
+                await changed.wait()
+        finally:
+            registry.remove_commit_observer(changed.set)
+
+    return StreamingResponse(stream_events_with_heartbeat(snapshots(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
+        close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)

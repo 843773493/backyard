@@ -126,6 +126,14 @@ class RolloutCheckpointQueriesMixin:
             control.close()
         return base, tuple(MutationIntentOwner(session_id, thread_id) for thread_id in thread_ids)
 
+    def maintenance_thread_range(self, session_id: str, *, after: str, limit: int) -> tuple[tuple[str, bool], ...]:
+        path = self._storage._path_resolver.resolve_session_control_path(session_id)
+        control = SessionControlStore(path, read_only=True)
+        try:
+            return control.maintenance_thread_range(after=after, limit=limit)
+        finally:
+            control.close()
+
     @staticmethod
     def _preceding_terminal_tool_sequences(
         connection: sqlite3.Connection, *, session_id: str, thread_id: str,
@@ -337,38 +345,6 @@ class RolloutCheckpointQueriesMixin:
                 snapshot.connection, tuple(item for item, _owner in inherited.values()), selected,
             )
         return _order_ambient_notices(select_item_carriers(selected))
-
-    def precompaction_context_items(
-        self, snapshot: RolloutReadSnapshot,
-    ) -> tuple[CanonicalItemRecord, ...]:
-        """恢复刚被压缩的实际选集，包括尚未进入上一 assembly 的工具结果。"""
-        pending = self._pending_context_epoch_row(snapshot.connection, snapshot.checkpoint_ns)
-        if pending is None or pending[1] != "compaction":
-            return ()
-        row = snapshot.connection.execute(
-            "SELECT parent_view_id FROM context_views WHERE view_id=? AND view_kind='compaction'",
-            (pending[2],),
-        ).fetchone()
-        if row is None:
-            raise RuntimeError("definition-restore-conflict: compaction 缺少真实 view")
-        # parent 的有效成员加本次新提交成员，正是压缩前的选集；不能从完整
-        # messages channel 或展示历史恢复早已压缩掉的发现。
-        ids = tuple(row[0] for row in snapshot.connection.execute(
-            "SELECT member.item_id FROM context_view_items member JOIN item_catalog item USING(item_id) "
-            "LEFT JOIN context_view_items parent ON parent.view_id=? AND parent.item_id=member.item_id "
-            "WHERE member.view_id=? AND member.visible=1 AND member.source_kind='canonical' "
-            "AND (parent.context_selected=1 AND parent.visible=1 "
-            "OR parent.item_id IS NULL AND item.semantic_kind!='compaction_summary') "
-            "ORDER BY member.logical_item_ordinal", (row[0], pending[2]),
-        ).fetchall())
-        local = {item.item_id: item for item in self._storage.read_items(
-            snapshot.session_id, snapshot.thread_id, checkpoint_ns=snapshot.checkpoint_ns,
-            item_ids=ids, snapshot=snapshot,
-        )}
-        inherited = self._storage.read_shared_fork_items(snapshot.session_id, snapshot.thread_id)
-        return self._context.compactions.merge_shared_context(
-            snapshot.connection, tuple(item for item, _owner in inherited.values()), tuple(local[item_id] for item_id in ids),
-        )
 
     def execution_context_selection(
         self, connection: sqlite3.Connection, *, session_id: str, thread_id: str,

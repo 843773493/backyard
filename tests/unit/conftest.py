@@ -23,7 +23,7 @@ def resource_http(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> Callable[[Callable[[httpx.Request], httpx.Response]], None]:
     """两类资源客户端共用 HTTPX 编解码，并隔离本地凭据。"""
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
 
     def install(handler: Callable[[httpx.Request], httpx.Response]) -> None:
         client = partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))

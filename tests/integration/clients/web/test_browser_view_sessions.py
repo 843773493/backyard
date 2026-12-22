@@ -42,7 +42,7 @@ from tests.support.workbench.view_backend import (
 
 def _seed_rollout(workspace_root: Path, session_id: str, count: int, *, failed_turn: int | None = None) -> None:
     """只准备浏览器视图恢复需要的展示历史；后台通知仍通过真实消息入口执行。"""
-    sessions_dir = workspace_root / ".boxteam/sessions"
+    sessions_dir = workspace_root / ".bkyd/sessions"
     with fixture_catalog_scope():
         for turn_index in range(1, count + 1):
             turn_id = f"job-{turn_index:04d}"
@@ -79,7 +79,7 @@ async def browser_backend_client(
 ) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
         base_url=browser_backend[0],
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": read_workspace_id(browser_backend[1])},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": read_workspace_id(browser_backend[1])},
         timeout=60,
     ) as client:
         yield client
@@ -102,7 +102,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     scenario: str,
 ) -> None:
     project_root = Path.cwd().resolve()
-    web_workbench_assets = source_workbench_assets(request, os.getenv("BOXTEAM_SOURCE_WEB_ASSETS"))
+    web_workbench_assets = source_workbench_assets(request, os.getenv("BACKYARD_SOURCE_WEB_ASSETS"))
     chromium_path = (
         os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH")
         or shutil.which("chromium")
@@ -139,7 +139,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     call_ids = replay.control.plan_model_calls(notification_session_id, notification_thread_id, interactions)
     gateway = start_gateway_process(
         workspace_root=browser_backend[1], default_backend_url=browser_backend[0], port=port_block.port(20),
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     artifacts = scope.artifacts_dir
     result_path = artifacts / "browser-view-sessions-result.json"
@@ -156,15 +156,15 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
             assert health.status_code == 200, health.text
             assert health.json()["data"]["gateway_id"] == gateway_id
         environment = os.environ | {
-            "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-            "BOXTEAM_BROWSER_VIEW_SCENARIO": scenario,
-            "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-            "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
-            "BOXTEAM_BROWSER_OWNER": json.dumps(session_owner),
-            "BOXTEAM_BROWSER_NOTIFICATION_SESSION_ID": notification_session_id,
-            "BOXTEAM_BROWSER_NOTIFICATION_THREAD_ID": notification_thread_id,
-            "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-            "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+            "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+            "BACKYARD_BROWSER_VIEW_SCENARIO": scenario,
+            "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+            "BACKYARD_BROWSER_GATEWAY_ID": gateway_id,
+            "BACKYARD_BROWSER_OWNER": json.dumps(session_owner),
+            "BACKYARD_BROWSER_NOTIFICATION_SESSION_ID": notification_session_id,
+            "BACKYARD_BROWSER_NOTIFICATION_THREAD_ID": notification_thread_id,
+            "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+            "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
         }
         with chromium_temporary_environment(scope.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary_environment:

@@ -3,9 +3,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 
 const sourceRoots = [
-  "package.json", "bun.lock", "LICENSE", "resources/branding/", "src/shared/",
+  "bun.lock", "LICENSE", "resources/branding/", "src/shared/",
   "src/clients/web/", "src/clients/shared/core/", "src/clients/shared/web-ui/",
-  "src/clients/workbench/", "packages/ui/", "sdk/node/package.json", "sdk/node/build.mjs", "sdk/node/src/",
+  "src/clients/workbench/", "packages/ui/", "packages/launcher/src/configuration/product-edition.mjs",
+  "sdk/node/package.json", "sdk/node/build.mjs", "sdk/node/src/",
 ];
 const ignored = new Set(["AGENTS.md", "bun.lockb", "dist", "node_modules", "out", "tests", "upstream"]);
 
@@ -32,10 +33,21 @@ function hashFiles(root, entries, exclude) {
   return hash.digest("hex");
 }
 
-export function workbenchSourceDigest(root) {
-  return hashFiles(root, sourceRoots,
+export function workbenchSourceDigest(root, withDesktop = false) {
+  return workbenchSourceDigests(root, withDesktop).source;
+}
+
+export function workbenchSourceDigests(root, withDesktop) {
+  const roots = withDesktop ? [...sourceRoots, "src/clients/electron-web/"] : sourceRoots;
+  const files = hashFiles(root, roots,
     name => ignored.has(name) || name.startsWith(".") || name.endsWith(".tsbuildinfo")
       || /\.test\.[cm]?[jt]sx?$/.test(name));
+  const manifest = readFileSync(path.join(root, "package.json"));
+  const { version: _version, ...buildManifest } = JSON.parse(manifest);
+  return {
+    source: createHash("sha256").update(files).update(manifest).digest("hex"),
+    bundle: createHash("sha256").update(files).update(JSON.stringify(buildManifest)).digest("hex"),
+  };
 }
 
 export function workbenchAssetsDigest(root) {
@@ -45,7 +57,7 @@ export function workbenchAssetsDigest(root) {
 if (import.meta.main) {
   const [root, assets] = process.argv.slice(2);
   const receipt = JSON.parse(readFileSync(path.join(assets, "build-receipt.json"), "utf8"));
-  if (receipt.source_sha256 !== workbenchSourceDigest(root) || receipt.assets_sha256 !== workbenchAssetsDigest(assets)) {
+  if (receipt.source_sha256 !== workbenchSourceDigest(root, receipt.with_desktop === true) || receipt.assets_sha256 !== workbenchAssetsDigest(assets)) {
     throw new Error(`Workbench 预构建制品与当前源码或原构建回执不符: ${assets}`);
   }
   console.log(JSON.stringify(receipt));

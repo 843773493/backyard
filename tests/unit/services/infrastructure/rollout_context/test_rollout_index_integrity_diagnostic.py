@@ -18,7 +18,7 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 
 @pytest.fixture
 def storage_owner(tmp_path: Path) -> tuple[RolloutContextStore, str, str]:
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     sessions_root.mkdir(parents=True)
     session_id = f"ses_{create_uuid_hex()}"
     seed_catalog_session_bundle(sessions_root, session_id, title="integrity diagnostic")

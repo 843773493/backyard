@@ -40,12 +40,12 @@ from app.services.infrastructure.rollout_context.store import RolloutContextStor
 def indexed_threads(
     tmp_path: Path,
 ) -> tuple[RolloutContextStore, str, str, str, Path]:
-    boxteam_root = tmp_path / ".boxteam"
+    backyard_root = tmp_path / ".bkyd"
     workspace_id = load_or_create_workspace_id(tmp_path)
-    sessions_root = boxteam_root / "sessions"
+    sessions_root = backyard_root / "sessions"
     sessions_root.mkdir(parents=True)
     catalog = SessionCatalogStore(
-        boxteam_root / "navigation" / "session-catalog.sqlite",
+        backyard_root / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     session_creator = SessionCreationService(

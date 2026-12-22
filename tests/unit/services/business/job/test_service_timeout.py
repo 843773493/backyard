@@ -860,7 +860,7 @@ async def test_pause_preserves_remaining_finalization_grace(
     dispatch = await service.start_job(
         session_id, "暂停收尾窗口", thread_id=thread_id,
         message_id="msg_paused_finalization", message_created_at="2026-11-21T00:00:00+00:00",
-        message_metadata={"boxteam_model_plan_id": "default"},
+        message_metadata={"backyard_model_plan_id": "default"},
     )
     job = service._jobs[dispatch.job_id]
     await boundary_executor.started.wait()

@@ -30,7 +30,7 @@ SESSION_ID = "ses_019c257bff2c7c6989d1c38a6ae7fbf2"
 
 @pytest.fixture
 def snapshot_endpoint(tmp_path: Path, session_bundle_factory) -> Iterator[tuple[TestClient, Path, Path, str]]:
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     session_root = session_bundle_factory(sessions_root, SESSION_ID)
     resolver = get_session_path_resolver(sessions_root)
     service = HtmlSnapshotStore(workspace_root=tmp_path, path_resolver=resolver)
@@ -74,7 +74,7 @@ def test_snapshot_http_roundtrip_has_no_storage_location(snapshot_endpoint, sess
     assert metadata["snapshot_id"] == result["snapshot_id"]
     assert metadata["workspace_id"] == workspace_id and metadata["session_id"] == session_id
     assert str(workspace_root) not in metadata_response.text
-    directory = (session_root if session_id else workspace_root / ".boxteam") / "logs" / "webview"
+    directory = (session_root if session_id else workspace_root / ".bkyd") / "logs" / "webview"
     assert (directory / f'{result["snapshot_id"]}.html').read_text() == html.text
     assert json.loads((directory / f'{result["snapshot_id"]}.json').read_text()) == metadata
     if session_id:
@@ -97,7 +97,7 @@ def test_snapshot_corrupt_metadata_is_explicit_server_failure(snapshot_endpoint,
     client, workspace_root, _, workspace_id = snapshot_endpoint
     response = client.post(f"/api/v1/workspaces/{workspace_id}/runtime/log-snapshot", json={"html": "<p>x</p>"})
     result = response.json()["data"]
-    path = workspace_root / ".boxteam" / "logs" / "webview" / f'{result["snapshot_id"]}.json'
+    path = workspace_root / ".bkyd" / "logs" / "webview" / f'{result["snapshot_id"]}.json'
     path.write_text("{")
     failure = client.get(result["metadata_url"])
     assert failure.status_code == 500
@@ -106,7 +106,7 @@ def test_snapshot_corrupt_metadata_is_explicit_server_failure(snapshot_endpoint,
 
 
 def test_snapshot_wire_roundtrip_and_http_contract_reserve_removed_location() -> None:
-    from boxteam.workspace.v2 import public_pb2
+    from backyard.workspace.v2 import public_pb2
     from google.protobuf import descriptor_pb2
 
     from app.main import app
@@ -165,7 +165,7 @@ async def test_snapshot_gateway_roundtrip_stays_on_explicit_workspace(
             self.requests.append(request)
             # 本测试串行请求，在 transport 边界模拟各 Gateway 独立进程的身份目录。
             with monkeypatch.context() as environment:
-                environment.setenv("BOXTEAM_GATEWAY_ROOT", str(self.gateway_root))
+                environment.setenv("BACKYARD_GATEWAY_ROOT", str(self.gateway_root))
                 return await super().handle_async_request(request)
 
     backend_requests: list[httpx.Request] = []
@@ -252,16 +252,16 @@ async def test_snapshot_gateway_roundtrip_stays_on_explicit_workspace(
                 assert [(request.method, request.url.raw_path) for request in backend_requests] == expected_routes
                 assert all(request.url.host == "backend.test" for request in backend_requests)
                 assert tuple(request.headers["X-Request-ID"] for request in backend_requests) == request_ids
-                assert all(request.headers["X-BoxTeam-Workspace-Id"] == workspace_id for request in backend_requests)
-                assert all(request.headers["X-BoxTeam-Gateway-Id"] == native_gateway_id for request in backend_requests)
+                assert all(request.headers["X-Backyard-Workspace-Id"] == workspace_id for request in backend_requests)
+                assert all(request.headers["X-Backyard-Gateway-Id"] == native_gateway_id for request in backend_requests)
                 assert all(TARGET_GATEWAY_ID_HEADER not in request.headers for request in backend_requests)
                 assert registry.active_workspace == (native_gateway_id, active_workspace_id)
                 if remote_gateway:
                     assert [(request.method, request.url.raw_path) for request in remote_transport.requests] == expected_routes
                     assert all(request.url.host == "remote-gateway.test" for request in remote_transport.requests)
                     assert tuple(request.headers["X-Request-ID"] for request in remote_transport.requests) == request_ids
-                    assert all(request.headers["X-BoxTeam-Workspace-Id"] == workspace_id for request in remote_transport.requests)
+                    assert all(request.headers["X-Backyard-Workspace-Id"] == workspace_id for request in remote_transport.requests)
                     assert all(request.headers[TARGET_GATEWAY_ID_HEADER] == native_gateway_id for request in remote_transport.requests)
-                    assert all(request.headers["X-BoxTeam-Gateway-Id"] == entry_gateway_id for request in remote_transport.requests)
-                    assert all(request.headers["X-BoxTeam-Federation-Token"] == federation_token for request in remote_transport.requests)
+                    assert all(request.headers["X-Backyard-Gateway-Id"] == entry_gateway_id for request in remote_transport.requests)
+                    assert all(request.headers["X-Backyard-Federation-Token"] == federation_token for request in remote_transport.requests)
                     assert entry_registry.active_workspace == (entry_gateway_id, workspace_id)

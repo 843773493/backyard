@@ -4,13 +4,13 @@
 
 - 独立内置 Skill 从 [`resources/skills/`](../../resources/skills) 随运行时发布，例如 `gateway-context` 和 `web-search-fetch`。发行路径由 runtime manifest 的 `skill_resources` 指定。
 - 随插件交付的 Skill 由对应插件清单登记，随包安装。例如开发工具的 Browser、Debug 及渠道插件的通信说明。[开发工具清单](../../plugins/developer-tools/plugin.jsonc) · [渠道插件清单](../../plugins/gateway-channels/plugin.jsonc)
-- Workspace 后端读取工作区根下的 `.boxteam/skills/` 和 `.codex/skills/`。仓库自身的 `.codex/skills/` 属于开发 checkout，打开该 checkout 为业务工作区时才按工作区来源读取。
+- Workspace 后端读取工作区根下的 `.bkyd/skills/` 和 `.codex/skills/`。仓库自身的 `.codex/skills/` 属于开发 checkout，打开该 checkout 为业务工作区时才按工作区来源读取。
 
 ## 运行时加载链路
 
 Workspace 从有效配置的 [`settings.workspace.resources.skill_sources.bundled_groups`](../../configs/workspace_inline.jsonc) 选择并注册对应的发行包内置资源。更新应用于下一项 Job，已开始的 Job 保留冻结配置。插件 Skill 和 Gateway 用户 Skill 从认证 Gateway 发布的来源快照读取，内容留在其原来源。工作区目录由 Workspace 后端观察。[目录装配](../../app/agents/skill_catalog.py)
 
-同名 Skill 按 `workspace > gateway > network > inline` 选择。工作区内 `.boxteam/skills/` 高于 `.codex/skills/`。同层同优先级的重名会报告冲突；目录条目保留原资源 URI 和来源身份。[优先级与冲突处理](../../app/services/business/resource_derivations/skills.py)
+同名 Skill 按 `workspace > gateway > network > inline` 选择。工作区内 `.bkyd/skills/` 高于 `.codex/skills/`。同层同优先级的重名会报告冲突；目录条目保留原资源 URI 和来源身份。[优先级与冲突处理](../../app/services/business/resource_derivations/skills.py)
 
 ## 动态扩展工具契约
 

@@ -40,17 +40,17 @@
 ├── 持久任务
 │   ├── persistent_task_service.py  工作区任务管理、目标和 revision 校验
 │   └── persistent_tasks/goal.py    Goal 目标、预算记账与内部提示的纯应用规则
-├── 会话执行与通信
-│   ├── runtime_reminder.py                     执行提醒的来源构造与提交，不读写 checkpoint
-│   ├── search/                  工作区具名搜索 Provider 与安全结算
-│   ├── session_navigation/      导航操作及目录状态
-│   ├── communication/           会话间通信
-│   └── job/                     Job状态和执行调度
-└── 团队能力
-    └── team/                    团队协作业务
+└── 会话执行与通信
+    ├── runtime_reminder.py                     执行提醒的来源构造与提交，不读写 checkpoint
+    ├── search/                  工作区具名搜索 Provider 与安全结算
+    ├── session_navigation/      导航操作及目录状态
+    ├── communication/           会话间通信
+    └── job/                     Job状态和执行调度
 ```
 
 新增能力优先放入已有职责子目录；若一个领域仍只能放在本目录根层，先确认它没有可复用的现有归属。物理迁移时要全量迁移所有生产和测试导入，删除旧路径，不留转发模块；同一批改动同步更新本树。
+
+团队看板、成员及工作项的业务实现归随附插件 [`plugins/team/`](../../../plugins/team/)。
 
 ## 可修改内容
 

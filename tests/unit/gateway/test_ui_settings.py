@@ -83,9 +83,9 @@ def file_preference_payload():
 @pytest.mark.parametrize("value", [
     "/private/native/file.txt", r"C:\private\file.txt", r"\\server\share\file.txt",
     "src/file.txt", "", "file:///private/file.txt",
-    "boxteam://workspace/target/resources/files/root/../file.txt",
-    "boxteam://workspace/target/resources/files/root/a%2Fb.txt",
-    "boxteam://workspace/target/resources/config/workspace",
+    "backyard://workspace/target/resources/files/root/../file.txt",
+    "backyard://workspace/target/resources/files/root/a%2Fb.txt",
+    "backyard://workspace/target/resources/config/workspace",
 ])
 def test_ui_file_preferences_reject_paths_and_nonfile_uris(model, field, value, file_preference_payload):
     with pytest.raises(ValidationError):
@@ -93,8 +93,8 @@ def test_ui_file_preferences_reject_paths_and_nonfile_uris(model, field, value, 
 
 
 @pytest.mark.parametrize("root", [
-    "boxteam://workspace/absent-target/resources/files/root",
-    "boxteam://workspace/absent-target/resources/attachments/att_0123456789abcdef0123456789abcdef",
+    "backyard://workspace/absent-target/resources/files/root",
+    "backyard://workspace/absent-target/resources/attachments/att_0123456789abcdef0123456789abcdef",
 ])
 def test_ui_file_preferences_preserve_target_dangling_uri_and_canonical_encoding(root):
     uri = root + "/%e4%b8%ad%20%252F.txt"

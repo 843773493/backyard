@@ -30,6 +30,12 @@ export type CreatableSessionConnectionKind = "terminal" | "browser";
 
 export type QuickForkDestination = "child_thread" | "child_session";
 
+export interface SessionForkSourceSelection {
+  threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
+  sourceViewId?: string; sourceViewRevision?: number;
+  quickDestination?: QuickForkDestination;
+}
+
 export type FrontendEventSource =
   | "frontend"
   | "initial_load"
@@ -191,6 +197,7 @@ export interface SessionAttachmentSummary {
 export interface AppState {
   apiPort: number | null;
   gatewayWorkspaces: GatewayWorkspace[];
+  gatewayWorkspaceDirectoryCursor?: string | null;
   activeGatewayWorkspaceId: string | null;
   sessionsByWorkspace: Map<string, Session[]>;
   sessionGatewayWorkspaceById: Map<string, string>;
@@ -217,6 +224,7 @@ export interface AppState {
   messageStreamsByTurnStream?: Map<string, MessageStreamState>;
   llmRequestLogs: LLMRequestLogSummaryDTO[];
   llmRequestLogsLoadedAt: string | null;
+  llmRequestLogsNextCursor: string | null;
   llmRequestLogsLoading: boolean;
   llmRequestLogsError: string | null;
   sessionResources: SessionResource[];

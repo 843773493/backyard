@@ -23,7 +23,7 @@ from app.core.mounted_workspaces import (
     MountedWorkspace,
     mounted_workspace_manifest_digest,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import (
     GatewayAuthContext,
@@ -92,7 +92,7 @@ def delegated_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     registry.gateway_id = GATEWAY_ID
     registry.remote_connection_for_target.return_value = SimpleNamespace(connection_id="rgw_control")
     registry.remote_gateway_url.return_value = "http://remote-control.invalid"
-    registry.target_request_headers.return_value = {"X-BoxTeam-Federation-Token": "test-token"}
+    registry.target_request_headers.return_value = {"X-Backyard-Federation-Token": "test-token"}
     controller = GatewayWorkspaceRuntimeController(registry=registry, project_root=tmp_path, log_dir=tmp_path / "logs")
     target = WorkspaceTarget(gateway_id=REMOTE_GATEWAY_ID, workspace_id=UUID_A, name="remote", root_path=None,
         backend_url="http://remote-control.invalid", connection_kind="remote_gateway", managed=True)
@@ -122,7 +122,7 @@ async def test_delegated_controls_keep_explicit_direct_transport(delegated_contr
     else:
         assert await controller._delegated_runtime_state(target, "start", connection_id="rgw_control", request_id="req-control") == "control-result"
     assert len(captured) == 1
-    assert captured[0].headers["X-BoxTeam-Federation-Token"] == "test-token"
+    assert captured[0].headers["X-Backyard-Federation-Token"] == "test-token"
 
 
 @dataclass
@@ -189,7 +189,7 @@ class WorkspaceRuntimeControllerCase:
 
 @pytest.fixture
 def process_boundary(monkeypatch: pytest.MonkeyPatch) -> ProcessBoundary:
-    boundary = ProcessBoundary(backend_id=load_or_create_backend_id(get_boxteam_home()))
+    boundary = ProcessBoundary(backend_id=load_or_create_backend_id(get_backyard_home()))
     def workspace_identities(_project, roots, **_):
         try:
             return tuple(boundary.identities[root.resolve()] for root in roots)
@@ -321,7 +321,7 @@ async def test_workspace_health_rejects_uuid_mismatch_without_retry(local_http) 
 
     def response(request: httpx.Request) -> httpx.Response:
         calls.append(request)
-        assert request.headers["X-BoxTeam-Workspace-Id"] == UUID_A
+        assert request.headers["X-Backyard-Workspace-Id"] == UUID_A
         return httpx.Response(200, json={"workspace_id": UUID_B})
     local_http(response)
     with pytest.raises(RuntimeError, match="backend UUID 不匹配"):
@@ -460,13 +460,13 @@ async def test_reconnect_http_keeps_published_projection_and_reports_both_errors
                 ) as cancelled:
                     await client.post(
                         f"/api/gateway/workspaces/{workspace_id}/reconnect",
-                        headers={"X-Request-ID": "reconnect-postcommit-01", "X-BoxTeam-Target-Gateway-Id": REMOTE_GATEWAY_ID},
+                        headers={"X-Request-ID": "reconnect-postcommit-01", "X-Backyard-Target-Gateway-Id": REMOTE_GATEWAY_ID},
                     )
                 assert cancelled.value.__context__.__cause__ is primary_error
             else:
                 response = await client.post(
                     f"/api/gateway/workspaces/{workspace_id}/reconnect",
-                    headers={"X-Request-ID": "reconnect-postcommit-01", "X-BoxTeam-Target-Gateway-Id": REMOTE_GATEWAY_ID},
+                    headers={"X-Request-ID": "reconnect-postcommit-01", "X-Backyard-Target-Gateway-Id": REMOTE_GATEWAY_ID},
                 )
                 assert response.status_code == 502, response.text
                 assert response.headers["X-Request-ID"] == "reconnect-postcommit-01"
@@ -883,7 +883,7 @@ async def test_runtime_controller_resolves_pending_after_candidate_restart(
     for request in captured:
         assert request.method == "POST" and request.url.params["candidate_ref"] == "candidate-ref"
         assert request.headers["X-Request-ID"] == "request-id"
-        assert request.headers["X-BoxTeam-Workspace-Id"] == UUID_A
+        assert request.headers["X-Backyard-Workspace-Id"] == UUID_A
         assert json.loads(request.content) == config_startup_contract.expected_proof.model_dump()
 
 
@@ -1017,12 +1017,12 @@ async def test_gateway_adopts_matching_workspace_backend(workspace_runtime_contr
         if request.url.path == "/api/v1/internal/runtime-logging":
             assert request.headers["X-Local-Token"] != "local-dev-token"
             return httpx.Response(200, json={"data": logging_state})
-        identity = request.headers["X-BoxTeam-Workspace-Id"]
+        identity = request.headers["X-Backyard-Workspace-Id"]
         requests.append(identity)
         if mismatch == "unpublished" and identity == UUID_A:
             return httpx.Response(404)
         payload = {"workspace_id": identity, "status": "ok", "process_id": 43212,
-                   "backend_id": read_backend_id(get_boxteam_home()),
+                   "backend_id": read_backend_id(get_backyard_home()),
                    "backend_generation": contract.generation, "mount_manifest_digest": mounted_workspace_manifest_digest(registry.resolve_backend_mounts(contract))}
         if mismatch == "backend_id":
             payload["backend_id"] = "00000000-0000-4000-8000-000000000099"
@@ -1115,7 +1115,7 @@ async def test_start_recovers_backend_after_restart_reported_forced_cleanup(
     previous = owner.contract
     child = managed_process_stub_factory(timeout_once=True)
     log = StringIO()
-    old = ManagedProcess(child, log, shutdown_request=lambda: None)
+    old = ManagedProcess(child, log, shutdown_request=lambda: 32)
     monkeypatch.setattr(ManagedProcess, "_close_target_is_alive", lambda self: child.poll() is None)
     monkeypatch.setattr(ManagedProcess, "_kill_group", lambda self: child.kill())
     owner.set_process(old)
@@ -2089,11 +2089,11 @@ def paired_deletion_http_application(deletion_http_application, tmp_path, monkey
     app = deletion_http_application
     app.dependency_overrides.pop(verify_federation_token)
     gateway_root = tmp_path / "paired-gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(gateway_root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(gateway_root))
     credential = FederationCredentialStore(storage_path=gateway_root / "credentials/federation.json").issue(
         connection_id="paired-peer", peer_gateway_id="peer",
     )
-    return app, {"X-BoxTeam-Federation-Token": credential.token, "X-Request-ID": "root-admin-denied"}
+    return app, {"X-Backyard-Federation-Token": credential.token, "X-Request-ID": "root-admin-denied"}
 
 
 @pytest.mark.asyncio

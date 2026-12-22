@@ -193,16 +193,16 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
     session_id, thread_id = session["session_id"], session["thread_id"]
     session = _response(await patch_main_thread_selection(client, session_id, model_plan_id="backup-3"), artifacts / "selected-model.json")["data"]
     assert session["model_plan_id"] == "backup-3"
-    desired = ToolSelectionStore(boxteam_root=workspace / ".boxteam").snapshot("default")
+    desired = ToolSelectionStore(backyard_root=workspace / ".bkyd").snapshot("default")
     sent = _response(await client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
         "message": {"content": prompt}, "run": {"mode": "single_agent", "agent_id": "default"},
     })), artifacts / "message-entry.json")["data"]
     # TODO：补齐真实 Provider 限流／开流超时及回退参数纠错后的完整验收；保留既有等待期限和严格工具配对断言。
     job = await _terminal_job(client, sent["job_id"], artifacts / "job.json")
-    logs = await _audit_log_api(client, get_session_path_resolver(workspace / ".boxteam" / "sessions").resolve_session_node(session_id),
+    logs = await _audit_log_api(client, get_session_path_resolver(workspace / ".bkyd" / "sessions").resolve_session_node(session_id),
         session_id, artifacts, phase="live")
     assert job["status"] in {"completed", "succeeded"}, job
-    resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
     pairs = _canonical_pairs(thread_node, session_id=session_id, thread_id=thread_id, job_id=sent["job_id"], uris=uris, bodies=bodies)
@@ -301,7 +301,7 @@ async def test_real_provider_follows_tool_results_and_preserves_cold_history(
     assert continued_turn["final_response"].strip() == marker
     assert _canonical_pairs(thread_node, session_id=session_id, thread_id=thread_id,
         job_id=sent["job_id"], uris=uris, bodies=bodies) == pairs, "续聊不得重新执行旧工具"
-    assert ToolSelectionStore(boxteam_root=workspace / ".boxteam").snapshot("default").revision == desired.revision
+    assert ToolSelectionStore(backyard_root=workspace / ".bkyd").snapshot("default").revision == desired.revision
     _save(artifacts / "tool-loop-audit.json", {
         "status": "passed", "session_id": session_id, "thread_id": thread_id, "job_id": sent["job_id"],
         "marker": marker, "pairs": pairs, "calls": [receipt for _, receipt in audited],

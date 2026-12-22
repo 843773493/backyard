@@ -16,10 +16,10 @@ from starlette.datastructures import Headers
 from starlette.responses import Response
 
 # 此文件作为测试包入口执行，项目路径由原运行 owner 显式交付。
-sys.path.insert(0, os.environ["BOXTEAM_PROJECT_ROOT"])
+sys.path.insert(0, os.environ["BACKYARD_PROJECT_ROOT"])
 
-from boxteam_plugin_sdk.commands import plugin_command_router
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.logging import configure_application_logging
 
 from app.core.trace_middleware import TraceMiddleware
 from tests.support.mcp.schema_server import (
@@ -29,12 +29,12 @@ from tests.support.mcp.schema_server import (
 
 def main() -> None:
     configure_application_logging(service="shared-mcp-probe")
-    parameters = json.loads(os.environ["BOXTEAM_PLUGIN_PARAMETERS"])
+    parameters = json.loads(os.environ["BACKYARD_PLUGIN_PARAMETERS"])
 
     def observe(name: str, arguments: dict[str, object], headers: Headers) -> None:
         with Path(parameters["calls"]).open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"name": name, "arguments": arguments,
-                "workspace_id": headers["X-BoxTeam-Workspace-Id"],
+                "workspace_id": headers["X-Backyard-Workspace-Id"],
                 "session_id": headers["Mcp-Session-Id"], "pid": os.getpid()}) + "\n")
 
     manager = StreamableHTTPSessionManager(app=build_server(
@@ -51,7 +51,7 @@ def main() -> None:
         server.should_exit = True
 
     async def mcp(scope, receive, send) -> None:
-        if Headers(scope=scope).get("X-Local-Token") != os.environ["BOXTEAM_RUNTIME_CONTROL_TOKEN"]:
+        if Headers(scope=scope).get("X-Local-Token") != os.environ["BACKYARD_RUNTIME_CONTROL_TOKEN"]:
             await Response(status_code=403)(scope, receive, send)
             return
         await manager.handle_request(scope, receive, send)
@@ -61,7 +61,7 @@ def main() -> None:
     app.include_router(plugin_command_router({}, shutdown=shutdown))
     app.mount("/services/mcp", mcp)
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1",
-        port=int(os.environ["BOXTEAM_PLUGIN_PORT"]), log_config=None))
+        port=int(os.environ["BACKYARD_PLUGIN_PORT"]), log_config=None))
     asyncio.run(server.serve())
 
 

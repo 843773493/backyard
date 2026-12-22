@@ -23,8 +23,8 @@
             ],
             "cwd": "${workspaceFolder}",
             "env": {
-                "BOXTEAM_E2E_BACKEND_DEBUGPY": "1",
-                "BOXTEAM_E2E_BACKEND_DEBUGPY_PORT": "8000"
+                "BACKYARD_E2E_BACKEND_DEBUGPY": "1",
+                "BACKYARD_E2E_BACKEND_DEBUGPY_PORT": "8000"
             },
             "subProcess": true,
             "console": "integratedTerminal",

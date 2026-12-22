@@ -21,7 +21,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture
 def file_search_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SEARCH_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SEARCH_WEB_ASSETS")
     return source_workbench_assets(request, prepared)
 
 

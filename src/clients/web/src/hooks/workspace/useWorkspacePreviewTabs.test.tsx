@@ -53,8 +53,8 @@ function layout(): WebUiLayoutSettings {
   return {
     workspace_preview_visible: true,
     workspace_preview_maximized: false,
-    workspace_preview_file_paths: ["boxteam://workspace/workspace-preview/resources/files/root/a.txt", "boxteam://workspace/workspace-preview/resources/files/root/b.txt", "boxteam://workspace/workspace-preview/resources/files/root/c.txt"],
-    workspace_preview_active_file_path: "boxteam://workspace/workspace-preview/resources/files/root/a.txt",
+    workspace_preview_file_paths: ["backyard://workspace/workspace-preview/resources/files/root/a.txt", "backyard://workspace/workspace-preview/resources/files/root/b.txt", "backyard://workspace/workspace-preview/resources/files/root/c.txt"],
+    workspace_preview_active_file_path: "backyard://workspace/workspace-preview/resources/files/root/a.txt",
   } as unknown as WebUiLayoutSettings;
 }
 
@@ -120,8 +120,8 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     const requestC = deferred<WorkspaceFileContent>();
     const getContent = spyOn(api, "getWorkspaceFileContent")
       .mockImplementation(async (_port, path) => {
-        if (path === "boxteam://workspace/workspace-preview/resources/files/root/b.txt") return await requestB.promise;
-        if (path === "boxteam://workspace/workspace-preview/resources/files/root/c.txt") return await requestC.promise;
+        if (path === "backyard://workspace/workspace-preview/resources/files/root/b.txt") return await requestB.promise;
+        if (path === "backyard://workspace/workspace-preview/resources/files/root/c.txt") return await requestC.promise;
         return fileContent(path);
       });
     restores.push(() => getContent.mockRestore());
@@ -129,11 +129,11 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     const mounted = await mountPreviewTabs();
     await flush();
     act(() => {
-      mounted.current().selectWorkspacePreviewTab("boxteam://workspace/workspace-preview/resources/files/root/b.txt");
+      mounted.current().selectWorkspacePreviewTab("backyard://workspace/workspace-preview/resources/files/root/b.txt");
     });
     await flush();
     act(() => {
-      mounted.current().selectWorkspacePreviewTab("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+      mounted.current().selectWorkspacePreviewTab("backyard://workspace/workspace-preview/resources/files/root/c.txt");
     });
     await flush();
     return { ...mounted, requestB, requestC };
@@ -141,17 +141,17 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
 
   test("先点 B 再点 C 时，B 的迟到响应不得把活动页签抢回 B", async () => {
     const { current, requestB, requestC } = await selectTwoTabs();
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
 
     // 用户已经切到 C，B 的响应此刻才回来。
-    requestB.resolve(fileContent("boxteam://workspace/workspace-preview/resources/files/root/b.txt"));
+    requestB.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/b.txt"));
     await flush();
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
-    expect(current().loadingPath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().loadingPath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
 
-    requestC.resolve(fileContent("boxteam://workspace/workspace-preview/resources/files/root/c.txt"));
+    requestC.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/c.txt"));
     await flush();
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
     expect(current().loadingPath).toBeNull();
   });
 
@@ -162,39 +162,51 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     await flush();
     // C 仍在装载中：B 的失败既不能写成全局错误，也不能把 C 的加载指示清掉。
     expect(current().error).toBeNull();
-    expect(current().loadingPath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().loadingPath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
 
-    requestC.resolve(fileContent("boxteam://workspace/workspace-preview/resources/files/root/c.txt"));
+    requestC.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/c.txt"));
     await flush();
     expect(current().error).toBeNull();
     expect(current().loadingPath).toBeNull();
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/c.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/c.txt");
   });
 
   test("页签在装载中被关闭后，迟到响应不得把它重新加回列表", async () => {
     const requestB = deferred<WorkspaceFileContent>();
     const getContent = spyOn(api, "getWorkspaceFileContent")
       .mockImplementation(async (_port, path) => (
-        path === "boxteam://workspace/workspace-preview/resources/files/root/b.txt" ? await requestB.promise : fileContent(path)
+        path === "backyard://workspace/workspace-preview/resources/files/root/b.txt" ? await requestB.promise : fileContent(path)
       ));
     restores.push(() => getContent.mockRestore());
 
     const { current } = await mountPreviewTabs();
     await flush();
     act(() => {
-      current().selectWorkspacePreviewTab("boxteam://workspace/workspace-preview/resources/files/root/b.txt");
+      current().selectWorkspacePreviewTab("backyard://workspace/workspace-preview/resources/files/root/b.txt");
     });
     await flush();
     // 用户不等 B 读完就关掉它。
     await act(async () => {
-      await current().closeWorkspaceFilePreview("boxteam://workspace/workspace-preview/resources/files/root/b.txt");
+      await current().closeWorkspaceFilePreview("backyard://workspace/workspace-preview/resources/files/root/b.txt");
     });
-    expect(current().tabs.some((tab) => tab.path === "boxteam://workspace/workspace-preview/resources/files/root/b.txt")).toBe(false);
+    expect(current().tabs.some((tab) => tab.path === "backyard://workspace/workspace-preview/resources/files/root/b.txt")).toBe(false);
 
-    requestB.resolve(fileContent("boxteam://workspace/workspace-preview/resources/files/root/b.txt"));
+    requestB.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/b.txt"));
     await flush();
-    expect(current().tabs.some((tab) => tab.path === "boxteam://workspace/workspace-preview/resources/files/root/b.txt")).toBe(false);
+    expect(current().tabs.some((tab) => tab.path === "backyard://workspace/workspace-preview/resources/files/root/b.txt")).toBe(false);
+  });
+
+  test("从预览切回文件树后，迟到的文件读取不会盖住文件树", async () => {
+    const { current, requestB, requestC } = await selectTwoTabs();
+    act(() => current().setVisible(false));
+    expect(current().loadingPath).toBeNull();
+
+    requestB.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/b.txt"));
+    requestC.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/c.txt"));
+    await flush();
+    expect(current().visible).toBe(false);
+    expect(current().loadingPath).toBeNull();
   });
 
   test("恢复读取被用户点击顶替后，布局落库闸门不得被永久关闭", async () => {
@@ -202,7 +214,7 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     const requestA = deferred<WorkspaceFileContent>();
     const getContent = spyOn(api, "getWorkspaceFileContent")
       .mockImplementation(async (_port, path) => (
-        path === "boxteam://workspace/workspace-preview/resources/files/root/a.txt" ? await requestA.promise : fileContent(path)
+        path === "backyard://workspace/workspace-preview/resources/files/root/a.txt" ? await requestA.promise : fileContent(path)
       ));
     restores.push(() => getContent.mockRestore());
 
@@ -210,11 +222,11 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     await flush();
     // 挂载恢复的 /a.txt 尚未返回时，用户先点了 B 并等它装载完成。
     act(() => {
-      current().selectWorkspacePreviewTab("boxteam://workspace/workspace-preview/resources/files/root/b.txt");
+      current().selectWorkspacePreviewTab("backyard://workspace/workspace-preview/resources/files/root/b.txt");
     });
     await flush();
     // 顶替发生后，恢复读取才迟到返回：加载指示属于 B，但落库闸门必须已放行。
-    requestA.resolve(fileContent("boxteam://workspace/workspace-preview/resources/files/root/a.txt"));
+    requestA.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/a.txt"));
     await flush();
 
     act(() => {
@@ -224,7 +236,7 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
       await new Promise<void>((resolve) => setTimeout(resolve, 260));
     });
     expect(persisted.length).toBeGreaterThan(0);
-    expect(current().activePath).toBe("boxteam://workspace/workspace-preview/resources/files/root/b.txt");
+    expect(current().activePath).toBe("backyard://workspace/workspace-preview/resources/files/root/b.txt");
   });
 });
 
@@ -233,7 +245,7 @@ test("Markdown 锚点通过同一文件打开入口传到新文件和已加载�
   restores.push(() => getContent.mockRestore());
   const { current } = await mountPreviewTabs();
   await flush();
-  const path = "boxteam://workspace/workspace-preview/resources/files/root/guide.md";
+  const path = "backyard://workspace/workspace-preview/resources/files/root/guide.md";
   await act(async () => { await current().openWorkspaceFilePath(path, "#安装"); });
   expect(current().tabs.find(tab => tab.path === path)).toMatchObject({ previewType: "file", fragment: "#安装", selection: null });
   const reads = getContent.mock.calls.length;

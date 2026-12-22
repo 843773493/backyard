@@ -59,7 +59,7 @@ def test_custom_tool_fixture_asset_contract(
     assert STATIC_MOCK_SESSION_ID in session_ids
     assert REAL_SESSION_ID != STATIC_MOCK_SESSION_ID
 
-    sessions_root = real_rollout_workspace / ".boxteam" / "sessions"
+    sessions_root = real_rollout_workspace / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     for item in sessions:
         session_id = item["session_id"]
@@ -141,7 +141,7 @@ def test_custom_tool_fixture_asset_contract(
 def test_provider_128_turn_fixture_preserves_canonical_semantics(
     real_rollout_workspace: Path,
 ) -> None:
-    sessions_dir = real_rollout_workspace / ".boxteam" / "sessions"
+    sessions_dir = real_rollout_workspace / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_dir)
     rollout_root = (
         resolver.resolve_thread_node(

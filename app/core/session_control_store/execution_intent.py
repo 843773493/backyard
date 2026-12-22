@@ -264,7 +264,7 @@ class ExecutionIntentMixin:
         key 确定性派生、重试不变）与完整 preimage hash；claim 字段为
         NULL，等待 8.5-B worker 领取。
         """
-        with self._write_transaction() as connection:
+        with self._write_transaction(topic="child_threads") as connection:
             return self._create_or_get_initial_execution_intent_transaction(
                 connection, admission_idempotency_key=admission_idempotency_key,
                 session_id=session_id, thread_id=thread_id, initial_state=initial_state,
@@ -467,7 +467,7 @@ class ExecutionIntentMixin:
 
     def cancel_pending_initial_executions(self, thread_id: str | None) -> None:
         """保留原发布与执行身份，终结尚未绑定的初始任务。"""
-        with self._write_transaction() as connection:
+        with self._write_transaction(topic="child_threads") as connection:
             connection.execute(
                 "UPDATE thread_execution_intents SET state = 'cancelled', intent_updated_at = ? "
                 "WHERE state = 'pending' AND initial_state = 'running' "
@@ -500,7 +500,7 @@ class ExecutionIntentMixin:
         """
         validate_thread_creation_key(admission_idempotency_key)
         validate_claim_fields(claim_owner, claim_generation)
-        with self._write_transaction() as connection:
+        with self._write_transaction(topic="child_threads") as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(
@@ -604,7 +604,7 @@ class ExecutionIntentMixin:
         validate_thread_creation_key(admission_idempotency_key)
         _validate_execution_identity(execution_binding_id, job_id)
         validate_claim_fields(claim_owner, claim_generation)
-        with self._write_transaction() as connection:
+        with self._write_transaction(topic="child_threads") as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(
@@ -703,7 +703,7 @@ class ExecutionIntentMixin:
         validate_claim_fields(claim_owner, claim_generation)
         if not isinstance(last_error, str) or not last_error:
             raise ValueError(f"last_error 不能为空: {last_error!r}")
-        with self._write_transaction() as connection:
+        with self._write_transaction(topic="child_threads") as connection:
             row = _fetch_execution_intent_row(connection, admission_idempotency_key)
             if row is None:
                 raise KeyError(

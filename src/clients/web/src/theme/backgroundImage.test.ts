@@ -29,14 +29,14 @@ describe("Workbench 宿主背景", () => {
     applyBackground(background("/second"), second.root);
     applyBackground(background("/image"), root);
     expect(Object.fromEntries(values)).toEqual({
-      "--bt-background-image": 'url("/image")', "--bt-background-position": "right center",
-      "--bt-background-size": "contain", "--bt-background-repeat": "repeat-x",
-      "--bt-background-overlay": DEFAULT_THEME_BACKGROUND_OVERLAY,
+      "--bkyd-background-image": 'url("/image")', "--bkyd-background-position": "right center",
+      "--bkyd-background-size": "contain", "--bkyd-background-repeat": "repeat-x",
+      "--bkyd-background-overlay": DEFAULT_THEME_BACKGROUND_OVERLAY,
     });
     expect(style.colorScheme).toBe("dark");
     applyBackground(background(null), root);
-    expect(Object.fromEntries(values)).toEqual({ "--bt-background-image": "none" });
-    expect(second.values.get("--bt-background-image")).toBe('url("/second")');
+    expect(Object.fromEntries(values)).toEqual({ "--bkyd-background-image": "none" });
+    expect(second.values.get("--bkyd-background-image")).toBe('url("/second")');
   });
 
   test("取消后不等待迟到解码结果", async () => {

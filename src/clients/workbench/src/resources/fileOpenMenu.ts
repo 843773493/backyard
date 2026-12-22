@@ -24,7 +24,7 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
   const { path, kind, anchor, source, onHide } = request;
   const editorActions = fileEditorActions(path, kind === 'directory', owner, editors, groups, instantiation, group);
   const fileActions = request.groups.map(items => items.map(action => toAction({
-    ...action, id: `boxteam.fileTree.${action.id}`,
+    ...action, id: `backyard.fileTree.${action.id}`,
   })));
   const actions = Separator.join(editorActions, ...fileActions);
   let visible = true;
@@ -32,11 +32,11 @@ export function showFileTreeMenu(request: FileTreeMenuRequest, owner: WorkspaceR
   menus.showContextMenu({
     getAnchor: () => anchor,
     autoSelectItem: anchor === source,
-    getMenuClassName: () => 'boxteam-file-tree-menu',
+    getMenuClassName: () => 'backyard-file-tree-menu',
     getActions: () => actions,
     getKeyBinding: ({ id }) => instantiation.invokeFunction(accessor => {
       const service = accessor.get(IKeybindingService);
-      const key = id === 'boxteam.fileTree.copy' ? KeyCode.KeyC : id === 'boxteam.fileTree.cut' ? KeyCode.KeyX : id === 'boxteam.fileTree.paste' ? KeyCode.KeyV : undefined;
+      const key = id === 'backyard.fileTree.copy' ? KeyCode.KeyC : id === 'backyard.fileTree.cut' ? KeyCode.KeyX : id === 'backyard.fileTree.paste' ? KeyCode.KeyV : undefined;
       return key === undefined ? service.lookupKeybinding(id) : service.resolveKeybinding(decodeKeybinding(KeyMod.CtrlCmd | key, OS)!)[0];
     }),
     onHide: () => {
@@ -64,12 +64,12 @@ function fileEditorActions(path: string, directory: boolean, owner: WorkspaceRou
   const copyLink = command(COPY_RESOURCE_URI, t('fileTree.menu.copyResourceLink'));
   if (directory) return [copyLink];
   return Separator.join([
-    toAction({ id: 'boxteam.file.open', label: t('workbench.fileMenu.open'), run: () => open({ pinned: true }) }),
-    toAction({ id: 'boxteam.file.preview', label: t('workbench.fileMenu.preview'), run: () => open({ pinned: false }) }),
-    toAction({ id: 'boxteam.file.openSide', label: t('workbench.fileMenu.openSide'), run: () => open({ pinned: true }, SIDE_GROUP) }),
-    toAction({ id: 'boxteam.file.openBelow', label: t('workbench.fileMenu.openBelow'),
+    toAction({ id: 'backyard.file.open', label: t('workbench.fileMenu.open'), run: () => open({ pinned: true }) }),
+    toAction({ id: 'backyard.file.preview', label: t('workbench.fileMenu.preview'), run: () => open({ pinned: false }) }),
+    toAction({ id: 'backyard.file.openSide', label: t('workbench.fileMenu.openSide'), run: () => open({ pinned: true }, SIDE_GROUP) }),
+    toAction({ id: 'backyard.file.openBelow', label: t('workbench.fileMenu.openBelow'),
       run: () => open({ pinned: true, sideBySideDirection: 'down' }, SIDE_GROUP) }),
-    toAction({ id: 'boxteam.file.openWith', label: t('workbench.fileMenu.openWith'), run: async () => {
+    toAction({ id: 'backyard.file.openWith', label: t('workbench.fileMenu.openWith'), run: async () => {
       const options = await instantiation.createInstance(OpenWithEditorPicker).pick({ resource });
       if (options) await open({ ...options, pinned: true });
     } }),

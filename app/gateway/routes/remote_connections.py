@@ -6,7 +6,7 @@ from contextlib import suppress
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.core.failures import failure_detail

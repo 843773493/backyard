@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from app.core.identifier import validate_session_id, validate_thread_id
 from app.core.session_control_thread_catalog.thread_catalog import read_fence_row
+from app.core.session_lifecycle_gate import SessionOperationLease
 from app.core.sqlite_state import load_sql
 
 COLLABORATION_STATE_DDL = (
@@ -27,6 +28,23 @@ def _json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+def _digest(value: object) -> str:
+    return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+_RETIRED_PAYLOAD_VERSION = 1
+
+
+def _retired_receipt_digest(
+    preimage: str, board_hash: str, wakeup_hash: str, wakeup: dict | None,
+    recipients: tuple[str, ...],
+) -> str:
+    return _digest({
+        "preimage": preimage, "board_hash": board_hash, "wakeup_hash": wakeup_hash,
+        "wakeup": wakeup, "recipients": recipients,
+    })
+
+
 @dataclass(frozen=True, slots=True)
 class CollaborationDelivery:
     thread_id: str
@@ -39,12 +57,23 @@ class CollaborationFanoutRecord:
     ledger_revision: int
     session_id: str
     event_hash: str
-    payload_json: str
+    payload_json: str | None
     lease_id: str
     wakeup_json: str | None
     wakeup_receipt_json: str | None
     state: str
     recipients: tuple[CollaborationDelivery, ...]
+    event_json: str
+    board_hash: str
+    wakeup_hash: str
+
+    def matches_wakeup(self, wakeup: dict[str, object] | None) -> bool:
+        return self.wakeup_hash == _digest(wakeup)
+
+    def require_payload(self) -> str:
+        if self.payload_json is None:
+            raise RuntimeError(f"原团队投递快照已回收: revision={self.ledger_revision}")
+        return self.payload_json
 
 
 class CollaborationFanoutMixin:
@@ -115,14 +144,14 @@ class CollaborationFanoutMixin:
         recipients = tuple(retained_recipients)
         if wakeup is not None:
             CollaborationFanoutMixin._validate_wakeup(wakeup, recipients)
-        event_hash = hashlib.sha256(_json(event).encode()).hexdigest()
+        self.schedule_collaboration_maintenance()
+        event_hash = _digest(event)
         payload = _json({"session_id": session_id, "ledger_revision": revision,
                          "event_hash": event_hash, "event": event, "members": memberships, "boards": boards,
                          "task_versions": task_versions})
         lease = self.create_or_get_lease(
             operation_kind="collaboration_fanout", operation_identity=f"collaboration:{revision}",
-            preimage_hash=hashlib.sha256(_json({"payload": payload, "recipients": recipients,
-                                              "wakeup": wakeup}).encode()).hexdigest(),
+            preimage_hash=_digest({"payload": payload, "recipients": recipients, "wakeup": wakeup}),
             expected_generation=int(fence["generation"]), recovery_ref=f"collaboration:{revision}",
             transaction_connection=connection,
         )
@@ -151,16 +180,16 @@ class CollaborationFanoutMixin:
         wakeup = None if wakeup_json is None else json.loads(wakeup_json)
         with self._write_transaction() as writer:
             existing_event = writer.execute(
-                "SELECT ledger_revision,event_json FROM collaboration_events WHERE event_id=?", (event["event_id"],),
+                "SELECT ledger_revision FROM collaboration_events WHERE event_id=?", (event["event_id"],),
             ).fetchone()
             if existing_event is not None:
                 original = self.get_collaboration_fanout(int(existing_event[0]))
-                original_board = next(value for value in json.loads(original.payload_json)["boards"] if value["team_id"] == team_id)
-                original_event = json.loads(existing_event[1])
+                original_event = json.loads(original.event_json)
                 original_event["payload"].pop("archive_boundary", None)
-                if _json(original_board) != _json(board) or _json(original_event) != _json(event) or original.wakeup_json != (None if wakeup is None else _json(wakeup)):
+                if (original.board_hash != _digest(board) or _json(original_event) != _json(event)
+                        or not original.matches_wakeup(wakeup)):
                     raise RuntimeError("collaboration event 幂等 preimage 冲突")
-                return int(existing_event[0])
+                return original.ledger_revision
             current = writer.execute("SELECT version FROM collaboration_boards WHERE team_id=?", (team_id,)).fetchone()
             if (0 if current is None else int(current[0])) != version - 1:
                 raise RuntimeError(f"collaboration board version CAS 冲突: team_id={team_id}, incoming={version}")
@@ -306,49 +335,85 @@ class CollaborationFanoutMixin:
 
     def get_collaboration_fanout(self, revision: int) -> CollaborationFanoutRecord:
         self._ensure_open()
-        row = self._connection.execute("SELECT * FROM collaboration_fanouts WHERE ledger_revision=?", (revision,)).fetchone()
+        row = self._connection.execute(
+            "SELECT fanout.*, event.event_json FROM collaboration_fanouts AS fanout "
+            "JOIN collaboration_events AS event USING(ledger_revision) WHERE ledger_revision=?", (revision,),
+        ).fetchone()
         if row is None:
             raise KeyError(f"collaboration fanout 不存在: revision={revision}")
+        payload = json.loads(row["payload_json"])
+        event = json.loads(row["event_json"])
+        lease = self.get_lease(row["lease_id"])
+        wakeup = None if row["wakeup_json"] is None else json.loads(row["wakeup_json"])
+        recipients = tuple(CollaborationDelivery(str(item[0]), str(item[1]), item[2]) for item in self._connection.execute(
+            "SELECT recipient_thread_id,state,error FROM collaboration_deliveries WHERE ledger_revision=? "
+            "ORDER BY recipient_thread_id", (revision,),
+        ))
+        retired = "retired_version" in payload
+        if retired:
+            if (set(payload) != {"retired_version", "board_hash", "wakeup_hash", "receipt_hash"}
+                    or payload["retired_version"] != _RETIRED_PAYLOAD_VERSION
+                    or payload["receipt_hash"] != _retired_receipt_digest(
+                        lease.preimage_hash, payload["board_hash"], payload["wakeup_hash"], wakeup,
+                        tuple(item.thread_id for item in recipients),
+                    )):
+                raise RuntimeError("collaboration fanout 回收回执损坏")
+            board_hash, wakeup_hash = payload["board_hash"], payload["wakeup_hash"]
+        else:
+            if set(payload) != {"session_id", "ledger_revision", "event_hash", "event", "members", "boards", "task_versions"}:
+                raise RuntimeError("collaboration fanout 冻结 payload 字段损坏")
+            if (payload["session_id"], payload["ledger_revision"], payload["event_hash"], payload["event"]) != (
+                row["session_id"], revision, row["event_hash"], event,
+            ):
+                raise RuntimeError("collaboration fanout 冻结 owner/revision/hash 不一致")
+            board = next((board for board in payload["boards"] if board["team_id"] == event["team_id"]), None)
+            if board is None:
+                raise RuntimeError("collaboration fanout 缺少原事件对应的冻结看板")
+            board_hash = _digest(board)
+            wakeup_hash = _digest(wakeup)
         record = CollaborationFanoutRecord(
-            revision, str(row["session_id"]), str(row["event_hash"]), str(row["payload_json"]),
+            revision, str(row["session_id"]), str(row["event_hash"]), None if retired else row["payload_json"],
             str(row["lease_id"]), row["wakeup_json"], row["wakeup_receipt_json"], str(row["state"]),
-            tuple(CollaborationDelivery(str(item[0]), str(item[1]), item[2]) for item in self._connection.execute(
-                "SELECT recipient_thread_id,state,error FROM collaboration_deliveries WHERE ledger_revision=? ORDER BY recipient_thread_id", (revision,),
-            )),
+            recipients, row["event_json"], board_hash, wakeup_hash,
         )
-        CollaborationFanoutMixin._validate_fanout(record, self.get_lease(record.lease_id))
+        CollaborationFanoutMixin._validate_fanout(record, lease, event, wakeup)
         return record
 
     @staticmethod
-    def _validate_wakeup(wakeup: dict[str, object], recipients: tuple[str, ...]) -> None:
-        if set(wakeup) != {"target_thread_id", "source_id", "idempotency_key", "content", "metadata"}:
+    def _validate_wakeup(wakeup: dict[str, object], recipients: tuple[str, ...], *, retired: bool = False) -> None:
+        text_fields = ("target_thread_id", "source_id", "idempotency_key")
+        if not retired:
+            text_fields += ("content",)
+        if set(wakeup) != {*text_fields, "metadata"}:
             raise ValueError("collaboration wakeup 字段不完整或包含未知字段")
-        if any(not isinstance(wakeup[key], str) or not wakeup[key]
-               for key in ("target_thread_id", "source_id", "idempotency_key", "content")):
+        if any(not isinstance(wakeup[key], str) or not wakeup[key] for key in text_fields):
             raise ValueError("collaboration wakeup identity/content 必须为非空字符串")
         if not isinstance(wakeup["metadata"], dict) or wakeup["target_thread_id"] not in recipients:
             raise ValueError("collaboration wakeup 必须指向原冻结 recipient")
 
     @staticmethod
-    def _validate_fanout(record: CollaborationFanoutRecord, lease) -> None:
+    def _validate_fanout(
+        record: CollaborationFanoutRecord, lease: SessionOperationLease, event: dict, wakeup: dict | None,
+    ) -> None:
         """读取也核冻结 preimage；损坏不能变成新目标或虚假 ready。"""
         validate_session_id(record.session_id)
-        payload = json.loads(record.payload_json)
-        if set(payload) != {"session_id", "ledger_revision", "event_hash", "event", "members", "boards", "task_versions"}:
-            raise RuntimeError("collaboration fanout 冻结 payload 字段损坏")
-        if (payload["session_id"], payload["ledger_revision"], payload["event_hash"]) != (record.session_id, record.ledger_revision, record.event_hash):
-            raise RuntimeError("collaboration fanout 冻结 owner/revision/hash 不一致")
-        if record.ledger_revision < 1 or hashlib.sha256(_json(payload["event"]).encode()).hexdigest() != record.event_hash:
+        if record.ledger_revision < 1 or event["session_id"] != record.session_id or _digest(event) != record.event_hash:
             raise RuntimeError("collaboration fanout 冻结 event hash 不一致")
         recipients = tuple(item.thread_id for item in record.recipients)
         if not recipients or recipients != tuple(sorted(set(recipients))):
             raise RuntimeError("collaboration fanout 冻结 recipient 集合损坏")
         for thread_id in recipients:
             validate_thread_id(thread_id)
-        wakeup = None if record.wakeup_json is None else json.loads(record.wakeup_json)
-        if wakeup is not None:
-            CollaborationFanoutMixin._validate_wakeup(wakeup, recipients)
-        digest = hashlib.sha256(_json({"payload": record.payload_json, "recipients": recipients, "wakeup": wakeup}).encode()).hexdigest()
+        if record.payload_json is None:
+            if record.state == "pending":
+                raise RuntimeError("待投递的 collaboration fanout 缺少冻结正文")
+            if wakeup is not None:
+                CollaborationFanoutMixin._validate_wakeup(wakeup, recipients, retired=True)
+            digest = lease.preimage_hash
+        else:
+            if wakeup is not None:
+                CollaborationFanoutMixin._validate_wakeup(wakeup, recipients)
+            digest = _digest({"payload": record.payload_json, "recipients": recipients, "wakeup": wakeup})
         if (lease.operation_kind, lease.operation_identity, lease.preimage_hash, lease.recovery_ref) != (
             "collaboration_fanout", f"collaboration:{record.ledger_revision}", digest, f"collaboration:{record.ledger_revision}",
         ):
@@ -367,12 +432,125 @@ class CollaborationFanoutMixin:
             "SELECT ledger_revision FROM collaboration_fanouts" + (" WHERE state='pending'" if pending_only else "") + " ORDER BY ledger_revision",
         ))
 
-    def latest_collaboration_fanouts(self) -> tuple[CollaborationFanoutRecord, ...]:
+    def pending_collaboration_fanout_page(
+        self, *, after: int, limit: int,
+    ) -> tuple[CollaborationFanoutRecord, ...]:
         self._ensure_open()
-        return tuple(self.get_collaboration_fanout(int(row[0])) for row in self._connection.execute(
-            "SELECT DISTINCT max_revision FROM (SELECT MAX(ledger_revision) AS max_revision "
-            "FROM collaboration_deliveries GROUP BY recipient_thread_id) ORDER BY max_revision",
+        return tuple(self.get_collaboration_fanout(row[0]) for row in self._connection.execute(
+            "SELECT ledger_revision FROM collaboration_fanouts WHERE state='pending' AND ledger_revision>? "
+            "ORDER BY ledger_revision LIMIT ?", (after, limit),
         ))
+
+    def has_collaboration_settlement(self) -> bool:
+        """制品不可用时只判定原账本是否还可能需要插件结算。"""
+        self._ensure_open()
+        pending = self._connection.execute(
+            "SELECT 1 FROM collaboration_fanouts WHERE state='pending' LIMIT 1",
+        ).fetchone()
+        return pending is not None or bool(self.collaboration_settlement_assignments(after=("", ""), limit=1))
+
+    def collaboration_settlement_assignments(
+        self, *, after: tuple[str, str], limit: int,
+    ) -> tuple[tuple[str, str, str, str], ...]:
+        """分批投影仍可撤回的原任务及唤醒身份，跳过自行执行的任务。"""
+        self._ensure_open()
+        rows = self._connection.execute(
+            "SELECT b.team_id,json_extract(t.value,'$.task_id') AS task_id,f.ledger_revision,"
+            "json_extract(f.wakeup_json,'$.target_thread_id'),json_extract(f.wakeup_json,'$.idempotency_key') "
+            "FROM collaboration_boards b JOIN json_each(b.board_json,'$.tasks') t "
+            "LEFT JOIN collaboration_events e ON e.team_id=b.team_id "
+            "AND json_extract(e.event_json,'$.type')='task.assigned' "
+            "AND json_extract(e.event_json,'$.payload.task_id')=json_extract(t.value,'$.task_id') "
+            "LEFT JOIN collaboration_fanouts f ON f.ledger_revision=e.ledger_revision "
+            "WHERE (json_extract(t.value,'$.status') IN ('queued','in_progress','blocked') "
+            "OR (json_extract(t.value,'$.status')='failed' AND json_extract(t.value,'$.error') IS NOT NULL)) "
+            "AND (b.team_id,json_extract(t.value,'$.task_id'))>(?,?) "
+            "AND (f.wakeup_json IS NOT NULL OR f.ledger_revision IS NULL) "
+            "ORDER BY b.team_id,task_id LIMIT ?", (*after, limit),
+        )
+        assignments: list[tuple[str, str, str, str]] = []
+        for team_id, task_id, revision, thread_id, wakeup_key in rows:
+            if revision is None:
+                raise KeyError(f"团队任务缺少原派发登记: {task_id}")
+            if not isinstance(thread_id, str) or not isinstance(wakeup_key, str):
+                raise TypeError(f"团队任务缺少原唤醒身份: {task_id}")
+            assignments.append((team_id, task_id, thread_id, wakeup_key))
+        return tuple(assignments)
+
+    def latest_collaboration_fanouts(self) -> tuple[tuple[CollaborationFanoutRecord, tuple[str, ...]], ...]:
+        self._ensure_open()
+        heads: dict[int, list[str]] = {}
+        for thread_id, revision in self._connection.execute(
+            "SELECT recipient_thread_id,MAX(ledger_revision) FROM collaboration_deliveries "
+            "JOIN thread_catalog ON thread_id=recipient_thread_id WHERE deletion_revision IS NULL "
+            "GROUP BY recipient_thread_id",
+        ):
+            heads.setdefault(revision, []).append(thread_id)
+        return tuple((self.get_collaboration_fanout(revision), tuple(heads[revision])) for revision in sorted(heads))
+
+    def retire_collaboration_payloads(
+        self, *, after: int, limit: int,
+    ) -> tuple[int, bool, int | None, int]:
+        """返回本页位置、是否还有后续、最早受保护版本与释放的 UTF-8 字节。"""
+        if limit < 1:
+            raise ValueError("团队快照维护批量必须大于 0")
+        # 没有后续正文的 Session（包括从未开团队的 Session）保持只读。
+        if self._connection.execute(
+            "SELECT 1 FROM collaboration_fanouts WHERE ledger_revision>? LIMIT 1", (after,),
+        ).fetchone() is None:
+            return after, False, None, 0
+        with self._write_transaction(notify=False) as connection:
+            if read_fence_row(connection, database_path=self.database_path)["state"] != "active":
+                raise RuntimeError("团队快照维护需要 active Session fence")
+            revisions = [row[0] for row in connection.execute(
+                "SELECT ledger_revision FROM collaboration_fanouts WHERE ledger_revision>? "
+                "ORDER BY ledger_revision LIMIT ?", (after, limit + 1),
+            )]
+            first_retained = None
+            released = 0
+            for revision in revisions[:limit]:
+                full = connection.execute(
+                    "SELECT json_type(payload_json,'$.retired_version') IS NULL "
+                    "FROM collaboration_fanouts WHERE ledger_revision=?", (revision,),
+                ).fetchone()[0]
+                if not full:
+                    continue
+                record = self.get_collaboration_fanout(revision)
+                if record.state == "pending" or connection.execute(
+                    """SELECT 1 FROM collaboration_deliveries AS old
+                       JOIN thread_catalog ON thread_id=old.recipient_thread_id
+                       WHERE old.ledger_revision=? AND deletion_revision IS NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM collaboration_deliveries AS newer
+                             WHERE newer.ledger_revision>old.ledger_revision
+                               AND newer.recipient_thread_id=old.recipient_thread_id
+                               AND (old.state!='delivered' OR newer.state='delivered'))
+                       LIMIT 1""", (revision,),
+                ).fetchone() is not None:
+                    if first_retained is None:
+                        first_retained = revision
+                    continue
+                wakeup = None if record.wakeup_json is None else json.loads(record.wakeup_json)
+                if wakeup is not None:
+                    del wakeup["content"]
+                wakeup_json = None if wakeup is None else _json(wakeup)
+                receipt = _json({
+                    "retired_version": _RETIRED_PAYLOAD_VERSION,
+                    "board_hash": record.board_hash,
+                    "wakeup_hash": record.wakeup_hash,
+                    "receipt_hash": _retired_receipt_digest(
+                        self.get_lease(record.lease_id).preimage_hash, record.board_hash, record.wakeup_hash,
+                        wakeup, tuple(item.thread_id for item in record.recipients),
+                    ),
+                })
+                connection.execute(
+                    "UPDATE collaboration_fanouts SET payload_json=?,wakeup_json=? WHERE ledger_revision=?",
+                    (receipt, wakeup_json, revision),
+                )
+                released += (len(record.require_payload().encode()) + len((record.wakeup_json or "").encode())
+                             - len(receipt.encode()) - len((wakeup_json or "").encode()))
+        # 最后一个游标写在回收事务之后。进程中断只会让下一次重复检查已回收行。
+        return revisions[:limit][-1] if revisions else after, len(revisions) > limit, first_retained, released
 
     def last_delivered_collaboration_fanout(self, thread_id: str, before_revision: int) -> CollaborationFanoutRecord | None:
         row = self._connection.execute(
@@ -401,6 +579,8 @@ class CollaborationFanoutMixin:
                                          (outcome, error, revision, thread_id)).rowcount
             if changed != 1:
                 raise RuntimeError("collaboration delivery 已终结或 recipient 不在冻结集合")
+            if outcome == "delivered":
+                self.schedule_collaboration_maintenance()
 
     def record_collaboration_wakeup_receipt(self, revision: int, *, fencing_token: int, receipt_json: str) -> None:
         with self._write_transaction() as connection:
@@ -419,6 +599,7 @@ class CollaborationFanoutMixin:
                 raise RuntimeError("collaboration fanout 仍有未终结 recipient")
             if not cancelled and record.wakeup_json is not None and record.wakeup_receipt_json is None:
                 raise RuntimeError("collaboration fanout 的显式 wakeup 尚未确认")
+            self.schedule_collaboration_maintenance()
             connection.execute("UPDATE collaboration_fanouts SET state=? WHERE ledger_revision=?", ("cancelled" if cancelled else "completed", revision))
             if lease.state == "active":
                 lease = self.mark_lease_settling(lease_id=lease.lease_id, expected_fencing_token=fencing_token,

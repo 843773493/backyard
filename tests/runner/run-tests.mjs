@@ -4,7 +4,7 @@ import process from "node:process";
 import { parse, printParseErrorCode } from "jsonc-parser";
 import { beginPerformance, collectionOptions, finishPerformance, tee } from "./performance.mjs";
 
-const projectRoot = path.resolve(process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+const projectRoot = path.resolve(process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
 const matrixPath = path.join(projectRoot, "tests", "runner", "matrix.jsonc");
 
 // 套件默认上限：无界增长的用例必须先撞上限失败，而不是把整机内存吃到 OOM。
@@ -43,7 +43,7 @@ function buildSuiteCommand(suite, dataLimitKb, timeoutMs) {
       "--no-sync",
       "--",
       "python",
-      "-I", "-m", "boxteam_process_runtime",
+      "-I", "-m", "backyard_process_runtime",
       "--runtime-root", projectRoot,
       "--memory-limit-kb",
       String(dataLimitKb),
@@ -194,10 +194,10 @@ async function runSuite(suite, overrides) {
     cwd: projectRoot,
     env: {
       ...process.env,
-      BOXTEAM_TEST_SUITE: suite.id,
-      BOXTEAM_TEST_RUN_ID: process.env.BOXTEAM_TEST_RUN_ID ?? `${Date.now()}-${process.pid}`,
+      BACKYARD_TEST_SUITE: suite.id,
+      BACKYARD_TEST_RUN_ID: process.env.BACKYARD_TEST_RUN_ID ?? `${Date.now()}-${process.pid}`,
       ...run.env,
-      BOXTEAM_TEST_PREPARED_NODE_SDK_ROOT: projectRoot,
+      BACKYARD_TEST_PREPARED_NODE_SDK_ROOT: projectRoot,
     },
     stdin: "inherit",
     stdout: "pipe",

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Annotated
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
@@ -101,6 +101,7 @@ from app.services.infrastructure.config.plugin_private_inputs import (
     validate_private_input,
 )
 from configs.plugin_parameters import plugin_parameters
+from configs.plugin_versions import is_workspace_host_plugin
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
@@ -148,7 +149,7 @@ async def refresh_workspace(workspace_id: CanonicalWorkspaceId, candidate: Works
             }))
         if wait_for_handoff:
             state = await request.app.state.workspace_plugin_bindings.refresh_startup(
-                workspace_id, request.headers.get("X-BoxTeam-Backend-Generation", ""),
+                workspace_id, request.headers.get("X-Backyard-Backend-Generation", ""),
             )
         else:
             state = request.app.state.workspace_plugin_bindings.request_refresh(workspace_id)
@@ -603,10 +604,12 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
 
 
 def _plugin_runtime_status_snapshot(request: Request, owner: GatewayPluginRuntime) -> PluginRuntimeStatusDTO:
-    return PluginRuntimeStatusDTO.model_validate({"plugins": [slot.describe() for slot in owner.slots.values()],
+    bindings = request.app.state.workspace_plugin_bindings
+    return PluginRuntimeStatusDTO.model_validate({"plugins": [slot.describe() for slot in owner.slots.values()]
+        + [slot.model_dump(mode="json") for slot in bindings.host_plugin_statuses()],
         "configured_bindings": [binding.model_dump(mode="json") for binding in gateway_plugin_bindings(
             request.app.state.gateway_config_reload.config.payload)]
-            + [binding.model_dump(mode="json") for binding in request.app.state.workspace_plugin_bindings.configured_bindings()],
+            + [binding.model_dump(mode="json") for binding in bindings.configured_bindings()],
         "workspace_configurations": [state.model_dump(mode="json")
             for state in request.app.state.workspace_plugin_bindings.states.values()]})
 
@@ -701,7 +704,7 @@ async def debugger_contributions(
     verify_local_control_request(request)
     if auth.kind != "local":
         raise HTTPException(403, "调试器发现只接受本机 Workspace Backend")
-    if request.headers.get("X-BoxTeam-Workspace-Id") != workspace_id:
+    if request.headers.get("X-Backyard-Workspace-Id") != workspace_id:
         raise HTTPException(403, "调试器发现的 Workspace 身份不匹配")
     gateway_id = request.app.state.registry.gateway_id
     if parse_target_gateway_id(request.headers.get(TARGET_GATEWAY_ID_HEADER)) != gateway_id:
@@ -729,6 +732,15 @@ async def restart(payload: RestartPluginRequest, request: Request,
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginSlotStatusDTO].model_validate(response.json())
     require_federation_capability(request, auth, "service_plugin_runtime_manage")
+    if is_workspace_host_plugin(payload.package_id, payload.plugin_id):
+        require_federation_capability(request, auth, "configuration_write")
+        try:
+            status = await request.app.state.workspace_plugin_bindings.recover_host_plugin(payload, get_request_id(request))
+        except (ValueError, LookupError) as error:
+            raise HTTPException(409, str(error)) from error
+        except httpx.HTTPError as error:
+            raise HTTPException(503, "当前 Workspace 插件 owner 不可达") from error
+        return APIResponse(data=status, request_id=get_request_id(request))
     binding = PluginBinding(package_id=payload.package_id, plugin_id=payload.plugin_id,
         package_version=payload.package_version, enabled=True, workspace_id=payload.workspace_id)
     try:

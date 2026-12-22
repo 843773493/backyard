@@ -26,22 +26,22 @@ profile_home() {
     require_absolute_path "$override"
     printf '%s\n' "$override"
   elif test "$profile" = development; then
-    printf '%s\n' "$target_home/.boxteams-dev"
+    printf '%s\n' "$target_home/.backyard-dev"
   elif test "$profile" = installed; then
-    printf '%s\n' "$target_home/.boxteams"
+    printf '%s\n' "$target_home/.backyard"
   else
     fail "未知运行 profile: $profile"
   fi
 }
 
 profile_workspace() {
-  boxteam_home=$1
+  backyard_home=$1
   override=$2
   if test -n "$override"; then
     require_absolute_path "$override"
     printf '%s\n' "$override"
   else
-    printf '%s\n' "$boxteam_home/boxteam_workspace"
+    printf '%s\n' "$backyard_home/backyard_workspace"
   fi
 }
 
@@ -100,7 +100,7 @@ case "$action" in
     require_absolute_path "$repository"
     require_absolute_path "$artifacts"
     require_absolute_path "$target_home"
-    mkdir -p "$repository" "$artifacts" "$target_home/.boxteams-dev/boxteam_workspace" "$target_home/.boxteams/boxteam_workspace"
+    mkdir -p "$repository" "$artifacts" "$target_home/.backyard-dev/backyard_workspace" "$target_home/.backyard/backyard_workspace"
     if test ! -d "$repository/.git"; then
       git -C "$repository" init
     fi
@@ -120,13 +120,13 @@ case "$action" in
     dirty=$(git -C "$repository" status --porcelain --untracked-files=all)
     test -z "$dirty" || fail "目标工作区包含本地修改，拒绝激活:\n$dirty"
     git -C "$repository" show-ref --verify --quiet "$snapshot_ref" || fail "快照引用不存在: $snapshot_ref"
-    git -C "$repository" checkout -B boxteam-host-snapshot "$snapshot_ref"
+    git -C "$repository" checkout -B backyard-host-snapshot "$snapshot_ref"
     git -C "$repository" rev-parse HEAD
     ;;
   latest-snapshot)
     repository=$1
     require_repository "$repository"
-    snapshot_ref=$(git -C "$repository" for-each-ref --sort=-creatordate --format='%(refname)' refs/boxteam/snapshots | head -n 1)
+    snapshot_ref=$(git -C "$repository" for-each-ref --sort=-creatordate --format='%(refname)' refs/backyard/snapshots | head -n 1)
     test -n "$snapshot_ref" || fail "目标仓库没有已推送快照"
     printf '%s\n' "$snapshot_ref"
     ;;
@@ -189,7 +189,7 @@ case "$action" in
       bun install --cwd src/clients/workbench --frozen-lockfile
       bun run check:protocol:application
       lock_hash=$(sha256sum uv.lock bun.lock src/clients/web/bun.lock src/clients/workbench/bun.lock | sha256sum | awk '{print $1}')
-      printf 'platform=linux\npython=%s\nlocks=%s\n' "$system_version" "$lock_hash" > .venv/.boxteam-target-metadata
+      printf 'platform=linux\npython=%s\nlocks=%s\n' "$system_version" "$lock_hash" > .venv/.backyard-target-metadata
     )
     printf '%s\n' "$repository/.venv/bin/python"
     ;;
@@ -203,9 +203,9 @@ case "$action" in
     require_repository "$repository"
     require_absolute_path "$target_home"
     require_absolute_path "$artifacts"
-    boxteam_home=$(profile_home "$target_home" "$profile" "$home_override")
-    workspace=$(profile_workspace "$boxteam_home" "$workspace_override")
-    mkdir -p "$boxteam_home" "$workspace" "$artifacts/runtime/$profile"
+    backyard_home=$(profile_home "$target_home" "$profile" "$home_override")
+    workspace=$(profile_workspace "$backyard_home" "$workspace_override")
+    mkdir -p "$backyard_home" "$workspace" "$artifacts/runtime/$profile"
     if test -n "$(listener_pids 8010 8011 8012 8013 8014 8015 8016 8002)"; then
       fail "开发服务端口已被占用，请先执行 stop 或使用另一目标"
     fi
@@ -216,15 +216,15 @@ case "$action" in
       (
         cd "$repository"
         nohup env \
-          BOXTEAM_PROJECT_ROOT="$repository" \
-          BOXTEAM_HOME="$boxteam_home" \
-          BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT="$workspace" \
-          BOXTEAM_PYTHON_BIN="$repository/.venv/bin/python" \
-          BOXTEAM_SERVICE_LOG_PATH="$log_file" \
+          BACKYARD_PROJECT_ROOT="$repository" \
+          BACKYARD_HOME="$backyard_home" \
+          BACKYARD_DEFAULT_USER_WORKSPACE_ROOT="$workspace" \
+          BACKYARD_PYTHON_BIN="$repository/.venv/bin/python" \
+          BACKYARD_SERVICE_LOG_PATH="$log_file" \
           UV_PROJECT_ENVIRONMENT="$repository/.venv" \
           PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium \
-          BOXTEAM_DEV_LOCAL_ONLY=1 \
-          BOXTEAM_DEV_PORT_OFFSET=0 \
+          BACKYARD_DEV_LOCAL_ONLY=1 \
+          BACKYARD_DEV_PORT_OFFSET=0 \
           bun run scripts/launch/dev.mjs --only-launch >"$control_log" 2>&1 </dev/null &
         printf '%s\n' "$!" > "$artifacts/runtime/$profile/start.pid"
       )
@@ -232,15 +232,15 @@ case "$action" in
       wait_http http://127.0.0.1:8014/api/gateway/health "development Gateway" "$start_pid"
       wait_http http://127.0.0.1:8011/health "development Web" "$start_pid"
     else
-      command -v boxteam >/dev/null 2>&1 || fail "目标尚未安装 boxteam 命令"
-      nohup env BOXTEAM_HOME="$boxteam_home" BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT="$workspace" \
-        BOXTEAM_SERVICE_LOG_PATH="$log_file" \
-        boxteam start --no-open >"$control_log" 2>&1 </dev/null &
+      command -v backyard >/dev/null 2>&1 || fail "目标尚未安装 backyard 命令"
+      nohup env BACKYARD_HOME="$backyard_home" BACKYARD_DEFAULT_USER_WORKSPACE_ROOT="$workspace" \
+        BACKYARD_SERVICE_LOG_PATH="$log_file" \
+        bkyd start --no-open >"$control_log" 2>&1 </dev/null &
       start_pid=$!
       printf '%s\n' "$start_pid" > "$artifacts/runtime/$profile/start.pid"
       wait_http http://127.0.0.1:8014/api/gateway/health "installed Gateway" "$start_pid"
     fi
-    printf '{"profile":"%s","boxteam_home":"%s","workspace":"%s"}\n' "$profile" "$boxteam_home" "$workspace"
+    printf '{"profile":"%s","backyard_home":"%s","workspace":"%s"}\n' "$profile" "$backyard_home" "$workspace"
     ;;
   stop)
     profile=$1
@@ -274,11 +274,11 @@ case "$action" in
     workspace_override=${5:-}
     shift 5
     require_repository "$repository"
-    boxteam_home=$(profile_home "$target_home" "$profile" "$home_override")
-    workspace=$(profile_workspace "$boxteam_home" "$workspace_override")
+    backyard_home=$(profile_home "$target_home" "$profile" "$home_override")
+    workspace=$(profile_workspace "$backyard_home" "$workspace_override")
     test -x "$repository/.venv/bin/python" || fail "目标 .venv 尚未初始化"
     cd "$repository"
-    BOXTEAM_HOME="$boxteam_home" WORKSPACE_ROOT="$workspace" "$repository/.venv/bin/python" -m pytest "$@"
+    BACKYARD_HOME="$backyard_home" WORKSPACE_ROOT="$workspace" "$repository/.venv/bin/python" -m pytest "$@"
     ;;
   prepare-collect)
     artifacts=$1
@@ -286,7 +286,7 @@ case "$action" in
     require_absolute_path "$artifacts"
     require_absolute_path "$archive"
     test "$(dirname "$archive")" = "$artifacts" || fail "产物压缩包必须位于目标 artifacts 根目录"
-    temporary_archive=$(mktemp /tmp/boxteam-target-artifacts-XXXXXX.tar.gz)
+    temporary_archive=$(mktemp /tmp/backyard-target-artifacts-XXXXXX.tar.gz)
     trap 'rm -f -- "$temporary_archive"' EXIT
     tar -C "$artifacts" --exclude="$(basename "$archive")" -czf "$temporary_archive" .
     mv -f -- "$temporary_archive" "$archive"

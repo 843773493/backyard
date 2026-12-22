@@ -54,8 +54,8 @@ async def test_invalid_file_entry_names_never_echo_native_input_or_publish_an_op
     target = root / "file-entry-errors"
     target.mkdir()
     client = communication_case.client
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": communication_case.gateway_id,
-                           "X-BoxTeam-Workspace-Id": communication_case.backend.workspace_id})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": communication_case.gateway_id,
+                           "X-Backyard-Workspace-Id": communication_case.backend.workspace_id})
     invalid_uploads = (
         str(root.parent / "private-entry-marker/file.txt"), "private-entry-marker/",
         "private-entry-marker//file.txt", r"C:\private-entry-marker\file.txt",
@@ -83,9 +83,9 @@ async def test_invalid_file_entry_names_never_echo_native_input_or_publish_an_op
             assert "private-entry-marker" not in response.text and str(root) not in response.text
             assert list(target.iterdir()) == []
             evidence.append({"kind": kind, "response": response.json()})
-    staging = root / ".boxteam/navigation/workspace-up2k"
+    staging = root / ".bkyd/navigation/workspace-up2k"
     assert not staging.exists() or list(staging.iterdir()) == []
-    with closing(sqlite3.connect(f"{(root / '.boxteam/navigation/workspace-files.sqlite').as_uri()}?mode=ro", uri=True)) as db:
+    with closing(sqlite3.connect(f"{(root / '.bkyd/navigation/workspace-files.sqlite').as_uri()}?mode=ro", uri=True)) as db:
         assert db.execute("SELECT COUNT(*) FROM operations WHERE operation_id IN (" +
                           ",".join("?" for _ in operation_ids) + ")", operation_ids).fetchone()[0] == 0
     assert not (root.parent / "private-entry-marker").exists()
@@ -104,8 +104,8 @@ async def test_upload_target_accepts_native_paths_and_uri_while_names_remain_rel
     target = root / "upload-target-contract"
     target.mkdir()
     client = communication_case.client
-    client.headers.update({"X-BoxTeam-Target-Gateway-Id": communication_case.gateway_id,
-                           "X-BoxTeam-Workspace-Id": communication_case.backend.workspace_id})
+    client.headers.update({"X-Backyard-Target-Gateway-Id": communication_case.gateway_id,
+                           "X-Backyard-Workspace-Id": communication_case.backend.workspace_id})
     reference = await client.post("/api/v1/workspace/files/references", json={"paths": [str(target)]})
     assert reference.status_code == 200, reference.text
     uri, = reference.json()["data"]["uris"]
@@ -123,13 +123,13 @@ async def test_upload_target_accepts_native_paths_and_uri_while_names_remain_rel
         url = f"{TRANSFER}/{accepted['operation_id']}"
         claimed = await client.post(f"{url}/claim", json=claim)
         assert claimed.status_code == 200, claimed.text
-        headers = {"X-BoxTeam-Upload-Sender": claimed.json()["data"]["sender"]}
+        headers = {"X-Backyard-Upload-Sender": claimed.json()["data"]["sender"]}
         handshake = await client.post(f"{url}/parts/0/handshake", headers=headers)
         assert handshake.status_code == 200, handshake.text
         chunk_hash, = handshake.json()["data"]["missing"]
         assert chunk_hash == wire_chunk_hash(content)
         uploaded = await client.post(f"{url}/parts/0/chunk", content=content,
-                                     headers={**headers, "X-BoxTeam-Upload-Hash": chunk_hash})
+                                     headers={**headers, "X-Backyard-Upload-Hash": chunk_hash})
         assert uploaded.status_code == 200, uploaded.text
         ready = await client.post(f"{url}/complete", headers=headers)
         assert ready.status_code == 200, ready.text
@@ -191,7 +191,7 @@ async def test_agent_transfer_registers_same_file_owner_and_preserves_native_dow
     }
     assert "url" not in handoff
 
-    headers = {"X-BoxTeam-Workspace-Id": case.backend.workspace_id, "X-BoxTeam-Target-Gateway-Id": case.gateway_id}
+    headers = {"X-Backyard-Workspace-Id": case.backend.workspace_id, "X-Backyard-Target-Gateway-Id": case.gateway_id}
     history_path = f"/api/v1/sessions/{session_id}/history"
     tail = await case.client.post(history_path, json={"direction": "tail"}, headers=headers)
     tail.raise_for_status()

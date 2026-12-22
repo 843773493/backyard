@@ -72,7 +72,7 @@ class ScopeNetwork:
     def start_gateway(self) -> GatewayProcess:
         return start_gateway_process(
             workspace_root=self.workspace, default_backend_url=f"http://127.0.0.1:{self.backend_port}",
-            port=self.gateway_port, boxteam_home=self.gateway_home, artifacts_dir=self.artifacts,
+            port=self.gateway_port, backyard_home=self.gateway_home, artifacts_dir=self.artifacts,
         )
 
 
@@ -91,13 +91,13 @@ def network(request: pytest.FixtureRequest, integration_workspace_root_path: str
             workspace_root=root, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
             fresh_identity=True,
         )
-    gateway_home = runtime / "boxteam-home"
+    gateway_home = runtime / "backyard-home"
     gateway_id = load_or_create_gateway_id(gateway_home / "state/gateway/identity.json")
     fixture = ScopeNetwork(workspace, gateway_home, gateway_id, artifacts, ports.port(20), ports.port(0), stopped_roots)
     fixture.register_stopped_target(stopped_roots[0])
     backend = start_backend_process(
         workspace_root=str(workspace), port=fixture.backend_port, log_name="scope-backend",
-        boxteam_home=runtime / "backend-home", artifacts_dir=artifacts,
+        backyard_home=runtime / "backend-home", artifacts_dir=artifacts,
     )
     try:
         yield fixture
@@ -143,8 +143,8 @@ async def test_frozen_all_survives_gateway_restart_and_same_name_workspace_repla
             current_owner = {"gateway_id": network.gateway_id, "workspace_id": workspace_backend_id_for_root(network.stopped_roots[1])}
             assert next(branch for branch in fresh["branches"] if branch["owner"] == current_owner)["state"] == "registered"
             assert current_owner != stopped_owner
-            assert not (network.stopped_roots[0] / ".boxteam/sessions").exists()
-            assert not (network.stopped_roots[1] / ".boxteam/sessions").exists()
+            assert not (network.stopped_roots[0] / ".bkyd/sessions").exists()
+            assert not (network.stopped_roots[1] / ".bkyd/sessions").exists()
     finally:
         (network.artifacts / "scope-network.json").write_text(json.dumps(observations, ensure_ascii=False, indent=2) + "\n")
         if gateway is not None:

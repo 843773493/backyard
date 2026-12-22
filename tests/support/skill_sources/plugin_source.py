@@ -38,7 +38,7 @@ async def _data(response: httpx.Response) -> dict:
 
 async def _bind(client: httpx.AsyncClient, gateway_id: str, workspace_id: str,
                 version: str | None, *, enabled: bool = True) -> None:
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     document = await _data(await client.get(path, headers=headers))
     source = commentjson.loads(document["jsonc"])
@@ -64,7 +64,7 @@ async def _published(client: httpx.AsyncClient, gateway_id: str, workspace_id: s
             entries = [entry for entry in source["entries"] if entry.get("plugin")]
             if (version is None and not entries) or (len(entries) == 1 and entries[0]["plugin"]["package_version"] == version):
                 metadata = await _data(await client.get("/api/v1/resources/gateway-skills", headers={
-                    "X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": workspace_id,
+                    "X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id,
                 }))
                 assert (metadata["gateway_id"], metadata["workspace_id"], metadata["revision"]) == (
                     gateway_id, workspace_id, source["revision"],

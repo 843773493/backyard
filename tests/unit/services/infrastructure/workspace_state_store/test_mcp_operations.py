@@ -17,7 +17,7 @@ from app.services.infrastructure.workspace_state_store import (
 @pytest.fixture
 def operation_store(workspace_root):
     database = SQLiteStateDatabase(
-        path=workspace_root / ".boxteam/state/workspace.sqlite", schema_version=14, migrations=_WORKSPACE_MIGRATIONS[:14],
+        path=workspace_root / ".bkyd/state/workspace.sqlite", schema_version=14, migrations=_WORKSPACE_MIGRATIONS[:14],
     )
     with closing(database.connection()) as connection:
         connection.execute("INSERT INTO config_source_layers(config_key, config_version, payload_json, layer_revision, source_generation, presence, uri, layer_digest, updated_at) VALUES ('original', 1, '{}', 1, 1, 'present', NULL, 'old-digest', '2026-10-27')")
@@ -68,7 +68,7 @@ def test_failure_reason_survives_alias_refresh_and_late_callback(operation_store
 
 
 def test_v26_rows_keep_missing_reason_after_original_owner_upgrade(workspace_root):
-    database = SQLiteStateDatabase(path=workspace_root / ".boxteam/state/workspace.sqlite",
+    database = SQLiteStateDatabase(path=workspace_root / ".bkyd/state/workspace.sqlite",
                                    schema_version=26, migrations=_WORKSPACE_MIGRATIONS[:26])
     with closing(database.connection()) as connection:
         connection.execute("INSERT INTO mcp_connection_operations VALUES ('old', 'connection', 'server', 'connect', 'ref', 'failed', 'catalog', 1, 2, 3, 'ConnectionError')")

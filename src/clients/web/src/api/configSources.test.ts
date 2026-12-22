@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { discardConfigPending, discoverLlmModels, getConfigSourceDocument, listConfigSources, preflightConfigSource, retryConfigPending, saveConfigSource, testLlmModel } from "./configSources";
 import { HttpRequestError } from "./http";
-import { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO, LlmDiscoverResultDTO, type LlmTestRequest } from "../types/protocol_generated/boxteam/workspace/v2/public";
+import { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO, LlmDiscoverResultDTO, type LlmTestRequest } from "../types/protocol_generated/backyard/workspace/v2/public";
 
 const originalFetch = globalThis.fetch;
 const target = { gateway_id: "gateway_00000000000040008000000000000001", workspace_id: "00000000-0000-4000-8000-000000000001" };
@@ -97,7 +97,7 @@ test("模型发现沿原目标发送单次草稿；部分目录及观察版本�
     expect(url.pathname).toBe("/api/v1/config/llm/discover");
     expect(init?.method).toBe("POST");
     expect(JSON.parse(String(init?.body))).toEqual(input);
-    expect(new Headers(init?.headers).get("X-BoxTeam-Gateway-Connection-Id")).toBe(route.gateway_connection_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Gateway-Connection-Id")).toBe(route.gateway_connection_id);
   });
   expect(await discoverLlmModels(current, route, input)).toEqual(result);
   expect(count).toBe(1);
@@ -146,9 +146,9 @@ test("来源读取保留原正文与全部CAS，查询原提交携带同一幂�
   const current = respond(document, (url, init) => {
     seen.push(url);
     expect(init?.cache).toBe("no-store");
-    expect(new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id")).toBe(target.gateway_id);
-    expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(target.workspace_id);
-    expect(new Headers(init?.headers).get('X-BoxTeam-Gateway-Connection-Id')).toBe(route.gateway_connection_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Target-Gateway-Id")).toBe(target.gateway_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(target.workspace_id);
+    expect(new Headers(init?.headers).get('X-Backyard-Gateway-Connection-Id')).toBe(route.gateway_connection_id);
     expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
   expect(await getConfigSourceDocument(current, route, sourceKey, { signal: controller.signal })).toEqual(document);
@@ -197,8 +197,8 @@ test("来源列表、预检和保存沿同一目标传输完整意图；预检�
   const current = respond((url, init) => {
     requests.push({ path: url.pathname, method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : undefined });
     expect(init?.cache).toBe("no-store");
-    expect(new Headers(init?.headers).get("X-BoxTeam-Target-Gateway-Id")).toBe(target.gateway_id);
-    expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(target.workspace_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Target-Gateway-Id")).toBe(target.gateway_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(target.workspace_id);
     if (url.pathname.endsWith("/preflight")) return { document, candidate: { default_agent: "reviewer" }, changed_paths: ["/default_agent"] };
     if (url.pathname.endsWith("/sources")) return { sources: [{ source_key: sourceKey, uri: null, layer: "workspace" }] };
     return saved;
@@ -257,7 +257,7 @@ test("pending操作精确携带candidate_ref与active CAS，不调用重启或re
   const current = respond((url, init) => {
     requests.push({ path: url.pathname, candidate: url.searchParams.get("candidate_ref"), method: init?.method,
       body: init?.body ? JSON.parse(String(init.body)) : undefined });
-    expect(new Headers(init?.headers).get("X-BoxTeam-Workspace-Id")).toBe(target.workspace_id);
+    expect(new Headers(init?.headers).get("X-Backyard-Workspace-Id")).toBe(target.workspace_id);
     return { state: "pending_restart", active_revision: 4, pending_revision: 5, restart_required: true };
   });
   const ref = "original+/=候选";

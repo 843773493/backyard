@@ -14,9 +14,9 @@
 
 ## 3. 接入公共 UI 和既有主题发布
 
-- [x] 3.1 从现有图标文本按钮收敛出 `@boxteam/ui` 的独立入口和样式。迁移一个 Workbench 使用处和一个产品 attach 使用处，保留现有命令、提示、菜单、焦点和容器溢出策略。复用已生效主题及独立入口默认配色，删掉被取代的局部样式。
+- [x] 3.1 从现有图标文本按钮收敛出 `@backyard/ui` 的独立入口和样式。迁移一个 Workbench 使用处和一个产品 attach 使用处，保留现有命令、提示、菜单、焦点和容器溢出策略。复用已生效主题及独立入口默认配色，删掉被取代的局部样式。
 - [x] 3.2 接入 Workbench dev 与生产构建，核对 Vite 在前后端不同 checkout 时解析前端源码、普通按钮改动经已有热更新或刷新生效。用独立文档导入同一 UI 包，核对主题更新和窄宽呈现，无主仓库导入。正常 IDE 操作通过真实后端活动继续进行。
-  - 隔离前端源码的 Vite 页经真实 Gateway 创建会话，五轮修改和恢复按钮样式均自动刷新并使实际 Thread 按钮使用相应样式；原会话编辑器随刷新恢复。独立文档从实际 `@boxteam/ui` tarball 安装，验证亮暗主题、窄宽、焦点和键盘。见 `54-hmr-stage-timings.log` 的 `development-hmr.json`、`33-standalone-ui-packed.log` 和生产构建 `37-workbench-final-receipt-build.log`。
+  - 隔离前端源码的 Vite 页经真实 Gateway 创建会话，五轮修改和恢复按钮样式均自动刷新并使实际 Thread 按钮使用相应样式；原会话编辑器随刷新恢复。独立文档从实际 `@backyard/ui` tarball 安装，验证亮暗主题、窄宽、焦点和键盘。见 `54-hmr-stage-timings.log` 的 `development-hmr.json`、`33-standalone-ui-packed.log` 和生产构建 `37-workbench-final-receipt-build.log`。
 
 ## 4. 迁移测试与端到端验收
 

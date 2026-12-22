@@ -36,7 +36,7 @@ def prepared_case(
     case: EditFileScenarioCase,
     fixture_workspace_root: Path,
 ) -> tuple[PreparedToolTest, Path]:
-    attempt_root = tmp_path / ".boxteam" / "tool_tests" / "attempt"
+    attempt_root = tmp_path / ".bkyd" / "tool_tests" / "attempt"
     prepared = case.prepare(
         workspace_root=tmp_path,
         attempt_root=attempt_root,
@@ -59,7 +59,7 @@ def test_prepare_copies_seed_and_selects_real_edit_file_tool(
         "replace_all",
     }
     assert case.workspace_relative_path in prepared.prompt
-    assert "/.boxteam/tool_tests" not in prepared.prompt
+    assert "/.bkyd/tool_tests" not in prepared.prompt
     assert json.dumps(case.old_string, ensure_ascii=False) in prepared.prompt
     assert (attempt_root / case.workspace_relative_path).is_file()
 

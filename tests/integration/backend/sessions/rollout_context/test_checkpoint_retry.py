@@ -32,6 +32,7 @@ from tests.integration.backend.sessions.rollout_context.test_checkpoint_seal imp
 from tests.integration.backend.sessions.rollout_context.test_checkpoint_seal import (
     registry_db as registry_db,  # noqa: PLC0414 - 不运行被导入文件的用例
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     _project,
     register_projection_draft,
@@ -117,12 +118,12 @@ def test_snapshot_retry_still_revalidates_detail_and_permissions_after_success(
             session, thread, assembly_id=snapshot.assembly_id,
         )
         if damage == "body":
-            path = saver._detail_store._files.path(detail_ref)
+            path = DetailPayload.for_owner(saver._detail_store, detail_ref)
             assert path is not None
-            raw = path.read_bytes()
+            raw = path.read()
             changed = raw.replace(b'"audit":"original"', b'"audit":"modified"')
             assert changed != raw and len(changed) == len(raw)
-            path.write_bytes(changed)
+            path.replace(changed)
         elif damage == "manifest":
             connection.execute("UPDATE context_plan_details SET sensitive=1")
             connection.commit()
@@ -139,7 +140,7 @@ def test_snapshot_retry_still_revalidates_detail_and_permissions_after_success(
         with pytest.raises(error_type, match=message):
             saver.seal_context_assembly(session, thread, snapshot, **options)
         if damage == "body":
-            assert path.read_bytes() == changed
+            assert path.read() == changed
     assert _state(saver, session, connection) == before
 
 
@@ -269,7 +270,7 @@ def test_omitted_retry_never_reads_supplied_or_persisted_body(
     before = _state(saver, session, connection)
     with RolloutCheckpointSaver(saver._detail_store.sessions_dir) as restarted:
         monkeypatch.setattr(restarted._detail_store, "read", _no_allocation)
-        monkeypatch.setattr(restarted._detail_store, "write", _no_allocation)
+        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         retry = _seal(
             restarted,
             session,
@@ -337,7 +338,7 @@ def test_header_detail_survives_committed_response_loss_and_restart(
     ).fetchone() == (0,)
     before = _state(saver, session, connection)
     with RolloutCheckpointSaver(saver._detail_store.sessions_dir) as restarted:
-        monkeypatch.setattr(restarted._detail_store, "write", _no_allocation)
+        monkeypatch.setattr(restarted._detail_store, "prepare", _no_allocation)
         assert (
             restarted.seal_context_assembly(
                 session, saver._storage.storage.main_thread_id(session), snapshot, **options

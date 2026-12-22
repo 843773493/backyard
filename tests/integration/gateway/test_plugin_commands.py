@@ -220,7 +220,7 @@ def test_workspace_commands_release_removed_target_without_changing_sibling(
                 assert time.monotonic() < deadline, "B 解绑后原贡献未释放"
         exchange("POST", "/api/gateway/service-plugins/uninstall", {
             "gateway_id": gateway_id, "package_id": "proof.commands", "package_version": "2.0.0"}).raise_for_status()
-        assert not (context.boxteam_home_for_node(request.node.nodeid) / "plugins/packages/proof.commands").exists()
+        assert not (context.backyard_home_for_node(request.node.nodeid) / "plugins/packages/proof.commands").exists()
         retained = exchange("GET", f"/api/v1/workspaces/{target_b['workspace_id']}/config/sources/workspace_root_mutable_override").raise_for_status().json()["data"]
         assert commentjson.loads(retained["jsonc"])["settings"]["workspace"]["plugins"]["configuration"]["values"]["proof.commands"]["python"]["prefix"] == target_b["workspace_id"] + ":"
     finally:

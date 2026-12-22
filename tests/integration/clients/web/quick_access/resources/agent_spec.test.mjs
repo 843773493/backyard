@@ -35,7 +35,7 @@ test('来源候选直接复制原规范引用，不打开、不读正文且保�
   expect(result.rows.every(row => row.copy)).toBe(true);
   expect(parses(result)).toHaveLength(1);
   expect(parses(result)[0].body.resource_gateway_id).toBe(`gateway_${'b'.repeat(32)}`);
-  expect(result.copied).toEqual([`boxteam://gateway_${'b'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/agent-spec/root/AGENTS.md`]);
+  expect(result.copied).toEqual([`backyard://gateway_${'b'.repeat(32)}/workspace/019a0000-0000-7000-8000-000000000001/resources/agent-spec/root/AGENTS.md`]);
   expect(result.hidden).toBe(false); expect(result.opened).toEqual([]); expect(result.references).toEqual([]);
 });
 for (const mode of ['copy-mismatch', 'copy-identity', 'copy-gateway', 'copy-gateway-returned']) test(`${mode}拒绝把错误或迟到的引用写入剪贴板`, async () => {
@@ -140,7 +140,7 @@ for (const mode of ['item', 'item-with-turn']) test(`${mode}规范URI只核验�
   expect(result.opened[0].owner).toMatchObject({ ...result.owner, threadId: result.threadId });
   expect(result.opened[0].group).toBe(-2);
   expect(result.subscriptionsAfterOpen).toBe(1);
-  expect(result.opened[0].options).toEqual({ pinned: true, sourceGroup: 7, boxteamMessage: result.location });
+  expect(result.opened[0].options).toEqual({ pinned: true, sourceGroup: 7, backyardMessage: result.location });
   expect(result.requests.filter(item => item.path.endsWith('/items/inspect')).map(item => item.body))
     .toEqual([{ item_id: 'internal-item', operation: 'location' }]);
   expect(result.requests.filter(item => item.path.endsWith('/main-thread'))).toEqual([]);

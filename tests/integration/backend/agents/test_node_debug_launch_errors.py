@@ -46,7 +46,7 @@ from tests.support.workspaces import (
 async def _set_node_executable(
     client: httpx.AsyncClient, *, gateway_id: str, workspace_id: str, executable: str,
 ) -> None:
-    headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+    headers = {"X-Backyard-Workspace-Id": workspace_id}
     path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
     response = await client.get(path, headers=headers)
     assert response.status_code == 200, response.text
@@ -90,7 +90,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
         schema_path=Path.cwd() / "configs/workspace_schema.jsonc",
     )
     source = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    boxteam_home = gateway_root.resolve().parent / "boxteam-home"
+    backyard_home = gateway_root.resolve().parent / "backyard-home"
     missing = context.runtime_root_for_node(request.node.nodeid) / "missing-node"
     assert not missing.exists()
     (root / "entry.mjs").write_text("setInterval(() => {}, 1000);\n")
@@ -124,18 +124,18 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
     config_path.write_text(dummy_config, encoding="utf-8")
     Path(integration_workspace_config_path).write_text(dummy_config, encoding="utf-8")
     reset_gateway_persistent_state(workspace_root=gateway_root)
-    home_config = boxteam_home / "config"
+    home_config = backyard_home / "config"
     home_config.mkdir(parents=True, exist_ok=True)
     shutil.copy2(config_path, home_config / "workspace.jsonc")
     shutil.copy2(
         Path.cwd() / "configs/workspace_schema.jsonc",
         home_config / "workspace_schema.jsonc",
     )
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     evidence = {}
     gateway = start_gateway_process(
         workspace_root=gateway_root, default_backend_url=None, port=ports.port(1),
-        boxteam_home=boxteam_home, artifacts_dir=context.artifacts_dir,
+        backyard_home=backyard_home, artifacts_dir=context.artifacts_dir,
         extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     try:
@@ -160,9 +160,9 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             )
             assert enabled["debugging"]["state"] == "ready"
             client.headers.update({
-                "X-BoxTeam-Target-Gateway-Id": gateway_id,
-                "X-BoxTeam-Gateway-Id": gateway_id,
-                "X-BoxTeam-Workspace-Id": workspace_id,
+                "X-Backyard-Target-Gateway-Id": gateway_id,
+                "X-Backyard-Gateway-Id": gateway_id,
+                "X-Backyard-Workspace-Id": workspace_id,
             })
             contributions = await client.get(
                 "/api/v1/debug/node/debugger-contributions",
@@ -192,7 +192,7 @@ async def test_missing_node_executable_preserves_safe_history_and_retries_after_
             failures = [action for action in state["actions"] if action["action"] == "start_failed"]
             assert len(failures) == 1 and failures[0]["result"] == "error"
             assert failures[0]["message"] == failed.json()["detail"] == state["error_message"]
-            resolver = get_session_path_resolver(root / ".boxteam/sessions")
+            resolver = get_session_path_resolver(root / ".bkyd/sessions")
             store = NodeDebugSessionStore(resolver)
             manifest = store.read_manifest(session_id, owner["thread_id"])
             assert manifest is not None

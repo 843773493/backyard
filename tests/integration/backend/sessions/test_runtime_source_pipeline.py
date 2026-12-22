@@ -22,7 +22,7 @@ import commentjson
 import httpx
 import pytest
 import uvicorn
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -35,7 +35,6 @@ from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.terminal.resources import TerminalCompletionSuperseded
 from app.agents import middleware_assembly
 from app.agents.graph_binding import compute_capability_profile_hash
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
@@ -46,7 +45,7 @@ from app.core.execution_identity import (
 )
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import (
-    get_boxteam_home,
+    get_backyard_home,
     get_session_path_resolver,
     workspace_context,
 )
@@ -58,8 +57,8 @@ from app.core.session_thread_context import session_thread_owner_scope
 from app.core.text_diff import apply_source_unified_diff
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
+from app.domain.agent_memory import MemorySource
 from app.domain.itemized.epoch.source_protocol import (
-    SourceVersionRef,
     parse_source_blocks,
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -91,10 +90,8 @@ from app.services.business.runtime_reminder import (
     submit_execution_interruption_reminder,
     submit_runtime_reminder,
 )
-from app.services.business.team.rules import communication_scope
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
-    MemorySource,
 )
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_GUIDANCE_SOURCE_ID,
@@ -123,9 +120,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     ContextSourceManager,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
-    detail_relative_path,
-)
 from app.services.infrastructure.rollout_context.storage.catalog.context_notices import (
     context_notice_metadata,
 )
@@ -137,12 +131,14 @@ from app.services.orchestration.initial_execution_binding_worker import (
 from app.services.orchestration.resource_activation import (
     ResourceActivationContribution,
 )
-from app.services.orchestration.team import fanout_service
 from app.testing.model_stream import (
     build_cassette,
     chat_completion_frames,
     responses_frames,
 )
+from plugins.team import fanout_service
+from plugins.team.rules import communication_scope
+from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
     install_developer_tools_gateway_components,
@@ -172,10 +168,13 @@ from tests.support.processes.workspace import (
     start_backend_process,
     terminate_process,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.session_navigation.http_operations import (
     submit_navigation_operation,
     wait_for_navigation_operation,
 )
+
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
 
 
 @dataclass
@@ -199,7 +198,7 @@ class ModelReplayCase:
             main_thread = await self.client.get(f"/api/v1/sessions/{session_id}/main-thread")
             assert main_thread.status_code == 200, main_thread.text
             thread_id = main_thread.json()["data"]["thread_id"]
-        config = commentjson.loads((self.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+        config = commentjson.loads((self.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
         primary = config["profiles"]["provider.primary"]["settings"]["model_options"]
         planned = [(primary, status, response) for response in responses]
         if first_attempt_failure is not None:
@@ -285,14 +284,14 @@ class RuntimeSourceCase(ModelReplayCase):
 
 @asynccontextmanager
 async def _managed_gateway_skill_source(
-    *, workspace: Path, workspace_id: str, boxteam_home: Path, port: int,
+    *, workspace: Path, workspace_id: str, backyard_home: Path, port: int,
     artifacts_dir: Path, backend_url: str, prepared_package_root: Path | None = None,
     terminal: bool = False, browser: bool = False,
 ):
     """为 managed 测试提供真实 owner、已登记本地 Workspace 和认证快照路由。"""
-    gateway_root = boxteam_home / "state" / "gateway"
+    gateway_root = backyard_home / "state" / "gateway"
     gateway_id = load_or_create_gateway_id(gateway_root / "identity.json")
-    skills_root = boxteam_home / "skills"
+    skills_root = backyard_home / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
     owner = GatewaySkillSourceOwner(gateway_id=gateway_id, skills_root=skills_root)
     registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "skill-source-registry.json", gateway_id=gateway_id)
@@ -336,7 +335,7 @@ async def _managed_gateway_skill_source(
             )
             plugins = await components.enter_async_context(install_developer_tools_gateway_components(
                 app=api, registry=registry, gateway_id=gateway_id,
-                boxteam_home=boxteam_home, workspace_root=lambda _workspace_id: workspace,
+                backyard_home=backyard_home, workspace_root=lambda _workspace_id: workspace,
                 artifacts_dir=artifacts_dir / "developer-tools-package",
                 prepared_package_root=prepared_package_root,
             ))
@@ -365,7 +364,7 @@ async def source_case(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[RuntimeSourceCase]:
-    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
+    monkeypatch.setenv("BACKYARD_E2E_MODEL_KEY", "e2e-local-model-key")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port = integration_ports_for_file(Path(request.node.path)).port(10)
     options = getattr(request, "param", {})
@@ -379,8 +378,15 @@ async def source_case(
         model_protocol=options.get("model_protocol", "chat_completions"),
         fallback_protocol=options.get("fallback_protocol"),
     )
+    if options.get("automatic_naming"):
+        config_path = workspace / ".bkyd/workspace.jsonc"
+        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+        config["settings"]["workspace"]["llm"]["tasks"] = {"session_naming": {
+            "mode": "automatic", "model_plan_id": "default",
+        }}
+        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if options.get("responses_prefix_features"):
-        config_path = workspace / ".boxteam/workspace.jsonc"
+        config_path = workspace / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text())
         api_mode = config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]
         assert api_mode["protocol"] == "responses"
@@ -390,7 +396,7 @@ async def source_case(
         )
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     if options.get("team_result_boundary"):
-        config_path = workspace / ".boxteam/workspace.jsonc"
+        config_path = workspace / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text())
         workspace_settings = config["settings"]["workspace"]
         workspace_settings.setdefault("context", {}).setdefault("resource_activation", {}).setdefault(
@@ -399,18 +405,18 @@ async def source_case(
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     workspace_id = load_or_create_workspace_id(workspace)
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
-    monkeypatch.setenv("BOXTEAM_BACKEND_GENERATION", f"test_backend_{uuid4().hex}")
-    monkeypatch.setenv("BOXTEAM_RUNTIME_CONTROL_TOKEN", get_gateway_local_token())
-    monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+    backyard_home = context.backyard_home_for_node(request.node.nodeid)
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
+    monkeypatch.setenv("BACKYARD_BACKEND_GENERATION", f"test_backend_{uuid4().hex}")
+    monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", get_gateway_local_token())
+    monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     gateway_id = None
     gateway_skill_source_owner = None
     async with AsyncExitStack() as managed_services:
         if options.get("managed_gateway"):
             gateway_id, gateway_skill_source_owner = await managed_services.enter_async_context(
                 _managed_gateway_skill_source(
-                    workspace=workspace, workspace_id=workspace_id, boxteam_home=boxteam_home,
+                    workspace=workspace, workspace_id=workspace_id, backyard_home=backyard_home,
                     port=integration_ports_for_file(Path(request.node.path)).port(11),
                     artifacts_dir=context.artifacts_dir,
                     backend_url=f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(12)}",
@@ -420,11 +426,11 @@ async def source_case(
                 ),
             )
             monkeypatch.setenv(
-                "BOXTEAM_GATEWAY_URL",
+                "BACKYARD_GATEWAY_URL",
                 f"http://127.0.0.1:{integration_ports_for_file(Path(request.node.path)).port(11)}",
             )
         else:
-            monkeypatch.delenv("BOXTEAM_GATEWAY_URL", raising=False)
+            monkeypatch.delenv("BACKYARD_GATEWAY_URL", raising=False)
         mount_payload = {
             "workspace_id": workspace_id, "workspace_root": str(workspace),
             "config_candidate_ref": None, "config_generation": None, "config_fencing_token": None,
@@ -439,7 +445,7 @@ async def source_case(
             ))
             for key, value in model.environment.items():
                 monkeypatch.setenv(key, value)
-            address = json.loads(model.environment["BOXTEAM_E2E_TEST_CONTROL"])
+            address = json.loads(model.environment["BACKYARD_E2E_TEST_CONTROL"])
             monkeypatch.setattr(identifier, "_identifier_factory", identifier._identifier_factory)
             monkeypatch.setattr(phase_observer, "_observer", phase_observer._observer)
             identifier.bind_identifier_factory(ControlledIdentifiers(address))
@@ -453,12 +459,12 @@ async def source_case(
                 plugin_gateway = await managed_services.enter_async_context(developer_tools_gateway_for_workspace(
                     workspace_root=workspace, artifacts_dir=artifacts_dir,
                     gateway_port=integration_ports_for_file(Path(request.node.path)).port(40),
-                    boxteam_home=boxteam_home,
+                    backyard_home=backyard_home,
                     plugin_ids=plugin_ids,
                     prepared_package_root=prepared_package_root,
                 ))
-                monkeypatch.setenv("BOXTEAM_GATEWAY_URL", plugin_gateway.gateway_url)
-            monkeypatch.setenv("BOXTEAM_MOUNTED_WORKSPACES", json.dumps([mount_payload]))
+                monkeypatch.setenv("BACKYARD_GATEWAY_URL", plugin_gateway.gateway_url)
+            monkeypatch.setenv("BACKYARD_MOUNTED_WORKSPACES", json.dumps([mount_payload]))
             async with AsyncExitStack() as lifespan:
                 controller = configure_model_stream_from_environment(project_root=Path.cwd())
                 assert controller is not None
@@ -491,8 +497,8 @@ async def source_case(
                     transport=httpx.ASGITransport(app=main.app), base_url="http://workspace.test",
                     headers={
                         "X-Local-Token": "local-dev-token",
-                        "X-BoxTeam-Workspace-Id": workspace_id,
-                        **({"X-BoxTeam-Gateway-Id": gateway_id} if gateway_id is not None else {}),
+                        "X-Backyard-Workspace-Id": workspace_id,
+                        **({"X-Backyard-Gateway-Id": gateway_id} if gateway_id is not None else {}),
                     },
                     timeout=30,
                 ) as client:
@@ -527,9 +533,9 @@ async def _job(case: RuntimeSourceCase | RestartRuntimeSourceCase, job_id: str, 
             await asyncio.sleep(0.05)
 
 
-async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: str, content: str) -> dict[str, object]:
+async def _send(case: RuntimeSourceCase | RestartRuntimeSourceCase, session_id: str, content: str, *, agent_id: str = "default") -> dict[str, object]:
     response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
-        "message": {"content": content}, "run": {"mode": "single_agent", "agent_id": "default"},
+        "message": {"content": content}, "run": {"mode": "single_agent", "agent_id": agent_id},
     }))
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
@@ -562,19 +568,19 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, legacy_tool_docs: bool,
 ) -> None:
     case = source_case
-    legacy_rule = "Do not grep or glob the .boxteam runtime directory; it contains session logs, streams, and traces."
+    legacy_rule = "Do not grep or glob the .bkyd runtime directory; it contains session logs, streams, and traces."
     current_prompt = middleware_assembly.FILESYSTEM_SYSTEM_PROMPT
     session = await create_session(case.client, "文件规则版本恢复")
     with monkeypatch.context() as old_release:
         old_release.setattr(middleware_assembly, "FILESYSTEM_SYSTEM_PROMPT", legacy_rule + "\n" + current_prompt)
         if legacy_tool_docs:
             descriptions = middleware_assembly.FILESYSTEM_TOOL_DESCRIPTIONS
-            old_release.setitem(descriptions, "read_file", descriptions["read_file"] + " Never read `.boxteam` paths directly.")
+            old_release.setitem(descriptions, "read_file", descriptions["read_file"] + " Never read `.bkyd` paths directly.")
         first, = await case.plan(session, [{"content": "旧版执行结束"}])
         await _job(case, (await _send(case, session, "建立旧版上下文"))["job_id"])
 
     old_wire = case.request(first)
-    assert (".boxteam" in _wire_text(old_wire["tools"])) == legacy_tool_docs
+    assert (".bkyd" in _wire_text(old_wire["tools"])) == legacy_tool_docs
     old_messages = old_wire["messages"]
     root, = (message for message in old_messages if message["role"] == "system")
     original, = (block for block in parse_source_blocks(root["content"])
@@ -601,8 +607,8 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
         # 只有来源正文改变时，前缀不动，由具名版本替代旧规则。
         assert primary_wire["messages"][0] == root
         assert primary_sources == [("system", original), ("user", update)]
-        assert update.base_revision == original.revision
-        assert update.replaces == (SourceVersionRef(original.source_identity, original.revision),)
+        assert update.base_revision is None and update.revision is None
+        assert update.replaces == ()
     assert role == ("system" if legacy_tool_docs else "user")
     backup_wire = case.request(backup)
     backup_sources = [
@@ -614,7 +620,7 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
     ]
     assert backup_sources == primary_sources
     for wire in (primary_wire, backup_wire):
-        assert ".boxteam" not in _wire_text(wire["tools"])
+        assert ".bkyd" not in _wire_text(wire["tools"])
 
 
 @pytest.mark.asyncio
@@ -946,6 +952,31 @@ def _team_tool_reply(name: str, arguments: dict[str, object], call_id: str) -> d
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
+async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    automatic, chat = await case.plan(session, [{"content": "安排版本检查"}, {"content": "已记录。"}])
+    await _composer_job(case, await _send(case, session, "请记录版本检查安排。"))
+    catalog = case.container.session_catalog_service
+    await _wait_until(lambda: catalog.operations.node_revision(session) > 1)
+    named = (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]
+    assert named["title"] == "安排版本检查"
+
+    by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 200
+    suggestion, = await case.plan(session, [{"content": "版本检查记录"}])
+    proposed = (await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
+        "operation_id": f"op_{uuid4().hex}", "expected_revision": catalog.operations.node_revision(session),
+    })).raise_for_status().json()["data"]
+    assert proposed["title"] == "版本检查记录"
+    assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
+    assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
+    assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
 async def test_bundled_memory_agent_uses_skill_and_confirms_manual_write(source_case: RuntimeSourceCase) -> None:
     case = source_case
@@ -990,7 +1021,7 @@ async def test_bundled_memory_agent_uses_skill_and_confirms_manual_write(source_
             await asyncio.sleep(0.05)
     approval, = approvals
     action, = approval["actions"]
-    with closing(AgentMemoryStore(get_boxteam_home())) as store:
+    with closing(AgentMemoryStore(get_backyard_home())) as store:
         assert not store.read_view(case.container.workspace_id).entries
         submitted = await case.client.post(approval_path, json={
             "command_id": "confirm-memory-write", "checkpoint_id": approval["checkpoint_id"],
@@ -1038,7 +1069,7 @@ async def test_published_memory_is_removed_from_the_next_provider_prefix(source_
         snapshot = saver.get_context_assembly(session, thread, assembly_id=assembly_id)
         return snapshot, [case.request(call) for call in call_ids]
 
-    with closing(AgentMemoryStore(get_boxteam_home())) as store:
+    with closing(AgentMemoryStore(get_backyard_home())) as store:
         saved = store.create("可撤回的记忆正文", workspace_id=None)
         retained = store.create("继续有效的工作区记忆", workspace_id=workspace)
         hidden = store.create("其它工作区的私有记忆", workspace_id="another-workspace")
@@ -1107,7 +1138,7 @@ async def test_warm_model_requests_with_published_memory_view(source_case: Runti
     session = await create_session(case.client, "记忆视图交互预算")
     workspace = case.container.workspace_id
     memory = "已发布固定记忆"
-    with closing(AgentMemoryStore(get_boxteam_home())) as store:
+    with closing(AgentMemoryStore(get_backyard_home())) as store:
         for index in range(32):
             store.create(f"{memory} {index:02d} " + "x" * 320, workspace_id=workspace)
         view = store.read_view(workspace)
@@ -1163,7 +1194,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
                       if message.get("tool_call_id") == "memory-repeat"]
     assert json.loads(repeat_return["content"]) == {"status": "unchanged", "revision": 1}
 
-    with closing(AgentMemoryStore(get_boxteam_home())) as store:
+    with closing(AgentMemoryStore(get_backyard_home())) as store:
         previous = store.extraction_receipt(source)
         view = store.read_view(workspace_id)
         assert [entry.text for entry in view.entries] == [preference]
@@ -1184,6 +1215,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         assert store.read_view(workspace_id) == view
 
         session_path = f"/api/v1/sessions/{session}"
+        logs_path = session_path + "/llm-request-logs"
+        main_requests = f"{session_path}/threads/{thread}/llm-request-logs/by-model-call"
+        assert (await case.client.get(f"{main_requests}/{derived}")).status_code == 404
+        memory_match = (await case.client.get(f"{main_requests}/{next_derived}")).raise_for_status().json()["data"]
+        memory_name = memory_match["reference"]["file_name"]
+        memory_log = (await case.client.get(f"{logs_path}/{memory_name}")).raise_for_status().json()["data"]
+        assert memory_log["request"]["task_type"] == "memory_extraction"
         point = (await case.client.get(
             session_path + "/fork-source-point", params={"mode": "full_rollout_copy"},
         )).raise_for_status().json()["data"]
@@ -1199,7 +1237,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         child_path = f"{session_path}/threads/{child}"
         child_source = MemorySource(case.gateway_id, workspace_id, session, child)
         child_preference = "子 Thread 的工作约定"
-        child_extract, _, _ = await case.plan(session, [
+        child_extract, child_derived, _ = await case.plan(session, [
             _tool_reply("invoke_extension_tool", {"tool_name": "extract_thread_memory", "arguments": {}}, "child-memory"),
             {"content": json.dumps([{"key": "child", "text": child_preference, "evidence": ["user_1"]}])},
             {"content": "已登记子 Thread 约定"},
@@ -1209,6 +1247,13 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
         }))
         await _composer_job(case, accepted.raise_for_status().json()["data"])
         assert case.tool_result(child_extract + ":tool-call:child-memory")["candidate_count"] == 1
+        child_match = (await case.client.get(
+            f"{child_path}/llm-request-logs/by-model-call/{child_derived}",
+        )).raise_for_status().json()["data"]
+        child_name = child_match["reference"]["file_name"]
+        child_log = (await case.client.get(f"{logs_path}/{child_name}")).raise_for_status().json()["data"]
+        assert child_log["request"]["thread_id"] == child
+        assert child_log["request"]["task_type"] == "memory_extraction"
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, child_preference}
         manual = store.create("独立用户记忆", workspace_id=workspace_id)
 
@@ -1227,7 +1272,7 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
 
         monkeypatch.setattr(stop, "drain_thread_for_deletion", observe_thread_drain)
         monkeypatch.setattr(stop, "drain_for_deletion", observe_session_drain)
-        case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:memory-source-test"
+        case.client.headers["X-Backyard-Navigation-Actor"] = "user:memory-source-test"
         selection = (await case.client.get(child_path + "/selection")).raise_for_status().json()["data"]
         delete = {
             "operation_id": f"op_{uuid4().hex}",
@@ -1245,6 +1290,8 @@ async def test_recent_memory_extraction_commits_only_new_inputs(
                     break
                 await asyncio.sleep(0.05)
         assert deleted_child["state"] == "completed", deleted_child
+        assert (await case.client.get(f"{logs_path}/{child_name}")).status_code == 404
+        assert (await case.client.get(f"{logs_path}/{memory_name}")).status_code == 200
         assert {entry.text for entry in store.read_view(workspace_id).entries} == {preference, manual.text}
         child_receipt = store.extraction_receipt(child_source)
         assert (child_receipt.revision, child_receipt.input_id) == (2, None)
@@ -1289,7 +1336,7 @@ async def test_memory_replay_withdraws_only_notes_with_replaced_evidence(source_
         assert evidence["user_1" if key == "retain" else "user_3"] == prompt
         assert case.tool_result(f"{extracts}:tool-call:memory-{key}")["candidate_count"] == 1
 
-    with closing(AgentMemoryStore(get_boxteam_home())) as observer:
+    with closing(AgentMemoryStore(get_backyard_home())) as observer:
         assert {entry.text for entry in observer.read_view(workspace).entries} == {retained, withdrawn}
         call, = await case.plan(session, [{"content": "继续处理替换后的输入。"}])
         replay = await case.client.post(
@@ -1336,7 +1383,7 @@ async def _team_child(case: RuntimeSourceCase) -> tuple[dict[str, object], dict[
         child_thread_id = child["details"]["thread_id"]
         child_call, = await case.plan(session_id, [{"content": "child-result-h1"}], thread_id=child_thread_id)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "h1-child",
         })
     parent_job = await _job(case, str(accepted["job_id"]))
@@ -1481,12 +1528,8 @@ async def test_team_modes_share_thread_runtime_and_stop_independently(
     next_assignment = await coordinator_assignment("协调者分配二", cycle=2)
     await _job(case, next_assignment.dispatched_job_id)
     next_blocks = team_sources(next_call)
-    review_revision = sha256_jcs(review_payload)
-    withdrawn, = (
-        block for block in next_blocks
-        if block.source_identity == review_source_id and block.revision == sha256_jcs({"content": ""})
-    )
-    assert withdrawn.replaces == (SourceVersionRef(review_source_id, review_revision),)
+    withdrawn = next(block for block in reversed(next_blocks) if block.source_identity == review_source_id)
+    assert withdrawn.replaces == ()
     assert withdrawn.representation == "unified_diff"
     assert apply_source_unified_diff(review_body, withdrawn.body) == ""
     assert any(team_id in block.body for block in next_blocks)
@@ -1570,11 +1613,12 @@ async def test_existing_thread_adopts_and_withdraws_team_sources_in_real_request
     withdrawals = {block.source_identity: block for block in sources[len(adopted):]}
     assert withdrawals.keys() == adopted.keys()
     for source, block in withdrawals.items():
-        assert block.revision == sha256_jcs({"content": ""})
-        assert block.replaces == (SourceVersionRef(source, adopted[source].revision),)
+        assert block.representation == "unified_diff" and block.replaces == ()
+        assert apply_source_unified_diff(adopted[source].body, block.body) == ""
     wire = case.request(continued)["messages"]
     result_index, = (index for index, entry in enumerate(wire) if entry.get("tool_call_id") == "team-withdraw-read")
-    assert all(any(block.revision in _wire_text(entry["content"]) for entry in wire[result_index + 1:])
+    assert all(any(block in parse_source_blocks(entry["content"]) for entry in wire[result_index + 1:]
+                   if isinstance(entry["content"], str) and entry["content"].startswith("<context_sources"))
                for block in withdrawals.values())
     assert canonical_json_bytes(saver.get_context_assembly(session, child, assembly_id=assembly_id).to_dict()) == frozen
     if rejoin_during_tool_batch:
@@ -1585,8 +1629,7 @@ async def test_existing_thread_adopts_and_withdraws_team_sources_in_real_request
         await _composer_job(case, accepted.raise_for_status().json()["data"])
         current = team_sources(reopened)[len(sources):]
         assert {block.source_identity for block in current} == adopted.keys()
-        assert all(block.replaces == (SourceVersionRef(block.source_identity, withdrawals[block.source_identity].revision),)
-                   for block in current)
+        assert all(block.replaces == () and apply_source_unified_diff("", block.body) for block in current)
 
 
 @pytest.mark.asyncio
@@ -1602,7 +1645,7 @@ async def test_team_result_notification_uses_one_frozen_task_body(
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     parent, member, intent = await _team_child(case)
     session_id, coordinator, child = intent.session_id, parent["thread_id"], member["thread_id"]
     with case.container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
@@ -1698,7 +1741,7 @@ async def test_team_result_notification_uses_one_frozen_task_body(
     )
     assert root is not None
     assert root.turn_id == admission.turn_id
-    annotations = root.extensions["boxteam.checkpoint.annotations"]["value"]
+    annotations = root.extensions["backyard.checkpoint.annotations"]["value"]
     assert {"team_id", "team_task_id", "coordinator_thread_id", "member_thread_id"}.isdisjoint(annotations)
     bodies = [_wire_text(entry["content"]) for entry in case.request(result_call)["messages"]]
     notification, = [body for body in bodies if "<team_task_update " in body]
@@ -1716,7 +1759,7 @@ async def test_team_messages_use_exact_backend_inbox_for_both_directions(
     case = source_case
     # 装具 Gateway 只有 Skill 等启动依赖，没有联邦 relay；团队消息必须由 Backend 直接投递。
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     parent, member, intent = await _team_child(case)
     session, main, child = intent.session_id, parent["thread_id"], member["thread_id"]
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
@@ -1868,7 +1911,7 @@ async def test_queued_team_message_rechecks_membership_before_execution_admissio
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     _, member, intent = await _team_child(case)
     session, child = intent.session_id, member["thread_id"]
     factory = case.container.thread_initial_execution_service._factory
@@ -1928,29 +1971,50 @@ async def test_queued_team_message_rechecks_membership_before_execution_admissio
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
-@pytest.mark.parametrize("team_exit", ["stop", "cancelled_worker", "cancelled_before_recovery", "failed_recovery"])
-async def test_stopped_team_work_releases_thread_for_ordinary_input(
+@pytest.mark.parametrize("team_exit", [
+    "healthy", "cancelled_worker", "cancelled_before_recovery", "failed_recovery", "missing_wakeup_receipt",
+])
+async def test_disabled_team_work_releases_thread_for_ordinary_input(
     source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, team_exit: str,
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     parent, member, intent = await _team_child(case)
     session, child = intent.session_id, member["thread_id"]
-    jobs, team, fanout = case.container.job_service, case.container.team_service, case.container.team_fanout_service
+    jobs, team, fanout = case.container.job_service, case.container.team_service, case.container.team_plugin.fanout
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
     params = {"session_id": session, "thread_id": child}
     pause = await case.client.post("/api/v1/jobs/control", params=params,
                                    json={"action": "pause", "expected_execution_id": None})
     pause.raise_for_status()
-    assigned = await team.assign_task(
-        requester_session_id=session, requester_thread_id=parent["thread_id"], team_id=team_id,
-        assignee_thread_id=child, title="待取消的团队工作", description="team-not-dispatched",
-        phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True,
-    )
-    job_id = assigned.dispatched_job_id
-    assert job_id is not None and (await jobs.get(job_id)).status == "queued"
+    async def assign():
+        return await team.assign_task(
+            requester_session_id=session, requester_thread_id=parent["thread_id"], team_id=team_id,
+            assignee_thread_id=child, title="待取消的团队工作", description="team-not-dispatched",
+            phase="test", cycle=1, depends_on_task_ids=[], start_assignee=True,
+        )
+
+    original_wakeup = None
+    if team_exit == "missing_wakeup_receipt":
+        dispatcher = case.container.dependency_provider.get_runtime_source_dispatcher()
+
+        async def lose_dispatch(wakeup):
+            nonlocal original_wakeup
+            original_wakeup = wakeup
+            raise OSError("原唤醒已提交，派发回执尚未写入")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(dispatcher, "dispatch", lose_dispatch)
+            with pytest.raises(RuntimeError, match="团队任务已记录"):
+                await assign()
+        assert original_wakeup is not None
+        job_id = original_wakeup.job_id
+        assert case.container.checkpointer.runtime_wakeup_dispatch_receipt(original_wakeup) is None
+    else:
+        job_id = (await assign()).dispatched_job_id
+        assert job_id is not None and (await jobs.get(job_id)).status == "queued"
     if team_exit == "cancelled_worker":
         # 模拟团队协程被宿主取消，关闭尚未清除其句柄时，队首仍要能结算。
         worker = fanout._worker
@@ -1958,14 +2022,14 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
         worker.cancel()
         with pytest.raises(asyncio.CancelledError):
             await worker
-    else:
+    elif team_exit in {"cancelled_before_recovery", "failed_recovery"}:
         await fanout.stop()
         if team_exit == "cancelled_before_recovery":
             recovered = fanout.start()
             assert fanout._worker is not None
             fanout._worker.cancel()
             async with asyncio.timeout(1):
-                with pytest.raises(asyncio.CancelledError):
+                with pytest.raises(RuntimeError, match="团队工作进程意外取消"):
                     await asyncio.shield(recovered)
         elif team_exit == "failed_recovery":
             async def fail_recovery() -> list[str]:
@@ -1974,26 +2038,34 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
             monkeypatch.setattr(fanout, "_recover", fail_recovery)
             with pytest.raises(RuntimeError, match="团队恢复故障注入"):
                 await fanout.start()
+    if original_wakeup is None:
+        assert (await jobs.get(job_id)).status == "queued"
+    config_path = case.workspace / ".bkyd/workspace.jsonc"
+    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
+    config["settings"]["workspace"].setdefault("plugins", {}).setdefault("runtime", {})["entries"] = [{
+        "package_id": "backyard.team", "plugin_id": "team", "package_version": "@bundled", "enabled": False,
+    }]
+    config_path.write_text(json.dumps(config, ensure_ascii=False), encoding="utf-8")
+    await _wait_until(lambda: case.container.team_lifecycle.status()[0] == "stopped")
     blocked = await case.client.post(f"/api/v1/sessions/{session}/teams", json={"name": "已关闭准入"})
-    assert blocked.status_code == 409, blocked.text
-    assert "团队贡献" in blocked.text
+    assert blocked.status_code == 409 and "团队贡献" in blocked.text
     call, = await case.plan(session, [{"content": "ordinary-input-completed"}], thread_id=child)
-    phase = "execution.queue.started"
-    case.control.arm(job_id, phase)
-    resume = asyncio.create_task(case.client.post("/api/v1/jobs/control", params=params,
-                                                 json={"action": "resume", "expected_execution_id": None}))
-    try:
-        await asyncio.to_thread(case.control.acknowledged, job_id, phase, 20)
-        user_send = asyncio.create_task(case.client.post(
-            f"/api/v1/sessions/{session}/threads/{child}/messages",
-            json=with_message_run_operation_id({"message": {"content": "普通消息继续运行"}, "run": {}}),
-        ))
-    finally:
-        case.control.release(job_id, phase)
-        (await resume).raise_for_status()
-    accepted = (await user_send).raise_for_status().json()["data"]
-    cancelled = await _job(case, job_id, expected="cancelled")
-    assert "团队贡献" in cancelled["error_message"]
+    user_send = await case.client.post(
+        f"/api/v1/sessions/{session}/threads/{child}/messages",
+        json=with_message_run_operation_id({"message": {"content": "普通消息继续运行"}, "run": {}}),
+    )
+    accepted = user_send.raise_for_status().json()["data"]
+    (await case.client.post("/api/v1/jobs/control", params=params,
+                            json={"action": "resume", "expected_execution_id": None})).raise_for_status()
+    if original_wakeup is not None:
+        # 终态补回执保留原身份，走不具备派发能力的 owner 入口。
+        receipt = case.container.checkpointer.runtime_wakeup_dispatch_receipt(original_wakeup)
+        assert json.loads(receipt)["job_id"] == job_id
+        assert json.loads(receipt)["status"] == "cancelled"
+        assert case.container.checkpointer.execution_queue_record(session, child, job_id).claim_generation == 0
+    else:
+        cancelled = await _job(case, job_id, expected="cancelled")
+        assert "已停用团队协作" in cancelled["error_message"]
     assert case.sql(session, child, """
         SELECT e.outcome, v.visible, v.context_selected
         FROM executions e JOIN turn_records t ON t.turn_id=e.turn_id
@@ -2012,10 +2084,10 @@ async def test_stopped_team_work_releases_thread_for_ordinary_input(
 async def test_stopping_thread_does_not_drain_the_team_contribution(source_case: RuntimeSourceCase) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     _, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    fanout = case.container.team_fanout_service
+    fanout = case.container.team_plugin.fanout
     async with fanout._holder.lock_for(session_id):
         async with asyncio.timeout(8):
             reply = await case.client.post(
@@ -2036,11 +2108,11 @@ async def test_stopping_thread_does_not_drain_the_team_contribution(source_case:
 async def test_archive_and_restore_settle_old_team_work(source_case: RuntimeSourceCase, scope: str) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:archive-team-test"
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:archive-team-test"
     parent, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    team, fanout = case.container.team_service, case.container.team_fanout_service
+    team, fanout = case.container.team_service, case.container.team_plugin.fanout
     factory = case.container.thread_initial_execution_service._factory
     with factory.for_owner_session(session_id) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
@@ -2117,11 +2189,11 @@ async def test_session_delete_settles_team_fanout_without_waiting_for_worker(
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
-    case.client.headers["X-BoxTeam-Navigation-Actor"] = "user:delete-team-test"
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Navigation-Actor"] = "user:delete-team-test"
     parent, member, intent = await _team_child(case)
     session_id, thread_id = intent.session_id, member["thread_id"]
-    team, fanout = case.container.team_service, case.container.team_fanout_service
+    team, fanout = case.container.team_service, case.container.team_plugin.fanout
     factory = case.container.thread_initial_execution_service._factory
     with factory.for_owner_session(session_id) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
@@ -2169,7 +2241,7 @@ async def test_team_controls_share_steer_and_check_membership_at_interrupt_commi
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
-    case.client.headers["X-BoxTeam-Gateway-Id"] = case.gateway_id
+    case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
     parent, member, intent = await _team_child(case)
     session, main_thread, child = intent.session_id, parent["thread_id"], member["thread_id"]
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
@@ -2732,7 +2804,7 @@ async def test_h2_goal_terminal_and_interrupt_sources_keep_real_execution(source
     notice, = case.container.checkpointer._storage.storage.read_items(
         session_id, thread_id, item_ids=(f"item-{completion_message_id}",),
     )
-    origin = notice.extensions["boxteam.checkpoint.annotations"]["value"]
+    origin = notice.extensions["backyard.checkpoint.annotations"]["value"]
     assert origin["source_execution_id"] == source_execution.execution_id
     assert origin["terminal_id"] == terminal["session_id"] and origin["terminal_completion_event_id"]
     assert tracker.snapshot(session_id, thread_id).generation == source_generation
@@ -2792,7 +2864,7 @@ async def test_actual_task_enforces_configured_report_on_child_seed(source_case:
             {"content": "第三次仍未提交报告"},
         ], thread_id=child_thread)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "required-child-report",
         })
     factory = case.container.thread_initial_execution_service._factory
@@ -3010,7 +3082,7 @@ async def test_h3_four_retries_share_one_real_execution(source_case: RuntimeSour
                     if value.item_id in {row[0] for row in retry_items}]
     assert {value.producer_ref["producer_id"] for value in frozen_items} == expected_ids
     assert all(value.turn_scope == "ambient" and value.turn_id is None for value in frozen_items)
-    assert all(value.extensions["boxteam.checkpoint.annotations"]["value"]["structured_prompt_kind"] == source_kind
+    assert all(value.extensions["backyard.checkpoint.annotations"]["value"]["structured_prompt_kind"] == source_kind
                for value in frozen_items)
     retry_prompts = [_wire_text(value.payload) for value in sorted(frozen_items, key=lambda item: item.item_sequence)]
     for request_index, request in enumerate(case.requests()):
@@ -3154,7 +3226,7 @@ async def test_e07_reminder_reasons_commit_once_and_cold_restore_without_checkpo
         tuple(sorted(item_ids)))
     assert {row[0] for row in bindings} == item_ids and all(row[1] == active.execution_id for row in bindings)
     assert {item.producer_ref["producer_id"] for item in items} == source_ids
-    assert {item.extensions["boxteam.checkpoint.annotations"]["value"]["checkpoint_source"] for item in items} == set(reasons)
+    assert {item.extensions["backyard.checkpoint.annotations"]["value"]["checkpoint_source"] for item in items} == set(reasons)
     assert not any(value.source_id in source_ids for value in saver.load_context_source_control_states(
         ContextSourceOwnerKey(session_id, thread_id)))
     with RolloutCheckpointSaver(saver._storage.storage.sessions_dir) as cold:
@@ -3264,7 +3336,7 @@ async def test_e07_job_timeout_entry_publishes_pending_source_for_next_real_turn
     notice, = [item for item in storage.read_items(session_id, thread_id) if item.semantic_kind == "runtime_notice"]
     assert notice.item_id == f"item-{source_id}" and notice.producer_ref["producer_id"] == source_id
     assert notice.turn_id is None and notice.turn_scope == "pending_next_turn"
-    annotation_extension = notice.extensions["boxteam.checkpoint.annotations"]
+    annotation_extension = notice.extensions["backyard.checkpoint.annotations"]
     assert isinstance(annotation_extension, dict)
     annotations = annotation_extension["value"]
     assert isinstance(annotations, dict)
@@ -3476,7 +3548,7 @@ async def test_e05_terminal_completion_rehydrates_exact_cold_child_owner(source_
         created = await operation.create_terminal(retention_scope="workspace", title="E05 精确 cold child")
         terminal_id = created["terminal_id"]
         await operation.write_terminal(terminal_id=terminal_id, source="agent", command="printf E05-final",
-            data="printf '\\n__BOXTEAM_CMD_START_e05__\\n'; printf 'E05-final\\n'; printf '\\n__BOXTEAM_CMD_DONE_e05__:0\\n'\r")
+            data="printf '\\n__BACKYARD_CMD_START_e05__\\n'; printf 'E05-final\\n'; printf '\\n__BACKYARD_CMD_DONE_e05__:0\\n'\r")
         await operation.mark_terminal_backgrounded(terminal_id)
     assert tracker.snapshot(session_id, thread_id).residency == "cold"
     async with asyncio.timeout(20):
@@ -3879,7 +3951,7 @@ def _assert_cold_fork_checkpoints(source: dict[str, object], target: dict[str, o
     assert set(actual) == set(expected) | {head["checkpoint_id"]}
     assert actual[head["checkpoint_id"]]["metadata"] == head["metadata"]
     assert head["metadata"]["source"] == "fork"
-    assert "boxteam_execution_binding" not in head["metadata"]
+    assert "backyard_execution_binding" not in head["metadata"]
     assert len(target["head_journals"]) == 1
     journal = target["head_journals"][0]
     assert journal["status"] == "committed"
@@ -3909,7 +3981,7 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         source_thread = acquired["details"]["thread_id"]
         await case.plan(source_session, [{"content": "H5 委派结果"}], thread_id=source_thread)
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "h5-seed",
         })
     await _job(case, accepted["job_id"])
@@ -3985,8 +4057,8 @@ async def test_h5_cold_refork_and_hard_exit_recovery(source_case: RuntimeSourceC
         details = case.sql(aborted_session, aborted_thread,
             "SELECT detail_ref FROM context_plan_details WHERE availability='available'")
         node = case.container.session_service.path_resolver.resolve_thread_node(aborted_session, aborted_thread)
-        paths = [node / detail_relative_path(detail_ref_from_key(row[0])) for row in details]
-        assert paths and any(path.is_file() for path in paths)
+        paths = [DetailPayload(node, detail_ref_from_key(row[0])) for row in details]
+        assert paths and any(path.exists() for path in paths)
         assert case.sql(aborted_session, aborted_thread, "SELECT status FROM fork_materializations") == [("prepared",)]
         recovered = await cold_fork_process(source_session, source_thread, aborted_session, phase="resume", mode=mode)
         assert recovered["journals"] == [["committed"]]
@@ -4227,7 +4299,7 @@ class RestartRuntimeSourceCase(ModelReplayCase):
         result: dict[str, object] = {
             "intent": identity, "frozen_seed": record.task_seed, "main_thread_id": main_thread_id,
         }
-        resolver = get_session_path_resolver(self.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(self.workspace / ".bkyd/sessions")
         for name, owner_dir in (("parent", resolver.resolve_thread_node(intent.session_id, main_thread_id)),
                                 ("child", resolver.resolve_thread_node(intent.session_id, record.child_thread_id))):
             database = owner_dir / "rollout/index.sqlite"
@@ -4270,7 +4342,7 @@ async def restart_source_case(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[RestartRuntimeSourceCase]:
-    monkeypatch.setenv("BOXTEAM_E2E_MODEL_KEY", "e2e-local-model-key")
+    monkeypatch.setenv("BACKYARD_E2E_MODEL_KEY", "e2e-local-model-key")
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
@@ -4288,15 +4360,15 @@ async def restart_source_case(
         ))
         headers = {"X-Local-Token": "local-dev-token"}
         if params.get("managed_gateway"):
-            home = workspace.parent / "boxteam-home"
-            monkeypatch.setenv("BOXTEAM_HOME", str(home))
-            monkeypatch.delenv("BOXTEAM_GATEWAY_ROOT", raising=False)
+            home = workspace.parent / "backyard-home"
+            monkeypatch.setenv("BACKYARD_HOME", str(home))
+            monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
             gateway_port = ports.port(11)
             gateway_id, _ = await services.enter_async_context(_managed_gateway_skill_source(
-                workspace=workspace, workspace_id=load_or_create_workspace_id(workspace), boxteam_home=home,
+                workspace=workspace, workspace_id=load_or_create_workspace_id(workspace), backyard_home=home,
                 port=gateway_port, artifacts_dir=artifacts_dir, backend_url=f"http://127.0.0.1:{ports.port(0)}",
             ))
-            monkeypatch.setenv("BOXTEAM_GATEWAY_URL", f"http://127.0.0.1:{gateway_port}")
+            monkeypatch.setenv("BACKYARD_GATEWAY_URL", f"http://127.0.0.1:{gateway_port}")
             headers[GATEWAY_ID_HEADER] = gateway_id
         backend = await asyncio.to_thread(
             start_backend_process, workspace_root=str(workspace), port=ports.port(0),
@@ -4306,7 +4378,7 @@ async def restart_source_case(
         )
         backends = [backend]
         case: RestartRuntimeSourceCase | None = None
-        headers["X-BoxTeam-Workspace-Id"] = backend.workspace_id
+        headers["X-Backyard-Workspace-Id"] = backend.workspace_id
         try:
             async with httpx.AsyncClient(
                 base_url=f"http://127.0.0.1:{backend.port}",
@@ -4322,7 +4394,6 @@ async def restart_source_case(
                 case.write_actual("h6-wire", {
                     "requests": case.requests(), "backend_pids": [handle.process.pid for handle in backends],
                 })
-
 
 
 @pytest.mark.asyncio
@@ -4348,7 +4419,7 @@ async def test_memory_reconciles_committed_rewind_after_backend_crash(
     thread_id = accepted["thread_id"]
     message_id = accepted["message_id"]
     source = MemorySource(case.client.headers[GATEWAY_ID_HEADER], workspace_id, session, thread_id)
-    with closing(AgentMemoryStore(get_boxteam_home())) as observer:
+    with closing(AgentMemoryStore(get_backyard_home())) as observer:
         assert {entry.text for entry in observer.read_view(workspace_id).entries} == {
             "提交前逐项检查清单", "用临时代号给测试命名",
         }
@@ -4409,12 +4480,12 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
         _tool_reply("task", {"description": "binding-crash-private-seed，返回任务结果。"}, "call_binding_crash_task"),
         {"content": "binding-crash-parent-dispatched"}, {"content": "binding-crash-parent-ack"},
     ])
-    gateway_id = load_or_create_gateway_id(case.workspace.parent / "boxteam-home/state/gateway/identity.json")
-    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-BoxTeam-Gateway-Id": gateway_id})
+    gateway_id = load_or_create_gateway_id(case.workspace.parent / "backyard-home/state/gateway/identity.json")
+    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-Backyard-Gateway-Id": gateway_id})
     assert catalog.status_code == 200, catalog.text
     node = next(node for node in catalog.json()["data"]["items"] if node["node_id"] == session_id)
     assert "storage_relative_path" not in node
-    session_dir = get_session_path_resolver(case.workspace / ".boxteam/sessions").resolve_session_node(session_id)
+    session_dir = get_session_path_resolver(case.workspace / ".bkyd/sessions").resolve_session_node(session_id)
     case.control.arm_match("initial-admission", "thread.initial.admitted_before_bound", {"session_id": session_id})
     await _send(case, session_id, "binding-crash-trigger：发起普通委派。")
     barrier = await asyncio.to_thread(case.control.acknowledged_match, "initial-admission")
@@ -4440,7 +4511,7 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
 
     child_call, = await case.plan(session_id, [{"content": "binding-crash-child-result"}], thread_id=intent["thread_id"])
     await case.restart(hard=True, while_stopped=lambda: control_request(
-        json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]),
+        json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]),
         {"action": "release_match", "barrier_id": "initial-admission"},
     ))
     child_job = await _job(case, intent["job_id"])
@@ -4478,7 +4549,7 @@ async def test_committed_delegated_result_recovers_before_initial_dispatch(
         {"content": "原执行结束。"},
         {"content": "已处理恢复的结果。"},
     ])
-    control_address = json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"])
+    control_address = json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"])
     case.control.arm(child_call, "model.response_ready")
     case.control.arm_match("hold-committed-result", "background_result.committed", {
         "session_id": session_id, "thread_id": parent_thread,
@@ -4493,7 +4564,7 @@ async def test_committed_delegated_result_recovers_before_initial_dispatch(
         await _job(case, accepted["job_id"])
         case.control.release(child_call, "model.response_ready")
         await asyncio.to_thread(case.control.acknowledged_match, "hold-committed-result")
-        resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
         session_node = resolver.resolve_session_node(session_id)
         before = case.snapshot(session_node)
         original_result, = before["parent"]["background_results"]
@@ -4546,7 +4617,7 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
         child_call, = await case.plan(session_id, [{"content": "h6-child-result"}], thread_id=child["details"]["thread_id"])
         case.control.arm(child_call, "model.response_ready")
     finally:
-        control_request(json.loads(case.control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+        control_request(json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
             "action": "release_match", "barrier_id": "h6-child",
         })
     try:
@@ -4555,12 +4626,12 @@ async def test_h6_backend_hard_restart_keeps_child_and_runtime_report_identity(
         case.control.release(child_call, "model.response_ready")
     await asyncio.to_thread(case.control.acknowledged, report_call, "model.response_ready", 45)
     assert "<generated_session_result" in _wire_text(case.request(report_call)["messages"])
-    gateway_id = load_or_create_gateway_id(case.workspace.parent / "boxteam-home/state/gateway/identity.json")
-    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-BoxTeam-Gateway-Id": gateway_id})
+    gateway_id = load_or_create_gateway_id(case.workspace.parent / "backyard-home/state/gateway/identity.json")
+    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-Backyard-Gateway-Id": gateway_id})
     assert catalog.status_code == 200, catalog.text
     node = next(node for node in catalog.json()["data"]["items"] if node["node_id"] == session_id)
     assert "storage_relative_path" not in node
-    session_dir = get_session_path_resolver(case.workspace / ".boxteam/sessions").resolve_session_node(session_id)
+    session_dir = get_session_path_resolver(case.workspace / ".bkyd/sessions").resolve_session_node(session_id)
     report_execution_id = case.snapshot(session_dir)["parent"]["executions"][-1][0]
     # Provider 和 Backend 独立消费 start。等原调用登记落盘，再比较重启前后的记录。
     await _wait_until(lambda: any(

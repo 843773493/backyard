@@ -171,7 +171,7 @@ async def test_interrupt_persistence_failure_preserves_original_execution_and_ne
     messages = case.request(followup)["messages"]
     assert isinstance(messages, list)
     assert messages[-1]["content"] == "继续下一轮。"
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     cold = MessageStreamStore(path_resolver=resolver)
     await cold.open_existing(session_id=session, thread_id=thread, turn_id=turn)
     assert await cold.list_events(session_id=session, turn_stream_id=writer.turn_stream_id) == events

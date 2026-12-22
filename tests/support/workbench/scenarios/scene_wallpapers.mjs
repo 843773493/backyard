@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 
 const assetPath = url => new URL(url).pathname;
 const packageRequests = responses => responses.filter(item => item.path.endsWith('/scene/scene.pkg'));
-const readyFrame = '.monaco-workbench > .boxteam-scene-wallpaper.is-ready > iframe';
+const readyFrame = '.monaco-workbench > .backyard-scene-wallpaper.is-ready > iframe';
 
 async function openSession(page) {
   return page.evaluate(async () => {
@@ -18,22 +18,22 @@ async function openSession(page) {
     const { data: { token } } = await fetchData('/api/gateway/auth/local-credential');
     const headers = { 'X-Local-Token': token, 'Content-Type': 'application/json' };
     const { data: { active_workspace: owner } } = await fetchData('/api/gateway/workspaces', { headers });
-    headers['X-BoxTeam-Target-Gateway-Id'] = owner.gateway_id;
-    headers['X-BoxTeam-Workspace-Id'] = owner.workspace_id;
+    headers['X-Backyard-Target-Gateway-Id'] = owner.gateway_id;
+    headers['X-Backyard-Workspace-Id'] = owner.workspace_id;
     await fetchData('/api/v1/workspace', { headers });
     const session = await fetchData('/api/v1/sessions', {
       method: 'POST', headers, body: JSON.stringify({ title: 'Scene wallpaper acceptance', agent_id: 'default' }),
     });
     const { data: { session_id: sessionId } } = session;
     const thread = await fetchData(`/api/v1/sessions/${sessionId}/main-thread`, { headers });
-    return { uri: `boxteam-thread://${owner.gateway_id}/${owner.workspace_id}/${sessionId}/${thread.data.thread_id}`,
+    return { uri: `backyard-thread://${owner.gateway_id}/${owner.workspace_id}/${sessionId}/${thread.data.thread_id}`,
       sessionId, requestIds: [session.request_id, thread.request_id] };
   });
 }
 
 export async function openBackgroundSettings(page) {
   await page.waitForFunction(() => !!globalThis.workbench?.commands);
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.appearance.open'));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.appearance.open'));
   const panel = page.locator('.appearance-settings[data-management-page="appearance"]');
   await expect(panel).toBeVisible();
   return panel;
@@ -51,7 +51,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
   try {
     await expect(root).toBeVisible({ timeout: 45_000 });
     await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
-    await expect(root).not.toHaveClass(/boxteam-theme-background/);
+    await expect(root).not.toHaveClass(/backyard-theme-background/);
     let panel = await openBackgroundSettings(page);
     const openCandidates = async () => {
       const selector = panel.locator('summary').filter({ hasText: /^(场景壁纸库|Scene wallpaper library)$/ });
@@ -71,10 +71,10 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
     evidence.phase = 'select';
     const started = performance.now();
     await selected.click();
-    await expect(root).toHaveClass(/boxteam-theme-background/);
+    await expect(root).toHaveClass(/backyard-theme-background/);
     const previewMs = performance.now() - started;
-    const preview = await root.evaluate(node => node.style.getPropertyValue('--bt-background-image'));
-    assert.match(preview, /boxteam\.test-scene\/1\.0\.0/);
+    const preview = await root.evaluate(node => node.style.getPropertyValue('--bkyd-background-image'));
+    assert.match(preview, /backyard\.test-scene\/1\.0\.0/);
     assert.equal(await root.evaluate(node => getComputedStyle(node).getPropertyValue('--vscode-editor-foreground')), untouchedColors);
 
     if (playable) {
@@ -97,7 +97,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
       panel = await openBackgroundSettings(page);
       const retained = await canvas.elementHandle();
       await panel.getByRole('combobox', { name: /^(场景适配|Scene fit)$/ }).selectOption('contain');
-      await expect.poll(() => root.evaluate(node => node.style.getPropertyValue('--bt-background-size'))).toBe('contain');
+      await expect.poll(() => root.evaluate(node => node.style.getPropertyValue('--bkyd-background-size'))).toBe('contain');
       assert(await canvas.evaluate((node, previous) => node === previous, retained), '调整适配不重建播放器');
       if (visibility) await visibility({ page, canvas, evidence });
       if (resize) await resize({ page, canvas, evidence });
@@ -108,12 +108,12 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
     }
     evidence.phase = 'profile';
     await panel.getByRole('combobox', { name: /^(场景播放|Scene playback)$/ }).selectOption('still');
-    await expect(root.locator(':scope > .boxteam-scene-wallpaper')).toHaveCount(0);
-    await expect(root).toHaveClass(/boxteam-theme-background/);
+    await expect(root.locator(':scope > .backyard-scene-wallpaper')).toHaveCount(0);
+    await expect(root).toHaveClass(/backyard-theme-background/);
     await page.screenshot({ path: join(artifacts, 'scene-wallpaper-static.png') });
     const beforeReload = packageRequests(evidence.responses).length;
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await expect(root).toHaveClass(/boxteam-theme-background/);
+    await expect(root).toHaveClass(/backyard-theme-background/);
     panel = await openBackgroundSettings(page);
     await expect(panel.getByRole('combobox', { name: /^(场景播放|Scene playback)$/ })).toHaveValue('still');
     if (playable) await expect(panel.getByRole('combobox', { name: /^(场景适配|Scene fit)$/ })).toHaveValue('contain');
@@ -136,7 +136,7 @@ export async function checkSceneWallpapers(page, { artifacts, playable, publishR
       panel = await openBackgroundSettings(page);
       await publishReplacement(page);
       await expect(panel.getByRole('alert').filter({ hasText: /所选场景壁纸|selected scene wallpaper/i })).toBeVisible();
-      await expect(root).not.toHaveClass(/boxteam-theme-background/);
+      await expect(root).not.toHaveClass(/backyard-theme-background/);
       await expect(canvas).toHaveCount(0);
       assert.equal(await root.evaluate(node => getComputedStyle(node).getPropertyValue('--vscode-editor-foreground')), untouchedColors);
     }

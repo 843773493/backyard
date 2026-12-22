@@ -207,7 +207,7 @@ def _reasoning_items(turn_id: str, *, has_result: bool) -> tuple[CanonicalItemRe
 
 def seed_long_rollout_history(workspace_root: Path) -> None:
     """只为展示准备128轮；本测试不据此证明执行、fork或恢复。"""
-    sessions_dir = workspace_root / ".boxteam/sessions"
+    sessions_dir = workspace_root / ".bkyd/sessions"
     manifest = json.loads((workspace_root / "rollout-fixture.json").read_text())
     session = next(item for item in manifest["sessions"] if item["session_id"] == STATIC_LONG_SESSION_ID)
     assert session["turn_count"] == 128
@@ -372,9 +372,9 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
 
 
 @pytest.fixture(scope="module")
-def history_boxteam_home(request: pytest.FixtureRequest) -> Path:
+def history_backyard_home(request: pytest.FixtureRequest) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    return context.boxteam_home_for_node(request.node.nodeid)
+    return context.backyard_home_for_node(request.node.nodeid)
 
 
 @pytest.fixture(scope="module")
@@ -382,7 +382,7 @@ def browser_backend(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    history_boxteam_home: Path,
+    history_backyard_home: Path,
 ) -> Generator[tuple[str, Path, ModelStreamReplay], None, None]:
     port_block = integration_ports_for_file(Path(request.node.fspath))
     workspace_root = Path(integration_workspace_root_path).resolve()
@@ -397,10 +397,10 @@ def browser_backend(
             port=port_block.port(0),
             log_name="rollout-history-browser-backend",
             asgi_app="tests.support.e2e_control.backend_app:app",
-            boxteam_home=history_boxteam_home,
+            backyard_home=history_backyard_home,
             env_overrides={
                 **replay.environment,
-                "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
+                "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
             },
         )
         try:
@@ -417,7 +417,7 @@ async def browser_backend_client(
 ) -> AsyncIterator[httpx.AsyncClient]:
     async with httpx.AsyncClient(
         base_url=browser_backend[0],
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": read_workspace_id(browser_backend[1])},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": read_workspace_id(browser_backend[1])},
         timeout=60,
     ) as client:
         yield client
@@ -430,7 +430,7 @@ async def test_rollout_history_around_loading_real_web_chain(
     browser_backend_client: httpx.AsyncClient,
     integration_workspace_root_path: str,
     web_workbench_assets: Path,
-    history_boxteam_home: Path,
+    history_backyard_home: Path,
     prepared_developer_tools_package: Path,
 ) -> None:
     project_root = Path.cwd().resolve()
@@ -445,7 +445,7 @@ async def test_rollout_history_around_loading_real_web_chain(
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     session_id = STATIC_LONG_SESSION_ID
-    sessions_dir = Path(integration_workspace_root_path) / ".boxteam" / "sessions"
+    sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_dir)
     static_rollout_root = (
         resolver.resolve_thread_node(session_id, resolver.main_thread_id(session_id))
@@ -513,14 +513,14 @@ async def test_rollout_history_around_loading_real_web_chain(
     )
     assert session_response.status_code == 200, session_response.text
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    seed_developer_tools_package(prepared_developer_tools_package, history_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, history_backyard_home)
     gateway = start_gateway_process(
         workspace_root=Path(browser_backend[1]),
         default_backend_url=browser_backend[0],
         port=port_block.port(20),
         artifacts_dir=context.artifacts_dir / "gateway",
-        boxteam_home=history_boxteam_home,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)},
+        backyard_home=history_backyard_home,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)},
     )
     artifacts = context.artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -562,12 +562,12 @@ async def test_rollout_history_around_loading_real_web_chain(
             )
             source_point = await client.get(
                 f"/api/v1/sessions/{FORK_SOURCE_SESSION_ID}/fork-source-point",
-                headers={"X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": workspace_id},
+                headers={"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id},
             )
             assert source_point.status_code == 200, source_point.text
             internal_page = await client.post(
                 f"/api/v1/sessions/{INTERNAL_SESSION_ID}/threads/{resolver.main_thread_id(INTERNAL_SESSION_ID)}/history",
-                headers={"X-BoxTeam-Target-Gateway-Id": gateway_id, "X-BoxTeam-Workspace-Id": workspace_id},
+                headers={"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id},
                 json={"direction": "tail"},
             )
             assert internal_page.status_code == 200, internal_page.text
@@ -580,17 +580,17 @@ async def test_rollout_history_around_loading_real_web_chain(
         environment = os.environ.copy()
         environment.update(
             {
-                "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-                "BOXTEAM_BROWSER_SESSION_ID": session_id,
-                "BOXTEAM_BROWSER_INTERNAL_OWNER": json.dumps({"sessionId":INTERNAL_SESSION_ID,"threadId":resolver.main_thread_id(INTERNAL_SESSION_ID)}),
-                "BOXTEAM_BROWSER_FORK_OWNER": json.dumps({"sessionId":FORK_SOURCE_SESSION_ID,"threadId":resolver.main_thread_id(FORK_SOURCE_SESSION_ID)}),
-                "BOXTEAM_BROWSER_OWNER": json.dumps({
+                "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+                "BACKYARD_BROWSER_SESSION_ID": session_id,
+                "BACKYARD_BROWSER_INTERNAL_OWNER": json.dumps({"sessionId":INTERNAL_SESSION_ID,"threadId":resolver.main_thread_id(INTERNAL_SESSION_ID)}),
+                "BACKYARD_BROWSER_FORK_OWNER": json.dumps({"sessionId":FORK_SOURCE_SESSION_ID,"threadId":resolver.main_thread_id(FORK_SOURCE_SESSION_ID)}),
+                "BACKYARD_BROWSER_OWNER": json.dumps({
                     "workspaceId": workspace_id, "gatewayId": gateway_id,
                     "sessionId": session_id, "threadId": resolver.main_thread_id(session_id),
                 }),
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )

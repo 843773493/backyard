@@ -11,7 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -47,10 +47,10 @@ async def test_original_markdown_webview_revalidates_css_and_font(
                  "--timeout-seconds", "150", "--", *command]
     with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
         process = await asyncio.to_thread(subprocess.run, protected, cwd=context.project_root,
-            env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
-                 "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                 "BOXTEAM_WEBVIEW_FIXTURE": json.dumps(fixture),
-                 "BOXTEAM_WEBVIEW_PROFILE": str(runtime / "browser-profile"),
+            env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": str(client.base_url).rstrip("/"),
+                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                 "BACKYARD_WEBVIEW_FIXTURE": json.dumps(fixture),
+                 "BACKYARD_WEBVIEW_PROFILE": str(runtime / "browser-profile"),
                  "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
             capture_output=True, text=True, timeout=165, check=False)
     (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout, encoding="utf-8")

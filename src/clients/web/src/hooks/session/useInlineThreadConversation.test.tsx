@@ -171,7 +171,7 @@ test("冷历史和报告请求冻结 child owner，草稿和未读按 child 独�
     const body = JSON.parse(String(init?.body));
     const threadId = path.split("/").slice(-2)[0]!;
     const headers = new Headers(init?.headers);
-    requests.push({ path, body, owner: { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! } });
+    requests.push({ path, body, owner: { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! } });
     return response(body.turn_ids ? reportPage(threadId, body.turn_ids[0]) : history(threadId));
   });
   act(() => { renderer = create(<Harness />); });
@@ -367,15 +367,67 @@ test("来源报告固定历史 Turn，新报告发布后不改投或误标已读
   expect(current.isUnread(CHILDREN[0]!)).toBe(true);
 
   const latest = { ...CHILDREN[0]!, report_turn_id: "newer-turn" };
-  act(() => renderer!.update(<Harness threads={[latest, CHILDREN[1]!]} />));
-  await until(() => turnIds.length === 2 && !current.snapshot.loading);
-  expect(turnIds).toEqual(["historical-turn", "historical-turn"]);
+  await act(async () => { renderer!.update(<Harness threads={[latest, CHILDREN[1]!]} />); await drainMicrotasks(); });
+  expect(turnIds).toEqual(["historical-turn"]);
   expect(current.snapshot.report?.items[0]?.turn_id).toBe("historical-turn");
   expect(current.isUnread(latest)).toBe(true);
 
   act(() => current.selectThread(latest.thread_id, "report"));
-  await until(() => turnIds.length === 3 && !current.snapshot.loading);
-  expect(turnIds[2]).toBe("newer-turn");
+  await until(() => turnIds.length === 2 && !current.snapshot.loading);
+  expect(turnIds[1]).toBe("newer-turn");
+  expect(current.isUnread(latest)).toBe(false);
+});
+
+test("报告徽标更新保留已向前翻页的普通历史且不重读尾页", async () => {
+  const thread = CHILDREN[0]!;
+  const directions: string[] = [];
+  installSessionApiFetchMock(({ init }) => {
+    const { direction } = JSON.parse(String(init?.body));
+    directions.push(direction);
+    const turn = direction === "tail" ? { ...reportTurn("tail-turn"), ordinal: 2 } : reportTurn("older-turn");
+    return response({ ...history(thread.thread_id), items: [turn],
+      has_before: direction === "tail", before_cursor: direction === "tail" ? "history-cursor" : undefined });
+  });
+  act(() => { renderer = create(<Harness />); });
+  act(() => current.selectThread(thread.thread_id));
+  await until(() => current.snapshot.history !== null && !current.snapshot.loading);
+  await act(async () => { await current.loadEarlier(); });
+  const paged = current.snapshot.history;
+  expect(paged?.items.map(turn => turn.turn_id)).toEqual(["older-turn", "tail-turn"]);
+
+  await act(async () => { renderer!.update(<Harness threads={[{ ...thread, report_turn_id: "next-report" }]} />); await drainMicrotasks(); });
+  expect(current.snapshot.history).toBe(paged);
+  expect(directions).toEqual(["tail", "before"]);
+});
+
+test("新报告失败时不显示上一报告的正文或游标，重试仍读取新报告", async () => {
+  const thread = CHILDREN[0]!;
+  const latest = { ...thread, report_turn_id: "newer-turn" };
+  const turnIds: string[] = [];
+  installSessionApiFetchMock(({ init }) => {
+    const [turnId] = JSON.parse(String(init?.body)).turn_ids;
+    turnIds.push(turnId);
+    if (turnIds.length === 2) return Response.json({ detail: "报告读取失败" }, { status: 503 });
+    return response({ ...reportPage(thread.thread_id, turnId),
+      ...(turnId === thread.report_turn_id ? { has_before: true, before_cursor: "old-report-cursor" } : {}) });
+  });
+  act(() => { renderer = create(<Harness />); });
+  act(() => current.selectThread(thread.thread_id, "report"));
+  await until(() => current.snapshot.report?.before_cursor === "old-report-cursor");
+  act(() => renderer!.update(<Harness threads={[latest]} />));
+
+  act(() => current.openReport());
+  expect(current.snapshot.report).toBeNull();
+  await until(() => !current.snapshot.loading && current.snapshot.error !== null);
+  expect(current.snapshot.report).toBeNull();
+  expect(current.isUnread(latest)).toBe(true);
+  await act(async () => { await current.loadEarlier(); });
+  expect(turnIds).toEqual([thread.report_turn_id!, "newer-turn"]);
+
+  act(() => current.openReport());
+  await until(() => current.snapshot.report?.items[0]?.turn_id === "newer-turn");
+  expect(turnIds).toEqual([thread.report_turn_id!, "newer-turn", "newer-turn"]);
+  expect(current.snapshot.error).toBeNull();
   expect(current.isUnread(latest)).toBe(false);
 });
 
@@ -527,7 +579,7 @@ test.each(["sibling", "report"] as const)("发送期间切到 %s，原 child 的
     if (path.endsWith("/messages")) {
       const body = JSON.parse(String(init?.body));
       const headers = new Headers(init?.headers);
-      sends.push({ path, owner: { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! },
+      sends.push({ path, owner: { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! },
         content: body.message.content, operationId: body.operation_id });
       return new Promise<Response>((resolve) => { completeSend = resolve; });
     }
@@ -574,7 +626,7 @@ test.each(["accepted", "rejected"] as const)("跨工作区切换后原 child 的
   let operationId: string | undefined;
   installSessionApiFetchMock(({ path, init }) => {
     const headers = new Headers(init?.headers);
-    const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
+    const owner = { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! };
     requestOwners.push(owner);
     if (path.endsWith("/messages")) {
       sendOwners.push(owner);

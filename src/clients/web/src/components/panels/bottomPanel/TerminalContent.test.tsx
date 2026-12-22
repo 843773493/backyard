@@ -4,7 +4,7 @@ import React from "react";
 import { act, create as createRenderer, type ReactTestRenderer } from "react-test-renderer";
 import type { WorkspaceResourceDTO } from "../../../api/workspaceResources";
 import { TerminalContent } from "./TerminalContent";
-import { TerminalOutput } from "./TerminalOutput";
+import { TerminalSnapshotView } from "./TerminalSnapshotView";
 import { publishResourceAppearance } from "../../../hooks/workspace/useResourceAppearance";
 import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
@@ -32,11 +32,11 @@ function renderedFrame(renderer: ReactTestRenderer) {
 function publishFrameReady(renderer: ReactTestRenderer, overrides: Record<string, unknown> = {}): void {
   const frame = renderedFrame(renderer);
   const request = (frame.contentWindow.postMessage.mock.calls as [Record<string, string>, string][])
-    .findLast(([message]) => message.type === "boxteam.terminal.appearance.request")?.[0];
+    .findLast(([message]) => message.type === "backyard.terminal.appearance.request")?.[0];
   const event = new Event("message");
   for (const [key, value] of Object.entries({
     origin: window.location.origin, source: frame.contentWindow,
-    data: { type: "boxteam.terminal.ready", resourceId: new URL(frame.src).searchParams.get("terminalId"),
+    data: { type: "backyard.terminal.ready", resourceId: new URL(frame.src).searchParams.get("terminalId"),
       url: frame.src, requestId: request?.requestId, documentId: "terminal-document" },
     ...overrides,
   })) Object.defineProperty(event, key, { value });
@@ -161,7 +161,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => { renderer = create(<TerminalContent {...props} controller={{ ...props.controller, runResourceAction: control }} />, postMessage); });
     const frame = renderedFrame(renderer);
     act(() => publishFrameReady(renderer));
-    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id }), window.location.origin);
+    expect(postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: "backyard.terminal.theme", resourceId: terminal.resource_id }), window.location.origin);
     const more = renderer.root.findByProps({ className: "terminal-panel-list-action terminal-panel-list-more" });
     act(() => more.props.onClick({ currentTarget: { getBoundingClientRect: () => ({ left: 100, bottom: 200 }) } }));
     const [anchor, actions] = props.showTerminalMenu.mock.calls[0]! as unknown as [
@@ -171,7 +171,7 @@ describe("TerminalContent 终端连接兜底", () => {
     const search = actions.find(action => action.id === "search")!;
     expect(search.disabled).toBe(false);
     search.run();
-    expect(postMessage).toHaveBeenCalledWith({ type: "boxteam.terminal.action", terminalId: terminal.resource_id, action: "search" }, window.location.origin);
+    expect(postMessage).toHaveBeenCalledWith({ type: "backyard.terminal.action", terminalId: terminal.resource_id, action: "search" }, window.location.origin);
     await act(async () => { await actions.find(action => action.id === "stop")!.run(); });
     expect(control).toHaveBeenCalledWith(terminal, "stop", undefined);
     // 同一终端曾换路由时，旧菜单也不能控制已改用其他连接的 iframe。
@@ -201,9 +201,9 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => { renderer = create(<TerminalContent {...props} />, postMessage); });
     const url = renderedFrame(renderer).src;
     act(() => publishFrameReady(renderer));
-    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, ...light }), window.location.origin);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "backyard.terminal.theme", resourceId: terminal.resource_id, ...light }), window.location.origin);
     act(() => publishResourceAppearance(owner, dark));
-    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "boxteam.terminal.theme", resourceId: terminal.resource_id, ...dark }), window.location.origin);
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "backyard.terminal.theme", resourceId: terminal.resource_id, ...dark }), window.location.origin);
     expect(renderedFrame(renderer).src).toBe(url);
     act(() => renderer.unmount());
   });
@@ -380,11 +380,11 @@ describe("TerminalContent 终端连接兜底", () => {
       status: "completed", metadata: { title: "单次命令", last_command: "pwd", exit_code: 0 } }]);
     expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(findFrameFallback(renderer)).toBeUndefined();
-    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("term_completed");
+    expect(renderer.root.findByType(TerminalSnapshotView).props.resourceId).toBe("term_completed");
     const row = renderer.root.findByProps({ "data-resource-id": "term_completed" });
     const button = row.findAllByType("button")[0]!;
     expect(textOf(button.props.children)).toContain("命令已结束");
-    expect(button.props.title).toContain("工作区保留");
+    expect(button.props.title).toContain("由工作区管理");
     act(() => renderer.unmount());
   });
 
@@ -398,7 +398,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => { renderer = create(<TerminalContent {...panelProps(items)} selectedId="terminal_old" />); });
     expect(renderer.root.findAllByProps({ className: "terminal-panel-frame-slot" })).toHaveLength(0);
     expect(findFrameFallback(renderer)).toBeUndefined();
-    expect(renderer.root.findByType(TerminalOutput).props.resourceId).toBe("terminal_old");
+    expect(renderer.root.findByType(TerminalSnapshotView).props.resourceId).toBe("terminal_old");
     expect(renderer.root.findAllByProps({ className: "terminal-panel-history-status" })).toHaveLength(0);
     const list = renderer.root.findByProps({ className: "terminal-panel-list" });
     const rows = list.findAll(node => node.type === "button" && String(node.props.className).split(" ").includes("terminal-panel-list-item"));
@@ -411,7 +411,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => renderer.update(<TerminalContent {...panelProps(items)} selectedId="terminal_live" />));
     expect(renderedFrame(renderer).src).toContain("terminal_live");
     expect(renderer.root.findAllByType("details")).toHaveLength(0);
-    expect(renderer.root.findAllByType(TerminalOutput)).toHaveLength(0);
+    expect(renderer.root.findAllByType(TerminalSnapshotView)).toHaveLength(0);
     act(() => renderer.unmount());
   });
 
@@ -470,7 +470,7 @@ describe("TerminalContent 终端连接兜底", () => {
     act(() => {
       publishFrameReady(renderer, { origin: "http://another-host" });
       publishFrameReady(renderer, { source: {} });
-      publishFrameReady(renderer, { data: { type: "boxteam.terminal.ready", resourceId: "terminal_other" } });
+      publishFrameReady(renderer, { data: { type: "backyard.terminal.ready", resourceId: "terminal_other" } });
       jest.advanceTimersByTime(16_000);
     });
     expect(findFrameFallback(renderer)).toBeDefined();

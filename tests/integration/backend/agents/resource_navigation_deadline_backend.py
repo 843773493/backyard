@@ -20,7 +20,7 @@ _read = ResourceNavigation._read
 
 
 def _record(owner, stage, **facts):
-    artifacts = Path(os.environ["BOXTEAM_TEST_NAVIGATION_ARTIFACTS"])
+    artifacts = Path(os.environ["BACKYARD_TEST_NAVIGATION_ARTIFACTS"])
     artifacts.mkdir(parents=True, exist_ok=True)
     (artifacts / f"{owner._workspace_id}-{stage}.json").write_text(json.dumps(facts), encoding="utf-8")
 

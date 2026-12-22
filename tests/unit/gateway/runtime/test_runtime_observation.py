@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.observation import (
+from backyard_plugin_sdk.observation import (
     RuntimeObservation,
     RuntimeObservationSettings,
 )

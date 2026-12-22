@@ -16,6 +16,7 @@ from app.core.session_catalog_store.creation_envelope import (
     serialize_session_creation_metadata,
 )
 from app.core.sqlite_state import sqlite_file_uri
+from app.core.workspace_identity import bind_workspace_id
 from configs.maintenance.session_creation_envelope_repair import (
     JOURNAL_NAME,
     preview_legacy_creation_records,
@@ -29,7 +30,7 @@ WORKSPACE_ID = "01a23588-8dd5-71b2-b1f8-bd459aa6f57e"
 
 
 def _catalog_path(workspace_root: Path) -> Path:
-    return catalog_database_path(workspace_root / ".boxteam/sessions")
+    return catalog_database_path(workspace_root / ".bkyd/sessions")
 
 
 def _metadata(*, legacy: bool) -> dict[str, object]:
@@ -47,9 +48,11 @@ def _metadata(*, legacy: bool) -> dict[str, object]:
 
 def _create_legacy_record(workspace_root: Path) -> str:
     """造一条旧构建形态的冻结记录：带 generation_origin 且 preimage 自洽。"""
+    workspace_root.mkdir(parents=True, exist_ok=True)
+    bind_workspace_id(workspace_root, WORKSPACE_ID)
     catalog_path = _catalog_path(workspace_root)
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
-    store = SessionCatalogStore(catalog_path, workspace_root / ".boxteam/sessions")
+    store = SessionCatalogStore(catalog_path, workspace_root / ".bkyd/sessions")
     try:
         metadata = _metadata(legacy=True)
         preimage = compute_session_creation_preimage_hash(
@@ -84,7 +87,7 @@ def _create_legacy_record(workspace_root: Path) -> str:
 
 def _envelope_validates(workspace_root: Path) -> bool:
     catalog_path = _catalog_path(workspace_root)
-    store = SessionCatalogStore(catalog_path, workspace_root / ".boxteam/sessions")
+    store = SessionCatalogStore(catalog_path, workspace_root / ".bkyd/sessions")
     try:
         store.verify_creation_record_envelopes(connection=store.connection)
         return True
@@ -113,7 +116,7 @@ def test_repair_removes_legacy_field_and_keeps_envelope_valid(tmp_path: Path) ->
     assert Path(str(report["backup"])).is_file()
     assert preview_legacy_creation_records(workspace_root) == 0
     assert _envelope_validates(workspace_root)
-    journal = json.loads((workspace_root / ".boxteam" / JOURNAL_NAME).read_text(encoding="utf-8"))
+    journal = json.loads((workspace_root / ".bkyd" / JOURNAL_NAME).read_text(encoding="utf-8"))
     assert journal["state"] == "completed"
     assert journal["repaired"] == 1
     # 重复执行无副作用
@@ -124,7 +127,7 @@ def test_repair_keeps_current_records_untouched(tmp_path: Path) -> None:
     workspace_root = tmp_path / "workspace"
     catalog_path = _catalog_path(workspace_root)
     catalog_path.parent.mkdir(parents=True, exist_ok=True)
-    store = SessionCatalogStore(catalog_path, workspace_root / ".boxteam/sessions")
+    store = SessionCatalogStore(catalog_path, workspace_root / ".bkyd/sessions")
     try:
         metadata = _metadata(legacy=False)
         store.create_or_get_creation_record(
@@ -185,7 +188,7 @@ def test_startup_preview_reports_without_writing(tmp_path: Path) -> None:
     before = catalog_file.read_bytes()
 
     report = prepare_startup_migrations(
-        boxteam_home=tmp_path / "home",
+        backyard_home=tmp_path / "home",
         project_root=Path.cwd(),
         gateway_root=tmp_path / "home/state/gateway",
         workspaces=(workspace_root,),
@@ -194,7 +197,7 @@ def test_startup_preview_reports_without_writing(tmp_path: Path) -> None:
 
     assert report["session_creation_envelopes"]["state"] == "migration_required"
     assert preview_legacy_creation_records(workspace_root) == 1
-    assert not (workspace_root / ".boxteam" / JOURNAL_NAME).exists()
+    assert not (workspace_root / ".bkyd" / JOURNAL_NAME).exists()
     assert catalog_file.read_bytes() == before
 
 
@@ -203,7 +206,7 @@ def test_startup_repairs_legacy_envelope(tmp_path: Path) -> None:
     _create_legacy_record(workspace_root)
 
     report = prepare_startup_migrations(
-        boxteam_home=tmp_path / "home",
+        backyard_home=tmp_path / "home",
         project_root=Path.cwd(),
         gateway_root=tmp_path / "home/state/gateway",
         workspaces=(workspace_root,),
@@ -213,4 +216,4 @@ def test_startup_repairs_legacy_envelope(tmp_path: Path) -> None:
     assert report["session_creation_envelopes"]["workspaces"][0]["repaired"] == 1
     assert preview_legacy_creation_records(workspace_root) == 0
     assert _envelope_validates(workspace_root)
-    assert (workspace_root / ".boxteam" / JOURNAL_NAME).is_file()
+    assert (workspace_root / ".bkyd" / JOURNAL_NAME).is_file()

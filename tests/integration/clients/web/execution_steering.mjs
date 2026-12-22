@@ -12,7 +12,7 @@ const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_exec
 const waitForRestoredEditors = page => page.waitForFunction(() =>
   performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0, undefined, { timeout: 30_000 });
 const modelRequest = async callId => {
-  const path = join(dirname(required('BOXTEAM_BROWSER_RESULT_PATH')), 'model-stream', `${callId}.json`);
+  const path = join(dirname(required('BACKYARD_BROWSER_RESULT_PATH')), 'model-stream', `${callId}.json`);
   const { identity, request } = JSON.parse(await readFile(path, 'utf8'));
   expect(identity.model_call_id).toBe(callId);
   return request;
@@ -21,8 +21,8 @@ const result = { phase: 'initialize', pageErrors: [], receipts: [], handoffs: []
   boundary: '正式Workbench、真实Gateway和工作区；仅模型HTTP transport使用仓库精确回放，不拦截业务响应' };
 let failure, page, inspectedPage;
 try {
-  const transcript = process.env.BOXTEAM_STEERING_SCENARIO === 'transcript';
-  const cdpPort = transcript ? required('BOXTEAM_STEERING_CDP_PORT') : undefined;
+  const transcript = process.env.BACKYARD_STEERING_SCENARIO === 'transcript';
+  const cdpPort = transcript ? required('BACKYARD_STEERING_CDP_PORT') : undefined;
   const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
     headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage',
       ...(cdpPort ? [`--remote-debugging-port=${cdpPort}`] : [])] });
@@ -56,7 +56,7 @@ try {
     });
     for (const event of ['requestfinished', 'requestfailed'])
       target.on(event, request => pendingBusiness.delete(request));
-    await target.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+    await target.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
     await expect(target.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   }
   const credentials = new WeakMap();
@@ -67,7 +67,7 @@ try {
     const response = await page.evaluate(async ({ path, body, owner, method, token }) => {
       const response = await fetch(path, { method,
         headers: { 'Content-Type': 'application/json', 'X-Local-Token': token,
-          ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) },
+          ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
       const raw = await response.text(), envelope = JSON.parse(raw), requestId = response.headers.get('X-Request-ID');
       if (!response.ok || envelope.code !== 0 || !requestId || requestId !== envelope.request_id)
@@ -97,7 +97,7 @@ try {
   await api('/api/v1/workspace');
   const session = await api('/api/v1/sessions', { title: '双端补充原执行' });
   const thread = session.thread_id;
-  const goalControl = process.env.BOXTEAM_STEERING_SCENARIO === 'goal-control';
+  const goalControl = process.env.BACKYARD_STEERING_SCENARIO === 'goal-control';
   const sessionRoot = `/api/v1/sessions/${session.session_id}`;
   const threadRoot = `${sessionRoot}/threads/${thread}`;
   const control = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
@@ -112,8 +112,8 @@ try {
   };
   const waitFrame = operation_id => testControl({ action: 'acknowledged', ...phase(operation_id) });
   const releaseFrame = operation_id => testControl({ action: 'release', ...phase(operation_id) });
-  const uri = `boxteam://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
-  const section = target => target.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
+  const uri = `backyard://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
+  const section = target => target.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
   const composer = target => section(target).locator('[data-testid="composer-input"]');
   const turnFor = (target, receipt) => section(target).locator(`.chat-turn[data-turn-id="${receipt.turn_id}"]`);
   const steerBubble = (target, receipt) => turnFor(target, receipt)
@@ -150,7 +150,7 @@ try {
       ] },
       { label: 'after-supplement', reasoning: '已收到补充，只总结 README 中的启动步骤。', text: '先安装依赖，再启动开发服务。' },
       { label: 'boundary-root', text: '验证时先确认服务健康，再打开工作台。' },
-    ], 'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
     const barrier = { operation_id: first + ':tool-call:read-doc', phase: 'canonical.tool_result.before_commit' };
     await testControl({ action: 'arm', ...barrier });
     run.addCleanup('release-transcript-batch', () => testControl({ action: 'release', ...barrier }));
@@ -236,7 +236,7 @@ try {
     }
     await contexts[1].close();
     await page.bringToFront();
-    const artifact = name => join(dirname(required('BOXTEAM_BROWSER_RESULT_PATH')), name);
+    const artifact = name => join(dirname(required('BACKYARD_BROWSER_RESULT_PATH')), name);
     const selectTheme = async (name, scheme) => {
       await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
       const selected = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.selectTheme'));
@@ -253,7 +253,7 @@ try {
     await page.screenshot({ path: artifact('transcript-expanded.png') });
     const contrast = theme => writeFile(artifact(`contrast-${theme}.log`), execFileSync('bun', [
       'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
-      '--selector', '.boxteam-react-surface >> .chat-turn-activity',
+      '--selector', '.backyard-react-surface >> .chat-turn-activity',
     ], { timeout: 45_000, encoding: 'utf8' }));
     await contrast('dark');
     await selectTheme('Light Modern', 'vs');
@@ -326,7 +326,7 @@ try {
       const openSession = id => page.locator(`button[data-session-id="${id}"]`).dblclick({ timeout: 30_000 });
       await openSession(nextSession.session_id);
       // 空历史可以先出现；归档准入确认后才会挂载可交互的 Composer。
-      const nextPane = page.locator(`section.boxteam-thread[data-session-id="${nextSession.session_id}"]`);
+      const nextPane = page.locator(`section.backyard-thread[data-session-id="${nextSession.session_id}"]`);
       await expect(nextPane.getByText('该会话暂无历史消息', { exact: true })).toBeVisible();
       const nextComposer = nextPane.getByTestId('composer-input');
       await expect(nextComposer).toBeVisible({ timeout: 30_000 });
@@ -366,7 +366,7 @@ try {
       const [original, followup] = await planChatCalls(session.session_id, thread,
         [{ label: 'goal-before-steer', calls: [{ id: 'call_goal_read', name: 'read_file', arguments: { path: 'README.md' } }] },
           { label: 'goal-controlled', text: '显式控制不会中断这一轮' }],
-        'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+        'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
       for (const operation_id of [original, followup]) {
         await testControl({ action: 'arm', operation_id, phase: 'model.response_frame/1' });
         run.addCleanup(`release-${operation_id}`, () => testControl({ action: 'release', operation_id, phase: 'model.response_frame/1' }));
@@ -521,7 +521,7 @@ try {
           { id: 'goal-pause-from-supplement', name: 'manage_task', arguments: { kind: 'goal', action: 'pause' } },
         ] },
         { label: 'goal-paused-final', text: '目标已根据补充要求暂停' },
-      ], 'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+      ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
       const batchBarrier = { operation_id: beforeBatch + ':tool-call:goal-read-2', phase: 'canonical.tool_result.before_commit' };
       await testControl({ action: 'arm', ...batchBarrier });
       run.addCleanup('release-goal-batch', () => testControl({ action: 'release', ...batchBarrier }));
@@ -567,7 +567,7 @@ try {
     { label: 'idle-supplement', text: '空闲补充开启新轮' },
     { label: 'exact-original', text: '应被精确协作取消的流' },
     { label: 'exact-followup', text: '精确协作已应用' },
-  ], 'big-pickle', required('BOXTEAM_STEER_MODEL_ENDPOINT') + '/chat/completions');
+  ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
   for (const id of [a, b, e, original]) await hold(id);
   const send = async (text, key = 'Enter', delivery = 'after_execution') => {
     await composer(page).fill(text);
@@ -600,7 +600,7 @@ try {
   await expect(row(pages[1], queuedB)).toBeVisible();
   const attached = page.waitForResponse(response =>
     response.request().method() === 'GET' && new URL(response.url()).pathname.startsWith('/api/v1/workspace/files/transfers/op_')
-      && Boolean(response.request().headers()['x-boxteam-attachment-result-key']));
+      && Boolean(response.request().headers()['x-backyard-attachment-result-key']));
   await section(page).locator('input.composer-file-input').setInputFiles({
     name: '补充附件.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment-C'),
   });
@@ -747,13 +747,13 @@ try {
   const childContext = await browser.newContext();
   const childPage = await childContext.newPage();
   observeControl(childPage, 2);
-  await childPage.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await childPage.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await waitForRestoredEditors(childPage);
   await expect(childPage.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`))
     .toBeVisible({ timeout: 30_000 });
   await childPage.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri),
     uri.replace(/[^/]+$/, child.thread_id));
-  const childPane = childPage.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${child.thread_id}"]`);
+  const childPane = childPage.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${child.thread_id}"]`);
   await expect(childPane.getByTestId('composer-input')).toBeEditable();
   await expect.poll(() => controlEvents.some(item => item.client === 2 && item.thread === child.thread_id && item.state === 'idle')).toBe(true);
   const start = controlEvents.length;
@@ -771,9 +771,9 @@ try {
   failure = error;
   result.error = String(error);
   const failedPage = inspectedPage ?? page;
-  if (failedPage && !failedPage.isClosed()) await failedPage.screenshot({ path: required('BOXTEAM_BROWSER_SCREENSHOT_PATH'), fullPage: true }).catch(error => { result.screenshotError = String(error); });
+  if (failedPage && !failedPage.isClosed()) await failedPage.screenshot({ path: required('BACKYARD_BROWSER_SCREENSHOT_PATH'), fullPage: true }).catch(error => { result.screenshotError = String(error); });
 } finally {
   try { await run.close(); } catch (error) { failure = failure ? new AggregateError([failure, error]) : error; }
-  await writeFile(required('BOXTEAM_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2));
+  await writeFile(required('BACKYARD_BROWSER_RESULT_PATH'), JSON.stringify(result, null, 2));
 }
 if (failure) throw failure;

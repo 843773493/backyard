@@ -4,8 +4,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_GATEWAY_MANAGEMENT_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_GATEWAY_MANAGEMENT_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 assert(artifacts, '必须设置正式测试产物目录');
 const result = { phase: 'initialization', pageErrors: [], unexpectedCalls: [], requests: [],
   writes: { create: 0, revoke: 0 }, initialization: [], apiSamples: [] };
@@ -44,7 +44,7 @@ try {
   const api = (url, method = 'GET') => page.evaluate(async ({ url, method, owner }) => {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch(url, { method, headers: { 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } });
+      'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } });
     const body = await response.json();
     if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify(body));
     return { status: response.status, requestId: body.request_id, data: body.data };
@@ -65,9 +65,9 @@ try {
 
   result.phase = 'command-menu-and-demand-loading';
   const otherGatewayId = fixture.gatewayId.slice(0, -1) + (fixture.gatewayId.endsWith('0') ? '1' : '0');
-  await assert.rejects(command('boxteam.gateway.credentials', otherGatewayId), /Gateway 或访问凭据已改变/);
+  await assert.rejects(command('backyard.gateway.credentials', otherGatewayId), /Gateway 或访问凭据已改变/);
   await expect(page.locator('.settings-management-view:visible')).toHaveCount(0);
-  await command('boxteam.gateway.connections');
+  await command('backyard.gateway.connections');
   await expect(control.getByRole('heading', { name: '连接管理', exact: true })).toBeVisible();
   assert.equal(result.requests.length, 0, '连接页不应提前读取设备或入站授权');
   await closeControl();
@@ -148,7 +148,7 @@ try {
   assert.deepEqual(devices.data.items, []);
   assert.deepEqual((await api('/api/gateway/workspaces')).data.items.map(item => item.workspace_id).sort(), originalWorkspaceIds);
   const unauthorized = await page.evaluate(async ({ token, baseUrl }) => {
-    const response = await fetch(baseUrl + '/api/gateway/federation/manifest', { headers: { 'X-BoxTeam-Federation-Token': token } });
+    const response = await fetch(baseUrl + '/api/gateway/federation/manifest', { headers: { 'X-Backyard-Federation-Token': token } });
     return response.status;
   }, { token: tokens.at(-1), baseUrl: fixture.baseUrl });
   assert.equal(unauthorized, 401, '已撤销设备凭据必须失效');
@@ -191,7 +191,7 @@ try {
   const closedReads = result.requests.length;
   await page.waitForTimeout(600);
   assert.equal(result.requests.length, closedReads, '关闭设置页后不能继续读设备或授权');
-  await command('boxteam.flushViewState');
+  await command('backyard.flushViewState');
   result.secretAbsentFromStorage = !(await page.evaluate(async needles => {
     const leaks = value => needles.some(needle => String(value).includes(needle));
     if (Object.values(localStorage).some(leaks)) return true;

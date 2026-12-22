@@ -29,7 +29,7 @@ def file_tree_shortcuts(
     empty_workspace_scope: tuple[str, Path],
 ) -> FileTreeShortcutFixture:
     workspace_id, workspace_root = empty_workspace_scope
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
 
     session_path_resolver = get_session_path_resolver(sessions_root)
     session_path_resolver.initialize()
@@ -97,7 +97,7 @@ def test_workspace_favorites_stay_in_workspace_when_initializing_session_snapsho
     settings_path.unlink()
     workspace_settings_path = (
         file_tree_shortcuts.workspace_root
-        / ".boxteam"
+        / ".bkyd"
         / "ui"
         / "file-tree-shortcuts.json"
     )
@@ -142,7 +142,7 @@ def test_workspace_favorites_are_independent_of_current_and_new_sessions(
     store.add_session_shortcut(case.first_session_id, path=str(case.shortcut_path), label="会话中的标签")
 
     new_session_id = "ses_00000000400070008000000000000013"
-    seed_catalog_session_bundle(case.workspace_root / ".boxteam" / "sessions", new_session_id, title=new_session_id)
+    seed_catalog_session_bundle(case.workspace_root / ".bkyd" / "sessions", new_session_id, title=new_session_id)
     store.handle_session_change("create", new_session_id)
     assert store.read_session_shortcuts(new_session_id).session_shortcuts == []
 

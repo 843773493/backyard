@@ -34,7 +34,7 @@ def main() -> None:
             checked.add(name)
             if name == model.__name__:
                 schema["x-protobuf-message"] = descriptor.full_name
-        schema["$id"] = f"urn:boxteam:sse:{model.__name__}"
+        schema["$id"] = f"urn:backyard:sse:{model.__name__}"
         schemas[model.__name__] = schema
     missing = sorted(set(SSE_JSON_DESCRIPTORS) - checked)
     if missing:

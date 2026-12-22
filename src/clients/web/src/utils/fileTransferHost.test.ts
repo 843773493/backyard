@@ -25,7 +25,7 @@ test("原生下载交接刷新一次凭据，保持 owner，并把保存流程�
     body: { appendChild(value: unknown) { expect(value).toBe(anchor); } },
   } });
   const owner = { gatewayId: "gateway-download", workspaceId: "00000000-0000-4000-8000-000000000085" };
-  const uri = `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/file.txt`;
+  const uri = `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/files/root/file.txt`;
   globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1");
     if (url.pathname === "/api/gateway/auth/local-credential") {
@@ -34,8 +34,8 @@ test("原生下载交接刷新一次凭据，保持 owner，并把保存流程�
     expect(url.pathname).toBe("/api/gateway/files/download-binding");
     expect(url.searchParams.get("path")).toBe(uri);
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(owner.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(owner.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(owner.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(owner.workspaceId);
     tokens.push(headers.get("X-Local-Token"));
     return tokens.length === 1
       ? Response.json({ detail: "invalid local token" }, { status: 401 })

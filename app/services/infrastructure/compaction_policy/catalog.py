@@ -55,7 +55,7 @@ def load_catalog_bytes(content: bytes) -> LoadedCatalog:
     return LoadedCatalog(
         document=document,
         content_hash=stable_digest(
-            "boxteam.compaction.catalog-content.v1",
+            "backyard.compaction.catalog-content.v1",
             json.loads(canonical),
         ),
         canonical_json=canonical,

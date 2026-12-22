@@ -16,7 +16,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mappin
 from contextlib import aclosing
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-import boxteam_plugin_sdk.lifecycle as _sdk_lifecycle
+import backyard_plugin_sdk.lifecycle as _sdk_lifecycle
 import httpx
 from fastapi import HTTPException, WebSocket
 from starlette.background import BackgroundTask
@@ -94,22 +94,22 @@ HOP_BY_HOP_HEADERS = frozenset(
 # 能透传给上游，否则客户端可以伪造工作区选择或把本地凭据漂到被代理服务。集合与
 # 逐跳头部一样只此一份，避免两条代理各写一份而漏掉其中一个。
 #
-# ``x-boxteam-gateway-id`` 与 ``x-boxteam-navigation-actor`` 也在此列：二者均由
+# ``x-backyard-gateway-id`` 与 ``x-backyard-navigation-actor`` 也在此列：二者均由
 # Gateway 在完成本跳认证后按请求注入权威值。先剥离同名入站头，才能保证客户端与
 # federation 对端都不能替当前 Gateway 伪造目标工作区的幂等身份。
 GATEWAY_PROXY_DROPPED_HEADERS = frozenset(
     {
-        "x-boxteam-resource-owner",
+        "x-backyard-resource-owner",
         "host",
         "x-request-id",
         "x-local-token",
-        "x-boxteam-federation-token",
-        "x-boxteam-workspace-id",
-        "x-boxteam-gateway-id",
-        "x-boxteam-target-gateway-id",
-        "x-boxteam-gateway-connection-id",
-        "x-boxteam-navigation-actor",
-        "x-boxteam-extension-client-id",
+        "x-backyard-federation-token",
+        "x-backyard-workspace-id",
+        "x-backyard-gateway-id",
+        "x-backyard-target-gateway-id",
+        "x-backyard-gateway-connection-id",
+        "x-backyard-navigation-actor",
+        "x-backyard-extension-client-id",
         HTTP_FAILURE_HEADER.lower(),
     }
 )
@@ -128,7 +128,7 @@ def parse_target_gateway_id(value: str | None) -> str | None:
 def load_proxy_gateway_id() -> str:
     """读取本机 Gateway 的稳定身份，作为按请求注入的权威 gateway_id。
 
-    取值来源是 ``${BOXTEAM_HOME}/gateway/identity.json`` 的
+    取值来源是 ``${BACKYARD_HOME}/gateway/identity.json`` 的
     ``load_or_create_gateway_id``（``gateway_<32hex>``），MUST NOT 用 host:port、
     监听端口或任何瞬时通道标识（channel instance/epoch/route）。
     """
@@ -185,7 +185,7 @@ async def send_upstream_request(
         target = {
             field: value for field, header in (
                 ("gateway_id", TARGET_GATEWAY_ID_HEADER),
-                ("workspace_id", "X-BoxTeam-Workspace-Id"),
+                ("workspace_id", "X-Backyard-Workspace-Id"),
             ) if (value := request.headers.get(header)) is not None
         }
         mark_http_failure(error, {

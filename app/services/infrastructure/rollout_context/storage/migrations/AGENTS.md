@@ -16,7 +16,7 @@ migrations/
 ├── v29_sqlite_to_v30_sqlite.py  已授权 v29 消息活动轮廓补算
 ├── v41_sqlite_to_v42_sqlite.py  停写、备份后增加 Thread 提示确认表
 ├── v42_sqlite_to_v43_sqlite.py  合并相同上下文清单并移除 draft ref 投影
-├── v42_sqlite_to_v82_sqlite.py  v42／v43 到当前结构的有序转换入口
+├── v42_sqlite_to_v84_sqlite.py  v42／v43／v82 到当前结构的有序转换入口
 ├── v65_sqlite_to_v66_sqlite.{py,sql}  已派发调用的上下文标记投影
 ├── v66_sqlite_to_v67_sqlite.{py,sql}  共享冻结 Turn 坐标选集
 ├── v67_sqlite_to_v68_sqlite.{py,sql}  复用原文范围的行坐标
@@ -34,6 +34,8 @@ migrations/
 ├── v79_sqlite_to_v80_sqlite.{py,sql}  独立编号检查点，精简退役请求、提交账本和来源索引
 ├── v80_sqlite_to_v81_sqlite.{py,sql}  分离 Item 页目录前缀与选集末页
 ├── v81_sqlite_to_v82_sqlite.{py,sql}  迁入冻结 Fork 工具结果、后台投递批次与 Item 时间索引
+├── v82_sqlite_to_v83_sqlite.{py,sql}  从 canonical 工具结果补齐独立产物定位
+├── v83_sqlite_to_v84_sqlite.{py,sql}  按登记从旧文件导入冻结 detail 原字节
 ├── assembly/         请求引用、共享内容、计划与工具快照
 ├── checkpoint/       通道值与消息版本
 ├── context_sources/  来源控制状态、版本与索引
@@ -60,7 +62,7 @@ migrations/
 - 按职责归组仅改变资源路径，不改变既有 SQL 名称、schema 版本、加载后的语句文本或有序迁移登记。
 - 修改后验证建库、冷重开、失败回滚及对应 fork/activation 入口。
 - v41→v42 沿原维护入口验证提交边界和候选完整性，确认表只保存对应 Thread 中已确认的发生身份。业务写入不改动原执行正文和消息流。
-- `ROLLOUT_STORAGE_UPGRADES` 统一登记 v42／v43 的来源提交与转换。工作区启动升级和 `--rollout-storage` 经原会话维护入口停写、备份并发布；恢复已冻结的 Fork 时，只在未发布的私有副本转换。v44～v81 只在候选内部过渡，最终统一使旧游标失效并执行一次 `VACUUM`。历史标记投影从原派发和封存 view 补出，普通翻页直接定位已冻结序号。新建空库也复用这些 DDL，由 `initialize_rollout_schema` 在一次事务内建立当前结构。
+- `ROLLOUT_STORAGE_UPGRADES` 统一登记 v42／v43／v82 的来源提交与转换。Rollout owner 在首次实际访问时于同一候选合并适用步骤，v40／v41 先复用命名及提示转换。显式 `--rollout-storage` 保持 v42／v43／v82 的离线处理，复用会话维护入口的备份与发布。恢复已冻结的 Fork 时，只在未发布的私有副本转换。最终统一使旧游标失效并执行一次 `VACUUM`。历史标记投影从原派发和封存 view 补出，普通翻页直接定位已冻结序号。新建空库也复用这些 DDL，由 `initialize_rollout_schema` 在一次事务内建立当前结构。
 - v29→v30 仅通过显式维护入口执行，复用原 owner 的停写锁、备份、事务与 codec；正常读取不自动转换开发数据，不能只更改版本号或填空轮廓。
 - v34→v35 仅供用户授权的固定 dev 来源：队列已终结、无唤醒记录；DDL 固定为原 v35 定义。可编辑调度列和冻结输入的投递字段分别转换，核验原 hash 后重算目标 hash，完整旧输入由原库备份保留，canonical JSONL 不改写。显式入口仍为 `configs.maintenance.session_history --queue-dispatch`。
 - v36 SQLite 和 v3 canonical JSONL 的固定 dev 来源由 `configs.maintenance.session_history --task-turns` 一起转换。复用 `execution/task_turns.sql` 初始化现行表，保留旧 Turn、execution、Item 和模型调用身份及 JSONL 定位。保留无待派发的历史唤醒；缺失的执行开始时间保持为空。

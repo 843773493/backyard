@@ -18,7 +18,7 @@ async function observeDependencies(moduleUrl, scenario) {
   const fs = await import("node:fs");
   const { default: path } = await import("node:path");
   const projectRoot = process.cwd();
-  process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
+  process.env.BACKYARD_PROJECT_ROOT = projectRoot;
   fs.writeFileSync(path.join(projectRoot, "package.json"), '{"version":"fixture"}\n');
   const outputRoot = path.join(projectRoot, "output");
   const runtimePackageRoot = path.join(projectRoot, "runtime");
@@ -59,7 +59,7 @@ async function observeDependencies(moduleUrl, scenario) {
   const calls = [], failureMarker = new Error(`injected ${scenario}`);
   let failure;
   try {
-    const result = installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot,
+    const result = await installWindowsPythonDependencies({ pythonExecutable, outputRoot, runtimePackageRoot,
       crossBuild: scenario !== "native", run(command, args) {
         calls.push([command, args]);
         if (args[0] === "scripts/plugins/export-python-requirements.mjs") {
@@ -103,7 +103,7 @@ async function observeDependencies(moduleUrl, scenario) {
     "commentjson==0.9.0", "lark_parser==0.12.0", "litellm==1.2.0"]];
   if (scenario === "native") {
     assert.equal(failure, undefined);
-    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--requirements", requirementsPath]]]);
+    assert.deepEqual(calls, [exportCommand, sdkCommand, ["uv", ["pip", "install", "--python", pythonExecutable, "--target", sitePackagesRoot, "--require-hashes", "--requirements", requirementsPath]]]);
     assert.equal(fs.existsSync(crossRequirementsPath), false);
     assert.equal(fs.readFileSync(path.join(sitePackagesRoot, "preexisting.so"), "utf8"), "native build leaves package content alone");
   } else {
@@ -142,7 +142,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   const { default: path } = await import("node:path");
   const { createContext, SourceTextModule, SyntheticModule } = await import("node:vm");
   const projectRoot = process.cwd();
-  process.env.BOXTEAM_PROJECT_ROOT = projectRoot;
+  process.env.BACKYARD_PROJECT_ROOT = projectRoot;
   fs.writeFileSync(path.join(projectRoot, "package.json"), '{"version":"fixture"}\n');
   fs.writeFileSync(path.join(projectRoot, "pyproject.toml"), "fixture");
   for (const relative of ["app", "configs", "resources", "sdk", "src/shared", "src/clients/shared", "src/clients/web", "src/clients/workbench",
@@ -154,7 +154,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   for (const [relative, content] of [
     ["LICENSE", "fixture license\n"],
     ["packages/ui/src/action-button/button.css", "fixture button"],
-    ["packages/process-runtime/bindings/python/boxteam_process_runtime.py", "# fixture binding\n"],
+    ["packages/process-runtime/bindings/python/backyard_process_runtime.py", "# fixture binding\n"],
     ["packages/process-runtime/bindings/node/process-runtime.mjs", "// fixture binding\n"],
     ["bun.lock", "fixture lock\n"], ["uv.lock", "fixture lock\n"],
     ["scripts/release/package-runtime.mjs", "export {};\n"],
@@ -162,6 +162,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["scripts/release/source-policy.mjs", "export {};\n"],
     ["scripts/install/prepare-npm-runtime.mjs", "export {};\n"],
     ["scripts/build-process-runtime.mjs", "export {};\n"],
+    ...["icon.png", "favicon.png", "icon.ico", "icon.icns"].map((name) => [`resources/branding/${name}`, name]),
   ]) {
     const file = path.join(projectRoot, relative);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -185,7 +186,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
   let downloads = 0;
   let installations = 0;
   const context = createContext({ console, Buffer, process: {
-    env: { BOXTEAM_PROJECT_ROOT: projectRoot }, cwd: () => projectRoot, arch: "x64",
+    env: { BACKYARD_PROJECT_ROOT: projectRoot }, cwd: () => projectRoot, arch: "x64",
     platform: mode === "native" ? "win32" : "linux", argv: ["node", "builder", ...(mode === "cross" ? ["--cross"] : [])],
   } });
   // 执行原构建入口全文及真实最小源码复制；下载、解包和依赖安装均停在明确边界。
@@ -259,7 +260,7 @@ async function observeBuilderDependencyCall(builderUrl, mode) {
     ["fixture-run", ["argument"], projectRoot],
   ]);
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/resources/fixture.txt"), "utf8"), "resources");
-  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/boxteam_process_runtime.py"), "utf8"), "# fixture binding\n");
+  assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/backyard_process_runtime.py"), "utf8"), "# fixture binding\n");
   assert.equal(fs.readFileSync(path.join(runtimePackageRoot, "application/src/clients/shared/web-ui/attach/terminal/fixture.txt"), "utf8"), "src/clients/shared/web-ui/attach/terminal");
   return { scenario: mode, commands: commands.length };
 }

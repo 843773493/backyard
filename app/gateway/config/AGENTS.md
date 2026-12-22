@@ -20,7 +20,7 @@ app/gateway/config/
 `reload_lifecycle.py` 在唯一 reload 锁内管理 watcher 和 reload 状态，`source_edit.py` 将文件 CAS
 与来源提交绑定到同一 pending/claim 链，`reload_pending_restart.py` 管理重启提交与健康证明。
 受支持的旧 `connection_id` 记录由启动维护转换，显式预检及恢复复用
-`configs.boxteam migrate-runtime-config`。普通 Gateway loader 校验当前配置；允许生成
+`configs.backyard migrate-runtime-config`。普通 Gateway loader 校验当前配置；允许生成
 ID 的调用可以为当前格式的新连接登记稳定 ID，配置来源编辑要求显式填写新连接 ID。
 新增职责先归入对应的垂直模块；只有出现独立 owner 和调用边界时才继续下沉目录。
 

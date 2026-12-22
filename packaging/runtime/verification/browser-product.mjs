@@ -38,7 +38,7 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
       body: JSON.stringify({ gateway_id: gatewayId }),
     })).data;
     const browser = status.plugins?.find((item) =>
-      item.binding?.package_id === "boxteam.developer-tools"
+      item.binding?.package_id === "backyard.developer-tools"
       && item.binding?.plugin_id === "browser"
       && item.binding?.package_version === packageVersion
       && item.binding?.workspace_id === workspaceId,
@@ -51,7 +51,7 @@ export async function verifyBrowserResource(requestJson, { gatewayId, workspaceI
   }
   if (Date.now() >= deadline) throw new Error("Browser 插件未在期限内就绪");
 
-  const headers = { "X-BoxTeam-Workspace-Id": workspaceId };
+  const headers = { "X-Backyard-Workspace-Id": workspaceId };
   const session = (await requestJson("/api/v1/sessions", {
     method: "POST",
     headers,

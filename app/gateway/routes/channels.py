@@ -8,7 +8,7 @@ from contextlib import ExitStack
 from typing import Annotated, TypeVar
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 

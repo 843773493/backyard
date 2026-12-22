@@ -18,7 +18,7 @@ import { INotificationService } from '../../../upstream/src/vs/platform/notifica
 import { IDialogService } from '../../../upstream/src/vs/platform/dialogs/common/dialogs.js';
 import { ICommandService } from '../../../upstream/src/vs/platform/commands/common/commands.js';
 import { IProgressService, type IProgressRunner } from '../../../upstream/src/vs/platform/progress/common/progress.js';
-import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO, PluginRuntimeStatusDTO, PluginTarget } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { createManagementTargetLifecycle, managementGateway, onDidChangeExtensionManagementTarget, selectManagementTarget } from '../../workspace/managementTarget.js';
 import { ManagementTargetSelect } from '../../workspace/managementTargetSelect.js';
@@ -181,7 +181,7 @@ export class ServicePluginPackagesView extends ViewPane {
           } finally { this.updating = false; }
         }),
         new Action('plugins.install', t('plugins.installPackage'), undefined, true,
-          () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.installPackage', target))),
+          () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.installPackage', target))),
         new Action('plugins.cleanupBundled', t('plugins.cleanupBundled'), undefined, Boolean(state?.inventory),
           () => this.runTargetOperation(lifecycle => cleanupBundledPlugins({
             gateway_id: target.gateway_id, gateway_connection_id: target.gateway_connection_id,
@@ -193,7 +193,7 @@ export class ServicePluginPackagesView extends ViewPane {
           }, lifecycle.signal), state?.lifecycle.entryGatewayId)),
       ];
       actions.push(new Action('plugins.sources', t('plugins.manageSources'), undefined, true,
-        () => this.runOperation(() => this.commands.executeCommand('boxteam.plugins.manageSources', target))));
+        () => this.runOperation(() => this.commands.executeCommand('backyard.plugins.manageSources', target))));
       this.pluginMenus.showContextMenu({ getAnchor: () => toolbar.domNode.querySelector<HTMLElement>('.action-item:last-child')!, getActions: () => actions,
         onHide: () => actions.forEach(action => action.dispose()) });
     }));
@@ -276,12 +276,12 @@ export class ServicePluginPackagesView extends ViewPane {
       clearNode(feedback);
       feedback.hidden = false;
       append(feedback, $('span')).textContent = errorSummary(error);
-      const copy = append(feedback, $('button.bt-error-action'));
+      const copy = append(feedback, $('button.bkyd-error-action'));
       copy.textContent = t('shell.copyDiagnostic');
       copy.addEventListener('click', () => {
         void copyTextToClipboard(errorDiagnostic(error)).catch(copyError => this.notifications.error(copyError));
       });
-      const retry = append(feedback, $('button.bt-error-action'));
+      const retry = append(feedback, $('button.bkyd-error-action'));
       retry.textContent = t('plugins.retry');
       retry.addEventListener('click', () => void this.refresh());
     } finally {
@@ -292,8 +292,10 @@ export class ServicePluginPackagesView extends ViewPane {
   private async runOperation(operation: () => Promise<void>): Promise<void> {
     const revision = this.refreshRevision;
     try { await operation(); }
-    catch (error) { this.notifications.error(error instanceof Error ? error : errorMessage(error)); }
-    finally { if (revision === this.refreshRevision) await this.refresh(); }
+    catch (error) {
+      this.notifications.error(error instanceof Error ? error : errorMessage(error));
+      if (revision === this.refreshRevision) await this.refresh();
+    }
   }
 
   private async runTargetOperation(operation: (lifecycle: ReturnType<typeof createManagementTargetLifecycle>) => Promise<void>,
@@ -382,16 +384,25 @@ export class ServicePluginPackagesView extends ViewPane {
     if (this.content !== container || revision !== this.refreshRevision) return;
     const packageVersions = (value: PluginInventoryResultDTO) => JSON.stringify(value.packages.map(item =>
       [item.manifest?.package_id, item.manifest?.version, item.digest, item.bundled_state]));
-    const renderedPackages = packageVersions(inventory);
     state.observeInventory(inventory);
-    const runtime = state.runtime, scopeBindings = state.bindings;
-    const boundVersions = () => JSON.stringify(state.bindings.map(item => [item.package_id, item.plugin_id, item.package_version]));
-    const renderedVersions = boundVersions();
+    let renderedPackages = packageVersions(inventory);
+    const boundVersions = () => JSON.stringify(state.bindings);
+    let renderedVersions = boundVersions();
+    this.drawPackages(container, state, inventory, entryGatewayId);
     state.onDidChange(() => {
-      if (state !== this.state) return;
-      if (boundVersions() !== renderedVersions || (state.inventory && packageVersions(state.inventory) !== renderedPackages)) void this.refresh();
-      else this.updateRuntimeStatusPresentation();
+      if (state !== this.state || !state.inventory) return;
+      const packages = packageVersions(state.inventory), bindings = boundVersions();
+      if (bindings !== renderedVersions || packages !== renderedPackages) {
+        renderedPackages = packages;
+        renderedVersions = bindings;
+        this.drawPackages(container, state, state.inventory, entryGatewayId);
+      } else this.updateRuntimeStatusPresentation();
     });
+  }
+
+  private drawPackages(container: HTMLElement, state: PluginScope, inventory: PluginInventoryResultDTO, entryGatewayId: string): void {
+    const { scope, target: pluginTarget, workspace, runtime, bindings: scopeBindings } = state;
+    const target = pluginTarget;
     const scrollTop = container.scrollTop;
     this.packageActions.clear();
     this.lists.length = 0;
@@ -458,7 +469,9 @@ export class ServicePluginPackagesView extends ViewPane {
       const packageActions: Action[] = [];
       if (group.versions.length > 1) packageActions.push(new Action('plugin.package.versions', t('plugins.installedVersions'), undefined, true,
         () => openVersion().catch(error => this.notifications.error(error instanceof Error ? error : errorMessage(error)))));
-      const configurable = group.plugins.filter(({ plugin }) => plugin.runtime || !plugin.contributes?.themes.length);
+      const followsApplication = manifest.plugins.some(plugin => plugin.workspace_host_contract_version !== undefined);
+      const configurable = group.plugins.filter(({ plugin }) => plugin.workspace_host_contract_version === undefined
+        && (plugin.runtime || !plugin.contributes?.themes.length));
       const batchButtons = (configurable.length ? [true, false] : []).map(enabled => {
         const button = new Action(`plugin.package.${enabled}`, enabled ? t('plugins.enableAll') : t('plugins.disableAll'), undefined, true, () => this.runTargetOperation(async lifecycle => {
           batchButtons.forEach(item => { item.enabled = false; });
@@ -478,6 +491,7 @@ export class ServicePluginPackagesView extends ViewPane {
               batchBindings,
               enabled, lifecycle.check, lifecycle.token, lifecycle.signal);
             if (!results) return;
+            await state.refreshBindings();
             let current: PluginRuntimeStatusDTO | undefined, readError: string | undefined;
             if (scope !== 'defaults') {
               try {
@@ -502,18 +516,20 @@ export class ServicePluginPackagesView extends ViewPane {
         packageActions.push(button);
         return button;
       });
-      packageActions.push(new Action('plugin.package.install', t('plugins.reinstall'), undefined, true, () => this.runOperation(() => installPackageFromView(
+      if (!followsApplication) packageActions.push(new Action('plugin.package.install', t('plugins.reinstall'), undefined, true, () => this.runOperation(() => installPackageFromView(
         this.quickInput, this.notifications, this.progress, pluginTarget, entryGatewayId))));
+      const removable = group.versions.filter(item => !followsApplication || item.version !== group.bundledVersion);
       const uninstall = new Action('plugin.package.uninstall', t('plugins.uninstallWholePackage'), undefined, true, async () => {
         uninstall.enabled = false;
         try {
-          const selected = group.versions.length === 1 ? group.versions[0] : (await this.quickInput.pick(
-            group.versions.map(manifest => ({ label: manifest.version, manifest })), { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.manifest;
+          const selected = removable.length === 1 ? removable[0] : (await this.quickInput.pick(
+            removable.map(manifest => ({ label: manifest.version, manifest })), { title: t('plugins.uninstallWholePackage'), placeHolder: manifest.name }, state.lifecycle.token))?.manifest;
           if (selected) await this.runTargetOperation(lifecycle => uninstallPackageFromView(
             this.quickInput, this.notifications, pluginTarget, manifest.package_id, selected.version, lifecycle), entryGatewayId);
         } finally { uninstall.enabled = true; }
       });
-      packageActions.push(uninstall);
+      if (removable.length) packageActions.push(uninstall);
+      else uninstall.dispose();
       const packageAction = this.packageActions.add(new Action('plugins.package.manage', t('plugins.managePlugin', manifest.name), 'codicon codicon-ellipsis', true,
         () => this.pluginMenus.showContextMenu({ getAnchor: () => packageMenu, getActions: () => packageActions })));
       packageBar.push(packageAction, { icon: true, label: false });
@@ -537,10 +553,10 @@ export class ServicePluginPackagesView extends ViewPane {
             const themeIds = !plugin.runtime && plugin.contributes?.themes.length ? plugin.contributes.themes.map(theme => theme.id) : undefined;
             if (themeIds) row.dataset.themeIds = JSON.stringify(themeIds);
             row.title = themeIds ? state.summary(manifest.package_id, plugin.id, false, themeIds)
-              : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime));
+              : state.label(manifest.package_id, plugin.id, Boolean(plugin.runtime || plugin.workspace_host_contract_version));
             row.dataset.workspaceId = scope === 'workspace' ? workspace?.workspace_id ?? '' : '';
             row.dataset.scope = scope;
-            row.dataset.runtime = String(Boolean(plugin.runtime));
+            row.dataset.runtime = String(Boolean(plugin.runtime || plugin.workspace_host_contract_version));
             const header = append(append(body, $('.header-container')), $('.header'));
             const open = append(header, $('span.name'));
             open.textContent = plugin.name;
@@ -557,7 +573,7 @@ export class ServicePluginPackagesView extends ViewPane {
             gearBar.push(gear, { icon: true, label: false });
             const runtimeValue = append(publisher, $('span.publisher-name'));
             runtimeValue.dataset.pluginRuntimeValue = 'true';
-            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime), themeIds);
+            runtimeValue.textContent = state.summary(manifest.package_id, plugin.id, Boolean(plugin.runtime || plugin.workspace_host_contract_version), themeIds);
             const failure = append(body, $('span'));
             failure.dataset.pluginRuntimeError = 'true';
             failure.setAttribute('role', 'alert');
@@ -616,8 +632,11 @@ export class ServicePluginPackagesView extends ViewPane {
       unbind.textContent = scope === 'defaults' ? t('plugins.removeFromDefaults') : t('plugins.unbindScope');
       unbind.addEventListener('click', () => {
         unbind.disabled = true;
-        void this.runTargetOperation(lifecycle => manageConfig(scope, target, workspace, this.quickInput, this.notifications,
-          binding, null, false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal), entryGatewayId);
+        void this.runTargetOperation(async lifecycle => {
+          await manageConfig(scope, target, workspace, this.quickInput, this.notifications,
+            binding, null, false, undefined, lifecycle.check, lifecycle.token, lifecycle.signal);
+          await state.refreshBindings();
+        }, entryGatewayId).finally(() => { unbind.disabled = false; });
       });
     }
     this.search(this.query);
@@ -632,7 +651,7 @@ export class ServicePluginPackagesView extends ViewPane {
     logs.textContent = t('plugins.viewInstanceLog');
     logs.addEventListener('click', () => {
       logs.disabled = true;
-      void this.commands.executeCommand('boxteam.output.openLog', { ...target, log_id: logId })
+      void this.commands.executeCommand('backyard.output.openLog', { ...target, log_id: logId })
         .catch(error => { if (!signal.aborted) this.notifications.error(error instanceof Error ? error : String(error)); })
         .finally(() => { if (!signal.aborted) logs.disabled = false; });
     });

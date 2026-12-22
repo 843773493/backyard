@@ -13,7 +13,7 @@ from app.core.mounted_workspaces import (
     MountedWorkspace,
     mounted_workspace_manifest_digest,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.local_workspace import (
@@ -50,7 +50,7 @@ async def adopted_backend(
 ) -> AsyncIterator[_Backend]:
     workspace_root = Path(integration_workspace_root_path)
     workspace_id = load_or_create_workspace_id(workspace_root)
-    load_or_create_backend_id(get_boxteam_home())
+    load_or_create_backend_id(get_backyard_home())
     generation = "backend_generation_adoption"
     digest = mounted_workspace_manifest_digest((MountedWorkspace(workspace_id, workspace_root),))
     # 使用正式启动、健康与日志证明，不再手写一份不完整的 Backend HTTP 协议。
@@ -113,7 +113,7 @@ async def test_preferred_port_mismatch_rejects_without_stopping_adopted_backend(
     async with httpx.AsyncClient(timeout=2, headers=LOCAL_TOKEN_HEADERS) as client:
         response = await client.get(
             f"http://127.0.0.1:{backend.port}/api/v1/health",
-            headers={"X-BoxTeam-Workspace-Id": backend.workspace_id},
+            headers={"X-Backyard-Workspace-Id": backend.workspace_id},
         )
     assert response.status_code == 200
     assert response.json()["workspace_id"] == backend.workspace_id

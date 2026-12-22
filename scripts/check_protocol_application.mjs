@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import path from "node:path";
 
-const root = path.resolve(process.env.BOXTEAM_PROJECT_ROOT ?? process.cwd());
+const root = path.resolve(process.env.BACKYARD_PROJECT_ROOT ?? process.cwd());
 const stagingRoot = path.join(root, "out/protocol-application");
 await mkdir(stagingRoot, { recursive: true });
 const stage = await mkdtemp(path.join(stagingRoot, "check-"));

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from dotenv import load_dotenv
 from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.plugins.packages import PluginPackageStore
+from configs.installer import install_bundled_plugins
 from tests.harness.python.run_context import TestRunContext, observe_test_path
 from tests.support.developer_tools import prepared_developer_tools_installation
 from tests.support.fork_deadline import ForkDeadlineRegistry
@@ -105,20 +107,20 @@ def prepared_developer_tools_package(request: pytest.FixtureRequest) -> Iterator
     node_bin = shutil.which("node")
     if node_bin is None:
         raise RuntimeError("开发工具插件测试需要 PATH 中存在 node")
-    previous_node_bin = os.environ.get("BOXTEAM_NODE_BIN")
-    os.environ["BOXTEAM_NODE_BIN"] = node_bin
+    previous_node_bin = os.environ.get("BACKYARD_NODE_BIN")
+    os.environ["BACKYARD_NODE_BIN"] = node_bin
     try:
-        package_store = PluginPackageStore(runtime_dir / "boxteam-home" / "plugins" / "packages")
+        package_store = PluginPackageStore(runtime_dir / "backyard-home" / "plugins" / "packages")
         installed = package_store.install_zip(archive)
     finally:
         if previous_node_bin is None:
-            os.environ.pop("BOXTEAM_NODE_BIN", None)
+            os.environ.pop("BACKYARD_NODE_BIN", None)
         else:
-            os.environ["BOXTEAM_NODE_BIN"] = previous_node_bin
+            os.environ["BACKYARD_NODE_BIN"] = previous_node_bin
     shutil.copyfile(receipt, installed.root.with_name(f".{installed.root.name}.build-receipt.json"))
     yield installed.root
 
-# 测试进程显式加载仓库环境；产品运行时只读取 BOXTEAM_HOME/config/.env。
+# 测试进程显式加载仓库环境；产品运行时只读取 BACKYARD_HOME/config/.env。
 load_dotenv(Path.cwd() / ".env", override=False)
 
 CONFIGS_DIR = os.path.join(Path.cwd(), "configs")
@@ -227,7 +229,7 @@ def registered_tool_set_producer_factory(tmp_path):
     from app.agents.tool_set_producer import RegisteredToolSetProducer
     from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 
-    store = ToolSelectionStore(boxteam_root=tmp_path / ".boxteam")
+    store = ToolSelectionStore(backyard_root=tmp_path / ".bkyd")
 
     def create(tools=()):
         return RegisteredToolSetProducer(
@@ -315,24 +317,24 @@ def setup_test_config(
     monkeypatch: pytest.MonkeyPatch,
     test_process_lifetime: None,
 ) -> None:
-    """每个测试通过独立 BOXTEAM_HOME 使用标准 Workspace 配置路径。"""
+    """每个测试通过独立 BACKYARD_HOME 使用标准 Workspace 配置路径。"""
     del test_process_lifetime
     run_context = TestRunContext.from_test_file(Path(request.node.path))
-    configured_home = os.environ.get("BOXTEAM_HOME")
+    configured_home = os.environ.get("BACKYARD_HOME")
     remote_gateway_server = (
         request.node.get_closest_marker("windows_gateway_server") is not None
         and configured_home is not None
         and (Path(configured_home).parent / ".remote-plugin-server-mode").is_file()
     )
-    boxteam_home = (
+    backyard_home = (
         Path(configured_home)
         if remote_gateway_server
-        else run_context.boxteam_home_for_node(request.node.nodeid)
+        else run_context.backyard_home_for_node(request.node.nodeid)
     )
-    observe_test_path(boxteam_home, "workspace")
-    if boxteam_home.exists():
-        shutil.rmtree(boxteam_home)
-    config_root = boxteam_home / "config"
+    observe_test_path(backyard_home, "workspace")
+    if backyard_home.exists():
+        shutil.rmtree(backyard_home)
+    config_root = backyard_home / "config"
     if os.path.exists(test_config_path):
         shutil.copytree(source_test_config_template, config_root)
         (config_root / "workspace.jsonc").write_text(
@@ -343,7 +345,7 @@ def setup_test_config(
         )
     else:
         config_root.mkdir(parents=True)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
 
 @pytest.fixture(scope="session")
@@ -373,12 +375,47 @@ def runtime_manifest_path(integration_test_gate: None) -> Iterator[Path]:
     context = TestRunContext.from_test_file(Path("tests/conftest.py"))
     manifest = context.runtime_root_for_node("runtime-manifest") / f"runtime-manifest-{uuid4().hex}.json"
     write_source_launcher_manifest(manifest, python_executable=Path(sys.executable))
-    previous_manifest = os.environ.get("BOXTEAM_RUNTIME_MANIFEST")
-    os.environ["BOXTEAM_RUNTIME_MANIFEST"] = str(manifest)
+    previous_manifest = os.environ.get("BACKYARD_RUNTIME_MANIFEST")
+    os.environ["BACKYARD_RUNTIME_MANIFEST"] = str(manifest)
     try:
         yield manifest
     finally:
         if previous_manifest is None:
-            os.environ.pop("BOXTEAM_RUNTIME_MANIFEST", None)
+            os.environ.pop("BACKYARD_RUNTIME_MANIFEST", None)
         else:
-            os.environ["BOXTEAM_RUNTIME_MANIFEST"] = previous_manifest
+            os.environ["BACKYARD_RUNTIME_MANIFEST"] = previous_manifest
+
+
+@pytest.fixture(scope="session")
+def team_runtime_manifest_path(runtime_manifest_path: Path, team_bundled_package: dict[str, str]) -> Path:
+    manifest = runtime_manifest_path.with_name(f"team-launcher-{uuid4().hex}.json")
+    payload = json.loads(runtime_manifest_path.read_text(encoding="utf-8"))
+    payload["bundled_plugins"] = [team_bundled_package]
+    manifest.write_text(json.dumps(payload), encoding="utf-8")
+    return manifest
+
+
+@pytest.fixture
+def bundled_workspace_team(
+    setup_test_config: None, team_runtime_manifest_path: Path, team_bundled_package: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> Callable[[Path], None]:
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+
+    def install(home: Path) -> None:
+        install_bundled_plugins(backyard_home=home, packages=[team_bundled_package])
+
+    install(Path(os.environ["BACKYARD_HOME"]))
+    return install
+
+
+@pytest.fixture(scope="session")
+def team_bundled_package(integration_test_gate: None) -> dict[str, str]:
+    context = TestRunContext.from_test_file(Path("tests/conftest.py"))
+    artifact = context.runtime_root_for_node("team-bundled-package") / uuid4().hex / "team.zip"
+    packed = subprocess.run([
+        "bun", "-e", ('import { packTeam } from "./plugins/team/assemble.mjs"; '
+                     'console.log(JSON.stringify(await packTeam({ output: process.argv.at(-1), bundled: true })));'),
+        str(artifact),
+    ], check=True, timeout=30, capture_output=True, text=True)
+    return {**json.loads(packed.stdout), "archive": str(artifact)}

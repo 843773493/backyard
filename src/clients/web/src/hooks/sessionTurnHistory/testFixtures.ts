@@ -35,7 +35,7 @@ export function session(): Session {
     session_id: SESSION_ID,
     workspace_id: WORKSPACE_ID,
     resource_identity: `fixture-${SESSION_ID}`,
-    uri: `boxteam://workspace/${WORKSPACE_ID}/resources/session/${SESSION_ID}`,
+    uri: `backyard://workspace/${WORKSPACE_ID}/resources/session/${SESSION_ID}`,
     scope: "workspace",
     title: "渐进 Turn 历史",
     archived_at: undefined,

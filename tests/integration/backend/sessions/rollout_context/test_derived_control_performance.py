@@ -32,7 +32,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
@@ -49,7 +49,7 @@ from tests.support.processes.gateway import (
 
 @pytest.mark.asyncio
 async def test_large_history_derived_control_through_gateway(
-    request, chat_backend, chat_backend_boxteam_home, prepared_developer_tools_package,
+    request, chat_backend, chat_backend_backyard_home, prepared_developer_tools_package,
 ):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
@@ -66,9 +66,9 @@ async def test_large_history_derived_control_through_gateway(
                     *sorted((Path.cwd() / "app/services/infrastructure/rollout_context/storage/migrations").rglob("*.sql"))]
     before_sources = {str(path.relative_to(Path.cwd())): hashlib.sha256(path.read_bytes()).hexdigest()
                       for path in source_paths}
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url,
-        port=ports.port(20), boxteam_home=chat_backend_boxteam_home,
+        port=ports.port(20), backyard_home=chat_backend_backyard_home,
         artifacts_dir=context.artifacts_dir / "gateway")
     measurements, model_waits, armed = [], [], set()
     report = {"boundary": "真实Gateway/Backend任务；原Saver追加100k后rewind，仅模型用精确回放。",
@@ -90,8 +90,8 @@ async def test_large_history_derived_control_through_gateway(
                 return body["data"]
 
             health = await api("GET", "/api/gateway/health")
-            client.headers.update({"X-BoxTeam-Target-Gateway-Id": health["gateway_id"],
-                                   "X-BoxTeam-Workspace-Id": read_workspace_id(workspace)})
+            client.headers.update({"X-Backyard-Target-Gateway-Id": health["gateway_id"],
+                                   "X-Backyard-Workspace-Id": read_workspace_id(workspace)})
             await enable_developer_tools_plugins(client, gateway_id=health["gateway_id"],
                 workspace_id=read_workspace_id(workspace), package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"))
             session = await api("POST", "/api/v1/sessions", json={"title": "100k派生控制性能"})
@@ -99,7 +99,7 @@ async def test_large_history_derived_control_through_gateway(
             await api("PATCH", f"/api/v1/sessions/{session_id}",
                       json={"model": {"provider_id": "primary", "model_id": "default"}})
             seed_started = perf_counter()
-            with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as saver:
+            with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as saver:
                 accepted = saver.accept_turn(session_id, thread_id=thread_id, accepted_ingress_id="perf-source",
                     acceptance_idempotency_key="perf-source", job_id="perf-source", admission_idempotency_key="perf-source",
                     payload="性能选集保留这一条事实。", payload_kind="text")
@@ -128,7 +128,7 @@ async def test_large_history_derived_control_through_gateway(
                         "AND member.visible=1 AND member.context_selected=1 AND member.source_kind='canonical'").fetchone()[0]
                 assert physical >= 100_000 and 1 <= active <= 8
             report.update(physical_items=physical, active_items=active, seed_ms=(perf_counter() - seed_started) * 1000)
-            calls = control_request(json.loads(replay.environment["BOXTEAM_E2E_TEST_CONTROL"]), {"action": "plan_chat",
+            calls = control_request(json.loads(replay.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "plan_chat",
                 "session_id": session_id, "thread_id": thread_id, "model": "browser-chat-tool-loop-stub",
                 "url": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
                 "responses": [{"response_id": f"performance-{index}", "deltas": [

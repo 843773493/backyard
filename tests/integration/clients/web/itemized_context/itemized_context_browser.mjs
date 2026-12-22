@@ -12,9 +12,9 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const fixture = JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_FIXTURE"));
-const artifacts = path.resolve(requiredEnvironment("BOXTEAM_BROWSER_ARTIFACTS"));
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const fixture = JSON.parse(requiredEnvironment("BACKYARD_BROWSER_FIXTURE"));
+const artifacts = path.resolve(requiredEnvironment("BACKYARD_BROWSER_ARTIFACTS"));
 const downloads = path.join(artifacts, "downloads");
 await mkdir(downloads, { recursive: true });
 // 同步记录阶段，驱动被信号中止时仍能定位最后完成的操作。
@@ -65,7 +65,7 @@ async function selectSession(sessionId) {
   await button.waitFor({ state: "visible" });
   await button.dblclick();
   const threadId = sessionId === fixture.session_id ? fixture.thread_id : fixture.other_thread_id;
-  thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${threadId}"]`);
+  thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspace_id}"][data-session-id="${sessionId}"][data-thread-id="${threadId}"]`);
   await expect(thread).toBeVisible();
 }
 
@@ -97,7 +97,7 @@ async function waitProjection(inspector, id) {
 async function inspectAssembly(inspector, expected, label) {
   recordStage(`${label}-inspection-started`);
   await inspector.getByRole("button", { name: "选择冻结 assembly" }).click();
-  await page.locator(".boxteam-search-dropdown").getByText(expected.assembly_id, { exact: true }).click();
+  await page.locator(".backyard-search-dropdown").getByText(expected.assembly_id, { exact: true }).click();
   const projection = await waitProjection(inspector, expected.assembly_id);
   let pages = 1;
   while (await projection.getByRole("button", { name: "加载下一页上下文", exact: true }).count()) {
@@ -172,7 +172,7 @@ async function inspectAssembly(inspector, expected, label) {
 async function expectAssemblyChoices(inspector, count) {
   await expect(inspector).toHaveAttribute("aria-busy", "false");
   await inspector.getByRole("button", { name: "选择冻结 assembly" }).click();
-  await expect(page.locator(".boxteam-search-dropdown").getByRole("option")).toHaveCount(count);
+  await expect(page.locator(".backyard-search-dropdown").getByRole("option")).toHaveCount(count);
   await page.keyboard.press("Escape");
 }
 
@@ -200,7 +200,7 @@ try {
       const request = response.request();
       const headers = await request.allHeaders();
       contextRequests.push({ url: response.url(), request: request.postDataJSON(), status: response.status(),
-        workspace_id: headers["x-boxteam-workspace-id"], request_id: response.headers()["x-request-id"], response: await response.json() });
+        workspace_id: headers["x-backyard-workspace-id"], request_id: response.headers()["x-request-id"], response: await response.json() });
     })());
   });
   await bootstrap();
@@ -262,7 +262,7 @@ try {
       assert.equal(entry.request.view, "assemblies");
       assert.ok(entry.response.detail.includes("rollout 尚未物化"));
       assert.ok(entry.response.detail.includes(fixture.other_session_id));
-      assert.ok(!entry.response.detail.includes(".boxteam/"));
+      assert.ok(!entry.response.detail.includes(".bkyd/"));
       continue;
     }
     for (const key of ["resource_identity", "uri", "scope"]) {

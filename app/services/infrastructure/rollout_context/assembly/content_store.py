@@ -5,22 +5,15 @@ from __future__ import annotations
 import json
 import lzma
 import sqlite3
-from collections.abc import Iterator
 from struct import Struct
 
 from app.domain.itemized.epoch.prefix_epoch import (
     PendingPrefixEpochTransition,
-    ProviderProfileItemFrame,
 )
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.serde.epoch import (
     consumed_transition_from_dict,
-    provider_frame_from_dict,
     seal_binding_format_version,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    TOOL_DEFINITION_SOURCE_KIND,
-    is_tool_definition_source,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     require_historical_scope,
@@ -36,7 +29,7 @@ ASSEMBLY_HEADER_FIELDS = (
 )
 _ASSEMBLY_HEADER_KEYS = frozenset((*ASSEMBLY_HEADER_FIELDS, "format_version", "sealed"))
 _RETIRED_FIELDS = frozenset({
-    "selection", "refs", "contributions", "_lineage", "_definition_frames",
+    "selection", "refs", "contributions", "_lineage",
     "retired_result_dispatch",
 })
 
@@ -53,21 +46,14 @@ def snapshot_manifest(snapshot: dict[str, object]) -> dict[str, object]:
     """分开封存清单与精确请求；格式迁移也沿用同一份业务字段。"""
     manifest = {key: value for key, value in snapshot.items() if key not in _REPLAY_FIELDS}
     binding = snapshot["seal_binding"]
-    frames = []
     if binding is not None:
         version = seal_binding_format_version(binding)
-        if any(source["source_kind"] == TOOL_DEFINITION_SOURCE_KIND for source in snapshot["contributions"]):
-            frames = [
-                frame for frame in binding["prefix"]["state"]["frames"]
-                if any(is_tool_definition_source(ref.get("source_identity"))
-                       for ref in (frame["item_refs"] if version >= 4 else (frame["item_ref"],)))
-            ]
         manifest["_lineage"] = {
             **({"format_version": version} if version > 1 else {}),
             "previous_assembly_id": binding["previous_assembly_id"],
             "consumed_transition": binding["prefix"]["consumed_transition"],
         }
-    manifest["_definition_frames"] = frames
+    manifest["_definition_frames"] = []
     replay = canonical_json_bytes({key: snapshot[key] for key in _REPLAY_FIELDS})
     manifest["_replay"] = lzma.compress(replay, preset=3)
     return manifest
@@ -97,8 +83,8 @@ def pack_retired_manifest(manifest: dict[str, object]) -> bytes:
     """退役清单复用原封存行的身份，继续保留引用和 lineage。"""
     return pack_snapshot_manifest({
         key: value for key, value in manifest.items()
-        if key not in _ASSEMBLY_HEADER_KEYS and key != "_replay"
-    })
+        if key not in _ASSEMBLY_HEADER_KEYS and key not in {"_replay", "_definition_frames"}
+    } | {"_definition_frames": []})
 
 
 def read_snapshot_manifest(raw: bytes) -> dict[str, object]:
@@ -134,13 +120,6 @@ def restore_snapshot(connection: sqlite3.Connection, manifest: dict[str, object]
     return {**manifest, **replay}
 
 
-def read_snapshot_tool_definition_frames(manifest: dict[str, object]) -> Iterator[ProviderProfileItemFrame]:
-    if "_lineage" in manifest:
-        version = seal_binding_format_version(manifest["_lineage"])
-        for frame in manifest["_definition_frames"]:
-            yield provider_frame_from_dict(frame, version)
-
-
 def read_snapshot_seal_lineage(
     manifest: dict[str, object],
 ) -> tuple[str | None, PendingPrefixEpochTransition | None]:
@@ -157,6 +136,20 @@ def retire_snapshot(
     connection: sqlite3.Connection, manifest: dict[str, object], *, evidence_ordinals: frozenset[int],
 ) -> bytes:
     """移除精确正文与未再被消费的来源，保留 Fork 和投递使用的证据。"""
+    manifest, retired = project_retired_snapshot(connection, manifest, evidence_ordinals=evidence_ordinals)
+    if retired:
+        connection.execute(
+            "UPDATE context_assembly_selections SET detail_ref=NULL WHERE assembly_id=? "
+            "AND plan_ordinal IN (SELECT value FROM json_each(?))",
+            (manifest["assembly_id"], json.dumps(retired)),
+        )
+    return pack_retired_manifest(manifest)
+
+
+def project_retired_snapshot(
+    connection: sqlite3.Connection, manifest: dict[str, object], *, evidence_ordinals: frozenset[int],
+) -> tuple[dict[str, object], list[int]]:
+    """同一退役投影也供 Fork 在只读来源上生成。"""
     manifest = {key: value for key, value in manifest.items() if key in _RETIRED_FIELDS or key in _ASSEMBLY_HEADER_KEYS}
     manifest["refs"] = []
     contributions = {source["contribution_id"]: source for source in manifest["contributions"]}
@@ -186,13 +179,7 @@ def retire_snapshot(
             retired.append(ordinal)
         else:
             selection.append(entry)
-    if retired:
-        connection.execute(
-            "UPDATE context_assembly_selections SET detail_ref=NULL WHERE assembly_id=? "
-            "AND plan_ordinal IN (SELECT value FROM json_each(?))",
-            (manifest["assembly_id"], json.dumps(retired)),
-        )
     retained = {entry["contribution_id"] for entry in selection}
     manifest["selection"] = selection
     manifest["contributions"] = [source for key, source in contributions.items() if key in retained]
-    return pack_retired_manifest(manifest)
+    return manifest, retired

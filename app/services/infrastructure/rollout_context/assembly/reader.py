@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from hashlib import sha256
+from threading import Lock
 from typing import TYPE_CHECKING
+
+from cachetools import LRUCache
 
 from app.abstractions.session_context import SessionContextAssemblySummary
 from app.core.execution_admission_context import current_execution_admission
@@ -14,6 +18,7 @@ from app.domain.itemized.runtime_wakeup import RuntimeInputConsumption
 from app.services.infrastructure.rollout_context.assembly.content_store import (
     ASSEMBLY_HEADER_FIELDS,
     read_snapshot_manifest,
+    restore_snapshot,
 )
 from app.services.infrastructure.rollout_context.assembly.detail_identity import (
     detail_ref_from_key,
@@ -59,8 +64,13 @@ if TYPE_CHECKING:
     )
 
 
+# 只留最近验证过的不可变封存字节摘要，不缓存正文或数据库授权。
+_verified_replays: LRUCache[bytes, bool] = LRUCache(maxsize=128)
+_verified_replays_lock = Lock()
+
 def read_committed_assembly_manifest(
     connection: sqlite3.Connection, session_id: str, thread_id: str, *, assembly_id: str,
+    validate_replay: bool = False,
 ) -> dict[str, object]:
     """核对持久封存身份，供只读取原选择或资源绑定的调用方使用。"""
     row = connection.execute(
@@ -79,6 +89,14 @@ def read_committed_assembly_manifest(
         if "_replay" not in manifest and not header.keys() & manifest.keys():
             return {**header, **manifest}
     elif "_replay" in manifest and all(manifest.get(key) == value for key, value in header.items()):
+        if validate_replay:
+            digest = sha256(raw).digest()
+            with _verified_replays_lock:
+                verified = _verified_replays.get(digest, False)
+            if not verified:
+                ContextAssemblySnapshot.from_dict(restore_snapshot(connection, manifest.copy())).validate_hashes()
+                with _verified_replays_lock:
+                    _verified_replays[digest] = True
         return manifest
     raise RuntimeError(f"source-mismatch: context assembly 封存身份不一致: {assembly_id}")
 

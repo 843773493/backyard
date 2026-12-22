@@ -26,6 +26,7 @@ from app.agents.model_tool_schema import (
     get_model_tool_schema,
 )
 from app.agents.policy import ParsedCustomToolSpec
+from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_METADATA
 from app.agents.tool_invocation_context import ToolInvocationContext
 
 if TYPE_CHECKING:
@@ -141,6 +142,8 @@ def build_custom_tools(
         ui = spec.ui
         if ui is not None:
             tool.metadata = {**(tool.metadata or {}), "ui": ui.model_dump(mode="json", exclude_none=True)}
+        if spec.workspace_registration is not None:
+            tool.metadata = {**(tool.metadata or {}), WORKSPACE_TOOL_REGISTRATION_METADATA: spec.workspace_registration}
         tools.append(tool)
 
     return tools

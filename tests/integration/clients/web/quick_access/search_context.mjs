@@ -42,7 +42,7 @@ export async function verifySearchContext({ page, command, result, fileUri, owne
   await expect(lines).toContainText('A context before');
   await expect(lines).toContainText('A context after');
   await expect(lines).not.toContainText('B context');
-  await expect(editor.locator('.boxteam-search-scope')).toContainText('home');
+  await expect(editor.locator('.backyard-search-scope')).toContainText('home');
   const requests = result.searches.slice(before);
   expect(requests.length).toBeGreaterThan(0);
   if (requests.some(request => request.workspaceId !== owner.workspaceId || request.gatewayId !== owner.gatewayId || request.uri !== owner.root)) throw new Error('上下文自动重查改投其它范围');

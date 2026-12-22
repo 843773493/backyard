@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
@@ -37,7 +37,7 @@ def denied_workspace_roots(integration_workspace_root_path: str):
         for scope in ("workspace", "metadata"):
             workspace = root / f"denied-{scope}"
             workspace.mkdir()
-            denied = workspace if scope == "workspace" else workspace / ".boxteam"
+            denied = workspace if scope == "workspace" else workspace / ".bkyd"
             if scope == "metadata":
                 denied.mkdir()
             permissions.callback(denied.chmod, denied.stat().st_mode)
@@ -59,7 +59,7 @@ async def test_managed_startup_access_failure_keeps_root_out_of_public_and_persi
     reset_gateway_persistent_state(workspace_root=primary)
     ports = integration_ports_for_file(Path(request.node.fspath))
     evidence = {}
-    state_path = context.boxteam_home / "state/gateway/gateway.sqlite"
+    state_path = context.backyard_home / "state/gateway/gateway.sqlite"
 
     def persisted_state() -> dict[str, object]:
         with closing(sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True)) as connection:
@@ -85,7 +85,7 @@ async def test_managed_startup_access_failure_keeps_root_out_of_public_and_persi
             assert {(item["gateway_id"], item["workspace_id"]) for item in body["data"]["items"]} == expected_owners
             for _, workspace in denied_workspace_roots:
                 assert str(workspace) not in response.text
-                assert not (workspace / ".boxteam/workspace-identity.json").exists()
+                assert not (workspace / ".bkyd/workspace-identity.json").exists()
             evidence[f"{stage}-{check_health}"] = body
         # 身份准备失败发生于 target/Backend owner 登记前，不能留下半登记事实。
         actual_registry = persisted_state()
@@ -157,9 +157,9 @@ async def test_managed_process_failure_stays_explicit_without_persisting_native_
     ports = integration_ports_for_file(Path(request.node.fspath))
     workspace = primary / "managed-backend-log-failure"
     workspace.mkdir()
-    gateway_root = context.boxteam_home / "state/gateway"
+    gateway_root = context.backyard_home / "state/gateway"
     log_contract = load_runtime_log_contract()
-    log_root = log_contract.path_for(log_contract.root_for(context.boxteam_home), "backend", 1).parent
+    log_root = log_contract.path_for(log_contract.root_for(context.backyard_home), "backend", 1).parent
     native_location = str(log_root)
     evidence = {}
     with ExitStack() as processes:

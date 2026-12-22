@@ -2,165 +2,178 @@
 
 /* 复用宿主通知，不改通知位置、寿命和动作；只覆盖已标为错误的通知。 */
 .monaco-workbench .notifications-list-container .notification-list-item:has(> .notification-list-item-main-row > .notification-list-item-icon.codicon-error) {
-  background: var(--bt-error-background);
-  color: var(--bt-error-foreground);
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
   box-shadow: inset 2px 0 currentColor;
-  --vscode-notificationsErrorIcon-foreground: var(--bt-error-foreground);
-  --vscode-notificationLink-foreground: var(--bt-error-foreground);
-  --vscode-focusBorder: var(--bt-error-foreground);
-  --vscode-button-background: var(--bt-error-background);
-  --vscode-button-foreground: var(--bt-error-foreground);
-  --vscode-button-border: var(--bt-error-foreground);
-  --vscode-button-hoverBackground: var(--bt-error-foreground);
-  --vscode-button-secondaryBackground: var(--bt-error-background);
-  --vscode-button-secondaryForeground: var(--bt-error-foreground);
-  --vscode-button-secondaryHoverBackground: var(--bt-error-foreground);
+  --vscode-notificationsErrorIcon-foreground: var(--bkyd-error-foreground);
+  --vscode-notificationLink-foreground: var(--bkyd-error-foreground);
+  --vscode-focusBorder: var(--bkyd-error-foreground);
+  --vscode-button-background: var(--bkyd-error-background);
+  --vscode-button-foreground: var(--bkyd-error-foreground);
+  --vscode-button-border: var(--bkyd-error-foreground);
+  --vscode-button-hoverBackground: var(--bkyd-error-foreground);
+  --vscode-button-secondaryBackground: var(--bkyd-error-background);
+  --vscode-button-secondaryForeground: var(--bkyd-error-foreground);
+  --vscode-button-secondaryHoverBackground: var(--bkyd-error-foreground);
 
   .monaco-button:not(.disabled):hover {
-    --vscode-button-foreground: var(--bt-error-background);
-    --vscode-button-secondaryForeground: var(--bt-error-background);
+    --vscode-button-foreground: var(--bkyd-error-background);
+    --vscode-button-secondaryForeground: var(--bkyd-error-background);
   }
 }
 
 /* 由当前 Workbench 宿主将原生主题输入映射到产品语义。 */
 .monaco-workbench {
-  --bt-font-family: var(--boxteam-ui-font-family, var(--vscode-font-family, inherit));
-  --bt-font-family-mono: var(--monaco-monospace-font);
-  --bt-page-background: var(--vscode-boxteam-chat-background);
-  --bt-surface-background: var(--vscode-boxteam-surface-background);
-  --bt-surface-raised: var(--vscode-editorWidget-background);
-  --bt-input-background: var(--vscode-input-background);
-  --bt-input-foreground: var(--vscode-input-foreground);
-  --bt-dropdown-background: var(--vscode-dropdown-background);
-  --bt-dropdown-foreground: var(--vscode-dropdown-foreground);
-  --bt-menu-background: var(--vscode-menu-background);
-  --bt-menu-foreground: var(--vscode-menu-foreground);
-  --bt-code-background: var(--vscode-boxteam-codeBackground);
-  --bt-text-primary: var(--vscode-boxteam-surface-foreground);
-  --bt-text-muted: var(--vscode-descriptionForeground);
-  --bt-text-disabled: var(--vscode-disabledForeground);
-  --bt-icon-foreground: var(--vscode-icon-foreground);
-  --bt-link-foreground: var(--vscode-boxteam-linkForeground);
-  --bt-panel-border: var(--vscode-panel-border, transparent);
-  --bt-input-border: var(--vscode-input-border, transparent);
-  --bt-menu-border: var(--vscode-menu-border, transparent);
-  --bt-overlay-border: var(--vscode-editorWidget-border, transparent);
-  --bt-chat-request-border: var(--vscode-chat-requestBorder, transparent);
-  --bt-quote-border: var(--vscode-textBlockQuote-border, transparent);
-  --bt-focus-border: var(--vscode-focusBorder);
-  --bt-selection-background: var(--vscode-editor-selectionBackground);
-  --bt-selection-muted-background: var(--vscode-editor-inactiveSelectionBackground);
-  --bt-active-selection-background: var(--vscode-list-activeSelectionBackground);
-  --bt-active-selection-foreground: var(--vscode-list-activeSelectionForeground);
-  --bt-menu-selection-background: var(--vscode-menu-selectionBackground);
-  --bt-menu-selection-foreground: var(--vscode-menu-selectionForeground);
-  --bt-menu-separator-background: var(--vscode-menu-separatorBackground);
-  --bt-hover-background: var(--vscode-list-hoverBackground);
-  --bt-toolbar-hover-background: var(--vscode-toolbar-hoverBackground);
-  --bt-toolbar-active-background: var(--vscode-toolbar-activeBackground);
-  --bt-section-header-background: var(--vscode-sideBarSectionHeader-background, transparent);
-  --bt-surface-shadow: 0 8px 24px var(--vscode-widget-shadow);
-  --bt-scrim-background: var(--vscode-editorGroup-dropBackground);
-  --bt-button-background: var(--vscode-button-background);
-  --bt-button-foreground: var(--vscode-button-foreground);
-  --bt-button-border: var(--vscode-button-border, transparent);
-  --bt-button-secondary-background: var(--vscode-button-secondaryBackground);
-  --bt-button-secondary-foreground: var(--vscode-button-secondaryForeground);
-  --bt-badge-background: var(--vscode-badge-background);
-  --bt-badge-foreground: var(--vscode-badge-foreground);
-  --bt-progress-background: var(--vscode-progressBar-background);
-  --bt-status-success: var(--vscode-testing-iconPassed);
-  --bt-status-warning: var(--vscode-editorWarning-foreground);
-  --bt-status-danger: var(--vscode-errorForeground);
-  --bt-status-info: var(--vscode-editorInfo-foreground);
-  --bt-chat-avatar-background: var(--vscode-chat-avatarBackground);
-  --bt-chat-request-background: var(--vscode-boxteam-chat-requestBackground);
-  --bt-chat-request-foreground: var(--vscode-boxteam-chat-requestForeground);
-  --bt-chat-text-shadow: var(--vscode-boxteam-chat-textShadow, transparent);
-  --bt-chat-input-foreground: var(--vscode-boxteam-chat-inputForeground, var(--vscode-input-foreground));
-  --bt-chat-input-placeholder: var(--vscode-boxteam-chat-inputPlaceholderForeground, var(--vscode-input-placeholderForeground));
-  --bt-scrollbar-background: var(--vscode-scrollbarSlider-background);
-  --bt-scrollbar-hover-background: var(--vscode-scrollbarSlider-hoverBackground);
-  --bt-terminal-background: var(--vscode-terminal-background, var(--vscode-editor-background));
-  --bt-terminal-foreground: var(--vscode-terminal-foreground);
-  --bt-terminal-muted: var(--vscode-descriptionForeground);
-  --bt-terminal-border: var(--vscode-panel-border, transparent);
-  --bt-button-primary-hover-background: var(--vscode-button-hoverBackground);
-  --bt-button-secondary-hover-background: var(--vscode-button-secondaryHoverBackground);
-  --bt-chart-success: var(--vscode-charts-green);
-  --bt-control-radius-large: var(--vscode-cornerRadius-large);
-  --bt-control-radius-medium: var(--vscode-cornerRadius-medium);
-  --bt-dropdown-border: var(--vscode-dropdown-border);
-  --bt-match-background: var(--vscode-editor-findMatchBackground);
-  --bt-match-foreground: var(--vscode-editor-findMatchForeground);
-  --bt-editor-font-family: var(--vscode-editor-font-family);
-  --bt-tooltip-background: var(--vscode-editorHoverWidget-background);
-  --bt-tooltip-foreground: var(--vscode-editorHoverWidget-foreground);
-  --bt-popover-border: var(--vscode-editorHoverWidget-border);
-  --bt-text-body: var(--vscode-foreground);
-  --bt-input-placeholder: var(--vscode-boxteam-input-placeholderForeground);
-  --bt-hover-foreground: var(--vscode-list-hoverForeground);
-  --bt-inactive-selection-background: var(--vscode-list-inactiveSelectionBackground);
-  --bt-inactive-selection-foreground: var(--vscode-list-inactiveSelectionForeground);
-  --bt-overlay-shadow: var(--vscode-shadow-lg);
-  --bt-sidebar-background: var(--vscode-sideBar-background);
-  --bt-quote-background: var(--vscode-textBlockQuote-background);
-  --bt-link-active-foreground: var(--vscode-textLink-activeForeground);
-  --bt-tree-guide: var(--vscode-tree-indentGuidesStroke);
-  --bt-widget-border: var(--vscode-widget-border);
-  --bt-composer-input-background: var(--vscode-boxteam-chat-inputBackground);
-  --bt-reading-background: var(--vscode-editorWidget-background);
-  --bt-reading-foreground: var(--vscode-editorWidget-foreground);
-  --bt-reading-muted: var(--vscode-descriptionForeground);
-  --bt-button-secondary-border: var(--vscode-button-secondaryBorder, transparent);
-  --bt-match-preview-background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-editor-findMatchBackground));
-  --bt-match-preview-border: var(--vscode-editor-findMatchHighlightBorder, var(--vscode-focusBorder));
-  --bt-picker-background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
-  --bt-picker-foreground: var(--vscode-quickInput-foreground, var(--vscode-editorWidget-foreground));
-  --bt-settings-divider: var(--vscode-settings-headerBorder, var(--vscode-widget-border));
-  --bt-settings-input-background: var(--vscode-settings-textInputBackground, var(--vscode-input-background));
-  --bt-settings-input-foreground: var(--vscode-settings-textInputForeground, var(--vscode-input-foreground));
-  --bt-settings-input-border: var(--vscode-settings-textInputBorder, var(--vscode-input-border, transparent));
-  --bt-settings-select-background: var(--vscode-settings-dropdownBackground, var(--vscode-dropdown-background));
-  --bt-settings-select-foreground: var(--vscode-settings-dropdownForeground, var(--vscode-dropdown-foreground));
-  --bt-settings-select-border: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
+  --bkyd-font-family: var(--backyard-ui-font-family, var(--vscode-font-family, inherit));
+  --bkyd-font-family-mono: var(--monaco-monospace-font);
+  --bkyd-page-background: var(--vscode-backyard-chat-background);
+  --bkyd-surface-background: var(--vscode-backyard-surface-background);
+  --bkyd-surface-raised: var(--vscode-editorWidget-background);
+  --bkyd-input-background: var(--vscode-input-background);
+  --bkyd-input-foreground: var(--vscode-input-foreground);
+  --bkyd-dropdown-background: var(--vscode-dropdown-background);
+  --bkyd-dropdown-foreground: var(--vscode-dropdown-foreground);
+  --bkyd-menu-background: var(--vscode-menu-background);
+  --bkyd-menu-foreground: var(--vscode-menu-foreground);
+  --bkyd-code-background: var(--vscode-backyard-codeBackground);
+  --bkyd-code-foreground: var(--vscode-backyard-codeForeground);
+  --bkyd-text-primary: var(--vscode-backyard-surface-foreground);
+  --bkyd-text-muted: var(--vscode-descriptionForeground);
+  --bkyd-text-disabled: var(--vscode-disabledForeground);
+  --bkyd-icon-foreground: var(--vscode-icon-foreground);
+  --bkyd-link-foreground: var(--vscode-backyard-linkForeground);
+  --bkyd-panel-border: var(--vscode-panel-border, transparent);
+  --bkyd-input-border: var(--vscode-input-border, transparent);
+  --bkyd-menu-border: var(--vscode-menu-border, transparent);
+  --bkyd-overlay-border: var(--vscode-editorWidget-border, transparent);
+  --bkyd-chat-request-border: var(--vscode-chat-requestBorder, transparent);
+  --bkyd-quote-border: var(--vscode-textBlockQuote-border, transparent);
+  --bkyd-focus-border: var(--vscode-focusBorder);
+  --bkyd-selection-background: var(--vscode-editor-selectionBackground);
+  --bkyd-selection-muted-background: var(--vscode-editor-inactiveSelectionBackground);
+  --bkyd-active-selection-background: var(--vscode-list-activeSelectionBackground);
+  --bkyd-active-selection-foreground: var(--vscode-list-activeSelectionForeground);
+  --bkyd-menu-selection-background: var(--vscode-menu-selectionBackground);
+  --bkyd-menu-selection-foreground: var(--vscode-menu-selectionForeground);
+  --bkyd-menu-separator-background: var(--vscode-menu-separatorBackground);
+  --bkyd-hover-background: var(--vscode-list-hoverBackground);
+  --bkyd-toolbar-hover-background: var(--vscode-toolbar-hoverBackground);
+  --bkyd-toolbar-active-background: var(--vscode-toolbar-activeBackground);
+  --bkyd-section-header-background: var(--vscode-sideBarSectionHeader-background, transparent);
+  --bkyd-surface-shadow: 0 8px 24px var(--vscode-widget-shadow);
+  --bkyd-scrim-background: var(--vscode-editorGroup-dropBackground);
+  --bkyd-button-background: var(--vscode-button-background);
+  --bkyd-button-foreground: var(--vscode-button-foreground);
+  --bkyd-button-border: var(--vscode-button-border, transparent);
+  --bkyd-button-secondary-background: var(--vscode-button-secondaryBackground);
+  --bkyd-button-secondary-foreground: var(--vscode-button-secondaryForeground);
+  --bkyd-badge-background: var(--vscode-badge-background);
+  --bkyd-badge-foreground: var(--vscode-badge-foreground);
+  --bkyd-progress-background: var(--vscode-progressBar-background);
+  --bkyd-status-success: var(--vscode-testing-iconPassed);
+  --bkyd-status-warning: var(--vscode-editorWarning-foreground);
+  --bkyd-status-danger: var(--vscode-errorForeground);
+  --bkyd-status-info: var(--vscode-editorInfo-foreground);
+  --bkyd-chat-avatar-background: var(--vscode-chat-avatarBackground);
+  --bkyd-chat-request-background: var(--vscode-backyard-chat-requestBackground);
+  --bkyd-chat-request-foreground: var(--vscode-backyard-chat-requestForeground);
+  --bkyd-chat-text-shadow: var(--vscode-backyard-chat-textShadow, transparent);
+  --bkyd-chat-input-foreground: var(--vscode-backyard-chat-inputForeground, var(--vscode-input-foreground));
+  --bkyd-chat-input-placeholder: var(--vscode-backyard-chat-inputPlaceholderForeground, var(--vscode-input-placeholderForeground));
+  --bkyd-scrollbar-background: var(--vscode-scrollbarSlider-background);
+  --bkyd-scrollbar-hover-background: var(--vscode-scrollbarSlider-hoverBackground);
+  --bkyd-terminal-background: var(--vscode-terminal-background, var(--vscode-editor-background));
+  --bkyd-terminal-foreground: var(--vscode-terminal-foreground);
+  --bkyd-terminal-muted: var(--vscode-descriptionForeground);
+  --bkyd-terminal-border: var(--vscode-panel-border, transparent);
+  --bkyd-button-primary-hover-background: var(--vscode-button-hoverBackground);
+  --bkyd-button-secondary-hover-background: var(--vscode-button-secondaryHoverBackground);
+  --bkyd-chart-success: var(--vscode-charts-green);
+  --bkyd-control-radius-large: var(--vscode-cornerRadius-large);
+  --bkyd-control-radius-medium: var(--vscode-cornerRadius-medium);
+  --bkyd-dropdown-border: var(--vscode-dropdown-border);
+  --bkyd-match-background: var(--vscode-editor-findMatchBackground);
+  --bkyd-match-foreground: var(--vscode-editor-findMatchForeground);
+  --bkyd-editor-font-family: var(--vscode-editor-font-family);
+  --bkyd-tooltip-background: var(--vscode-editorHoverWidget-background);
+  --bkyd-tooltip-foreground: var(--vscode-editorHoverWidget-foreground);
+  --bkyd-popover-border: var(--vscode-editorHoverWidget-border);
+  --bkyd-text-body: var(--vscode-foreground);
+  --bkyd-input-placeholder: var(--vscode-backyard-input-placeholderForeground);
+  --bkyd-hover-foreground: var(--vscode-list-hoverForeground);
+  --bkyd-inactive-selection-background: var(--vscode-list-inactiveSelectionBackground);
+  --bkyd-inactive-selection-foreground: var(--vscode-list-inactiveSelectionForeground);
+  --bkyd-overlay-shadow: var(--vscode-shadow-lg);
+  --bkyd-sidebar-background: var(--vscode-sideBar-background);
+  --bkyd-quote-background: var(--vscode-textBlockQuote-background);
+  --bkyd-link-active-foreground: var(--vscode-textLink-activeForeground);
+  --bkyd-tree-guide: var(--vscode-tree-indentGuidesStroke);
+  --bkyd-widget-border: var(--vscode-widget-border);
+  --bkyd-composer-input-background: var(--vscode-backyard-chat-inputBackground);
+  --bkyd-reading-background: var(--vscode-editorWidget-background);
+  --bkyd-sticky-background: rgb(from var(--bkyd-reading-background) r g b / 1);
+  --bkyd-reading-foreground: var(--vscode-editorWidget-foreground);
+  --bkyd-reading-muted: var(--vscode-descriptionForeground);
+  --bkyd-button-secondary-border: var(--vscode-button-secondaryBorder, transparent);
+  --bkyd-match-preview-background: var(--vscode-editor-findMatchHighlightBackground, var(--vscode-editor-findMatchBackground));
+  --bkyd-match-preview-border: var(--vscode-editor-findMatchHighlightBorder, var(--vscode-focusBorder));
+  --bkyd-picker-background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
+  --bkyd-picker-foreground: var(--vscode-quickInput-foreground, var(--vscode-editorWidget-foreground));
+  --bkyd-settings-divider: var(--vscode-settings-headerBorder, var(--vscode-widget-border));
+  --bkyd-settings-input-background: var(--vscode-settings-textInputBackground, var(--vscode-input-background));
+  --bkyd-settings-input-foreground: var(--vscode-settings-textInputForeground, var(--vscode-input-foreground));
+  --bkyd-settings-input-border: var(--vscode-settings-textInputBorder, var(--vscode-input-border, transparent));
+  --bkyd-settings-select-background: var(--vscode-settings-dropdownBackground, var(--vscode-dropdown-background));
+  --bkyd-settings-select-foreground: var(--vscode-settings-dropdownForeground, var(--vscode-dropdown-foreground));
+  --bkyd-settings-select-border: var(--vscode-settings-dropdownBorder, var(--vscode-dropdown-border, transparent));
 }
 
 /* 只有普通编辑器页直接面对壁纸；模态编辑器叠在其它内容上，保留可读的阅读底。 */
-.monaco-workbench.boxteam-theme-background .editor-container:not(.modal-editor-part *) {
-  --bt-reading-page-wallpaper-background: var(--vscode-boxteam-readingPage-background);
+.monaco-workbench.backyard-theme-background .editor-container:not(.modal-editor-part *) {
+  --bkyd-reading-page-wallpaper-background: var(--vscode-backyard-readingPage-background);
 }
 
 /* 整页背景覆盖正文和居中的留白；原生编辑器容器的行内底色不能另画一层。 */
-.monaco-workbench .editor-container:has(> .editor-instance > :is(.settings-editor.boxteam-settings, .service-plugin-editor)) {
-  background-color: var(--bt-reading-page-wallpaper-background, var(--bt-reading-background)) !important;
-  color: var(--bt-reading-foreground);
+.monaco-workbench .editor-container:has(> .editor-instance > :is(.settings-editor.backyard-settings, .service-plugin-editor)) {
+  background-color: var(--bkyd-reading-page-wallpaper-background, var(--bkyd-reading-background)) !important;
+  color: var(--bkyd-reading-foreground);
 }
 
 .monaco-editor-pane-placeholder,
-.monaco-workbench.boxteam-theme-background .editor-instance:has(> .gettingStartedContainer) {
-  background: var(--bt-reading-background);
-  color: var(--bt-reading-foreground);
+.monaco-workbench.backyard-theme-background .editor-instance:has(> .gettingStartedContainer) {
+  background: var(--bkyd-reading-background);
+  color: var(--bkyd-reading-foreground);
 }
 
 /* 同一个 Settings Pane 承载原生设置树和产品表单；两者在同一阅读底面上绘制。 */
-.settings-editor.boxteam-settings {
+.settings-editor.backyard-settings {
   --vscode-editor-background: transparent;
-  --vscode-foreground: var(--bt-reading-foreground);
-  --vscode-input-placeholderForeground: var(--bt-input-placeholder);
-  --bt-text-body: var(--bt-reading-foreground);
-  --bt-text-primary: var(--bt-reading-foreground);
-  --bt-text-muted: var(--bt-reading-muted);
+  --vscode-foreground: var(--bkyd-reading-foreground);
+  --vscode-input-placeholderForeground: var(--bkyd-input-placeholder);
+  --bkyd-text-body: var(--bkyd-reading-foreground);
+  --bkyd-text-primary: var(--bkyd-reading-foreground);
+  --bkyd-text-muted: var(--bkyd-reading-muted);
 }
 
-.settings-editor.boxteam-settings .boxteam-react-surface {
+.settings-editor.backyard-settings .backyard-react-surface {
   background: transparent;
 }
 
-.monaco-workbench.boxteam-theme-background .part.editor > .content .gettingStartedContainer {
-  color: var(--bt-reading-foreground);
-  --vscode-welcomePage-background: var(--bt-reading-background);
-  --vscode-welcomePage-tileBackground: var(--bt-reading-background);
-  --vscode-welcomePage-tileHoverBackground: var(--bt-hover-background);
-  --vscode-walkthrough-stepTitle-foreground: var(--bt-reading-foreground);
+/* 树行的悬停和选中色可半透明，容器必须遮住下方滚动内容。 */
+.monaco-workbench .part:is(.sidebar, .auxiliarybar, .panel) .monaco-list .monaco-scrollable-element .monaco-tree-sticky-container {
+  background-color: var(--bkyd-sticky-background);
+}
+
+/* 内容区透出阅读底面，吸顶行则必须遮住滚过的表单，包括悬停和选中态。 */
+.settings-editor.backyard-settings .settings-editor-tree .monaco-tree-sticky-container {
+  --vscode-editor-background: var(--bkyd-sticky-background);
+  --vscode-list-hoverBackground: var(--vscode-editor-background);
+}
+
+.monaco-workbench.backyard-theme-background .part.editor > .content .gettingStartedContainer {
+  color: var(--bkyd-reading-foreground);
+  --vscode-welcomePage-background: var(--bkyd-reading-background);
+  --vscode-welcomePage-tileBackground: var(--bkyd-reading-background);
+  --vscode-welcomePage-tileHoverBackground: var(--bkyd-hover-background);
+  --vscode-walkthrough-stepTitle-foreground: var(--bkyd-reading-foreground);
 }

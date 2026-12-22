@@ -34,15 +34,15 @@ export function releasePanelToolbar(owner: object): void {
     if (product.owner === owner) { products.delete(viewId); changed.fire(viewId); }
   }
 }
-const selectTargetCommand = 'boxteam.panel.selectTarget';
-const selectWorkspaceCommand = 'boxteam.panel.selectWorkspace';
+const selectTargetCommand = 'backyard.panel.selectTarget';
+const selectWorkspaceCommand = 'backyard.panel.selectWorkspace';
 // 原生窗口、插件等通道有明确来源，不为它们增加与当前内容无关的范围选择。
 const workspaceScopeWhen = ContextKeyExpr.or(
-  ...['terminal', 'boxteam.browser', 'boxteam.persistentTasks', 'boxteam.mcp', gatewayServicePanels.runtime]
+  ...['terminal', 'backyard.browser', 'backyard.persistentTasks', 'backyard.mcp', gatewayServicePanels.runtime]
     .map(id => ContextKeyExpr.equals('activePanel', id)),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics), gatewayDiagnosticsWorkspaceScoped),
   ContextKeyExpr.and(ContextKeyExpr.equals('activePanel', 'workbench.panel.output'),
-    ContextKeyExpr.equals('boxteamOutputWorkspaceScoped', true)),
+    ContextKeyExpr.equals('backyardOutputWorkspaceScoped', true)),
 );
 const targetScopeWhen = ContextKeyExpr.or(workspaceScopeWhen, ContextKeyExpr.equals('activePanel', gatewayServicePanels.diagnostics));
 
@@ -58,7 +58,7 @@ class ScopeActionViewItem extends MenuEntryActionViewItem {
   protected override updateLabel(): void {
     super.updateLabel();
     if (!this.label) return;
-    this.label.classList.add('boxteam-panel-scope');
+    this.label.classList.add('backyard-panel-scope');
     this.label.dataset.scopeCommand = this.action.id;
     this.label.setAttribute('aria-haspopup', 'listbox');
     this.label.setAttribute('aria-expanded', 'false');
@@ -297,4 +297,4 @@ function sameTarget(left: ManagementTarget, right: ManagementTarget): boolean {
   return left.gateway_id === right.gateway_id && left.gateway_connection_id === right.gateway_connection_id;
 }
 
-registerWorkbenchContribution2('boxteam.panelToolbar', PanelToolbar, WorkbenchPhase.AfterRestored);
+registerWorkbenchContribution2('backyard.panelToolbar', PanelToolbar, WorkbenchPhase.AfterRestored);

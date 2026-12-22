@@ -34,7 +34,7 @@ def _observed_file_source(
         descriptor=ObservedSourceDescriptor(
             source_id=source_id,
             source_kind="file",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             entry_identity=source_id,
         ),
         file_path=str(source_path),
@@ -67,7 +67,7 @@ def _build_skill_graph(
             resource_kind="skills",
             resource_id="skill:demo:metadata",
             facet="metadata",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             source_ids=("src-skill",),
         ),
         _metadata_loader,
@@ -77,7 +77,7 @@ def _build_skill_graph(
             resource_kind="skills",
             resource_id="skill:demo:activation",
             facet="activation",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             source_ids=("src-skill",),
         ),
         _activation_loader,
@@ -125,7 +125,7 @@ def test_registration_rejects_dependency_cycle(
             resource_kind="skills",
             resource_id="a",
             facet="facet",
-            display_uri="boxteam://workspace/test/resources/skills/a/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/a/SKILL.md",
             dependency_resource_ids=("b",),
         ),
         lambda inputs: SemanticPayload(payload={"a": 1}),
@@ -136,7 +136,7 @@ def test_registration_rejects_dependency_cycle(
                 resource_kind="skills",
                 resource_id="b",
                 facet="facet",
-                display_uri="boxteam://workspace/test/resources/skills/b/SKILL.md",
+                display_uri="backyard://workspace/test/resources/skills/b/SKILL.md",
                 dependency_resource_ids=("a",),
             ),
             lambda inputs: SemanticPayload(payload={"b": 1}),
@@ -210,7 +210,7 @@ def test_fan_in_multiple_sources_one_resource(
             resource_kind="skills",
             resource_id="config:effective",
             facet="config",
-            display_uri="boxteam://workspace/test/resources/config/workspace",
+            display_uri="backyard://workspace/test/resources/config/workspace",
             source_ids=("src-inline", "src-user"),
         ),
         lambda inputs: SemanticPayload(
@@ -246,7 +246,7 @@ def test_dependency_chain_missing_and_mixed_generation(
             resource_kind="skills",
             resource_id="agents:content",
             facet="content",
-            display_uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+            display_uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
             source_ids=("src-agents",),
         ),
         lambda inputs: SemanticPayload(
@@ -258,7 +258,7 @@ def test_dependency_chain_missing_and_mixed_generation(
             resource_kind="skills",
             resource_id="agents:projected",
             facet="projected",
-            display_uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+            display_uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
             dependency_resource_ids=("agents:content",),
         ),
         lambda inputs: SemanticPayload(
@@ -314,7 +314,7 @@ def test_publish_all_follows_topological_order(
             resource_kind="skills",
             resource_id="agents:projected",
             facet="projected",
-            display_uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+            display_uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
             dependency_resource_ids=("agents:content",),
         ),
         lambda inputs: SemanticPayload(
@@ -326,7 +326,7 @@ def test_publish_all_follows_topological_order(
             resource_kind="skills",
             resource_id="agents:content",
             facet="content",
-            display_uri="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+            display_uri="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
             source_ids=("src-agents",),
         ),
         lambda inputs: SemanticPayload(
@@ -433,7 +433,7 @@ def test_source_unavailable_retains_last_valid(
     assert source_failure.error_code == "invalid_utf8"
     assert source_failure.error is not None
     assert (
-        "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+        "backyard://workspace/test/resources/skills/demo/SKILL.md"
         in source_failure.error
     )
     assert str(tmp_path) not in source_failure.error
@@ -479,7 +479,7 @@ def test_loader_failure_marks_unavailable_and_keeps_old(
             resource_kind="skills",
             resource_id="skill:demo:metadata",
             facet="metadata",
-            display_uri="boxteam://workspace/test/resources/skills/demo/SKILL.md",
+            display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
             source_ids=("src-skill",),
         ),
         loader,
@@ -654,5 +654,5 @@ def test_restart_rebuilds_identity_stable(
         assert str(skill_file_path) not in repr(snapshot)
         assert (
             snapshot.display_uri
-            == "boxteam://workspace/test/resources/skills/demo/SKILL.md"
+            == "backyard://workspace/test/resources/skills/demo/SKILL.md"
         )

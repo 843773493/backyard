@@ -11,7 +11,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.prompting.validation import parse_root_section
 from app.schemas.internal_v2.turn_search import ThreadItemInspectionRequest
@@ -29,7 +29,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
@@ -51,14 +51,14 @@ def marker_instructions(integration_workspace_root_path, integration_workspace_c
 
 
 async def test_interrupt_continue_and_reopen_context_markers(
-    chat_backend, chat_backend_boxteam_home, chat_loop_web_assets, request,
+    chat_backend, chat_backend_backyard_home, chat_loop_web_assets, request,
 ):
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=backend_url,
-        port=ports.port(20), boxteam_home=chat_backend_boxteam_home,
-        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)})
+        port=ports.port(20), backyard_home=chat_backend_backyard_home,
+        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)})
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "需要真实 Chromium"
     result_path = context.artifacts_dir / "browser-result.json"
@@ -69,11 +69,11 @@ async def test_interrupt_continue_and_reopen_context_markers(
             result = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root, capture_output=True,
                 text=True, timeout=195, check=False, env={**os.environ, **temporary, **replay.environment,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                    "BOXTEAM_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
-                    "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
-                    "BOXTEAM_BROWSER_MARKER_AGENTS_PATH": str(workspace / "AGENTS.md")})
+                    "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                    "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
+                    "BACKYARD_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir),
+                    "BACKYARD_BROWSER_MARKER_AGENTS_PATH": str(workspace / "AGENTS.md")})
     finally:
         await asyncio.to_thread(close_gateway_process, gateway)
     (context.artifacts_dir / "browser.stdout.raw").write_text(result.stdout, encoding="utf-8")
@@ -96,7 +96,7 @@ async def test_interrupt_continue_and_reopen_context_markers(
         if not isinstance(message.get("content"), str) or not message["content"].startswith('<context_sources '):
             continue
         packet = parse_root_section(message["content"], tag="context_sources")
-        assert packet["protocol"] == "boxteam-context-sources:v3"
+        assert packet["protocol"] == "backyard-context-sources:v4"
         injected.update({source["source_identity"]: (message["role"], source["body"]) for source in packet["sources"]})
         source_positions.update({source["source_identity"]: index for source in packet["sources"]})
     assert injected["instruction:agent-instructions"] == ("system", "CONTEXT_MARKER_SYSTEM：完整保留系统来源。")
@@ -124,7 +124,7 @@ async def test_interrupt_continue_and_reopen_context_markers(
     assert (second_wire[source_index]["role"], updated["representation"]) == ("user", "unified_diff")
     # 逐一核真实系统／内部 user 来源的冻结正文，不能只证明有两个标记。
     # 独立冷读原封存 owner，核编辑器显示的全文，不能用页面自身的 inspect 响应当预期。
-    with RolloutCheckpointSaver(workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(workspace / ".bkyd/sessions") as cold:
         with cold._storage.storage._connect(owner["thread_id"], "", session_id=owner["session_id"], read_only=True) as connection:
             for timing in actual["timings"]:
                 if "modelCallId" in timing:

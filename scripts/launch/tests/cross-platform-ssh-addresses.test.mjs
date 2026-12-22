@@ -118,7 +118,7 @@ print(json.dumps(build_ssh_command(host="fixture.invalid",port=2222,username="fi
     private_key_path=sys.argv[1],ssh_config_host=None)))`;
         const result = probe.run(["uv", "run", "--no-sync", "python", "-c", script,
           probe.target.ssh.identityFile], {
-          cwd: process.cwd(), env: { BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE: probe.target.ssh.knownHostsFile },
+          cwd: process.cwd(), env: { BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE: probe.target.ssh.knownHostsFile },
         });
         expect(result.status).toBe(0);
         command = JSON.parse(result.stdout);

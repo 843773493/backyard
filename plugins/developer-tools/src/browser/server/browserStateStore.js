@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 
 import path from "node:path";
 import { mkdir, open, opendir, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -69,7 +69,7 @@ export class BrowserStateStore {
     this.workspaceRoot = path.resolve(workspaceRoot);
     this.workspaceId = workspaceId;
     this.gatewayId = gatewayId;
-    this.stateDir = path.join(this.workspaceRoot, ".boxteam", "browser-manager");
+    this.stateDir = path.join(this.workspaceRoot, ".bkyd", "browser-manager");
     this.screenshotDir = path.join(this.stateDir, "screenshots");
     this.downloadDir = path.join(this.stateDir, "downloads");
     this.captureDir = path.join(this.stateDir, "captures");
@@ -445,7 +445,7 @@ export class BrowserStateStore {
     const file = await open(pending, "wx", 0o600);
     return {
       id, file,
-      uri: `boxteam://${this.gatewayId}/workspace/${this.workspaceId}/resources/browser-captures/${id}`,
+      uri: `backyard://${this.gatewayId}/workspace/${this.workspaceId}/resources/browser-captures/${id}`,
       publish: async () => {
         await file.close();
         await this.assertCaptureDirectory();

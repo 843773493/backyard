@@ -4,11 +4,11 @@ import { StringDecoder } from "node:string_decoder";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocket, WebSocketServer } from "ws";
 
-import { closeHttpServer } from "@boxteam/plugin-sdk/http";
-import { createJsonRequestReader } from "@boxteam/plugin-sdk/http";
-import { createPluginRuntimeManagement } from "@boxteam/plugin-sdk/runtime";
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
-import { verifyRuntimeControlToken } from "@boxteam/plugin-sdk/control";
+import { closeHttpServer } from "@backyard/plugin-sdk/http";
+import { createJsonRequestReader } from "@backyard/plugin-sdk/http";
+import { createPluginRuntimeManagement } from "@backyard/plugin-sdk/runtime";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
+import { verifyRuntimeControlToken } from "@backyard/plugin-sdk/control";
 import { loadPluginProcessRuntime } from "../../processRuntime.js";
 
 const logger = createRuntimeLogger("debug", "debug.backend");
@@ -151,7 +151,7 @@ function observeOutputLines(stream, onLine) {
 }
 
 function assertWorkspaceHeader(request, workspaceId) {
-  const value = request.headers["x-boxteam-workspace-id"];
+  const value = request.headers["x-backyard-workspace-id"];
   if (typeof value !== "string" || value !== workspaceId) {
     fail("Debug WebSocket 缺少匹配的显式 workspace_id", 403);
   }

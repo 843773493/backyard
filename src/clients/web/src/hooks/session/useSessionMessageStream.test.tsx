@@ -7,13 +7,15 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { observeTranscript, useSessionMessageStream } from "./useSessionMessageStream";
 import * as messageStreamApi from "../../api/stream/sessionMessageStream";
 import * as api from "../../api";
+import * as sessionsApi from "../../api/session/sessions";
+import * as teamsApi from "../../api/session/teams";
 import { SESSION_STREAM_MAX_RECONNECT_ATTEMPTS } from "../sessionEventStream/sessionEventStreamPolicy";
 import type { AppState } from "../../types/frontend";
 import type { MessageStreamEvent, MessageStreamState } from "../../state/messageStream/index";
 import { sessionScopeKey } from "../../state/session/sessionScope";
 import { applySessionListConvergence } from "../../state/session/sessions";
-import { useSessionControl } from "./useSessionDirectory";
 import { useChildThreadLoader } from "./useChildThreadLoader";
+import { useSessionTeams } from "./useSessionTeams";
 import { useRequestLogLoader } from "../runtime/useRequestLogLoader";
 import type { ChildThreadList } from "../../types/backend";
 import { gatewayWorkspaceKey, type WorkspaceOwner } from "../../api/workspaceIdentity";
@@ -34,10 +36,49 @@ const reconcileHistory = async () => {};
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
 const REMOTE_WORKSPACE_KEY = gatewayWorkspaceKey(REMOTE_OWNER);
 
+test("团队目录订阅终止后刷新会重开观察并清除已恢复的错误", async () => {
+  const source = { port: 49_761, workspaceId: WORKSPACE_KEY, sessionId: "ses_retry" };
+  const data = { session_id: source.sessionId, items: [], threads: [] };
+  let changed: () => void;
+  const observe = spyOn(sessionsApi, "observeSessionControl")
+    .mockRejectedValueOnce(new Error("目录订阅终止"))
+    .mockImplementation((_port, _workspace, _session, signal, callback) => {
+      changed = callback;
+      callback();
+      return new Promise(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    });
+  const read = spyOn(teamsApi, "listSessionTeams").mockResolvedValue(data);
+  let snapshot!: ReturnType<typeof useSessionTeams>;
+  let renderer: ReactTestRenderer | undefined;
+  function Harness() {
+    snapshot = useSessionTeams(source, true, false);
+    return null;
+  }
+  try {
+    await act(async () => { renderer = create(<Harness />); });
+    expect(snapshot.error).toBe("目录订阅终止");
+    expect(observe).toHaveBeenCalledTimes(1);
+
+    await act(async () => { snapshot.refresh(); });
+    expect(observe).toHaveBeenCalledTimes(2);
+    expect(snapshot.data).toEqual(data);
+    expect(snapshot.error).toBeNull();
+    expect(snapshot.loading).toBe(false);
+
+    const previousReads = read.mock.calls.length;
+    await act(async () => { changed(); });
+    expect(read).toHaveBeenCalledTimes(previousReads + 1);
+  } finally {
+    act(() => renderer?.unmount());
+    observe.mockRestore();
+    read.mockRestore();
+  }
+});
+
 function expectOwnerHeaders(init: RequestInit | undefined): void {
   const headers = new Headers(init?.headers);
-  expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-  expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+  expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+  expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
 }
 
 afterEach(restoreGatewayTestEnvironment);
@@ -451,7 +492,7 @@ describe("useSessionMessageStream 有界重连", () => {
       }
       if (!path.endsWith("/child-threads")) return undefined;
       const headers = new Headers(init?.headers);
-      const owner = { gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id")!, workspaceId: headers.get("X-BoxTeam-Workspace-Id")! };
+      const owner = { gatewayId: headers.get("X-Backyard-Target-Gateway-Id")!, workspaceId: headers.get("X-Backyard-Workspace-Id")! };
       expect([OWNER, REMOTE_OWNER]).toContainEqual(owner);
       requests.push(owner);
       const result: ChildThreadList = { parent_session_id: sessionId, total: 1,
@@ -461,7 +502,7 @@ describe("useSessionMessageStream 有界重连", () => {
     });
     const renders: Array<{ owner: string; threads: string[] }> = [];
     function Harness({ owner }: { owner: string }): React.ReactNode {
-      const snapshot = useChildThreadLoader(useSessionControl(49_761, owner, sessionId, true));
+      const snapshot = useChildThreadLoader({ port: 49_761, workspaceId: owner, sessionId }, true);
       renders.push({ owner, threads: snapshot.threads.map((thread) => thread.thread_id) });
       return null;
     }
@@ -652,9 +693,9 @@ describe("useSessionMessageStream 首次连接", () => {
           status: "新 Gateway 日志状态", llmRequestLogsLoading: false, llmRequestLogsError: null }));
         const newOwner = mirror.current();
         await act(async () => { renderer.update(<Logs workspaceId="gateway_logs_b" />); });
-        gate.release([]);
+        gate.release({ items: [] });
         await oldRead;
-        expect(logSpy).toHaveBeenCalledWith(49_763, sessionId, "gateway_logs_a", expect.any(AbortSignal));
+        expect(logSpy).toHaveBeenCalledWith(49_763, sessionId, "gateway_logs_a", expect.any(AbortSignal), undefined);
         expect(logSpy.mock.calls[0]?.[3]?.aborted).toBe(true);
         expect(mirror.current()).toBe(newOwner);
       } finally {

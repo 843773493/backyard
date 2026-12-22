@@ -1,22 +1,72 @@
 """共享记忆的可见性和提交条件通过真实 SQLite 验证。"""
 
+import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 
+from app.core.sqlite_state import SQLiteStateDatabase, load_sql
+from app.domain.agent_memory import HistoryMemory, MemorySource
+from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.services.infrastructure.agent_memory.store import (
     AgentMemoryStore,
     DerivedMemory,
-    HistoryMemory,
     MemoryEvidence,
-    MemorySource,
+    MemoryWriteConflict,
 )
+from configs.maintenance.startup import prepare_startup_migrations
 
 
 @pytest.fixture
 def memory_home(tmp_path):
     with closing(AgentMemoryStore(tmp_path)) as writer, closing(AgentMemoryStore(tmp_path)) as observer:
         yield writer, observer
+
+
+def test_v1_memory_upgrade_preserves_entries_and_settles_withdrawal_before_publication(tmp_path):
+    schema = load_sql("app.services.infrastructure.agent_memory", "schema.sql")
+    with closing(SQLiteStateDatabase(path=tmp_path / "state/agent-memory.sqlite", schema_version=1, migrations=(schema,),
+                                     allow_shared_processes=True)) as old, closing(old.connection()) as connection:
+        connection.execute("INSERT INTO memory_entries(memory_id,audience,edited_text) VALUES ('existing','','原用户记忆')")
+    source = MemorySource("gateway-b", "workspace-b", "session-b", "thread-b")
+    other = MemorySource("gateway-a", "workspace-a", "session-a", "thread-a")
+    action, actor, workspace = "delayed-action", "gateway-a", "workspace-c"
+    entries = (HistoryMemory(source, "route-b", "boundary-b", "已经失效的来源"),
+               HistoryMemory(other, None, "boundary-a", "仍有效的来源"))
+    startup = {"backyard_home": tmp_path, "gateway_root": tmp_path / "state/gateway", "project_root": Path.cwd()}
+    before = prepare_startup_migrations(**startup, preview=True)
+    assert before["agent_memory"]["state"] == "migration_required"
+    assert not list((tmp_path / "state").glob("agent-memory.sqlite.v1-*.bak"))
+    assert prepare_startup_migrations(**startup)["agent_memory"]["state"] == "completed"
+    assert "agent_memory" not in prepare_startup_migrations(**startup)
+    [backup] = (tmp_path / "state").glob("agent-memory.sqlite.v1-*.bak")
+    with closing(sqlite3.connect(backup)) as original:
+        assert original.execute("SELECT version FROM schema_migrations").fetchall() == [(1,)]
+        assert original.execute("SELECT memory_id,edited_text FROM memory_entries").fetchall() == [("existing", "原用户记忆")]
+    with closing(AgentMemoryStore(tmp_path)) as store:
+        store.retire_forwarded_publication(workspace, actor, action, source)
+    with closing(AgentMemoryStore(tmp_path)) as store:
+        revision = store.publish_history(action, workspace_id=workspace, actor=actor, entries=entries, audience_workspace_id=None)
+        assert store.forwarded_publication_revision(workspace, actor, action) == revision
+        with pytest.raises(MemoryWriteConflict):
+            store.retire_forwarded_publication(workspace, "other-gateway", action, other)
+        store.retire_forwarded_publication(workspace, actor, action, source)
+        assert store.publish_history(action, workspace_id=workspace, actor=actor, entries=entries,
+                                     audience_workspace_id=None) == revision
+        assert {entry.text for entry in store.read_view(workspace).entries} == {"原用户记忆", "仍有效的来源"}
+
+
+def test_frozen_write_route_is_owned_by_the_origin_workspace(memory_home):
+    writer, observer = memory_home
+    target = MemoryTarget(gateway_id="gateway_" + "c" * 32, workspace_id="00000000-0000-4000-8000-000000000001",
+                          connection_id="route-c")
+    operation = "remember-preference"
+    assert writer.write_route(operation, "same-input", target, origin_workspace_id="workspace-a") == target
+    assert observer.delivery_target(operation, origin_workspace_id="workspace-a") == target
+    assert observer.delivery_target(operation, origin_workspace_id="workspace-b") is None
+    with pytest.raises(MemoryWriteConflict):
+        observer.write_route(operation, "same-input", origin_workspace_id="workspace-b")
 
 
 def test_memory_receipt_is_atomic_and_edits_survive_extraction_retry(memory_home):

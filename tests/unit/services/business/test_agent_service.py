@@ -6,12 +6,12 @@ from threading import Event, Thread
 
 import pytest
 
-from app.agents.policy import DEFAULT_AGENT_TOOL_NAMES
 from app.runtime import provider_model
 from app.runtime.agent_runtime import prepare_agent_model
 from app.services.business.agent_service import AgentService
 from app.services.infrastructure.config_service import ConfigService
 from configs.installer import install_user_configuration
+from tests.support.workspaces import render_test_workspace_config
 
 
 @pytest.fixture
@@ -31,21 +31,27 @@ async def test_generated_agents_display_same_effective_tools_as_policy(
 
     agents = {agent.agent_id: agent for agent in await service.list()}
 
-    assert set(agents) == {"default", "coder", "reviewer", "researcher"}
+    assert set(agents) == {"default", "coder", "reviewer", "researcher", "memory"}
+    assert all(agent.default_model_plan_id == "" for agent in agents.values())
     for agent_id, agent in agents.items():
         assert set(agent.tools) == set(
             agent_config_service.resolve_agent_tool_policy(agent_id).enabled_names
         )
-    assert "edit_file" not in agents["coder"].tools
+    assert "edit_file" in agents["coder"].tools
     assert "send_message_to_thread" in agents["coder"].tools
-    assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["reviewer"].tools)
-    assert set(DEFAULT_AGENT_TOOL_NAMES) <= set(agents["researcher"].tools)
+    assert set(agents["reviewer"].tools) == {"read_file", "glob", "grep", "search_tools"}
+    assert set(agents["researcher"].tools) == {"read_file", "glob", "grep", "search_tools", "web_search", "fetch_webpage"}
 
 
 @pytest.mark.asyncio
 async def test_agent_list_defers_sdk_failure_to_execution(
-    monkeypatch: pytest.MonkeyPatch, agent_config_service: ConfigService,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
+    install_user_configuration(config_root=tmp_path, profile="default")
+    source = tmp_path / "workspace.jsonc"
+    template = Path("configs/tests/workspace/default.jsonc").read_text(encoding="utf-8")
+    source.write_text(render_test_workspace_config(template), encoding="utf-8")
+    agent_config_service = ConfigService(config_dir=tmp_path, config_path=source)
     calls = []
     error = RuntimeError("SDK 初始化失败")
 
@@ -55,7 +61,7 @@ async def test_agent_list_defers_sdk_failure_to_execution(
 
     monkeypatch.setattr(provider_model, "build_model_from_provider", fail_sdk)
     agents = await AgentService(config_service=agent_config_service).list()
-    assert agents and all(agent.default_model_plan_id for agent in agents)
+    assert next(agent for agent in agents if agent.agent_id == "default").default_model_plan_id == "default"
     assert calls == []
     with pytest.raises(RuntimeError, match="当前选择的模型配置不可用") as caught:
         prepare_agent_model("default", agent_config_service)
@@ -109,4 +115,4 @@ async def test_agent_catalog_tool_policy_does_not_block_event_loop(
     assert errors == []
     assert observed == [True], "Agent 列表的工具策略读取阻塞了工作区事件循环"
     assert agents
-    assert all(agent.default_model_plan_id for agent in agents)
+    assert all(agent.default_model_plan_id == "" for agent in agents)

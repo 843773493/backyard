@@ -22,6 +22,12 @@ function session() {
   });
 }
 
+function addFrameConsumer(browser) {
+  const client = { frameDeliveryPaused: false };
+  browser.transports.set(client, { transportOwnerRevision: browser.transportOwnerRevision });
+  browser.clients.add(client);
+}
+
 function liveSession() {
   const browser = session();
   const cdpCalls = [];
@@ -157,14 +163,16 @@ describe("浏览器帧回调与关闭的生命周期", () => {
       url: () => url, title: async () => "静态页", isClosed: () => false,
       mainFrame: () => page,
     });
-    const cdp = Object.assign(new EventEmitter(), {
-      send: async method => method === "Page.captureScreenshot" ? { data: "c3RhdGlj" } : undefined,
-    });
     browser.browser = {};
-    browser.context = { newCDPSession: async () => cdp };
+    browser.context = {
+      newCDPSession: async () => Object.assign(new EventEmitter(), {
+        send: async method => method === "Page.captureScreenshot" ? { data: "c3RhdGlj" } : undefined,
+        detach: async () => undefined,
+      }),
+    };
     browser.manager.schedulePersist = () => undefined;
     await browser.registerPage(page, { pageId: "page_static" });
-    browser.clients.add({ frameDeliveryPaused: false });
+    addFrameConsumer(browser);
     const revisions = [];
     browser.on("state", state => revisions.push(state.document_revision));
     const received = once(browser, "frame", { signal: AbortSignal.timeout(1200) });
@@ -505,7 +513,7 @@ describe("浏览器资源生命周期错误归属", () => {
     "标签页切换在实际失败阶段保留原因与已执行事实: %s", async (stage) => {
       const cause = Object.assign(new Error("EACCES /private/browser/profile"), { code: "EACCES", statusCode: 503 });
       const { browser } = transitionSession((_pageId, method) => { if (method === stage) throw cause; });
-      browser.clients.add({});
+      addFrameConsumer(browser);
       browser.streaming = true;
       if (stage === "reset_pointer") browser.pointerController.reset = async () => { throw cause; };
       if (stage === "sync_page") browser.pageEntries.get("page_second").page.title = async () => { throw cause; };
@@ -825,6 +833,42 @@ describe("浏览器统一操作队列", () => {
     expect(browser.inFlightOperations).toBe(0);
   });
 
+  test("范围撤权只等待被移除连接的操作，保留连接可以完成原操作", async () => {
+    const browser = session();
+    const revoked = { association: "session-a/thread-a", transportOwnerRevision: 1 };
+    const kept = { association: "session-b/thread-b", transportOwnerRevision: 1 };
+    const closed = [];
+    browser.transports.set({ close: () => closed.push(revoked.association) }, revoked);
+    browser.transports.set({ close: () => closed.push(kept.association) }, kept);
+    const revokedEntered = Promise.withResolvers(), revokedRelease = Promise.withResolvers();
+    const keptEntered = Promise.withResolvers(), keptRelease = Promise.withResolvers();
+    const submit = (transportGrant, entered, release) => browser.runInteractiveOperation({
+      actor: "user", action: "read", transportGrant,
+    }, async () => {
+      entered.resolve();
+      await release.promise;
+      return { value: transportGrant.association };
+    });
+    const revokedResult = submit(revoked, revokedEntered, revokedRelease).catch(error => error);
+    const keptResult = submit(kept, keptEntered, keptRelease);
+    try {
+      await Promise.all([revokedEntered.promise, keptEntered.promise]);
+      await browser.syncOwnerRevision(2, new Set([kept.association]));
+      expect(closed).toEqual([revoked.association]);
+      expect(await browser.operationQueue.drain(20, true)).toBe(false);
+      revokedRelease.resolve();
+      expect(await browser.operationQueue.drain(100, true)).toBe(true);
+      expect(await revokedResult).toMatchObject({ code: "browser_transport_revoked" });
+      expect(browser.operationQueue.acceptedOperationExecutions.size).toBe(1);
+      keptRelease.resolve();
+      expect(await keptResult).toMatchObject({ value: kept.association });
+    } finally {
+      revokedRelease.resolve();
+      keptRelease.resolve();
+      await Promise.allSettled([revokedResult, keptResult]);
+    }
+  });
+
   test("attach wake await 期间撤销不加入客户端，旧传输明确拒绝", async () => {
     const browser = session();
     let release;
@@ -1007,7 +1051,7 @@ describe("浏览器统一操作队列", () => {
     const entry = browser.pageEntries.get(browser.activePageId);
     browser.streaming = true;
     browser.streamProfile = "relaxed";
-    browser.clients.add({});
+    addFrameConsumer(browser);
     const primary = Object.assign(new Error("导航 /private/device"), { code: "EACCES" });
     const restart = Object.assign(new Error("流 /private/device"), { code: "EIO" });
     entry.page.goto = async () => { throw primary; };
@@ -1050,7 +1094,7 @@ describe("浏览器统一操作队列", () => {
     await browser.setDeviceProfile("pixel-7");
     expect(urls).toHaveLength(2);
     expect(urls[0]).toBe(urls[1]);
-    expect(new URL(urls[0]).searchParams.get("__boxteam_device_profile")).toContain("pixel-7-portrait-");
+    expect(new URL(urls[0]).searchParams.get("__backyard_device_profile")).toContain("pixel-7-portrait-");
     expect(restored).toBe(entry.url);
     expect(cdpCalls.filter(({ method }) => method === "Network.setCacheDisabled").map(({ params }) => params.cacheDisabled)).toEqual([true, false]);
     expect(browser.record.reconciliation_status).toBe("verified");
@@ -1193,7 +1237,7 @@ describe("浏览器统一操作队列", () => {
 
   test.each(["interactive", "relaxed"])("%s 画面档位不丢弃静态页面的唯一重绘", async (profile) => {
     const { browser, cdpCalls } = liveSession();
-    browser.clients.add({});
+    addFrameConsumer(browser);
     await browser.startScreencast(profile);
     const started = cdpCalls.find(({ method }) => method === "Page.startScreencast");
     expect(started.params.everyNthFrame ?? 1).toBe(1);
@@ -1702,7 +1746,7 @@ describe("浏览器统一操作队列", () => {
       if (stage === "read_navigation_url") browser.page.url = () => { throw secondary; };
       else if (stage === "sync_navigation_state") browser.page.title = async () => { throw secondary; };
       else {
-        browser.clients.add({});
+        addFrameConsumer(browser);
         browser.cdpSession.send = async () => { throw secondary; };
       }
       const logged = spyOn(process.stderr, "write").mockImplementation(() => undefined);

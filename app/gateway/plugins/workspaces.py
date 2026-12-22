@@ -9,7 +9,7 @@ from collections.abc import Callable
 from typing import TypeVar
 
 import httpx
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from pydantic import JsonValue
 
 from app.core.gateway_credentials import get_gateway_local_token
@@ -26,6 +26,7 @@ from app.schemas.gateway.plugin_private_inputs import (
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
     PluginSlotStatusDTO,
+    RestartPluginRequest,
     WorkspacePluginConfigurationDTO,
 )
 from app.schemas.gateway.service_plugin_workspace import (
@@ -36,9 +37,13 @@ from app.schemas.gateway.service_plugin_workspace import (
     WorkspacePluginOwnerIdentity,
     WorkspacePluginPackageReferences,
     WorkspacePluginPrepareApproval,
+    WorkspacePluginRecoveryReceipt,
     WorkspacePluginSnapshot,
 )
 from app.schemas.internal_v2.common import APIResponse
+from app.services.infrastructure.config.workspace_plugins import (
+    gateway_workspace_bindings,
+)
 
 logger = logging.getLogger(__name__)
 _OwnerReceipt = TypeVar("_OwnerReceipt", bound=WorkspacePluginOwnerIdentity)
@@ -55,6 +60,7 @@ class WorkspacePluginBindings:
         self.registry, self.runtime = registry, runtime
         self.runtime.workspace_parameters = self.deliver_parameters
         self.snapshots: dict[str, WorkspacePluginSnapshot] = {}
+        self._external_snapshot_routes: dict[str, tuple[str, str]] = {}
         self.states: dict[str, WorkspacePluginConfigurationDTO] = {}
         self.on_references_changed: Callable[[], None] | None = None
         self._signatures: dict[str, tuple[object, ...]] = {}
@@ -74,7 +80,7 @@ class WorkspacePluginBindings:
 
     def _signature(self, target: WorkspaceTarget) -> tuple[object, ...]:
         owner = self.registry.backend_owner(target.key)
-        return (target.backend_url, target.desired_running, target.connection_error,
+        return (target.target_generation, target.backend_url, target.desired_running, target.connection_error,
                 owner.contract.generation if owner else None,
                 owner.process.pid if owner and owner.process else None, owner.error if owner else None)
 
@@ -87,6 +93,23 @@ class WorkspacePluginBindings:
             self.states[state.workspace_id] = state
             self.runtime._publish()
 
+    def host_plugin_statuses(self) -> list[PluginSlotStatusDTO]:
+        slots: list[PluginSlotStatusDTO] = []
+        for workspace_id, target in self._targets().items():
+            snapshot = self.snapshots.get(workspace_id)
+            state = self.states.get(workspace_id)
+            if snapshot is None or state is None or state.state == "stopped" or target.connection_error is not None:
+                continue
+            owner = self.registry.backend_owner(target.key)
+            if owner is not None:
+                current = target.desired_running and owner.contract.generation == snapshot.backend_generation
+            else:
+                current = (not target.managed and target.backend_id == snapshot.backend_id
+                           and self._external_snapshot_routes.get(workspace_id) == (target.target_generation, target.backend_url))
+            if current:
+                slots.extend(snapshot.host_plugins)
+        return slots
+
     def request_refresh(self, workspace_id: str) -> WorkspacePluginConfigurationDTO:
         self._require_accepting_handoffs()
         target = self.registry.resolve((self.registry.gateway_id, workspace_id))
@@ -94,9 +117,7 @@ class WorkspacePluginBindings:
             raise ValueError("配置通知必须属于原生工作区")
         self._pending.add(workspace_id)
         self._changed.set()
-        previous = self.snapshots.get(workspace_id)
-        state = WorkspacePluginConfigurationDTO(workspace_id=workspace_id, state="waiting",
-            revision=previous.revision if previous else None)
+        state = self.states.get(workspace_id) or WorkspacePluginConfigurationDTO(workspace_id=workspace_id, state="waiting")
         self._set_state(state)
         return state
 
@@ -167,7 +188,7 @@ class WorkspacePluginBindings:
                 json={"operation": candidate.operation.model_dump(mode="json"),
                       "fencing_token": candidate.fencing_token.get_secret_value()},
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                         "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
             )
             if response.status_code == 409:
                 raise ValueError(str(response.json()["detail"]))
@@ -245,6 +266,7 @@ class WorkspacePluginBindings:
                         continue
                     if self.snapshots.pop(workspace_id, None) is not None and self.on_references_changed:
                         self.on_references_changed()
+                    self._external_snapshot_routes.pop(workspace_id, None)
                     if self.states.pop(workspace_id, None) is not None:
                         self.runtime._publish()
                     self._pending.discard(workspace_id)
@@ -296,12 +318,26 @@ class WorkspacePluginBindings:
             return
         # 已提交期望与运行状态分开：非法包／启动失败不得修改原 enabled。
         self.snapshots[workspace_id] = snapshot
+        if self.registry.backend_owner(target.key) is None and not target.managed:
+            self._external_snapshot_routes[workspace_id] = target.target_generation, target.backend_url
+        else:
+            self._external_snapshot_routes.pop(workspace_id, None)
+        if snapshot.host_plugins != (previous.host_plugins if previous is not None else []):
+            self.runtime._publish()
         if self.on_references_changed and (
             previous is None or previous.referenced_bindings != snapshot.referenced_bindings
         ):
             self.on_references_changed()
+        bindings = gateway_workspace_bindings(snapshot.bindings)
+        current_state = self.states.get(workspace_id)
+        if (startup_generation is None and previous is not None
+                and (previous.backend_id, previous.backend_generation) == (snapshot.backend_id, snapshot.backend_generation)
+                and current_state is not None and current_state.state in {"ready", "failed"}
+                and previous.parameters == snapshot.parameters and gateway_workspace_bindings(previous.bindings) == bindings):
+            self._set_state(current_state.model_copy(update={"revision": snapshot.revision}))
+            return
         try:
-            results = await self.runtime.apply_scope(snapshot.bindings, revision=snapshot.revision, workspace_id=workspace_id,
+            results = await self.runtime.apply_scope(bindings, revision=snapshot.revision, workspace_id=workspace_id,
                                                      parameters=snapshot.parameters)
         except (ValueError, RuntimeError) as error:
             self._set_state(WorkspacePluginConfigurationDTO(
@@ -331,8 +367,8 @@ class WorkspacePluginBindings:
             response = await self.runtime.client.post(route.base_url + "/api/internal/service-plugins/initialize",
                 json=creation.model_dump(mode="json"),
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": target.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": target.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             response.raise_for_status()
             result = APIResponse[bool].model_validate_json(response.content)
             if result.code != 0 or result.data is not True or result.request_id != request_id:
@@ -354,8 +390,8 @@ class WorkspacePluginBindings:
             route = routes[0]
             response = await self.runtime.client.get(route.base_url + "/api/internal/service-plugins/bindings",
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": target.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": target.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             response.raise_for_status()
             result = APIResponse[WorkspacePluginSnapshot].model_validate_json(response.content)
             return self._confirm_owner_receipt(route, result, workspace_id=target.workspace_id,
@@ -375,6 +411,29 @@ class WorkspacePluginBindings:
         self.registry.confirm_backend_management_identity(route, receipt.backend_id)
         return receipt
 
+    async def recover_host_plugin(self, payload: RestartPluginRequest, request_id: str) -> PluginSlotStatusDTO:
+        workspace_id = payload.workspace_id
+        if workspace_id is None:
+            raise ValueError("进程内插件恢复缺少 Workspace 身份")
+        with self.registry.backend_management_routes(workspace_ids=(workspace_id,)) as routes:
+            route, = routes
+            response = await self.runtime.client.post(
+                route.base_url + "/api/internal/service-plugins/recover",
+                json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}),
+                headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
+                         "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
+            )
+            if response.status_code == 409:
+                raise ValueError(str(response.json()["detail"]))
+            response.raise_for_status()
+            result = APIResponse[WorkspacePluginRecoveryReceipt].model_validate_json(response.content)
+            status = self._confirm_owner_receipt(route, result, workspace_id=workspace_id, request_id=request_id).status
+            if (status.gateway_id, status.binding.workspace_id, status.binding.package_id,
+                    status.binding.plugin_id, status.binding.package_version) != (
+                    payload.gateway_id, workspace_id, payload.package_id, payload.plugin_id, payload.package_version):
+                raise ValueError("Workspace 插件恢复回执归属不符")
+        return status
+
     async def deliver_parameters(self, binding: PluginBinding, revision: str) -> dict[str, JsonValue]:
         """只在新实例启动时读取原 owner；不缓存或写入接管材料。"""
         assert binding.workspace_id is not None
@@ -385,8 +444,8 @@ class WorkspacePluginBindings:
                 json=PluginParameterDeliveryRequest(binding=binding, revision=revision,
                     configuration_schema=self.runtime.declaration(binding).contributes.configuration).model_dump(mode="json"),
                 headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                         "X-BoxTeam-Workspace-Id": binding.workspace_id,
-                         "X-BoxTeam-Gateway-Id": self.registry.gateway_id})
+                         "X-Backyard-Workspace-Id": binding.workspace_id,
+                         "X-Backyard-Gateway-Id": self.registry.gateway_id})
             if response.status_code == 409:
                 try:
                     body = response.json()
@@ -429,7 +488,7 @@ class WorkspacePluginBindings:
                     response = await self.runtime.client.post(
                         route.base_url + "/api/internal/service-plugins/package-references", json=payload,
                         headers={"X-Local-Token": get_gateway_local_token(), "X-Request-ID": request_id,
-                                 "X-BoxTeam-Workspace-Id": workspace_id, "X-BoxTeam-Gateway-Id": self.registry.gateway_id},
+                                 "X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Gateway-Id": self.registry.gateway_id},
                     )
                     response.raise_for_status()
                     result = APIResponse[WorkspacePluginPackageReferences].model_validate_json(response.content)

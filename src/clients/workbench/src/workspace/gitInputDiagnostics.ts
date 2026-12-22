@@ -12,7 +12,7 @@ import { DiagnosticCodes, gitLineLengthMessage, gitWhitespaceMessage, gitWrapMes
 
 const keys = ['git.inputValidation', 'git.inputValidationLength', 'git.inputValidationSubjectLength'];
 const owner = 'git';
-const applyInputFix = '_boxteam.git.applyInputFix';
+const applyInputFix = '_backyard.git.applyInputFix';
 
 CommandsRegistry.registerCommand(applyInputFix, (accessor, resource: URI, version: number,
   edits: { range: Range; text: string }[]) => {

@@ -104,7 +104,7 @@ async def provider_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Asyn
         try:
             service.validate_workspace_config()
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test",
-                                   headers={"X-BoxTeam-Gateway-Id": GATEWAY, "X-Request-ID": "provider-edit"}) as client:
+                                   headers={"X-Backyard-Gateway-Id": GATEWAY, "X-Request-ID": "provider-edit"}) as client:
                 yield ProviderCase(client, service, source, workspace, app)
         finally:
             await service.close()
@@ -417,7 +417,7 @@ async def test_selected_model_preflight_reports_values_and_both_origins_without_
         "temperature": 0.25, "top_p": None, "max_tokens": 64,
         "extra_body": {"switch": False, "nullable": None},
     }
-    header_placeholder = "boxteam-redacted:/settings/model_options/request_options/default_headers/x-route"
+    header_placeholder = "backyard-redacted:/settings/model_options/request_options/default_headers/x-route"
     assert inspected["options"]["request_options"]["default_headers"] == {"x-route": header_placeholder}
     assert inspected["options"]["api_mode"]["supports_reasoning"] == {}
     origins = {origin["path"]: origin for origin in inspected["origins"]}
@@ -646,7 +646,7 @@ async def test_source_preflight_and_save_reject_invalid_current_references_and_s
         case.service.set_workspace_default_model_plan("default", "edit-main")
         del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
         for agent in payload["settings"]["workspace"]["agents"].values():
-            agent["model_plan_id"] = "default"
+            agent.pop("model_plan_id")
     url = f'/api/v1/config/sources/{document["source_key"]}'
     original = case.source.read_bytes()
     snapshot = case.service.get_snapshot()
@@ -755,7 +755,7 @@ async def test_saved_candidate_rechecks_defaults_changed_after_source_replace(
     payload = parse_source_text(document["jsonc"])
     del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
     for agent in payload["settings"]["workspace"]["agents"].values():
-        agent["model_plan_id"] = "default"
+        agent.pop("model_plan_id")
     request = _request(document, payload, "provider-defaults-recover")
 
     async def fail_apply(*_args):
@@ -789,7 +789,7 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
     payload = parse_source_text(document["jsonc"])
     del payload["settings"]["workspace"]["llm"]["model_plans"]["edit-main"]
     for agent in payload["settings"]["workspace"]["agents"].values():
-        agent["model_plan_id"] = "default"
+        agent.pop("model_plan_id")
     request = _request(document, payload, "provider-pending-restart")
 
     async def require_restart(*_args):

@@ -33,7 +33,7 @@ async def test_structured_user_attachment_message_boundaries_in_real_browser(req
         subprocess.run,
         ["node", str(script_path)],
         cwd=project_root,
-        env=os.environ | {"BOXTEAM_PROJECT_ROOT": str(project_root)},
+        env=os.environ | {"BACKYARD_PROJECT_ROOT": str(project_root)},
         capture_output=True,
         text=True,
         timeout=120,

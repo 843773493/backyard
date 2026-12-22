@@ -6,7 +6,7 @@
 SSH 远程连接 SHALL（必须）只转发远程 Gateway 控制端点，MUST NOT（不得）直接转发远程 Workspace API、Terminal Manager 或 Browser Manager 端点。
 
 #### Scenario: 建立远程连接
-- **WHEN** 用户通过 SSH 连接远程 BoxTeam 安装
+- **WHEN** 用户通过 SSH 连接远程 Backyard 安装
 - **THEN** 本地 Gateway 在导入远程 Gateway 直接管理的工作区之前验证其协议
 
 #### Scenario: 两个入口访问同一原生 Gateway
@@ -38,6 +38,8 @@ SSH 远程连接 SHALL（必须）只转发远程 Gateway 控制端点，MUST NO
 A 通过 SSH 连接 B 时，A SHALL 默认阻止 B 在联邦通道上主动发起的业务请求。A 发起的访问、既有订阅返回和心跳继续工作。A SHALL 在访问本机数据或转发前拒绝未确认的请求，保留每条连接的一项待确认状态。A 的 Workbench SHALL 通过原实时通道优先显示原生非模态通知，并在「连接」页提供当前状态、允许、拒绝和撤销操作。关闭通知继续阻止访问，重复请求不重复弹出。仅 A 本机管理身份可提交决定，授权后由 B 显式发起新请求。
 
 授权 SHALL 绑定 A 的连接登记、B 的 Gateway ID 和握手公钥。同一身份重连保持决定，删除连接或身份变更后重新确认。B 的访问仍须通过 A 和实际资源 owner 的业务授权。B 通过 A 访问第三台 Gateway 时，还须获得 A 联邦策略对该主体的显式中继授权。
+
+A 主动访问 B 的工作区管理权限 SHALL 由 B 按 `multi-workspace-backend-mounting` 的 SSH 配对合同判定。正向权限仅随 B 的本机凭据签发记录生效，B 主动发起请求仍须通过 A 的反向准入。
 
 #### Scenario: 首次反向访问、批准与撤销
 - **WHEN** B 首次尝试发现 A 的会话，用户在 A 的 Workbench 通知中批准，B 发起新的发现请求
@@ -84,6 +86,15 @@ Gateway-to-Gateway 调用 MUST（必须）使用与浏览器本地认证分离�
 - **THEN** 远端签发命令按 SSH 隧道使用的远程 Gateway 端口定位运行实例，由该实例的凭据库签发短期、限定作用域的凭据，且不向浏览器暴露该凭据
 - **AND** 同机多实例由所选端口区分；只有目标 Gateway 进程或其 Launcher 持有该监听端口，且 SSH 用户能访问该实例的身份和凭据库时才可签发
 - **AND** 签发命令省略端口时使用默认端口 8014；连接测试和签发通过非交互 SSH 执行，使用独立的标准输入
+
+#### Scenario: 自动找到远端发行 CLI
+- **WHEN** 远端连接未配置 `remote_pair_command`
+- **THEN** 通过远端 SSH 环境选择查找方式，在 POSIX 目标的 PATH 和 `$HOME/.local/bin` 中查找 `bkyd` 或 `bkyd-insiders`，在 Windows 目标的 PATH 和当前用户安装登记中查找发行 CLI
+- **AND** 使用选定 CLI 签发一次；查找不到时报告如何配置，签发失败时返回原错误
+
+#### Scenario: 配置源码或便携实例的配对命令
+- **WHEN** 连接配置了 `remote_pair_command`
+- **THEN** 直接执行配置的命令并传入同一组签发参数
 
 #### Scenario: 重连端口指向其他实例
 - **WHEN** 已配对连接请求重新签发凭据，但该端口的 Gateway 身份发生变化
@@ -134,7 +145,7 @@ Gateway 之间 MUST（必须）交换协议版本，并 SHALL（必须）拒绝�
 
 本地 Gateway SHALL（必须）只监听和应用自己的 Gateway 配置。涉及远程 Gateway 的配置、重启或运行时生命周期变化 MUST（必须）发送给拥有该目标的远程 Gateway 处理；本地 Gateway 只能更新远程工作区投影和展示远程应用结果，不得直接写入远程工作区或绕过远程生命周期。
 
-远程 Workspace 的 pending candidate SHALL（必须）由远程 Workspace 配置域保存和读取。委托链只能传递绑定远程 Workspace/config domain/candidate 的不透明 candidate_ref，并接收远程 generation health proof、promotion 或 recovery 结果；本地 Gateway 不得读取远程或本地 Workspace `.boxteam/` SQLite，也不得把候选 payload 或秘密复制到本地 registry/projection。
+远程 Workspace 的 pending candidate SHALL（必须）由远程 Workspace 配置域保存和读取。委托链只能传递绑定远程 Workspace/config domain/candidate 的不透明 candidate_ref，并接收远程 generation health proof、promotion 或 recovery 结果；本地 Gateway 不得读取远程或本地 Workspace `.bkyd/` SQLite，也不得把候选 payload 或秘密复制到本地 registry/projection。
 
 #### Scenario: 修改本地 Gateway 配置中的远程目标
 - **WHEN** 用户修改本地 Gateway 中远程 Gateway 的连接参数

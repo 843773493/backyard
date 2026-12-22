@@ -6,7 +6,7 @@ import {
   parseLinuxProcStat,
   parsePosixPsStat,
   parsePosixSessionProcesses,
-} from "@boxteam/plugin-sdk/process-lifecycle";
+} from "@backyard/plugin-sdk/process-lifecycle";
 
 test("Linux stat 保留退出状态与身份，命令名中的空格和右括号不改变字段位置", () => {
   const fields = ["Z", "1", "4312", "4312", ...Array(15).fill("0"), "1000"];
@@ -188,7 +188,7 @@ function observeNativeFailure(scenario, failSink = false) {
     console.log(JSON.stringify({ signals, result, failed: Boolean(failure) }));
   `;
   return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "--eval", source,
-    JSON.stringify([import.meta.resolve("@boxteam/plugin-sdk/process-lifecycle"), scenario, failSink])],
+    JSON.stringify([import.meta.resolve("@backyard/plugin-sdk/process-lifecycle"), scenario, failSink])],
   { encoding: "utf8", timeout: 5000 }));
 }
 
@@ -262,7 +262,7 @@ function observeForkDuringTermination(signal, explicitIdentity) {
   `;
   const stdout = execFileSync(process.execPath, [
     "--input-type=module", "--eval", source,
-    JSON.stringify([import.meta.resolve("@boxteam/plugin-sdk/process-lifecycle"), signal, explicitIdentity]),
+    JSON.stringify([import.meta.resolve("@backyard/plugin-sdk/process-lifecycle"), signal, explicitIdentity]),
   ], { encoding: "utf8", timeout: 5000 });
   return JSON.parse(stdout);
 }

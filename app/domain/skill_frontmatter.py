@@ -1,7 +1,7 @@
 """SKILL.md 安全 frontmatter parser。
 
 只将唯一、有界的 name 和 description 标量写入 metadata，activation 保留精确正文。
-BoxTeam 使用行式标量文法。工作区 Codex 来源读取 YAML 语法树中的这两个字段，
+Backyard 使用行式标量文法。工作区 Codex 来源读取 YAML 语法树中的这两个字段，
 允许附加 metadata，拒绝锚点、别名和显式标签。
 """
 

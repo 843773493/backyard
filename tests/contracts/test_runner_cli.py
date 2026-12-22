@@ -44,7 +44,7 @@ INVALID_ARGUMENTS = [
 def run_runner(project: Path, arguments: list[str], sentinel: Path) -> subprocess.CompletedProcess[str]:
     environment = {
         **os.environ,
-        "BOXTEAM_PROJECT_ROOT": str(project),
+        "BACKYARD_PROJECT_ROOT": str(project),
         "CLI_SENTINEL": str(sentinel),
     }
     return subprocess.run(
@@ -257,7 +257,7 @@ def workspace_services_project(tmp_path: Path) -> tuple[Path, Path]:
 def run_workspace_services(project: Path, marker: Path, *, fail_runtime: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         ["bun", str(WORKSPACE_SERVICES_RUNNER)], cwd=project,
-        env={**os.environ, "BOXTEAM_PROJECT_ROOT": str(project), "RUNTIME_MARKER": str(marker), "FAIL_RUNTIME": fail_runtime},
+        env={**os.environ, "BACKYARD_PROJECT_ROOT": str(project), "RUNTIME_MARKER": str(marker), "FAIL_RUNTIME": fail_runtime},
         capture_output=True, text=True, timeout=10, check=False,
     )
 

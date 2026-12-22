@@ -206,7 +206,7 @@ async def probe_case(request: pytest.FixtureRequest, catalog: Catalog, tmp_path:
                 "request_options": {}},
         }}}}
     install_user_configuration(config_root=tmp_path, profile="default", workspace_root=workspace)
-    source = workspace / ".boxteam/workspace.jsonc"
+    source = workspace / ".bkyd/workspace.jsonc"
     source.write_text(json.dumps(payload), encoding="utf-8")
     user_source = tmp_path / "workspace.jsonc"
     store = WorkspaceStateStore(workspace_root=workspace)
@@ -232,7 +232,7 @@ async def probe_case(request: pytest.FixtureRequest, catalog: Catalog, tmp_path:
                         await serving
                     await asyncio.sleep(0.001)
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}",
-                headers={"X-BoxTeam-Gateway-Id": GATEWAY, "X-Request-ID": "catalog-request"}) as client:
+                headers={"X-Backyard-Gateway-Id": GATEWAY, "X-Request-ID": "catalog-request"}) as client:
                 yield ProbeCase(service, store, client, payload, source, user_source)
         finally:
             server.should_exit = True

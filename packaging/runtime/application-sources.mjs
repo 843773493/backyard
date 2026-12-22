@@ -4,10 +4,11 @@ import { buildPluginSdk } from "../../scripts/plugins/build-sdk.mjs";
 import { buildBrowserWindowClient } from "../../scripts/build-browser-window-client.mjs";
 
 import { buildRipgrep } from "../../scripts/build-ripgrep.mjs";
+import { brandingDirectory, brandingIcons } from "../../resources/branding/branding.mjs";
 
 const PYTHON_CACHE_DIRECTORY_PATH = `${path.sep}__pycache__${path.sep}`;
 
-export function copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow = false } = {}) {
+export function copyApplicationSources(projectRoot, applicationRoot, { nativeBrowserWindow = false, edition } = {}) {
   buildRipgrep({ projectRoot, outputRoot: applicationRoot });
   if (nativeBrowserWindow) buildBrowserWindowClient({ projectRoot, outputRoot: applicationRoot });
   const copyOptions = {
@@ -30,8 +31,8 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
     copyOptions,
   );
   cpSync(
-    path.join(projectRoot, "packages/process-runtime/bindings/python/boxteam_process_runtime.py"),
-    path.join(applicationRoot, "boxteam_process_runtime.py"),
+    path.join(projectRoot, "packages/process-runtime/bindings/python/backyard_process_runtime.py"),
+    path.join(applicationRoot, "backyard_process_runtime.py"),
   );
   const nodeProcessBinding = "packages/process-runtime/bindings/node/process-runtime.mjs";
   mkdirSync(path.dirname(path.join(applicationRoot, nodeProcessBinding)), { recursive: true });
@@ -39,13 +40,29 @@ export function copyApplicationSources(projectRoot, applicationRoot, { nativeBro
   cpSync(
     path.join(projectRoot, "configs"),
     path.join(applicationRoot, "configs"),
-    copyOptions,
+    {
+      ...copyOptions,
+      filter(source) {
+        return copyOptions.filter(source)
+          && source !== path.join(projectRoot, "configs", "workspace_dev.jsonc")
+          && source !== path.join(projectRoot, "configs", "tests");
+      },
+    },
   );
   cpSync(
     path.join(projectRoot, "resources"),
     path.join(applicationRoot, "resources"),
-    copyOptions,
+    {
+      ...copyOptions,
+      filter(source) {
+        return copyOptions.filter(source) && source !== path.join(projectRoot, "resources", "branding");
+      },
+    },
   );
+  const icons = brandingDirectory(projectRoot, edition);
+  const stagedBranding = path.join(applicationRoot, "resources", "branding");
+  mkdirSync(stagedBranding, { recursive: true });
+  for (const name of brandingIcons) cpSync(path.join(icons, name), path.join(stagedBranding, name));
   cpSync(
     path.join(projectRoot, "src", "shared"),
     path.join(applicationRoot, "src", "shared"),
@@ -91,6 +108,6 @@ export function writeApplicationNodeManifest(projectRoot, applicationRoot, { nod
   mkdirSync(path.dirname(path.join(applicationRoot, relative)), { recursive: true });
   cpSync(sdk.archive, path.join(applicationRoot, relative));
   const manifest = JSON.parse(readFileSync(path.join(projectRoot, "packaging/runtime/node-package.json"), "utf8"));
-  manifest.dependencies["@boxteam/plugin-sdk"] = `file:${relative}`;
+  manifest.dependencies["@backyard/plugin-sdk"] = `file:${relative}`;
   writeFileSync(path.join(applicationRoot, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
 }

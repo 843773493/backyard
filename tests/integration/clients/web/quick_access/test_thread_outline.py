@@ -10,7 +10,7 @@ from typing import cast
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.testing.model_stream import build_cassette, chat_completion_frames
 from tests.harness.python.run_context import TestRunContext
@@ -18,7 +18,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.support.developer_tools import (
     enable_developer_tools_plugins,
@@ -36,7 +36,7 @@ from tests.support.processes.gateway import (
 
 async def test_thread_outline_pages_preview_cancel_and_accept(
     request: pytest.FixtureRequest, chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
     prepared_developer_tools_package: Path,
     web_workbench_assets: Path, search_gateway_port: int,
 ) -> None:
@@ -44,11 +44,11 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
     assert chromium, "Thread 大纲验收需要 Chromium"
     backend_url, workspace, replay = chat_backend
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = await asyncio.to_thread(start_gateway_process, workspace_root=workspace,
         default_backend_url=backend_url, port=search_gateway_port,
-        artifacts_dir=context.artifacts_dir / "gateway", boxteam_home=chat_backend_boxteam_home,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)})
+        artifacts_dir=context.artifacts_dir / "gateway", backyard_home=chat_backend_backyard_home,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)})
     model = "browser-chat-tool-loop-stub"
     endpoint = integration_ports_for_file(Path(request.node.path)).port(10)
     interactions = [cast(list[object], build_cassette(asset_id="thread-outline", model=model,
@@ -71,10 +71,10 @@ async def test_thread_outline_pages_preview_cancel_and_accept(
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, supervised_command, cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
-                     "BOXTEAM_OUTLINE_INTERACTIONS": json.dumps(interactions),
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                     "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "thread-outline-failure.png"),
+                     "BACKYARD_OUTLINE_INTERACTIONS": json.dumps(interactions),
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                     "BACKYARD_BROWSER_SCREENSHOT_PATH": str(context.artifacts_dir / "thread-outline-failure.png"),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=750, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout)

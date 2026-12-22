@@ -96,7 +96,7 @@ async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
     assert detail_response.headers["X-Request-ID"] == detail_response.json()["request_id"]
     assert private_paths[0] in failed["error"]
     assert detail_response.json()["data"]["run"]["error"] == failed["error"]
-    with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+    with sqlite3.connect((case.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT error FROM persistent_task_runs WHERE run_id=?", (run["run_id"],)).fetchone() == (failed["error"],)
         assert connection.execute("SELECT reason FROM persistent_tasks WHERE task_id=?", (task["task_id"],)).fetchone() == (failed["error"],)
     assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
@@ -163,7 +163,7 @@ async def test_execution_source_failure_preserves_committed_history_and_resumes_
     assert response.headers["X-Request-ID"] == response.json()["request_id"]
     assert any(record.name == "app.core.failures" and f"{type(raw_error).__name__}:" in record.getMessage()
                and "/private/completion-store.sqlite" in record.getMessage() for record in caplog.records)
-    with sqlite3.connect((case.workspace / ".boxteam/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
+    with sqlite3.connect((case.workspace / ".bkyd/state/workspace.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
         assert connection.execute("SELECT reason FROM persistent_tasks WHERE task_id=?", (task["task_id"],)).fetchone() == (reason,)
         assert connection.execute("SELECT COUNT(*) FROM persistent_task_runs WHERE task_id=?", (task["task_id"],)).fetchone() == (0,)
     before = saver.execution_completions(session_id, thread_id, after_commit_id=0)

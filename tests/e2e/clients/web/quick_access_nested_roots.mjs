@@ -3,7 +3,7 @@ import { searchReceipt } from '../../../support/workbench/search-observation.mjs
 
 /** 原 Search Editor 通过实际 QueryBuilder 取得父子分支及各自选项，不手工提供查询结果。 */
 export async function verifyNestedSearchRoots({ page, command, target, result }) {
-  const resource = name => page.evaluate(({ target, name }) => globalThis.workbench.URI.from({ scheme: 'boxteam-file', authority: target.gatewayId,
+  const resource = name => page.evaluate(({ target, name }) => globalThis.workbench.URI.from({ scheme: 'backyard-file', authority: target.gatewayId,
     path: `/${target.workspaceId}/${encodeURIComponent(target.rootUri)}${name ? '/' + name : ''}` }).toString(), { target, name });
   result.phase = 'create-real-dirty-models';
   for (const [name, body] of [['nested/drop.txt', 'partitionword EXCLUDED DRAFT'], ['nested/keep.md', 'partitionword ACCEPTED DRAFT']]) {

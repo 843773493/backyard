@@ -35,7 +35,7 @@ def _write_zip(source: Path, archive: Path) -> None:
 def _change_sdk_identity(source: Path, *, name: str | None = None, version: str | None = None) -> None:
     manifest_path = source / "package.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    dependency = manifest["dependencies"]["@boxteam/plugin-sdk"]
+    dependency = manifest["dependencies"]["@backyard/plugin-sdk"]
     relative = dependency.removeprefix("file:")
     sdk_archive = source / relative
     with tarfile.open(sdk_archive, "r:gz") as bundle:
@@ -60,15 +60,15 @@ def _change_sdk_identity(source: Path, *, name: str | None = None, version: str 
     new_archive = source / new_relative
     new_archive.parent.mkdir(parents=True)
     sdk_archive.rename(new_archive)
-    manifest["dependencies"]["@boxteam/plugin-sdk"] = f"file:{new_relative}"
+    manifest["dependencies"]["@backyard/plugin-sdk"] = f"file:{new_relative}"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     lock_path = source / "bun.lock"
     lock = commentjson.loads(lock_path.read_text(encoding="utf-8"))
-    old_reference = lock["packages"]["@boxteam/plugin-sdk"]
-    lock["workspaces"][""]["dependencies"]["@boxteam/plugin-sdk"] = f"file:{new_relative}"
-    lock["packages"]["@boxteam/plugin-sdk"] = [
-        f"@boxteam/plugin-sdk@{new_relative}", old_reference[1],
+    old_reference = lock["packages"]["@backyard/plugin-sdk"]
+    lock["workspaces"][""]["dependencies"]["@backyard/plugin-sdk"] = f"file:{new_relative}"
+    lock["packages"]["@backyard/plugin-sdk"] = [
+        f"@backyard/plugin-sdk@{new_relative}", old_reference[1],
         "sha512-" + base64.b64encode(hashlib.sha512(new_archive.read_bytes()).digest()).decode(),
     ]
     lock_path.write_text(json.dumps(lock), encoding="utf-8")
@@ -86,7 +86,7 @@ def test_directory_and_zip_install_preserve_source_identity_in_two_homes(
     shutil.copytree(
         prepared_developer_tools_package,
         source,
-        ignore=shutil.ignore_patterns(".boxteam-plugin.json"),
+        ignore=shutil.ignore_patterns(".backyard-plugin.json"),
         copy_function=shutil.copyfile,
     )
     archive = artifacts / "developer-tools.zip"
@@ -104,12 +104,12 @@ def test_directory_and_zip_install_preserve_source_identity_in_two_homes(
         for index, first_source in enumerate(("directory", "zip")):
             workspace = Path(integration_workspace_root_path) / f"home-{index}"
             workspace.mkdir(parents=True, exist_ok=True)
-            home = context.boxteam_home_for_node(f"{request.node.nodeid}-home-{index}")
+            home = context.backyard_home_for_node(f"{request.node.nodeid}-home-{index}")
             gateway = start_gateway_process(
                 workspace_root=workspace,
                 default_backend_url="http://127.0.0.1:1",
                 port=unused_tcp_port_factory(),
-                boxteam_home=home,
+                backyard_home=home,
                 artifacts_dir=artifacts / f"gateway-{index}",
             )
             cleanup.callback(close_gateway_process, gateway)
@@ -137,7 +137,7 @@ def test_directory_and_zip_install_preserve_source_identity_in_two_homes(
                 if index == 0:
                     manifest_path, lock_path = source / "package.json", source / "bun.lock"
                     original_manifest, original_lock = manifest_path.read_bytes(), lock_path.read_bytes()
-                    sdk_relative = json.loads(original_manifest)["dependencies"]["@boxteam/plugin-sdk"].removeprefix("file:")
+                    sdk_relative = json.loads(original_manifest)["dependencies"]["@backyard/plugin-sdk"].removeprefix("file:")
                     sdk_archive = source / sdk_relative
                     original_sdk_archive = sdk_archive.read_bytes()
 
@@ -160,14 +160,14 @@ def test_directory_and_zip_install_preserve_source_identity_in_two_homes(
                         elif case == "escape":
                             manifest = json.loads(original_manifest)
                             escaped = "vendor/sdk/../../outside.tgz"
-                            manifest["dependencies"]["@boxteam/plugin-sdk"] = f"file:{escaped}"
+                            manifest["dependencies"]["@backyard/plugin-sdk"] = f"file:{escaped}"
                             manifest_path.write_text(json.dumps(manifest))
                             lock = commentjson.loads(original_lock)
-                            lock["workspaces"][""]["dependencies"]["@boxteam/plugin-sdk"] = f"file:{escaped}"
-                            lock["packages"]["@boxteam/plugin-sdk"][0] = f"@boxteam/plugin-sdk@{escaped}"
+                            lock["workspaces"][""]["dependencies"]["@backyard/plugin-sdk"] = f"file:{escaped}"
+                            lock["packages"]["@backyard/plugin-sdk"][0] = f"@backyard/plugin-sdk@{escaped}"
                             lock_path.write_text(json.dumps(lock))
                         elif case == "wrong-name":
-                            _change_sdk_identity(source, name="@boxteam/other-sdk")
+                            _change_sdk_identity(source, name="@backyard/other-sdk")
                         else:
                             _change_sdk_identity(source, version="0.0.999")
 

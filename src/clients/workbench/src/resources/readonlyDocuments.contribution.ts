@@ -13,7 +13,7 @@ import { UnavailableReadonlyDocumentInput } from './readonlyDocuments.js';
 
 /** 复用原占位界面和组关闭操作，坏记录不消失，也不阻塞同组其它资源恢复。 */
 class UnavailableReadonlyDocumentPane extends EditorPlaceholder {
-  static readonly ID = 'boxteam.editor.unavailableReadonlyDocument';
+  static readonly ID = 'backyard.editor.unavailableReadonlyDocument';
   constructor(group: IEditorGroup, @ITelemetryService telemetry: ITelemetryService,
     @IThemeService themes: IThemeService, @IStorageService storage: IStorageService) {
     super(UnavailableReadonlyDocumentPane.ID, group, telemetry, themes, storage);

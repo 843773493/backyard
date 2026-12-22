@@ -64,7 +64,7 @@ def proxy_endpoint(request: pytest.FixtureRequest, opencode_requests):
         def do_POST(self):
             requests.append((self.path, self.headers.get("Proxy-Authorization")))
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            if body.get("model") == "boxteam-opencode-proxy-test":
+            if body.get("model") == "backyard-opencode-proxy-test":
                 opencode_requests.append((self.headers.get("x-opencode-session"), body))
             streaming = body.get("stream", False)
             if streaming:
@@ -222,7 +222,7 @@ def https_origin_and_proxy(request: pytest.FixtureRequest):
     certificates.mkdir()
     now = datetime.now(UTC)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Boxteam test CA")])
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Backyard test CA")])
     ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
           .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
           .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
@@ -495,7 +495,7 @@ async def test_opencode_go_uses_selected_proxy_and_sends_probe_session(
         monkeypatch.setenv(key, "http://127.0.0.1:1")
     model = build_model_from_provider(
         provider={
-            "provider_id": "go", "model_id": "probe", "model": "boxteam-opencode-proxy-test",
+            "provider_id": "go", "model_id": "probe", "model": "backyard-opencode-proxy-test",
             "endpoint": "http://upstream.invalid/v1", "api_key": "test-key", "custom_llm_provider": "opencode_go",
             "api_mode": {"protocol": "chat_completions", "streaming": streaming},
             "proxy_routes": ProxyRoutes.from_configuration(ExplicitProxy(url=endpoint)),

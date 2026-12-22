@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.skill_catalog import (
     build_workspace_skill_catalog,
@@ -23,7 +23,7 @@ from app.agents.skill_context import (
 )
 from app.agents.tools.skill_loading import create_skill_load_tool
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
@@ -98,16 +98,16 @@ def _write_shared_skill(root: Path, description: str, body: str) -> None:
 async def skill_catalog_owner(registry_db, request):
     saver, session, _connection, accepted = registry_db
     workspace = TestRunContext.from_test_file(Path(request.node.path)).workspace_root
-    workspace_skills = workspace / ".boxteam" / "skills"
+    workspace_skills = workspace / ".bkyd" / "skills"
     if workspace_skills.exists():
         shutil.rmtree(workspace_skills)
     workspace_skills.mkdir()
-    _write_shared_skill(get_boxteam_home() / "skills", "Gateway 共享来源", GATEWAY_BODY)
+    _write_shared_skill(get_backyard_home() / "skills", "Gateway 共享来源", GATEWAY_BODY)
     platform = bootstrap_resource_platform(workspace_root=workspace)
     files = platform.file_registry
     registry = ResourceRegistry()
     sources = accepted_gateway_skill_sources(
-        skills_root=get_boxteam_home() / "skills", gateway_id=GATEWAY_ID,
+        skills_root=get_backyard_home() / "skills", gateway_id=GATEWAY_ID,
         workspace_id=load_or_create_workspace_id(workspace),
         observation_channel=files.observation_channel,
     )
@@ -183,7 +183,7 @@ async def test_workspace_shadow_keeps_gateway_tracked_and_sealed_binding(
     initial = seal("gateway-catalog")
     gateway = restored_catalog(saver, initial).entries["shared"]
     assert gateway.entry_identity == f"skill-entry:gateway:{GATEWAY_ID}:shared"
-    assert gateway.display_uri == f"boxteam://gateway/{GATEWAY_ID}/resources/skills/shared/SKILL.md"
+    assert gateway.display_uri == f"backyard://gateway/{GATEWAY_ID}/resources/skills/shared/SKILL.md"
     assert gateway.body == GATEWAY_BODY
 
     frozen_activation = saver.load_sealed_resource_activation(
@@ -246,7 +246,7 @@ async def test_workspace_shadow_keeps_gateway_tracked_and_sealed_binding(
     # 新目录必须先由真实 watcher 接受，再由后台 producer 发布；不手工拼 binding。
     catalog_id = "skill-entry:workspace:catalog:catalog"
     previous_revision = registry.snapshot(catalog_id).revision
-    _write_shared_skill(files.workspace_root / ".boxteam" / "skills", "Workspace 同名覆盖", WORKSPACE_BODY)
+    _write_shared_skill(files.workspace_root / ".bkyd" / "skills", "Workspace 同名覆盖", WORKSPACE_BODY)
     async with asyncio.timeout(5):
         while registry.snapshot(catalog_id).revision == previous_revision:
             await asyncio.sleep(0.01)
@@ -255,7 +255,7 @@ async def test_workspace_shadow_keeps_gateway_tracked_and_sealed_binding(
     workspace = current_catalog.entries["shared"]
     assert workspace.entry_identity == "skill-entry:workspace:shared"
     assert workspace.display_uri == (
-        f"boxteam://workspace/{load_or_create_workspace_id(files.workspace_root)}/resources/skills/shared/SKILL.md"
+        f"backyard://workspace/{load_or_create_workspace_id(files.workspace_root)}/resources/skills/shared/SKILL.md"
     )
     assert workspace.body == WORKSPACE_BODY
     assert workspace.activation_revision != gateway.activation_revision
@@ -320,11 +320,11 @@ async def test_directory_read_failure_keeps_publication_alive_and_recovers(
     failure_type: type[PermissionError | RuntimeError | ValueError],
 ):
     _saver, _session, _thread, _accepted, registry, files, _manager = skill_catalog_owner
-    root = files.workspace_root / ".boxteam" / "skills"
+    root = files.workspace_root / ".bkyd" / "skills"
     catalog_id = "skill-entry:workspace:catalog:catalog"
     initial = registry.snapshot(catalog_id)
     assert initial.available
-    producer = next(task for task in asyncio.all_tasks() if task.get_name() == "boxteam-skill-catalog:same-name-skill-publication")
+    producer = next(task for task in asyncio.all_tasks() if task.get_name() == "backyard-skill-catalog:same-name-skill-publication")
     original_iterdir = Path.iterdir
     failure = (
         PermissionError(errno.EACCES, "固定根枚举失败", str(root))

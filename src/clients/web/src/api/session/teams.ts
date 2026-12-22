@@ -1,5 +1,5 @@
 import type { APIResponse } from "../../types/backend";
-import type { SessionTeamDirectoryDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { SessionTeamDirectoryDTO, TeamBoardDTO, TeamCreateRequest, TeamEventDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { requestJson, unwrapApiData, workspaceHeader } from "../http";
 
 export async function listSessionTeams(port: number, workspaceId: string, sessionId: string, details: boolean, signal: AbortSignal) {

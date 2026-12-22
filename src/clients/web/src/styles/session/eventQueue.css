@@ -25,7 +25,7 @@
   content: "▶";
   grid-column: 1;
   grid-row: 1;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   font-size: 9px;
   transition: transform 100ms ease-in-out;
 }
@@ -44,8 +44,8 @@
   grid-column: 2;
   min-width: 0;
   overflow: hidden;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -61,14 +61,14 @@
   flex-direction: column;
   gap: 8px;
   padding: 9px 10px 10px;
-  border-top: var(--bt-surface-border);
+  border-top: var(--bkyd-surface-border);
 }
 
 .event-queue-load-older {
   flex: 0 0 auto;
   padding: 2px 8px;
-  color: var(--bt-text-muted);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
   text-align: center;
 }
 
@@ -78,14 +78,14 @@
   gap: 6px;
   margin: 10px 10px 0;
   padding: 9px 10px;
-  border: 1px solid color-mix(in srgb, var(--bt-focus-border) 42%, var(--bt-border));
+  border: 1px solid color-mix(in srgb, var(--bkyd-focus-border) 42%, var(--bkyd-border));
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-hover-background) 66%, transparent);
+  background: color-mix(in srgb, var(--bkyd-hover-background) 66%, transparent);
 }
 
 .event-queue-key-trace-title {
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
   font-weight: 700;
 }
 
@@ -100,10 +100,10 @@
   max-width: 100%;
   border-radius: 999px;
   padding: 3px 8px;
-  background: var(--bt-surface-background);
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
+  background: var(--bkyd-surface-background);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
+  line-height: var(--bkyd-line-height-small);
   overflow-wrap: anywhere;
 }
 
@@ -117,10 +117,10 @@
 .event-queue-stats span {
   border-radius: 999px;
   padding: 2px 7px;
-  background: var(--bt-selection-muted-background);
-  color: var(--bt-text-primary);
-  font-size: var(--bt-font-size-small);
-  line-height: var(--bt-line-height-small);
+  background: var(--bkyd-selection-muted-background);
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size-small);
+  line-height: var(--bkyd-line-height-small);
   overflow-wrap: anywhere;
 }
 
@@ -130,23 +130,23 @@
   gap: 8px;
   align-items: start;
   padding: 7px 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-focus-border) 32%, var(--bt-border));
+  border: 1px solid color-mix(in srgb, var(--bkyd-focus-border) 32%, var(--bkyd-border));
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-hover-background) 58%, transparent);
-  font-size: var(--bt-font-size-small);
+  background: color-mix(in srgb, var(--bkyd-hover-background) 58%, transparent);
+  font-size: var(--bkyd-font-size-small);
   line-height: 1.5;
 }
 
 .event-queue-tool-summary span {
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
 }
 
 .event-queue-tool-summary code {
   min-width: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  color: var(--bt-text-primary);
-  font-family: var(--bt-font-family-mono);
+  color: var(--bkyd-text-primary);
+  font-family: var(--bkyd-font-family-mono);
 }
 
 .event-queue-input-summary {
@@ -154,15 +154,15 @@
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--bt-focus-border) 35%, var(--bt-border));
+  border: 1px solid color-mix(in srgb, var(--bkyd-focus-border) 35%, var(--bkyd-border));
   border-radius: 8px;
-  background: color-mix(in srgb, var(--bt-hover-background) 65%, transparent);
+  background: color-mix(in srgb, var(--bkyd-hover-background) 65%, transparent);
 }
 
 .event-queue-input-text {
-  font-size: var(--bt-font-size);
+  font-size: var(--bkyd-font-size);
   line-height: 1.5;
-  color: var(--bt-text-primary);
+  color: var(--bkyd-text-primary);
   overflow-wrap: anywhere;
 }
 
@@ -175,7 +175,7 @@
 .event-queue-attachments span {
   border-radius: 999px;
   padding: 2px 7px;
-  background: var(--bt-button-background);
-  color: var(--bt-button-foreground);
-  font-size: var(--bt-font-size-small);
+  background: var(--bkyd-button-background);
+  color: var(--bkyd-button-foreground);
+  font-size: var(--bkyd-font-size-small);
 }

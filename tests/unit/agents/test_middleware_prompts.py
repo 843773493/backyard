@@ -56,7 +56,7 @@ from app.services.infrastructure.workspace_file_watch_service import (
 @pytest.fixture
 def demo_skill_catalog(tmp_path: Path) -> PublishedSkillCatalog:
     """在隔离工作区构建装配测试所需的最小 SkillCatalog。"""
-    skill_dir = tmp_path / ".boxteam" / "skills" / "demo-skill"
+    skill_dir = tmp_path / ".bkyd" / "skills" / "demo-skill"
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
         "---\nname: demo-skill\ndescription: 装配测试 Skill\n---\n# demo\n",
@@ -266,11 +266,11 @@ def test_runtime_identity_separates_model_from_project_and_uses_relative_workspa
     assert by_id["R01"].content == "base prompt"
     identity = json.loads(by_id["R02"].content)
     assert identity["text"] == "测试身份说明"
-    assert ".boxteam" not in FILESYSTEM_SYSTEM_PROMPT
-    assert all(".boxteam" not in description for description in FILESYSTEM_TOOL_DESCRIPTIONS.values())
+    assert ".bkyd" not in FILESYSTEM_SYSTEM_PROMPT
+    assert all(".bkyd" not in description for description in FILESYSTEM_TOOL_DESCRIPTIONS.values())
     assert identity["runtime_facts"] == {
         "agent_id": "default", "workspace_root": ".",
-        "workspace_runtime_directory": ".boxteam/",
+        "workspace_runtime_directory": ".bkyd/",
         "identity_scope": "configured_candidates_not_actual_call",
         "configured_candidates": [
             {"provider_id": "backup_3", "model_id": "gpt-5.6-luna"},
@@ -334,5 +334,5 @@ def test_build_runtime_injects_selected_provider_and_relative_workspace_scope(
     identity = next(item for item in model_setup.instruction_producers if item.producer_id == "R02")
     facts = json.loads(identity.content)["runtime_facts"]
     assert facts["workspace_root"] == "."
-    assert facts["workspace_runtime_directory"] == ".boxteam/"
+    assert facts["workspace_runtime_directory"] == ".bkyd/"
     assert facts["configured_candidates"][0] == {"provider_id": "backup_3", "model_id": "gpt-5.6-luna"}

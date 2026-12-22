@@ -1,7 +1,7 @@
 import { consumeRealtimeSubscription } from './stream/realtime.js';
 import {  defineRealtimeEvent } from "../../../../shared/realtime.js";
 import { validatePluginConfigurationSchemasDTO } from '../../../../shared/sseRuntimeValidators.js';
-import { PluginConfigurationSchemasDTO, type PluginConfigurationSchemasRequest } from '../types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { PluginConfigurationSchemasDTO, type PluginConfigurationSchemasRequest } from '../types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 
 /** 只观察目标安装声明，完整快照由原安装 owner 提供，不启动插件。 */
 export async function watchPluginConfigurationSchemas(target: PluginConfigurationSchemasRequest, signal: AbortSignal,

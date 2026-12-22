@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DescMessage, JsonValue } from "@bufbuild/protobuf";
 import type { PluginRuntimeIdentity } from "./runtime.js";
-import type { PluginChannelDescriptor } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
+import type { PluginChannelDescriptor } from "./generated-json/backyard/gateway/v2/service_plugin.js";
 import type {
   ChannelAccountReconcileRequest,
   ChannelAccountRuntimeStatus,
@@ -15,12 +15,12 @@ import type {
   ChannelRuntimeEventDTO,
   ChannelSendRequest,
   ChannelTextLimits,
-} from "./generated-json/boxteam/gateway/v2/channels.js";
+} from "./generated-json/backyard/gateway/v2/channels.js";
 
 import { randomUUID } from "node:crypto";
 import { fromJson, toJson } from "@bufbuild/protobuf";
 import { failureMessage, formatFailureDiagnostic } from "./failures.js";
-import { PluginChannelDescriptorSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+import { PluginChannelDescriptorSchema } from "./generated/backyard/gateway/v2/service_plugin_pb.js";
 import {
   ChannelAccountReconcileRequestSchema,
   ChannelAccountReconcileResultSchema,
@@ -32,7 +32,7 @@ import {
   ChannelSendEventDTOSchema,
   ChannelSendRequestSchema,
   ChannelTextLimitsSchema,
-} from "./generated/boxteam/gateway/v2/channels_pb.js";
+} from "./generated/backyard/gateway/v2/channels_pb.js";
 
 const CHANNEL_PATHS = new Set([
   "/internal/plugin/channels",
@@ -200,8 +200,8 @@ export function createPluginChannels(
   parameters: Readonly<Record<string, unknown>> = {},
   logger: { error(...values: unknown[]): void },
 ) {
-  const raw = JSON.parse(process.env.BOXTEAM_PLUGIN_CHANNELS ?? "[]");
-  if (!Array.isArray(raw)) throw new TypeError("BOXTEAM_PLUGIN_CHANNELS 必须是数组");
+  const raw = JSON.parse(process.env.BACKYARD_PLUGIN_CHANNELS ?? "[]");
+  if (!Array.isArray(raw)) throw new TypeError("BACKYARD_PLUGIN_CHANNELS 必须是数组");
   const declarations = raw.map(value => toJson(PluginChannelDescriptorSchema,
     fromJson(PluginChannelDescriptorSchema, value, { ignoreUnknownFields: true }),
     { useProtoFieldName: true, alwaysEmitImplicit: true }) as unknown as PluginChannelDescriptor);
@@ -452,7 +452,7 @@ export function createPluginChannels(
         if (new Set(actualIds).size !== actualIds.length || JSON.stringify(actualIds) !== JSON.stringify(expectedIds)) {
           reject("通道账号协调回执必须完整覆盖原期望账号", 502);
         }
-        const result = protocol<import("./generated-json/boxteam/gateway/v2/channels.js").ChannelAccountReconcileResult>(
+        const result = protocol<import("./generated-json/backyard/gateway/v2/channels.js").ChannelAccountReconcileResult>(
           ChannelAccountReconcileResultSchema, {
           instance_id: identity.instance_id,
           registration_id: provider.registration.registration_id,

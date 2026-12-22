@@ -10,6 +10,7 @@ from functools import wraps
 import pytest
 
 from app.agents import agent_factory
+from app.agents.model_call_execution import ModelCallExecution
 from app.agents.tool_invocation_context import ToolInvocationContextMiddleware
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
@@ -37,7 +38,66 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
 )
 from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
+pytestmark = pytest.mark.usefixtures("bundled_workspace_team")
+
+
 __all__ = ["runner_case", "runtime_case"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry", [False, True], ids=["first-send", "retry"])
+async def test_team_disable_rechecks_sealed_resource_at_transport(
+    runtime_case: RuntimeCase, monkeypatch: pytest.MonkeyPatch, retry: bool,
+) -> None:
+    case = runtime_case
+    container = case.runner.container
+    lifecycle = container.team_lifecycle
+    session_id, thread_id = await _session(case.runner)
+    await container.team_service.create_team(
+        requester_session_id=session_id, requester_thread_id=thread_id, name="封存后停用",
+    )
+    await container.team_plugin.fanout.reconcile(session_id)
+    entered, release = asyncio.Event(), asyncio.Event()
+    invoke = ModelCallExecution._ainvoke
+
+    async def before_dispatch(owner, prepared, *args, **kwargs):
+        if not entered.is_set():
+            assert any(source.source_kind == "team_state" for source in prepared["snapshot"].contributions)
+            entered.set()
+            await release.wait()
+        return await invoke(owner, prepared, *args, **kwargs)
+
+    async def after_dispatch():
+        entered.set()
+        await release.wait()
+        raise TimeoutError("模拟上游返回前传输超时")
+
+    if retry:
+        case.before_model_reply = after_dispatch
+    else:
+        monkeypatch.setattr(ModelCallExecution, "_ainvoke", before_dispatch)
+    job = await _start_job(case.runner, "封存和派发之间停用", session_id, thread_id)
+    assert job.task is not None
+    try:
+        await asyncio.wait_for(entered.wait(), 20)
+        old_snapshot, = read_retained_request_snapshots(case.runner.saver._storage, session_id, thread_id)
+        with container.config_service.publication_lock:
+            lifecycle.publish(lifecycle.binding.model_copy(update={"enabled": False}))
+        assert lifecycle.ready is None
+        await asyncio.wait_for(asyncio.shield(lifecycle._transition), 20)
+    finally:
+        release.set()
+    await asyncio.wait_for(asyncio.shield(job.task), 25)
+    assert job.status == JobStatus.failed and "resource-source-withdrawn" in job.error_message
+    assert len(case.model_requests) == int(retry)
+    sealed, = read_retained_request_snapshots(case.runner.saver._storage, session_id, thread_id)
+    assert sealed.to_dict() == old_snapshot.to_dict()
+
+    case.before_model_reply = None
+    next_job = await _start_job(case.runner, "普通用户继续发送", session_id, thread_id)
+    await asyncio.wait_for(asyncio.shield(next_job.task), 25)
+    assert next_job.status == JobStatus.completed
+    assert len(case.model_requests) == int(retry) + 1
 
 
 @pytest.mark.asyncio
@@ -47,7 +107,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     case = runtime_case
     container, saver = case.runner.container, case.runner.saver
     # 使用正常配置发布入口选择 model_call 边界，不替换 coordinator 或来源 owner。
-    config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     config = read_jsonc_object(config_path)
     workspace = config["settings"]["workspace"]
     activation = workspace.setdefault("context", {}).setdefault("resource_activation", {})
@@ -58,12 +118,12 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     board = await container.team_service.create_team(
         requester_session_id=session, requester_thread_id=thread, name="并行调用团队",
     )
-    await container.team_fanout_service.reconcile(session)
+    await container.team_plugin.fanout.reconcile(session)
     names = ("parallel-first", "parallel-second")
     bodies = ("第一份冻结 Skill 正文 Ω", "第二份冻结 Skill 正文 é")
     provider_ids = ("parallel-call-first", "parallel-call-second")
     for name, body in zip(names, bodies, strict=True):
-        skill = case.runner.workspace / ".boxteam" / "skills" / name / "SKILL.md"
+        skill = case.runner.workspace / ".bkyd" / "skills" / name / "SKILL.md"
         skill.parent.mkdir(parents=True, exist_ok=True)
         skill.write_text(f"---\nname: {name}\ndescription: 并行来源闭包\n---\n{body}\n", encoding="utf-8")
 
@@ -137,7 +197,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
         results = [item for item in original_items if item.semantic_kind == "tool_result"]
         assert len(results) == 1 and results[0].tool_call_id.endswith(":tool-call:" + provider_ids[1])
         task_source_id = team_facet_id(board.team_id, thread, "tasks")
-        before_revision = next(snapshot.revision for snapshot in container.team_fanout_service.capture_sources(session, thread).snapshots
+        before_revision = next(snapshot.revision for snapshot in container.team_plugin.fanout.capture_sources(session, thread).snapshots
                                if snapshot.resource_id == task_source_id)
         initial_frames = case.model_dispatches[0].snapshot.seal_binding.prefix.state.frames
         assert any(ref.source_identity == task_source_id
@@ -148,8 +208,8 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
             assignee_thread_id=thread, title="未配对期间发布任务", description="只登记，不启动新执行",
             phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
         )
-        await container.team_fanout_service.reconcile(session)
-        team_revision = next(snapshot.revision for snapshot in container.team_fanout_service.capture_sources(session, thread).snapshots
+        await container.team_plugin.fanout.reconcile(session)
+        team_revision = next(snapshot.revision for snapshot in container.team_plugin.fanout.capture_sources(session, thread).snapshots
                                if snapshot.resource_id == task_source_id)
         assert team_revision != before_revision
         assert saver.load_context_source_control_states(owner) == controls
@@ -198,7 +258,7 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     assert max(datetime.fromisoformat(value.started_at) for value in evidence) < min(
         datetime.fromisoformat(value.execution_completed_at) for value in evidence)
     assert len({(value.session_id, value.thread_id, value.turn_stream_id) for value in evidence}) == 1
-    cold = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    cold = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     history = RolloutHistoryReader(RolloutContextReader(cold._storage))
     summary = history.load(session, thread, TurnHistoryLoadRequest(include=["tool_summary"])).items[0]
     page = history.load(session, thread, TurnHistoryLoadRequest(
@@ -239,14 +299,14 @@ async def test_parallel_skill_and_team_sources_wait_for_all_paired_results(
     assert not any(member.member_kind == "mcp" for binding in frozen.bindings for member in binding.members)
     await case.tracker.close(session_id=session)
     assert case.compiled[0][2].state == "closed"
-    after_close = container.team_fanout_service.capture_sources(session, thread)
+    after_close = container.team_plugin.fanout.capture_sources(session, thread)
     await container.team_service.assign_task(
         requester_session_id=session, requester_thread_id=thread, team_id=board.team_id,
         assignee_thread_id=thread, title="关闭运行代后发布任务", description="应只发布到现存的订阅",
         phase="review", cycle=1, depends_on_task_ids=[], start_assignee=False,
     )
-    await container.team_fanout_service.reconcile(session)
-    after_update = container.team_fanout_service.capture_sources(session, thread)
+    await container.team_plugin.fanout.reconcile(session)
+    after_update = container.team_plugin.fanout.capture_sources(session, thread)
     assert after_update != after_close
     assert len(case.compiled) == 1
-    assert saver.list_context_assemblies(session, thread)[0].to_dict() == original_assemblies[0]
+    assert read_retained_request_snapshots(saver._storage, session, thread)[0].to_dict() == original_assemblies[0]

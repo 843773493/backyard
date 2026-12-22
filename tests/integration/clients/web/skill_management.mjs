@@ -3,15 +3,15 @@ import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const baseUrl = process.env.BOXTEAM_SKILL_MANAGEMENT_BASE_URL;
-const resultPath = process.env.BOXTEAM_SKILL_MANAGEMENT_RESULT;
-const gatewayId = process.env.BOXTEAM_SKILL_MANAGEMENT_GATEWAY_ID;
-const remoteGatewayId = process.env.BOXTEAM_SKILL_MANAGEMENT_REMOTE_GATEWAY_ID;
-const workspaceId = process.env.BOXTEAM_SKILL_MANAGEMENT_WORKSPACE_ID;
-const workspaceName = process.env.BOXTEAM_SKILL_MANAGEMENT_WORKSPACE_NAME;
-const remoteSkillName = process.env.BOXTEAM_SKILL_MANAGEMENT_REMOTE_SKILL_NAME;
-const remoteSkillMarker = process.env.BOXTEAM_SKILL_MANAGEMENT_REMOTE_SKILL_MARKER;
-const localWorkspaceCount = Number(process.env.BOXTEAM_SKILL_MANAGEMENT_LOCAL_WORKSPACE_COUNT);
+const baseUrl = process.env.BACKYARD_SKILL_MANAGEMENT_BASE_URL;
+const resultPath = process.env.BACKYARD_SKILL_MANAGEMENT_RESULT;
+const gatewayId = process.env.BACKYARD_SKILL_MANAGEMENT_GATEWAY_ID;
+const remoteGatewayId = process.env.BACKYARD_SKILL_MANAGEMENT_REMOTE_GATEWAY_ID;
+const workspaceId = process.env.BACKYARD_SKILL_MANAGEMENT_WORKSPACE_ID;
+const workspaceName = process.env.BACKYARD_SKILL_MANAGEMENT_WORKSPACE_NAME;
+const remoteSkillName = process.env.BACKYARD_SKILL_MANAGEMENT_REMOTE_SKILL_NAME;
+const remoteSkillMarker = process.env.BACKYARD_SKILL_MANAGEMENT_REMOTE_SKILL_MARKER;
+const localWorkspaceCount = Number(process.env.BACKYARD_SKILL_MANAGEMENT_LOCAL_WORKSPACE_COUNT);
 assert(baseUrl && resultPath && gatewayId && remoteGatewayId && workspaceId && workspaceName
   && remoteSkillName && remoteSkillMarker && localWorkspaceCount > 0);
 const result = { phase: 'start', requests: [], errors: [], initialization: [], remoteBrowse: null, remoteRefreshAttempt: null };
@@ -34,8 +34,8 @@ try {
     if (isObservedPath(url.pathname)) {
       const headers = request.headers(), body = request.postData();
       const observed = { path: url.pathname, method: request.method(), headers: {
-        'x-boxteam-target-gateway-id': headers['x-boxteam-target-gateway-id'],
-        'x-boxteam-workspace-id': headers['x-boxteam-workspace-id'],
+        'x-backyard-target-gateway-id': headers['x-backyard-target-gateway-id'],
+        'x-backyard-workspace-id': headers['x-backyard-workspace-id'],
       }, ...(body ? { body: JSON.parse(body) } : {}) };
       result.requests.push(observed);
       requestRecords.set(request, observed);
@@ -73,8 +73,8 @@ try {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch('/api/v1/workspace', { headers: {
       'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': gatewayId,
-      'X-BoxTeam-Workspace-Id': workspaceId,
+      'X-Backyard-Target-Gateway-Id': gatewayId,
+      'X-Backyard-Workspace-Id': workspaceId,
     } });
     if (!response.ok) throw new Error(await response.text());
     await response.json();
@@ -92,14 +92,14 @@ try {
   const execute = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const quick = page.locator('.quick-input-widget');
   result.phase = 'gateway-source-open'; await save();
-  let running = execute('boxteam.skills.openGatewaySources').catch(error => { result.errors.push(String(error)); });
+  let running = execute('backyard.skills.openGatewaySources').catch(error => { result.errors.push(String(error)); });
   await expect(quick).toBeVisible();
   await quick.locator('.monaco-list-row').first().click();
   await running;
   await expect(quick).not.toBeVisible();
   result.gatewaySourceEditor = await page.locator('.tabs-container .tab.active').innerText();
   result.phase = 'workspace-source-open'; await save();
-  running = execute('boxteam.skills.openWorkspaceSources').catch(error => { result.errors.push(String(error)); });
+  running = execute('backyard.skills.openWorkspaceSources').catch(error => { result.errors.push(String(error)); });
   await expect(quick).toBeVisible();
   await quick.locator('.monaco-list-row').filter({ hasText: workspaceName }).first().click();
   await expect(quick).toBeVisible();
@@ -109,7 +109,7 @@ try {
   result.workspaceSourceEditor = await page.locator('.tabs-container .tab.active').innerText();
 
   result.phase = 'remote-source-browse'; await save();
-  running = execute('boxteam.quickAccess.resources', { gatewayId: remoteGatewayId, workspaceId })
+  running = execute('backyard.quickAccess.resources', { gatewayId: remoteGatewayId, workspaceId })
     .catch(error => { result.errors.push(String(error)); });
   await expect(quick).toBeVisible();
   const remotePick = quick.locator('.monaco-list-row').filter({ hasText: remoteSkillName }).first();
@@ -126,12 +126,12 @@ try {
     gateway: result.requests.filter(item => item.method === 'POST' && item.path === '/api/gateway/skill-sources/refresh').length,
     workspace: result.requests.filter(item => item.method === 'POST' && item.path === '/api/v1/resources/skill-sources/refresh').length,
     remote: result.requests.filter(item => item.method === 'POST' && item.path.endsWith('/refresh') && (
-      item.headers['x-boxteam-target-gateway-id'] === remoteGatewayId
+      item.headers['x-backyard-target-gateway-id'] === remoteGatewayId
       || item.path.startsWith('/api/gateway/skill-source-connections/')
     )).length,
   });
   const beforeRemoteAttempt = refreshCounts();
-  running = execute('boxteam.skills.refreshWorkspaceSources').catch(error => { result.errors.push(String(error)); });
+  running = execute('backyard.skills.refreshWorkspaceSources').catch(error => { result.errors.push(String(error)); });
   await expect(quick).toBeVisible();
   const refreshTargets = await quick.locator('.monaco-list-row').allInnerTexts();
   assert.equal(refreshTargets.length, localWorkspaceCount, JSON.stringify(refreshTargets));
@@ -143,10 +143,10 @@ try {
   assert.deepEqual(result.remoteRefreshAttempt.after, beforeRemoteAttempt);
 
   result.phase = 'gateway-refresh'; await save();
-  await execute('boxteam.skills.refreshGatewaySources');
+  await execute('backyard.skills.refreshGatewaySources');
   await expect(page.getByText(/本机 Gateway Skill 来源已刷新|Local Gateway Skill sources refreshed/).last()).toBeVisible();
   result.phase = 'workspace-refresh'; await save();
-  running = execute('boxteam.skills.refreshWorkspaceSources').catch(error => { result.errors.push(String(error)); });
+  running = execute('backyard.skills.refreshWorkspaceSources').catch(error => { result.errors.push(String(error)); });
   await expect(quick).toBeVisible();
   await quick.locator('.monaco-list-row').filter({ hasText: workspaceName }).first().click();
   await running;

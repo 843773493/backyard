@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from copy import deepcopy
 from typing import TypedDict, TypeVar
 
-from boxteam_plugin_sdk.failures import (
+from backyard_plugin_sdk.failures import (
     DIAGNOSTIC_BYTES,
     PUBLIC_ERROR_BYTES,
     PublicError,
@@ -18,7 +18,7 @@ from boxteam_plugin_sdk.failures import (
     failure_message,
     format_failure_diagnostic,
 )
-from boxteam_plugin_sdk.failures import (
+from backyard_plugin_sdk.failures import (
     public_error as build_public_error,
 )
 
@@ -31,10 +31,10 @@ _ABSOLUTE_PATH = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s,;'\"\)\]]+")
 
 def _contains_absolute_path(value: str) -> bool:
     return _ABSOLUTE_PATH.search(value) is not None
-_PROVIDER_FAILURE_ATTRIBUTE = "_boxteam_provider_failure"
-_PUBLIC_FAILURE_ATTRIBUTE = "_boxteam_public_failure"
-_HTTP_FAILURE_ATTRIBUTE = "_boxteam_http_failure"
-HTTP_FAILURE_HEADER = "X-BoxTeam-Error-Context"
+_PROVIDER_FAILURE_ATTRIBUTE = "_backyard_provider_failure"
+_PUBLIC_FAILURE_ATTRIBUTE = "_backyard_public_failure"
+_HTTP_FAILURE_ATTRIBUTE = "_backyard_http_failure"
+HTTP_FAILURE_HEADER = "X-Backyard-Error-Context"
 _ProviderError = TypeVar("_ProviderError", bound=Exception)
 _PublicError = TypeVar("_PublicError", bound=BaseException)
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useId, useState, type KeyboardEvent, type RefObject } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { listComposerSkills, searchComposerFiles, type ComposerSkill } from "../../api/composerReferences";
 import { errorMessage } from "../../utils/errorMessage";
@@ -7,12 +7,6 @@ import TooltipButton from "../overlays/TooltipButton";
 
 const MAX_SKILLS = 8;
 const MAX_QUERY = 256;
-
-export function messageSkills(metadata: Record<string, unknown> | undefined): ComposerSkill[] {
-  const value = metadata?.message_skills;
-  return Array.isArray(value) ? value.filter((item): item is ComposerSkill =>
-    item !== null && typeof item === "object" && typeof item.id === "string" && typeof item.name === "string") : [];
-}
 
 type ReferenceToken = { prefix: "@" | "$"; query: string; start: number; end: number };
 type Option = { id: string; command: string; title: string; description?: string; disabled?: boolean };
@@ -127,7 +121,8 @@ export function useComposerReferences({
   };
   const menu = open ? <ComposerSuggestionMenu label={label} options={options} activeIndex={active}
     anchorRef={anchorRef} onSelect={select} empty={empty} onClose={close} hint={t("composer.reference.choose")} /> : null;
-  return { capture, keyDown, menu, close, reset: () => { setCursor(undefined); setClosed(undefined); } };
+  const reset = useCallback(() => { setCursor(undefined); setClosed(undefined); }, []);
+  return { capture, keyDown, menu, close, reset };
 }
 
 export function ComposerSkillChips({ skills, onRemove, disabled }: {

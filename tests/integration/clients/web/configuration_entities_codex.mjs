@@ -6,8 +6,8 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { localModelOptions } from '../../../support/workbench/settings.mjs';
 
-const { baseUrl, gatewayId, workspaceId } = JSON.parse(process.env.BOXTEAM_ENTITIES_FIXTURE);
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACTS;
+const { baseUrl, gatewayId, workspaceId } = JSON.parse(process.env.BACKYARD_ENTITIES_FIXTURE);
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACTS;
 const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH });
 const page = await browser.newPage({ viewport: { width: 1400, height: 950 } });
 page.setDefaultTimeout(15_000);
@@ -21,7 +21,7 @@ try {
   await page.waitForFunction(() => Boolean(globalThis.workbench?.commands?.executeCommand));
   const location = { version: 2, gateway_id: gatewayId, workspace_id: workspaceId,
     source_key: 'workspace_root_mutable_override', name: '定义管理工作区' };
-  await page.evaluate(location => globalThis.workbench.commands.executeCommand('boxteam.settings.modelsProviders', location), location);
+  await page.evaluate(location => globalThis.workbench.commands.executeCommand('backyard.settings.modelsProviders', location), location);
   const form = page.locator('.configuration-entities[data-definition-kind="providers"]');
   await form.getByRole('button', { name: '添加模型服务', exact: true }).click();
   const providerId = await form.locator('article[data-definition-id]').getAttribute('data-definition-id');
@@ -57,7 +57,7 @@ try {
   const savedSource = await page.evaluate(async ({ sourcePath, gatewayId, workspaceId }) => {
     const { data: credential } = await (await fetch('/api/gateway/auth/local-credential')).json();
     const source = await fetch(sourcePath, { headers: { 'X-Local-Token': credential.token,
-      'X-BoxTeam-Target-Gateway-Id': gatewayId, 'X-BoxTeam-Workspace-Id': workspaceId } });
+      'X-Backyard-Target-Gateway-Id': gatewayId, 'X-Backyard-Workspace-Id': workspaceId } });
     if (!source.ok) throw new Error(`读取保存来源失败 HTTP ${source.status}`);
     return (await source.json()).data.jsonc;
   }, { sourcePath, gatewayId, workspaceId });

@@ -17,7 +17,7 @@ from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -51,6 +51,7 @@ from app.schemas.internal_v2.session_fork_transfer import (
     ForkTransferFileDTO,
     SessionForkTransferRequest,
     SessionForkTransferResultDTO,
+    is_fork_rollout_body,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     _storage_failure,
@@ -63,7 +64,7 @@ from .source_capture import (
     read_captured_snapshot,
     remove_captured_snapshot,
 )
-from .source_snapshot import ForkSourceSnapshot, _file_sha256
+from .source_snapshot import EXPORT_ROLLOUT_SOURCES, ForkSourceSnapshot, _file_sha256
 
 _TRANSFER_FILE_CONCURRENCY = 4
 
@@ -142,6 +143,55 @@ def _artifact_size(path: Path, size: int | None) -> int:
     return actual_size
 
 
+def _prefix_body_path(record: ForkSourceCaptureRecord, name: str) -> str | None:
+    prefix = f"{record.source_session_id}/rollout/"
+    relative = name.removeprefix(prefix)
+    if relative != name and is_fork_rollout_body(relative) and json.loads(record.request_json)["mode"] != "full_rollout_copy":
+        return relative
+    return None
+
+
+def _virtual_rollout_source(root: Path, record: ForkSourceCaptureRecord, name: str, *, stage: str) -> Path | None:
+    relative = _prefix_body_path(record, name)
+    if relative is None:
+        return None
+    source = _artifact_file(root, record, f"{record.source_session_id}/{EXPORT_ROLLOUT_SOURCES}/{relative}", stage=stage)
+    return source if source.exists() else None
+
+
+def _read_frozen_ranges(
+    root: Path, record: ForkSourceCaptureRecord, source: Path, name: str, *, offset: int, length: int,
+) -> bytes:
+    if length == 0:
+        return b""
+    index = _artifact_file(root, record, name.removesuffix("rollout.jsonl") + "index.sqlite", stage="export_chunk")
+    end = offset + length
+    output = bytearray()
+    with closing(sqlite3.connect(sqlite_file_uri(index) + "?mode=ro&immutable=1", uri=True)) as connection, (
+        source.open("rb", buffering=0)
+    ) as stream:
+        rows = connection.execute(
+            "SELECT target_offset,source_offset,byte_length FROM fork_export_extents "
+            "WHERE target_offset>=(SELECT max(target_offset) FROM fork_export_extents WHERE target_offset<=?) "
+            "AND target_offset<? ORDER BY target_offset", (offset, end),
+        )
+        current = offset
+        for target_offset, source_offset, extent_length in rows:
+            start = max(offset, target_offset)
+            stop = min(end, target_offset + extent_length)
+            if start != current or stop <= start:
+                raise RuntimeError("fork artifact 正文区间不连续")
+            stream.seek(source_offset + start - target_offset)
+            raw = stream.read(stop - start)
+            if len(raw) != stop - start:
+                raise RuntimeError("fork artifact 来源提交范围短读")
+            output.extend(raw)
+            current = stop
+    if current != end:
+        raise RuntimeError("fork artifact 缺少完整正文区间")
+    return bytes(output)
+
+
 def export_file_batch(sessions_root: Path, record: ForkSourceCaptureRecord, cursor: int) -> SessionForkTransferResultDTO:
     root = capture_directory(sessions_root, record)
     files = []
@@ -154,13 +204,19 @@ def export_file_batch(sessions_root: Path, record: ForkSourceCaptureRecord, curs
             ).fetchall()
         for name, frozen_size in batch[:FORK_TRANSFER_FILE_BATCH]:
             path = _artifact_file(root, record, name, stage="export_manifest")
-            size = _artifact_size(path, frozen_size)
+            virtual = _virtual_rollout_source(root, record, name, stage="export_manifest")
+            size = frozen_size if virtual is not None else _artifact_size(path, frozen_size)
+            if size is None:
+                raise RuntimeError("fork artifact 缺少冻结正文长度")
             content_base64 = None
             if size <= FORK_TRANSFER_CHUNK_BYTES:
                 if inline_bytes + size > FORK_TRANSFER_INLINE_BYTES:
                     break
-                with path.open("rb") as stream:
-                    content = stream.read(size + 1)
+                if virtual is not None:
+                    content = _read_frozen_ranges(root, record, virtual, name, offset=0, length=size)
+                else:
+                    with path.open("rb") as stream:
+                        content = stream.read(size + 1)
                 if len(content) != size:
                     raise RuntimeError("fork artifact 批内正文长度与冻结清单不一致")
                 content_base64 = base64.b64encode(content).decode("ascii")
@@ -180,18 +236,23 @@ def export_file_chunk(sessions_root: Path, record: ForkSourceCaptureRecord, name
             row = connection.execute("SELECT size_bytes FROM transfer_files WHERE name=?", (name,)).fetchone()
         if row is None:
             raise ValueError("fork chunk 文件未登记在冻结清单")
-        size = _artifact_size(path, row[0])
-        if not 0 <= offset <= size:
+        virtual = _virtual_rollout_source(root, record, name, stage="export_chunk")
+        size = row[0] if virtual is not None else _artifact_size(path, row[0])
+        if size is None or not 0 <= offset <= size:
             raise ValueError("fork chunk 文件缺失或 bytes offset 超出冻结文件")
         length = min(size - offset, FORK_TRANSFER_CHUNK_BYTES)
-        with path.open("rb") as stream:
-            stream.seek(offset)
-            chunk = stream.read(length)
+        if virtual is not None:
+            chunk = _read_frozen_ranges(root, record, virtual, name, offset=offset, length=length)
+        else:
+            with path.open("rb") as stream:
+                stream.seek(offset)
+                chunk = stream.read(length)
         if len(chunk) != length:
             raise RuntimeError("fork artifact 分块正文长度与冻结清单不一致")
     return SessionForkTransferResultDTO(
         capture=ForkSourceCaptureDTO.from_record(record), offset=offset,
-        chunk_base64=base64.b64encode(chunk).decode("ascii"), chunk_sha256=hashlib.sha256(chunk).hexdigest(),
+        chunk_base64=base64.b64encode(chunk).decode("ascii"),
+        chunk_sha256=None if virtual is not None else hashlib.sha256(chunk).hexdigest(),
     )
 
 
@@ -413,10 +474,13 @@ async def receive_transfer_file(
                 ))
                 chunks += 1
                 verify_capture_receipt(capture, chunk.capture)
-                if chunk.offset != offset or chunk.chunk_base64 is None or chunk.chunk_sha256 is None:
+                if chunk.offset != offset or chunk.chunk_base64 is None:
                     raise RuntimeError("fork transport 分块 bytes offset 或正文回执缺失")
                 payload = base64.b64decode(chunk.chunk_base64, validate=True)
-                if hashlib.sha256(payload).hexdigest() != chunk.chunk_sha256:
+                if chunk.chunk_sha256 is None:
+                    if _prefix_body_path(capture, file_name) is None:
+                        raise RuntimeError("fork transport 分块缺少冻结正文校验")
+                elif hashlib.sha256(payload).hexdigest() != chunk.chunk_sha256:
                     raise RuntimeError("fork transport 分块 hash 不一致")
             if (not payload and size_bytes != 0) or len(payload) > min(FORK_TRANSFER_CHUNK_BYTES, size_bytes - offset):
                 raise RuntimeError("fork transport 正文长度不一致")

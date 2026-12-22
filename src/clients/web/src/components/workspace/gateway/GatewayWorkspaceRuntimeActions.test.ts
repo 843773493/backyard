@@ -35,12 +35,12 @@ globalThis.fetch = Object.assign(
     requestedPaths.push(path);
     if (path.startsWith("/api/gateway/workspaces/")) {
       const headers = new Headers(init?.headers);
-      if (headers.get("X-BoxTeam-Workspace-Id") !== WORKSPACE_ID || headers.get("X-BoxTeam-Target-Gateway-Id") !== "gateway-test") {
+      if (headers.get("X-Backyard-Workspace-Id") !== WORKSPACE_ID || headers.get("X-Backyard-Target-Gateway-Id") !== "gateway-test") {
         throw new Error("生命周期请求丢失原生 Gateway／UUID 归属");
       }
     }
     if (/\/runtime\/(restart-safe|restart-force|start|stop)$/.test(path)) {
-      if (new Headers(init?.headers).get("X-BoxTeam-Gateway-Connection-Id") !== TARGET.gateway_connection_id) {
+      if (new Headers(init?.headers).get("X-Backyard-Gateway-Connection-Id") !== TARGET.gateway_connection_id) {
         throw new Error("运行时请求丢失所选连接");
       }
       requestedBodies.push(JSON.parse(String(init?.body)));

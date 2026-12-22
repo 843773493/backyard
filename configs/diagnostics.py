@@ -301,7 +301,7 @@ def diagnose_configuration(
     if resolved_workspace is not None:
         workspace_layers.append(
             _DiagnosticConfigFile(
-                resolved_workspace / ".boxteam" / "workspace.jsonc",
+                resolved_workspace / ".bkyd" / "workspace.jsonc",
                 "workspace",
                 "workspace",
                 "workspace",

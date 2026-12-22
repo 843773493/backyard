@@ -2,7 +2,7 @@ import { expect } from 'playwright/test';
 
 export function workspaceDebugPane(page) {
   const tab = page.getByRole('tab', { name: /^运行和调试/ });
-  const view = page.locator('.boxteam-debug-configurations');
+  const view = page.locator('.backyard-debug-configurations');
   const title = page.locator('.pane').filter({ has: view });
   const scope = view.getByRole('button', { name: /^调试工作区：/ });
   const row = name => view.getByRole('listitem').filter({ has: page.getByText(name, { exact: true }) });
@@ -26,7 +26,7 @@ export function workspaceDebugPane(page) {
     },
     async switchTo(workspace) {
       await scope.click();
-      await page.locator('.boxteam-search-dropdown').getByText(workspace, { exact: true }).click();
+      await page.locator('.backyard-search-dropdown').getByText(workspace, { exact: true }).click();
       await expect(scope).toHaveAccessibleName(`调试工作区：${workspace}`);
     },
     refresh: () => title.getByRole('button', { name: '刷新调试配置', exact: true }).click(),

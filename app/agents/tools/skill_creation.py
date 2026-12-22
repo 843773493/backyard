@@ -48,7 +48,7 @@ def create_skill_tool(context: CustomToolFactoryContext) -> BaseTool:
             parse_skill_frontmatter(content)
         except SkillFrontmatterError as error:
             raise ToolException(str(error)) from error
-        target_parts = (".boxteam", "skills", name, "SKILL.md")
+        target_parts = (".bkyd", "skills", name, "SKILL.md")
 
         def authorize(uri: str) -> None:
             target = parse_resource_uri(uri)
@@ -68,7 +68,7 @@ def create_skill_tool(context: CustomToolFactoryContext) -> BaseTool:
 
     return StructuredTool.from_function(
         coroutine=create_skill, name="create_skill", args_schema=CreateSkillInput,
-        description="校验并在当前工作区创建 .boxteam/skills/<name>/SKILL.md，已存在时拒绝覆盖。"
+        description="校验并在当前工作区创建 .bkyd/skills/<name>/SKILL.md，已存在时拒绝覆盖。"
                     "新建或改进 Skill 前先加载 skill-creator；修改现有 Skill 使用普通文件工具。"
                     "返回文件发布回执，发现与加载由原 Skill 目录负责。",
     )

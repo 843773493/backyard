@@ -6,7 +6,7 @@ import { expect } from 'playwright/test';
 import { parse, modify, applyEdits } from 'jsonc-parser';
 import { installPlugin } from '../../../support/plugin_package.mjs';
 
-const input = JSON.parse(process.env.BOXTEAM_SETTINGS_SCHEMA_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_SETTINGS_SCHEMA_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], requests: [], writes: [], oldHostRequests: [], schemaRequests: [] };
 let browser, page, installerPage;
 try {
@@ -50,8 +50,8 @@ try {
   await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
   const health = await api('/api/gateway/health');
   await api('/api/gateway/workspaces'); await api('/api/v1/workspace');
-  const gatewayHeaders = { 'X-BoxTeam-Target-Gateway-Id': health.gateway_id };
-  const headers = workspace => ({ ...gatewayHeaders, 'X-BoxTeam-Workspace-Id': workspace.workspace_id });
+  const gatewayHeaders = { 'X-Backyard-Target-Gateway-Id': health.gateway_id };
+  const headers = workspace => ({ ...gatewayHeaders, 'X-Backyard-Workspace-Id': workspace.workspace_id });
   const targets = [];
   result.phase = 'register-and-bind';
   for (const [index, rootPath] of input.workspacePaths.entries()) {
@@ -77,7 +77,7 @@ try {
   });
   const open = async (target, groupIndex = 1) => {
     await command(groupIndex === 1 ? 'workbench.action.focusFirstEditorGroup' : 'workbench.action.focusSecondEditorGroup');
-    const opening = command('boxteam.settings.openTarget');
+    const opening = command('backyard.settings.openTarget');
     await pick(target.name); await pick('workspace_root_mutable_override'); await opening;
     await expect(pane(target)).toHaveCount(1);
     await expect(page.locator('.editor-group-container.active .settings-context-label')).toContainText(target.workspace_id);

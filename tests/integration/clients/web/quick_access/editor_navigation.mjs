@@ -80,7 +80,7 @@ export async function verifyEditorNavigation({ page, command, owner, fileUri, re
     await expect(diffs()).toHaveCount(1);
     await expect(diffs().first()).toHaveAttribute('aria-label', /编辑器组2/);
     await page.keyboard.press('Escape');
-    await expect(groups.nth(0).locator(`section.boxteam-thread[data-thread-id="${owner.threadId}"] textarea`)).toBeEnabled({ timeout: 30_000 });
+    await expect(groups.nth(0).locator(`section.backyard-thread[data-thread-id="${owner.threadId}"] textarea`)).toBeEnabled({ timeout: 30_000 });
     await currentDiff(1);
     expect(searchReads).toEqual([]);
     result.editorCloseIsolated = true;

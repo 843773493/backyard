@@ -6,12 +6,12 @@ Windows 完整桌面版从通知区域管理客户端窗口，并通过同一安
 
 ### Requirement: Windows 托盘启动和导航
 
-Windows 桌面安装的桌面和开始菜单快捷方式 SHALL 启动无控制台窗口的桌面进程，通过同一 Home 的 Launcher 启动或接入 Gateway。Gateway 就绪后 SHALL 显示一个 BoxTeam 托盘图标，直到用户退出桌面进程。启动失败 SHALL 显示错误。Windows 后台安装 SHALL 保持现有启动入口。
+Windows 桌面安装的桌面和开始菜单快捷方式 SHALL 启动无控制台窗口的桌面进程，通过同一 Home 的 Launcher 启动或接入 Gateway。Gateway 就绪后 SHALL 显示一个 Backyard 托盘图标，直到用户退出桌面进程。启动失败 SHALL 显示错误。Windows 后台安装 SHALL 保持现有启动入口。
 
 #### Scenario: 通过快捷方式进入桌面工作台
 
 - **WHEN** 用户双击 Windows 桌面版的快捷方式
-- **THEN** Gateway 就绪后打开客户端主窗口，并在通知区域显示 BoxTeam 图标
+- **THEN** Gateway 就绪后打开客户端主窗口，并在通知区域显示 Backyard 图标
 - **AND** 已有同 Home 的实例时，打开已关闭的窗口或恢复并聚焦现有窗口，不创建第二个托盘或后台
 
 #### Scenario: 明确请求后台启动

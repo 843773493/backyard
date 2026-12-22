@@ -130,9 +130,9 @@ def load_gateway_config(
             generation = startup_restart.target_generation
             fencing_token = startup_restart.fencing_token
         else:
-            candidate_ref = os.environ.get("BOXTEAM_CONFIG_CANDIDATE_REF")
-            generation = os.environ.get("BOXTEAM_CONFIG_GENERATION")
-            fencing_token = os.environ.get("BOXTEAM_CONFIG_FENCING_TOKEN")
+            candidate_ref = os.environ.get("BACKYARD_CONFIG_CANDIDATE_REF")
+            generation = os.environ.get("BACKYARD_CONFIG_GENERATION")
+            fencing_token = os.environ.get("BACKYARD_CONFIG_FENCING_TOKEN")
         persisted_payload: dict[str, object] | None = None
         if candidate_ref:
             pending = state_store.load_gateway_pending_candidate(
@@ -185,7 +185,7 @@ def load_gateway_config(
         options_schema={"type": "object"}, source_uri=source_uri,
         source_key=lambda path: source_identity(path)[0],
         registered_uris={source_uri(path): path for path in known},
-        authorize_source=lambda path: ".boxteam" not in path.parts, read_source=read_source,
+        authorize_source=lambda path: ".bkyd" not in path.parts, read_source=read_source,
         source_documents=documents,
         document_overrides={config_file_uri(scope="gateway" if gateway_id else "user",
                                             scope_id=gateway_id or "local", logical_name=key): document

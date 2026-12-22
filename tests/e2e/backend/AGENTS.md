@@ -11,12 +11,12 @@
 
 - 生产后端实现，以及其它测试目录的公共约定。
 - 用进程内 ASGITransport 或替代服务冒充被验收的独立后端进程；模型边界可显式使用真实调用、上游录制重放或手工 SSE。
-- `asset/` 只读模板；不得把项目根目录注册为工作区，也不得在项目根产生 `.boxteam/` 或测试数据。
+- `asset/` 只读模板；不得把项目根目录注册为工作区，也不得在项目根产生 `.bkyd/` 或测试数据。
 
 ## 规范
 
 - 每个 E2E 测试文件独立启动一个真实后端进程，客户端通过真实 HTTP 端口访问；同一文件内测试串行，不同文件可并发。
-- 依赖注入统一用 pytest fixture；应用代码统一用 FastAPI Depends。工作区目录、`BOXTEAM_HOME`、Gateway 状态目录按测试隔离。
+- 依赖注入统一用 pytest fixture；应用代码统一用 FastAPI Depends。工作区目录、`BACKYARD_HOME`、Gateway 状态目录按测试隔离。
 - 正式产物镜像测试路径写入 `out/tests/e2e/backend/<同名路径>/workspace/` 与 `artifacts/`；临时诊断只写入 `out/tests/temp/YYYY/MM/DD/<task_name>/`，不得写入 `src/`、`app/`、`asset/` 或项目根。
 - 缺少真实前置条件（真实进程、端口、外部依赖）时必须失败或明确报告未满足前置条件，不得静默回退到替身。
 - 程序绝不能默默失败：不得通过放宽断言或 `skip` 掩盖真实缺陷；断言必须覆盖真实后端响应、工作区文件和持久化状态。

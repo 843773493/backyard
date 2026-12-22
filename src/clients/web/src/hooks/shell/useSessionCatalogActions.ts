@@ -134,7 +134,7 @@ export function useSessionCatalogActions({
       throw error;
     }
     if (creationAttempt.current === attempt) creationAttempt.current = undefined;
-    invalidateSessionCatalog(workspaceId);
+    // 新会话节点由工作区目录提交通知刷新，选中后也可沿 breadcrumb 定位。
   };
   const createSessionInCatalog = async (workspaceId?: string | null, parentNodeId?: string) => {
     if (!parentNodeId) {
@@ -173,19 +173,17 @@ export function useSessionCatalogActions({
       workspaceTarget,
     );
     const parent = catalogOutboxParentCreation(handle.driver.current(), parentNodeId);
-    const catalog = await fetchSessionCatalogSnapshot(apiPort, workspaceTarget);
+    const baseCatalogRevision = runtime.confirmedRevision?.(workspaceTarget)
+      ?? (await fetchSessionCatalogSnapshot(apiPort, workspaceTarget)).catalog_revision;
     const submitted = await runtime.submit(
       workspaceTarget,
       { kind: "create_folder", name, parentNodeId: parent ? parent.parentNodeId : parentNodeId,
         parentCreatedByOperationId: parent?.createdBy },
-      { baseCatalogRevision: catalog.catalog_revision },
+      { baseCatalogRevision },
     );
     setStatus(t('navigation.folder.savedPending'));
-    invalidateSessionCatalog(workspaceId);
     void runtime.waitForTerminal(handle, submitted.operationId)
-      .then(() => invalidateSessionCatalog(workspaceId))
       .catch((error: unknown) => {
-        invalidateSessionCatalog(workspaceId);
         if (!isErrorReported(error)) runtime.reportError(
           t('navigation.folder.createFailed', errorMessage(error)),
         );
@@ -351,7 +349,6 @@ export function useSessionCatalogActions({
     parentSessionId: string | null,
   ) => {
     await setSessionParent(workspaceId, sessionId, parentSessionId);
-    invalidateSessionCatalog(gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId)));
   };
   const closeNameDialog = () => {
     if (nameDialogSubmitting) {
@@ -379,7 +376,6 @@ export function useSessionCatalogActions({
 
     void action
       .then(() => {
-        invalidateSessionCatalog(gatewayWorkspaceKey(workspaceOwnerFromKey(nameDialog.workspaceId)));
         setNameDialog(null);
         dialogAction?.complete();
         nameDialogAction.current = undefined;

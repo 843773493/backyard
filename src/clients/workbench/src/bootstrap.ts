@@ -4,7 +4,7 @@ import bootstrapMessages from '../../shared/core/i18n/bootstrapMessages.json';
 import { loadWorkbenchNlsMessages } from './nlsResources.js';
 import { renderStartupFailure } from './startupFailure.js';
 
-declare const __BOXTEAM_NLS_MANIFEST__: string;
+declare const __BACKYARD_NLS_MANIFEST__: string;
 
 const localeKey = 'vscode.nls.locale';
 
@@ -59,7 +59,7 @@ async function start(): Promise<void> {
   if (startup) startup.textContent = t('bootstrap.loading');
   let nlsMessages: Record<string, unknown>;
   try {
-    nlsMessages = await loadWorkbenchNlsMessages(locale, fetch, __BOXTEAM_NLS_MANIFEST__);
+    nlsMessages = await loadWorkbenchNlsMessages(locale, fetch, __BACKYARD_NLS_MANIFEST__);
   } catch (error) {
     showError(locale === 'zh-cn' ? 'bootstrap.loadChineseFailed' : 'bootstrap.loadEnglishFailed',
       error, {

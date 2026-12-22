@@ -276,7 +276,7 @@ class ExecutionQueueService:
             reorderable=record.reorderable, execution_id=record.cursor.admission.execution_id,
             task_trigger=record.task_trigger,
             message_created_at=message.created_at.isoformat(),
-            message_metadata={**message.metadata, "boxteam_model_plan_id": record.input.model_plan_id},
+            message_metadata={**message.metadata, "backyard_model_plan_id": record.input.model_plan_id},
         )
 
     async def project(self, record: ExecutionQueueRecord, *, position: int, snapshot_version: int) -> PendingRequestDTO:
@@ -310,7 +310,7 @@ class ExecutionQueueService:
             task_trigger="follow_up" if entry.background_result else None,
             attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
             message_created_at=frozen.created_at,
-            message_metadata={"updated_at": frozen.created_at, "boxteam_model_plan_id": frozen.model_plan_id,
+            message_metadata={"updated_at": frozen.created_at, "backyard_model_plan_id": frozen.model_plan_id,
                               **({"message_skills": list(display.skills)} if display.skills else {})},
         )
 
@@ -318,12 +318,27 @@ class ExecutionQueueService:
     def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
         return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
 
-    async def load(self, session_id: str) -> ExecutionQueueLoad:
-        version, snapshots = await run_sync_shielded(self._read_scope, session_id)
+    async def load(self, session_id: str, *, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
+        version, snapshots = await run_sync_shielded(
+            self._read_scope, session_id, include_composer_payloads=include_composer_payloads,
+        )
         return ExecutionQueueLoad(
             tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries if self._pending(entry)),
             version,
         )
+
+    async def source_entries(
+        self, session_id: str, source_owner: str,
+    ) -> AsyncIterator[ExecutionQueueRecord | ComposerPendingRecord]:
+        _, owners = await run_sync_shielded(self._scope, session_id)
+        for owner in owners:
+            after = 0
+            while page := await run_sync_shielded(
+                self._owner.execution_queue_source_page, session_id, owner.thread_id, source_owner,
+                after=after, limit=32,
+            ):
+                for after, entry in page:
+                    yield entry
 
     @asynccontextmanager
     async def deleting_thread_entries(
@@ -438,8 +453,8 @@ class ExecutionQueueService:
             return None
         try:
             claimed = await run_sync_shielded(
-                take, session_id, thread_id, **identity,
-                claim_owner=self._claim_owner, completed_execution_id=completed_execution_id,
+                take, session_id, thread_id, **identity, claim_owner=self._claim_owner,
+                completed_execution_id=completed_execution_id,
             )
             admission = claimed.cursor.admission
             await observe_phase(admission.job_id, "execution.queue.claimed", details={

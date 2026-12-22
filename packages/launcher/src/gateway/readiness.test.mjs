@@ -1,4 +1,4 @@
-import { createRuntimeLogger } from "@boxteam/plugin-sdk/logging";
+import { createRuntimeLogger } from "@backyard/plugin-sdk/logging";
 import { describe, expect, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
@@ -36,6 +36,7 @@ async function withHttpProbe(respond, exercise) {
     const probe = (options = {}) => {
       const result = waitForGateway({
         url: `http://127.0.0.1:${server.address().port}/health`,
+        expectedPid: process.pid,
         timeoutMs: 80, ...options,
       }).then(() => ({ ready: true }), (error) => ({ ready: false, error }));
       pending.push(result);
@@ -85,14 +86,27 @@ describe("Launcher Gateway就绪等待", () => {
     });
   });
 
-  test("成功响应只观察状态并释放持续输出的正文", async () => {
+  test("健康响应正文持续输出时仍受总预算限制", async () => {
     await withHttpProbe((_request, response) => {
       response.writeHead(200);
       response.write("unneeded streaming body");
     }, async (probe, observed) => {
-      expect(await probe()).toEqual({ ready: true });
+      const result = await within(probe());
+      expect(result.ready).toBe(false);
+      expect(result.error.message).toContain("在 80ms 内未就绪");
       await Bun.sleep(20);
       expect(observed.closedConnections).toBe(1);
+    });
+  });
+
+  test("健康端口由旧 Gateway 响应时立即拒绝", async () => {
+    await withHttpProbe((_request, response) => {
+      response.end(JSON.stringify({ data: { process_id: process.pid + 1 } }));
+    }, async (probe, observed) => {
+      const result = await within(probe({ timeoutMs: 1_000 }));
+      expect(result.ready).toBe(false);
+      expect(result.error.message).toContain(`预期 PID ${process.pid}，响应 PID ${process.pid + 1}`);
+      expect(observed.requests).toBe(1);
     });
   });
 
@@ -105,7 +119,7 @@ describe("Launcher Gateway就绪等待", () => {
           clock = spyOn(Date, "now").mockImplementation(() => wallNow() + 60_000);
         }
         response.statusCode = observed.requests === 1 ? 503 : 200;
-        response.end();
+        response.end(observed.requests === 1 ? undefined : JSON.stringify({ data: { process_id: process.pid } }));
       }, async (probe, observed) => {
         expect(await probe({ timeoutMs: 800, intervalMs: 20 })).toEqual({ ready: true });
         expect(observed.requests).toBe(2);
@@ -117,10 +131,10 @@ describe("Launcher Gateway就绪等待", () => {
 
   test("超过预算才返回的200不能报告就绪", async () => {
     const result = await waitForGateway({
-      url: "http://fixture.invalid/health", timeoutMs: 30,
+      url: "http://fixture.invalid/health", timeoutMs: 30, expectedPid: process.pid,
       fetchImpl: async () => {
         await Bun.sleep(60);
-        return { ok: true, status: 200, statusText: "OK" };
+        return Response.json({ data: { process_id: process.pid } });
       },
     }).then(() => ({ ready: true }), (error) => ({ ready: false, error }));
     expect(result.ready).toBe(false);
@@ -133,7 +147,7 @@ describe("Launcher Gateway就绪等待", () => {
     controller.abort(reason);
     let requests = 0;
     const error = await waitForGateway({
-      url: "http://fixture.invalid/health", signal: controller.signal,
+      url: "http://fixture.invalid/health", signal: controller.signal, expectedPid: process.pid,
       fetchImpl: async () => { requests += 1; return { ok: true }; },
     }).then(() => null, (error) => error);
     expect(error).toBe(reason);
@@ -175,7 +189,7 @@ describe("Launcher Gateway就绪等待", () => {
 
   test("真实supervisor入口在子进程退出后取消其未完成探针", async () => {
     const child = new EventEmitter();
-    Object.assign(child, { exitCode: null, signalCode: null, kill() {} });
+    Object.assign(child, { pid: process.pid + 1, exitCode: null, signalCode: null, kill() {} });
     let observedSignal;
     const result = superviseGateway({
       runtime: {

@@ -16,6 +16,7 @@ from app.schemas.gateway.workspaces import (
     GatewayServiceStatus,
     GatewayServiceStatusDTO,
     GatewayWorkspaceDTO,
+    GatewayWorkspaceListDTO,
 )
 
 from .core import WorkspaceKey, WorkspaceTarget
@@ -25,6 +26,18 @@ if TYPE_CHECKING:
 
 
 class RegistryDtosMixin:
+    async def workspace_directory(self, *, check_health: bool = True) -> GatewayWorkspaceListDTO:
+        registry = cast("GatewayWorkspaceRegistry", self)
+        while True:
+            sequence = registry._directory_sequence
+            active = self.active_workspace_dto
+            items = await self.list_dtos(check_health=check_health)
+            if sequence == registry._directory_sequence:
+                return GatewayWorkspaceListDTO(active_workspace=active, items=items,
+                    directory_cursor=f"{registry._directory_epoch}:{sequence}")
+            # 投影跨过了真实提交，重读新目录。只在第一次尝试发起主动探测。
+            check_health = False
+
     @property
     def active_workspace_dto(self) -> GatewaySearchWorkspaceOwnerDTO | None:
         key = self._active_workspace

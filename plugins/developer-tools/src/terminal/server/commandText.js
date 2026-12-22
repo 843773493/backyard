@@ -7,8 +7,8 @@ function normalizeTerminalLines(value) {
 
 // 只有同一命令的开始/结束标记同时存在时，才交付完整标记对。
 export function commandMarkersFromInput(data) {
-  const startMatch = data.match(/__BOXTEAM_CMD_START_([a-f0-9]+)__/);
-  const doneMatch = data.match(/__BOXTEAM_CMD_DONE_([a-f0-9]+)__/);
+  const startMatch = data.match(/__BACKYARD_CMD_START_([a-f0-9]+)__/);
+  const doneMatch = data.match(/__BACKYARD_CMD_DONE_([a-f0-9]+)__/);
   if (!startMatch || !doneMatch || startMatch[1] !== doneMatch[1]) {
     return { startMarker: null, doneMarker: null };
   }
@@ -32,7 +32,7 @@ export function lastNonEmptyInputLine(data) {
 export function latestCommandExitCode(buffer, doneMarker = null) {
   const markerPattern = doneMarker
     ? doneMarker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    : "__BOXTEAM_CMD_DONE_[a-f0-9]+__";
+    : "__BACKYARD_CMD_DONE_[a-f0-9]+__";
   const normalizedBuffer = normalizeTerminalLines(new TerminalPlainText().push(buffer));
   const pattern = new RegExp(`${markerPattern}:(\\d+)`, "g");
   let latestExitCodeText = null;

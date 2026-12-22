@@ -66,13 +66,13 @@ public tryReadConfigSync(): SearchConfiguration | undefined {`);
     contents = scopeImport('parseSearchEditorScope, searchEditorScopeFromQuery, searchEditorHeaderLines') + contents;
     contents = replaceOnce(contents, 'query: pattern.contentPattern.pattern,', 'scope: searchEditorScopeFromQuery(pattern),\nquery: pattern.contentPattern.pattern,');
     contents = replaceOnce(contents, '`# Query: ${escapeNewlines(config.query ?? \'\')}`,',
-      '`# Query: ${escapeNewlines(config.query ?? \'\')}`,\nconfig.scope && `# BoxTeamScope: ${JSON.stringify(parseSearchEditorScope(config.scope))}`,');
+      '`# Query: ${escapeNewlines(config.query ?? \'\')}`,\nconfig.scope && `# BackyardScope: ${JSON.stringify(parseSearchEditorScope(config.scope))}`,');
     contents = replaceOnce(contents, '(config.isCaseSensitive || config.matchWholeWord || config.isRegexp || config.useExcludeSettingsAndIgnoreFiles === false)',
       '(config.isCaseSensitive || config.matchWholeWord || config.isRegexp || config.onlyOpenEditors || config.useExcludeSettingsAndIgnoreFiles === false)');
     contents = replaceOnce(contents, 'extractSearchQueryFromLines(model.getValueInRange(new Range(1, 1, 6, 1)).split(lineDelimiter));',
       'extractSearchQueryFromLines(searchEditorHeaderLines(model));');
     contents = replaceOnce(contents, "case 'Query': query.query = unescapeNewlines(value); break;",
-      "case 'BoxTeamScope': query.scope = parseSearchEditorScope(JSON.parse(value)); break;\ncase 'Query': query.query = unescapeNewlines(value); break;");
+      "case 'BackyardScope': query.scope = parseSearchEditorScope(JSON.parse(value)); break;\ncase 'Query': query.query = unescapeNewlines(value); break;");
   }
   if (matches(searchEditorSourcePaths[3])) {
     contents = scopeImport('searchEditorScopeKey, searchEditorScopeFromQuery') + contents;
@@ -175,7 +175,7 @@ this.searchModel.cancelSearch(true);`);
   if (matches(searchEditorSourcePaths[6])) {
     contents = '/// <reference types="node" />\n' + contents;
     contents = replaceOnce(contents, 'function relativePathToUri(path: string, resultsUri: vscode.Uri): vscode.Uri | undefined {', `function relativePathToUri(path: string, resultsUri: vscode.Uri): vscode.Uri | undefined {
-if (/^(boxteam-file|workbench|file|vscode-remote|vscode-userdata|untitled):/.test(path)) return vscode.Uri.parse(path, true);
+if (/^(backyard-file|workbench|file|vscode-remote|vscode-userdata|untitled):/.test(path)) return vscode.Uri.parse(path, true);
 // 旧结果没有明确 owner，只能查看，不能拼到当前虚拟工作区。
 if (resultsUri.scheme === 'search-editor') return undefined;`);
   }

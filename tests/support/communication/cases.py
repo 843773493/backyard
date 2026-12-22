@@ -53,7 +53,7 @@ async def _plan_communication_calls(
         main = await client.get(f"/api/v1/sessions/{session_id}/main-thread")
         assert main.status_code == 200, main.text
         thread_id = main.json()["data"]["thread_id"]
-    config = commentjson.loads((workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     interactions = [build_cassette(
         asset_id="session-communication", model="e2e-stub-model", url=endpoint + "/chat/completions",
@@ -107,10 +107,10 @@ class CommunicationCase:
         response = await self.client.get("/api/v1/session-catalog/export")
         assert response.status_code == 200, response.text
         assert any(node["node_id"] == session_id for node in response.json()["data"]["items"])
-        return get_session_path_resolver(self.workspace / ".boxteam/sessions").resolve_session_node(session_id)
+        return get_session_path_resolver(self.workspace / ".bkyd/sessions").resolve_session_node(session_id)
 
     def main_thread_node(self, session_id: str) -> Path:
-        resolver = get_session_path_resolver(self.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(self.workspace / ".bkyd/sessions")
         return resolver.resolve_thread_node(session_id, resolver.main_thread_id(session_id))
 
     async def plan(
@@ -142,7 +142,7 @@ class CommunicationCase:
             start_backend_process, workspace_root=str(self.workspace), port=previous.port,
             log_name="communication-restarted", asgi_app="tests.support.e2e_control.communication_backend_app:app",
             env_overrides={**self.replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-                           "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{self.gateway.port}"},
+                           "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{self.gateway.port}"},
         )
         assert self.backend.process.pid != previous.process.pid
         if before_start is not None:
@@ -165,23 +165,23 @@ async def communication_case(request: pytest.FixtureRequest) -> AsyncIterator[Co
     if developer_tools_package is not None:
         await asyncio.to_thread(
             seed_developer_tools_package,
-            developer_tools_package, context.boxteam_home,
+            developer_tools_package, context.backyard_home,
         )
     artifacts = context.artifacts_dir / request.node.name
     artifacts.mkdir(parents=True, exist_ok=True)
     barrier = getattr(request, "param", {}).get("barrier", False)
     trace = getattr(request, "param", {}).get("trace", False)
     environment = {
-        "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
+        "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
     }
     if barrier:
-        environment["BOXTEAM_TEST_COMMUNICATION_BARRIER_DIR"] = str(artifacts)
-        environment["BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE"] = "before_source" if barrier is True else barrier
+        environment["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"] = str(artifacts)
+        environment["BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE"] = "before_source" if barrier is True else barrier
         (artifacts / "before-source.json").unlink(missing_ok=True)
         for marker in artifacts.glob("barrier-*.json"):
             marker.unlink()
     if trace:
-        environment["BOXTEAM_TEST_COMMUNICATION_TRACE_DIR"] = str(artifacts)
+        environment["BACKYARD_TEST_COMMUNICATION_TRACE_DIR"] = str(artifacts)
         (artifacts / "carrier-observations.jsonl").unlink(missing_ok=True)
         (artifacts / "carrier-failure.json").unlink(missing_ok=True)
     with model_stream_replay(
@@ -213,7 +213,7 @@ async def communication_case(request: pytest.FixtureRequest) -> AsyncIterator[Co
                         client, gateway_id=gateway_id, workspace_id=backend.workspace_id,
                         package_version=developer_tools_package.name, plugin_ids=("terminal", "browser"),
                     )
-                case = CommunicationCase(client, replay, workspace, artifacts, backend, gateway, gateway_id, environment.get("BOXTEAM_TEST_COMMUNICATION_BARRIER_STAGE"))
+                case = CommunicationCase(client, replay, workspace, artifacts, backend, gateway, gateway_id, environment.get("BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE"))
                 try:
                     yield case
                 finally:
@@ -291,7 +291,7 @@ async def communication_triad(request: pytest.FixtureRequest) -> AsyncIterator[F
             gateway_asgi_apps=getattr(request, "param", {}).get("gateway_asgi_apps"),
             backend_asgi_app="tests.support.e2e_control.communication_backend_app:app",
             backend_environment={**replay.environment, "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-                                 "BOXTEAM_TEST_REAL_COMMUNICATION_WAIT_CLOCK": "1"},
+                                 "BACKYARD_TEST_REAL_COMMUNICATION_WAIT_CLOCK": "1"},
         ) as nodes:
             case = FederatedCommunicationCase(nodes, replay, artifacts)
             try:

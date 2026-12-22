@@ -117,7 +117,7 @@ async def test_failed_preview_keeps_uri_through_execution_and_cold_history(
     assert json.dumps(private)[1:-1] not in frozen.model_dump_json()
     (resolved,) = frozen.response_metadata["attachments"]
     uri = resolved["file_id"]
-    assert uri.startswith("boxteam://") and "/attachments/" in uri
+    assert uri.startswith("backyard://") and "/attachments/" in uri
     assert isinstance(frozen.content, list)
     blocks = [block for block in frozen.content if isinstance(block, dict)]
     assert len(blocks) == len(frozen.content)

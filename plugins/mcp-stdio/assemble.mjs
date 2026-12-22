@@ -32,12 +32,15 @@ function validateTarget(target, pythonExecutable) {
 }
 
 export async function buildMcpStdioDirectory(options) {
-  const { packageRoot = import.meta.dirname, cacheRoot, output, target, uvExecutable, pythonExecutable, sdk, processBinding } = options;
+  const { packageRoot = import.meta.dirname, cacheRoot, output, target, uvExecutable, pythonExecutable,
+    pythonArchiveSha256, sdk, processBinding } = options;
   if (!path.isAbsolute(output) || existsSync(output)) throw new Error(`MCP 插件目录必须是未使用的绝对路径: ${output}`);
   const manifest = Bun.JSONC.parse(readFileSync(path.join(packageRoot, "plugin.jsonc"), "utf8"));
   manifest.version = options.packageVersion ?? manifest.version;
   const targetManifest = validateTarget(target, pythonExecutable);
-  const hash = createHash("sha256").update(JSON.stringify({ target, sdk: sdk.digest, uvExecutable, pythonExecutable }));
+  // 产品传入已校验的解释器归档身份，换候选的暂存目录仍能命中同一份准备结果。
+  const python = pythonArchiveSha256 ? { archive: pythonArchiveSha256 } : { executable: pythonExecutable };
+  const hash = createHash("sha256").update(JSON.stringify({ target: targetManifest, sdk: sdk.digest, uvExecutable, python }));
   hash.update(run(uvExecutable, ["--version"], packageRoot, process.env));
   for (const file of ["pyproject.toml", "uv.lock"]) {
     hash.update(readFileSync(path.join(packageRoot, file)));
@@ -45,7 +48,8 @@ export async function buildMcpStdioDirectory(options) {
   hash.update(readFileSync(import.meta.path));
   const cache = path.join(cacheRoot, hash.digest("hex"));
   mkdirSync(path.dirname(cache), { recursive: true });
-  if (!existsSync(cache)) {
+  const reused = existsSync(cache);
+  if (!reused) {
     const stage = mkdtempSync(path.join(path.dirname(cache), ".prepare-"));
     try {
       const source = path.join(stage, "package");
@@ -54,8 +58,8 @@ export async function buildMcpStdioDirectory(options) {
       mkdirSync(path.dirname(path.join(source, sdkPath)), { recursive: true });
       cpSync(sdk.archive, path.join(source, sdkPath));
       const project = readFileSync(path.join(packageRoot, "pyproject.toml"), "utf8")
-        .replace("dependencies = [", `dependencies = [\n    "boxteam-plugin-sdk==${sdk.version}",`)
-        + `\n[tool.uv.sources]\nboxteam-plugin-sdk = { path = "${sdkPath}" }\n`;
+        .replace("dependencies = [", `dependencies = [\n    "backyard-plugin-sdk==${sdk.version}",`)
+        + `\n[tool.uv.sources]\nbackyard-plugin-sdk = { path = "${sdkPath}" }\n`;
       await Bun.write(path.join(source, "pyproject.toml"), project);
       cpSync(path.join(packageRoot, "uv.lock"), path.join(source, "uv.lock"));
       const home = path.join(stage, "home");
@@ -74,13 +78,14 @@ export async function buildMcpStdioDirectory(options) {
       renameSync(source, cache);
     } finally { rmSync(stage, { recursive: true, force: true }); }
   }
+  console.log(`[package:plugin] mcp-stdio dependencies=${reused ? "reuse" : "prepare"}`);
   mkdirSync(path.dirname(output), { recursive: true });
   const stage = mkdtempSync(path.join(path.dirname(output), ".mcp-stdio-"));
   try {
     const directory = path.join(stage, "package");
     cpSync(cache, directory, { recursive: true });
     for (const file of ["LICENSE", "bridge.py"]) cpSync(path.join(packageRoot, file), path.join(directory, file));
-    cpSync(processBinding, path.join(directory, "boxteam_process_runtime.py"));
+    cpSync(processBinding, path.join(directory, "backyard_process_runtime.py"));
     await Bun.write(path.join(directory, "plugin.jsonc"), JSON.stringify({ ...manifest, target: targetManifest }, null, 2) + "\n");
     renameSync(directory, output);
     return output;

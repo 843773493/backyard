@@ -36,7 +36,7 @@ health_stub_app = FastAPI()
 
 @health_stub_app.get("/api/v1/health")
 async def stub_health() -> object:
-    return json.loads(Path(os.environ["BOXTEAM_TEST_HEALTH_RESPONSE"]).read_text(encoding="utf-8"))
+    return json.loads(Path(os.environ["BACKYARD_TEST_HEALTH_RESPONSE"]).read_text(encoding="utf-8"))
 
 
 @health_stub_app.get("/api/v1/config/reload-status")
@@ -66,7 +66,7 @@ def health_stub(
         process = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", f"{__name__}:health_stub_app", "--host", "127.0.0.1",
              "--port", str(ports.port(0)), "--log-level", "warning"],
-            env={**os.environ, "BOXTEAM_TEST_HEALTH_RESPONSE": str(control)}, stdout=log, stderr=log, text=True,
+            env={**os.environ, "BACKYARD_TEST_HEALTH_RESPONSE": str(control)}, stdout=log, stderr=log, text=True,
         )
         lifetime.callback(terminate_process, process)
         wait_for_http_ok(f"http://127.0.0.1:{ports.port(0)}/api/v1/health", process)
@@ -119,7 +119,7 @@ async def test_health_identity_failure_does_not_publish_or_persist_response_valu
                 assert unchecked.status_code == 200, unchecked.text
                 item, = unchecked.json()["data"]["items"]
                 assert item["connection_error"] == expected_probe
-                state = context.boxteam_home / "state/gateway/gateway.sqlite"
+                state = context.backyard_home / "state/gateway/gateway.sqlite"
                 with closing(sqlite3.connect(f"{state.as_uri()}?mode=ro", uri=True)) as connection:
                     row, = connection.execute(
                         "SELECT payload_json FROM gateway_workspace_registry WHERE workspace_id=?", (workspace_id,),
@@ -192,7 +192,7 @@ async def test_unknown_target_and_diagnostic_selectors_keep_registry_and_allow_r
         )
         lifetime.callback(close_gateway_process, gateway)
         credential = FederationCredentialStore(
-            storage_path=context.boxteam_home / "state/gateway/credentials/federation.json",
+            storage_path=context.backyard_home / "state/gateway/credentials/federation.json",
         ).issue(connection_id="rgw_lookup_errors", peer_gateway_id="gateway_lookup_peer")
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=20, trust_env=False,
@@ -201,7 +201,7 @@ async def test_unknown_target_and_diagnostic_selectors_keep_registry_and_allow_r
             assert listed.status_code == 200, listed.text
             target, = listed.json()["data"]["items"]
             target_id = target["workspace_id"]
-            state_path = context.boxteam_home / "state/gateway/gateway.sqlite"
+            state_path = context.backyard_home / "state/gateway/gateway.sqlite"
 
             def registry_snapshot() -> tuple[list[tuple[object, ...]], list[tuple[object, ...]], list[tuple[object, ...]]]:
                 with closing(sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True)) as connection:
@@ -215,7 +215,7 @@ async def test_unknown_target_and_diagnostic_selectors_keep_registry_and_allow_r
             for native in ("/private/lookup-marker/workspace", r"C:\private\lookup-marker\workspace",
                            r"\\server\private\lookup-marker\workspace"):
                 cases: list[tuple[str, str, dict[str, str], dict[str, str], dict[str, object] | None, int]] = [
-                    ("GET", "/api/v1/workspace", {"X-BoxTeam-Workspace-Id": native}, {}, None, 400),
+                    ("GET", "/api/v1/workspace", {"X-Backyard-Workspace-Id": native}, {}, None, 400),
                     ("PATCH", f"/api/gateway/workspaces/{target_id}", {}, {}, {"name": "不能提交", "parent_workspace": {"gateway_id": target["gateway_id"], "workspace_id": native}}, 422),
                     ("PUT", "/api/gateway/workspaces/order", {}, {}, {"workspaces": [{"gateway_id": target["gateway_id"], "workspace_id": target_id}, {"gateway_id": target["gateway_id"], "workspace_id": native}]}, 422),
                     ("GET", "/api/gateway/diagnostics", {}, {"workspace_id": native}, None, 400),
@@ -228,7 +228,7 @@ async def test_unknown_target_and_diagnostic_selectors_keep_registry_and_allow_r
                     request_id = f"lookup-error-{len(evidence)}"
                     headers = {**selection_headers, "X-Request-ID": request_id}
                     if "/federation/" in path:
-                        headers["X-BoxTeam-Federation-Token"] = credential.token
+                        headers["X-Backyard-Federation-Token"] = credential.token
                     response = await client.request(method, path, headers=headers, params=params, json=payload)
                     evidence.append({"path": path, "status": response.status_code, "body": response.json()})
                     assert response.status_code == status, response.text
@@ -245,7 +245,7 @@ async def test_unknown_target_and_diagnostic_selectors_keep_registry_and_allow_r
                     assert registry_snapshot() == original
             missing_owner = {"gateway_id": target["gateway_id"], "workspace_id": "00000000-0000-4000-8000-000000000099"}
             for method, path, headers, payload, status in (
-                ("GET", "/api/v1/workspace", {"X-BoxTeam-Workspace-Id": missing_owner["workspace_id"]}, None, 404),
+                ("GET", "/api/v1/workspace", {"X-Backyard-Workspace-Id": missing_owner["workspace_id"]}, None, 404),
                 ("PATCH", f"/api/gateway/workspaces/{target_id}", {}, {"name": "不能提交", "parent_workspace": missing_owner}, 404),
                 ("PUT", "/api/gateway/workspaces/order", {}, {"workspaces": [
                     {"gateway_id": target["gateway_id"], "workspace_id": target_id}, missing_owner,

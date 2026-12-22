@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Any
 
+from app.core.config_migration_guard import require_settled_config_migration
 from app.core.filesystem import atomic_write, native_io_path
 from app.core.sqlite_state import SQLiteStateDatabase, load_sql, sqlite_file_uri
 from app.schemas.internal_v2.thread_notices import (
@@ -18,7 +19,7 @@ from app.schemas.internal_v2.thread_notices import (
 )
 
 _MIGRATION_FILES: Annotated[
-    tuple[str, ...], "boxteam.version:message-stream-activity.sqlite", "boxteam.contract-files:migrations/*.sql",
+    tuple[str, ...], "backyard.version:message-stream-activity.sqlite", "backyard.contract-files:migrations/*.sql",
 ] = ("migrations/001_activity_index.sql", "migrations/v1_sqlite_to_v2_sqlite.sql")
 _MIGRATIONS = tuple(load_sql(__package__, file) for file in _MIGRATION_FILES)
 ACTIVITY_INDEX_SCHEMA_VERSION = len(_MIGRATIONS)
@@ -79,15 +80,20 @@ class MessageStreamIndex:
 
     def preview(self) -> int | None:
         if self.available():
+            require_settled_config_migration(self.path)
             previous = SQLiteStateDatabase.preview_upgrade(self.path, _MIGRATIONS)
-            if self._required.exists() and previous is not None:
+            if self.published and previous is not None:
                 raise RuntimeError(f"消息流索引已登记结算，不能打开较旧结构: {self.path}")
             return previous
         return None
 
+    @property
+    def published(self) -> bool:
+        return self._required.exists()
+
     def prepare(self) -> None:
         self.available()
-        required = self._required.exists()
+        required = self.published
         with SQLiteStateDatabase(
             path=self.path, schema_version=ACTIVITY_INDEX_SCHEMA_VERSION, migrations=_MIGRATIONS, require_current=required,
         ):

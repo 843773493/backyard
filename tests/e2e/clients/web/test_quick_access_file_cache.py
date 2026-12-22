@@ -15,7 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.core.workspace_identity import read_workspace_id
 from tests.harness.python.run_context import TestRunContext
@@ -35,7 +35,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(prepare_test_workspace(
         workspace_root=context.output_root / "workspace",
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     ))
 
 
@@ -63,7 +63,7 @@ def cache_gateway_port(request: pytest.FixtureRequest) -> Iterator[int]:
 
 @pytest.fixture
 def cache_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_FILE_CACHE_ASSETS")
+    prepared = os.getenv("BACKYARD_FILE_CACHE_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -90,7 +90,7 @@ async def test_original_image_editor_revalidates_private_file_cache(
         template_items=(),
     )
     install_test_workspace_config(workspace_root=other, config_path=Path(e2e_workspace_config_path),
-                                  schema_path=workspace / ".boxteam/workspace_schema.jsonc")
+                                  schema_path=workspace / ".bkyd/workspace_schema.jsonc")
     for target, content in ((workspace, "原文件 A 🧪\n"), (other, "原文件 B 🧪\n")):
         (target / "cache-image.png").write_bytes(image_versions[0])
         (target / "cache-text.txt").write_text(content, encoding="utf-8")
@@ -101,17 +101,17 @@ async def test_original_image_editor_revalidates_private_file_cache(
     result_path = context.artifacts_dir / "file-cache.json"
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=workspace, default_backend_url=None, port=cache_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(cache_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(cache_web_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",
                "node", "tests/e2e/clients/web/quick_access_file_cache.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_CACHE_WORKSPACE": str(workspace),
-                     "BOXTEAM_CACHE_OTHER": str(other), "BOXTEAM_CACHE_UPDATE": base64.b64encode(image_versions[1]).decode(),
-                     "BOXTEAM_CACHE_ORIGINAL": base64.b64encode(image_versions[0]).decode(),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_CACHE_WORKSPACE": str(workspace),
+                     "BACKYARD_CACHE_OTHER": str(other), "BACKYARD_CACHE_UPDATE": base64.b64encode(image_versions[1]).decode(),
+                     "BACKYARD_CACHE_ORIGINAL": base64.b64encode(image_versions[0]).decode(),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, capture_output=True, text=True, timeout=165, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_text(process.stderr)

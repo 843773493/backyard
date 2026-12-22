@@ -12,7 +12,7 @@ from pydantic_core import PydanticSerializationError
 from app.schemas.internal_v2 import workspace as files
 from app.schemas.internal_v2 import workspace_file_operations as operations
 
-ROOT = "boxteam://workspace/file-publication/resources/files/root"
+ROOT = "backyard://workspace/file-publication/resources/files/root"
 NATIVE_PATHS = ["/private/file-publication", r"C:\private\file-publication",
                 r"\\target\private\file-publication", "file:///private/file-publication"]
 KEY = {"workspace_id": "file-publication", "scope": "workspace", "root": ROOT, "path": ROOT}

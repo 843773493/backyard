@@ -27,10 +27,10 @@ def use_test_gateway_home(
     integration_workspace_root_path: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    boxteam_home = (
-        Path(integration_workspace_root_path).resolve().parent / "boxteam-home"
+    backyard_home = (
+        Path(integration_workspace_root_path).resolve().parent / "backyard-home"
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
 
 
 @pytest.fixture
@@ -101,9 +101,9 @@ async def catalog_case(
             workspace_root=integration_workspace_root_path,
             port=integration_backend_port,
             log_name="integration-backend",
-            boxteam_home=workspace_root.resolve().parent / "boxteam-home",
+            backyard_home=workspace_root.resolve().parent / "backyard-home",
             env_overrides={
-                "BOXTEAM_GATEWAY_URL": mcp_gateway_config.get_gateway_connection_url(),
+                "BACKYARD_GATEWAY_URL": mcp_gateway_config.get_gateway_connection_url(),
             },
         )
         try:
@@ -112,7 +112,7 @@ async def catalog_case(
                 timeout=60,
                 headers={
                     "X-Local-Token": "local-dev-token",
-                    "X-BoxTeam-Workspace-Id": workspace_backend_id_for_root(
+                    "X-Backyard-Workspace-Id": workspace_backend_id_for_root(
                         integration_workspace_root_path
                     ),
                 },
@@ -195,7 +195,7 @@ async def test_streamable_http_catalog_errors_are_facts_and_http_recovers(
                 assert "private" not in passive.text
                 assert passive.headers["x-request-id"] == passive.json()["request_id"]
                 assert protocol_path.read_bytes() == protocol_before
-            log_root = Path(integration_workspace_root_path) / ".boxteam/logs"
+            log_root = Path(integration_workspace_root_path) / ".bkyd/logs"
             logs = "\n".join(
                 path.read_text(encoding="utf-8")
                 for path in log_root.glob("integration-backend.*.log")

@@ -41,19 +41,19 @@ from tests.support.processes.workspace import (
 FINAL_RESPONSE = (
     "浏览器 SSE 工具调用已完成。\n\n"
     "[查看说明](<README.md#L2>) · [交付报告](<交付 报告.bin>)"
-    "\n\n```sh\necho BoxTeam\n```"
+    "\n\n```sh\necho Backyard\n```"
 )
 
 
 @pytest.fixture(scope="module")
-def chat_backend_boxteam_home(request: pytest.FixtureRequest) -> Path:
+def chat_backend_backyard_home(request: pytest.FixtureRequest) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    return context.boxteam_home_for_node(request.node.nodeid)
+    return context.backyard_home_for_node(request.node.nodeid)
 
 
 @pytest.fixture
 def chat_loop_web_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     return assets
@@ -64,7 +64,7 @@ def chat_backend(
     request: pytest.FixtureRequest,
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
 ) -> Generator[tuple[str, Path, ModelStreamReplay], None, None]:
     port_block = integration_ports_for_file(Path(request.node.fspath))
     workspace_root = Path(integration_workspace_root_path).resolve()
@@ -75,7 +75,7 @@ def chat_backend(
     config["profiles"]["provider.primary"]["settings"]["model_options"].update(
         {
             "endpoint": f"http://127.0.0.1:{port_block.port(10)}/v1",
-            "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+            "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
             "custom_llm_provider": "openai",
         }
     )
@@ -102,10 +102,10 @@ def chat_backend(
                 port=port_block.port(0),
                 log_name="basic-chat-tool-loop-browser-backend",
                 asgi_app=getattr(request, "param", "tests.support.e2e_control.backend_app:app"),
-                boxteam_home=chat_backend_boxteam_home,
+                backyard_home=chat_backend_backyard_home,
                 env_overrides={
-                    "BOXTEAM_TEST_MODEL_API_KEY": "e2e-local-model-key",
-                    "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
+                    "BACKYARD_TEST_MODEL_API_KEY": "e2e-local-model-key",
+                    "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{port_block.port(20)}",
                     **replay.environment,
                 },
             )
@@ -132,7 +132,7 @@ def chat_backend(
 async def test_basic_chat_tool_loop_through_real_browser_composer(
     request: pytest.FixtureRequest,
     chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path,
+    chat_backend_backyard_home: Path,
     chat_loop_web_assets: Path,
     prepared_developer_tools_package: Path,
 ) -> None:
@@ -149,14 +149,14 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_boxteam_home)
+    seed_developer_tools_package(prepared_developer_tools_package, chat_backend_backyard_home)
     gateway = start_gateway_process(
         workspace_root=workspace_root,
         default_backend_url=backend_url,
         port=port_block.port(20),
-        boxteam_home=chat_backend_boxteam_home,
+        backyard_home=chat_backend_backyard_home,
         extra_env={
-            "BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)
+            "BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)
         },
     )
     artifacts = context.artifacts_dir
@@ -165,7 +165,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
     result_path.unlink(missing_ok=True)
     screenshot_path.unlink(missing_ok=True)
     try:
-        (workspace_root / "交付 报告.bin").write_bytes(b"\x00BoxTeam\xff")
+        (workspace_root / "交付 报告.bin").write_bytes(b"\x00Backyard\xff")
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}",
             headers=LOCAL_TOKEN_HEADERS,
@@ -224,13 +224,13 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         environment.update(
             {
                 **replay.environment,
-                "BOXTEAM_BROWSER_MODEL_INTERACTIONS": json.dumps(interactions),
-                "BOXTEAM_BROWSER_PARALLEL_INTERACTIONS": json.dumps(parallel_interactions),
-                "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                "BOXTEAM_BROWSER_WORKSPACE_ID": workspace_id,
-                "BOXTEAM_BROWSER_GATEWAY_ID": gateway_id,
-                "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_MODEL_INTERACTIONS": json.dumps(interactions),
+                "BACKYARD_BROWSER_PARALLEL_INTERACTIONS": json.dumps(parallel_interactions),
+                "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
+                "BACKYARD_BROWSER_GATEWAY_ID": gateway_id,
+                "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )
@@ -400,7 +400,7 @@ async def test_basic_chat_tool_loop_through_real_browser_composer(
         file = result["file"]
         assert file["inlinePreviewFirst"] is True
         assert file["nativeEditorSaved"] is True
-        assert file["path"].startswith("boxteam://")
+        assert file["path"].startswith("backyard://")
         content = (workspace_root / "README.md").read_bytes()
         assert content.decode("utf-8") == file["content"]
         assert content.endswith("Workbench 原生编辑器保存验证\n".encode())

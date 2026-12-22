@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { once } from "node:events";
-import { loadRuntimeLogContract } from "@boxteam/plugin-sdk/logging";
+import { loadRuntimeLogContract } from "@backyard/plugin-sdk/logging";
 
 import {
   spawnDetachedProcess,
@@ -39,7 +39,7 @@ const developmentLayout = resolveDevelopmentLayout({ args: cliArguments });
 const {
   projectRoot,
   frontendRoot,
-  boxteamHome,
+  backyardHome,
   defaultWorkspaceRoot,
   portOffset,
   ports,
@@ -47,17 +47,17 @@ const {
 const logContract = loadRuntimeLogContract();
 const webRoot = path.join(frontendRoot, "src", "clients", "workbench");
 const workbenchArguments = ["run", "dev",
-  "--outdir", path.join(boxteamHome, "state", "workbench-assets", "dist"),
-  "--cache", path.join(boxteamHome, "state", "vite-cache")];
+  "--outdir", path.join(backyardHome, "state", "workbench-assets", "dist"),
+  "--cache", path.join(backyardHome, "state", "vite-cache")];
 const launcherEntry = path.join(
   projectRoot,
   "packages",
   "launcher",
   "bin",
-  "boxteam.mjs",
+  "bkyd.mjs",
 );
 const pythonBin = path.resolve(
-  process.env.BOXTEAM_PYTHON_BIN ??
+  process.env.BACKYARD_PYTHON_BIN ??
     path.join(
       projectRoot,
       ".venv",
@@ -100,10 +100,10 @@ if (
     `--restart-delay-ms 必须是 0 到 10000 的整数，实际为 ${String(restartDelayMs)}`,
   );
 }
-const detachedReadyFile = process.env.BOXTEAM_DEV_READY_FILE ?? null;
+const detachedReadyFile = process.env.BACKYARD_DEV_READY_FILE ?? null;
 const host = "127.0.0.1";
 // 默认只绑定本机回环；隔离的容器或远程目标需要跨机访问时才显式放开。
-const listenHost = process.env.BOXTEAM_DEV_LISTEN_HOST?.trim() || host;
+const listenHost = process.env.BACKYARD_DEV_LISTEN_HOST?.trim() || host;
 function requirePath(targetPath, label) {
   if (!existsSync(targetPath)) {
     throw new Error(`${label}不存在: ${targetPath}`);
@@ -132,7 +132,7 @@ function installDevelopmentConfiguration(environment, bundledPlugins) {
     [
       pythonBin,
       "-m",
-      "configs.boxteam",
+      "configs.backyard",
       "install-source-development",
       "--bundled-plugins",
       JSON.stringify(bundledPlugins),
@@ -181,7 +181,7 @@ function installNodeDebugFixture(workspaceRoot) {
 function writeDevelopmentManifest(bundledPlugins) {
   buildRipgrep({ projectRoot });
   buildProcessRuntime({ projectRoot });
-  const runtimeRoot = path.join(boxteamHome, "state");
+  const runtimeRoot = path.join(backyardHome, "state");
   const version = JSON.parse(readFileSync(path.join(projectRoot, "package.json"), "utf8")).version;
   if (typeof version !== "string" || !version.trim()) {
     throw new Error(`后端 package.json 缺少有效 version: ${projectRoot}`);
@@ -225,7 +225,7 @@ async function launchDetachedManager() {
   const runtimeRoot = path.join(projectRoot, "out", "development-runtime");
   mkdirSync(runtimeRoot, { recursive: true });
   const readyFile = path.join(runtimeRoot, "detached-ready.json");
-  const logPath = resolveServiceLogPath(boxteamHome, process.env, logContract);
+  const logPath = resolveServiceLogPath(backyardHome, process.env, logContract);
   rmSync(readyFile, { force: true });
 
   if (process.platform === "win32" && !existsSync(processSupervisorPath(projectRoot))) {
@@ -238,9 +238,9 @@ async function launchDetachedManager() {
     cwd: frontendRoot,
     environment: {
       ...process.env,
-      BOXTEAM_PROJECT_ROOT: projectRoot,
-      BOXTEAM_FRONTEND_ROOT: frontendRoot,
-      BOXTEAM_DEV_READY_FILE: readyFile,
+      BACKYARD_PROJECT_ROOT: projectRoot,
+      BACKYARD_FRONTEND_ROOT: frontendRoot,
+      BACKYARD_DEV_READY_FILE: readyFile,
     },
     logPath,
     contract: logContract,
@@ -357,7 +357,7 @@ function assertDevelopmentPortsFree(targetPorts, listenerPids) {
   throw new Error(
     "开发端口已有监听者，无法确认属于当前实例，拒绝启动且不会终止这些进程: " +
       details +
-      "；请检查监听进程，或改用 BOXTEAM_DEV_PORT_OFFSET 选择空闲端口",
+      "；请检查监听进程，或改用 BACKYARD_DEV_PORT_OFFSET 选择空闲端口",
   );
 }
 
@@ -373,7 +373,7 @@ function assertDevelopmentPortsAvailable() {
 }
 
 function launcherLockPid() {
-  const lockPath = path.join(boxteamHome, "state", "launcher.lock");
+  const lockPath = path.join(backyardHome, "state", "launcher.lock");
   if (!existsSync(lockPath)) return null;
   const payload = JSON.parse(readFileSync(lockPath, "utf8"));
   return Number.isInteger(payload.pid) && payload.pid > 0 ? payload.pid : null;
@@ -389,7 +389,7 @@ function assertNoExistingLauncher() {
     throw error;
   }
   throw new Error(
-    `BOXTEAM_HOME 的 Launcher 仍在运行: home=${boxteamHome} pid=${pid}；` +
+    `BACKYARD_HOME 的 Launcher 仍在运行: home=${backyardHome} pid=${pid}；` +
       "请先使用对应实例的 workspace stop 命令停止，再启动",
   );
 }
@@ -398,7 +398,7 @@ async function main() {
   for (const [targetPath, label] of [
     [pythonBin, "Python 解释器"],
     [webRoot, "浏览器前端目录"],
-    [launcherEntry, "BoxTeam Launcher"],
+    [launcherEntry, "Backyard Launcher"],
   ]) {
     requirePath(targetPath, label);
   }
@@ -413,33 +413,33 @@ async function main() {
   const runtimeManifest = writeDevelopmentManifest(bundledPlugins);
   const environment = {
     ...process.env,
-    BOXTEAM_PROJECT_ROOT: projectRoot,
-    BOXTEAM_FRONTEND_ROOT: frontendRoot,
-    BOXTEAM_HOME: boxteamHome,
-    BOXTEAM_RUNTIME_MANIFEST: runtimeManifest,
-    BOXTEAM_DEVELOPMENT_RESTART_RUNNER: process.execPath,
-    BOXTEAM_DEVELOPMENT_RESTART_SCRIPT: path.join(
+    BACKYARD_PROJECT_ROOT: projectRoot,
+    BACKYARD_FRONTEND_ROOT: frontendRoot,
+    BACKYARD_HOME: backyardHome,
+    BACKYARD_RUNTIME_MANIFEST: runtimeManifest,
+    BACKYARD_DEVELOPMENT_RESTART_RUNNER: process.execPath,
+    BACKYARD_DEVELOPMENT_RESTART_SCRIPT: path.join(
       frontendRoot,
       "scripts",
       "launch",
       "dev.mjs",
     ),
-    BOXTEAM_DEVELOPMENT_RESTART_CWD: frontendRoot,
-    BOXTEAM_PYTHON_BIN: pythonBin,
-    BOXTEAM_NODE_BIN: nodeBin,
-    BOXTEAM_DEV_PORT_OFFSET: String(portOffset),
-    BOXTEAM_DEV_FRONTEND_PORT: String(ports.frontend),
-    BOXTEAM_DEV_LISTEN_HOST: listenHost,
-    BOXTEAM_GATEWAY_PORT: String(ports.gateway),
-    BOXTEAM_DEFAULT_BACKEND_PORT: String(ports.backend),
-    BOXTEAM_DEFAULT_BACKEND_DEBUG_PORT: String(ports.backendDebug),
+    BACKYARD_DEVELOPMENT_RESTART_CWD: frontendRoot,
+    BACKYARD_PYTHON_BIN: pythonBin,
+    BACKYARD_NODE_BIN: nodeBin,
+    BACKYARD_DEV_PORT_OFFSET: String(portOffset),
+    BACKYARD_DEV_FRONTEND_PORT: String(ports.frontend),
+    BACKYARD_DEV_LISTEN_HOST: listenHost,
+    BACKYARD_GATEWAY_PORT: String(ports.gateway),
+    BACKYARD_DEFAULT_BACKEND_PORT: String(ports.backend),
+    BACKYARD_DEFAULT_BACKEND_DEBUG_PORT: String(ports.backendDebug),
   };
   process.stdout.write(
     `[dev] profile=source-development port_offset=${String(portOffset)} ` +
       `frontend=http://${host}:${ports.frontend} ` +
       `gateway=http://${host}:${ports.gateway} ` +
       `frontend_root=${frontendRoot} backend_root=${projectRoot} ` +
-      `boxteam_home=${boxteamHome}\n`,
+      `backyard_home=${backyardHome}\n`,
   );
   const bootstrapWorkspaceRoot = installDevelopmentConfiguration(environment, bundledPlugins);
   const backendWorkspaceId =
@@ -450,9 +450,9 @@ async function main() {
         })
       : null;
   if (backendWorkspaceId !== null) {
-    environment.BOXTEAM_WORKSPACE_ID = backendWorkspaceId;
-    environment.BOXTEAM_BACKEND_GENERATION = `development_backend_${process.pid}`;
-    environment.BOXTEAM_MOUNTED_WORKSPACES = JSON.stringify([
+    environment.BACKYARD_WORKSPACE_ID = backendWorkspaceId;
+    environment.BACKYARD_BACKEND_GENERATION = `development_backend_${process.pid}`;
+    environment.BACKYARD_MOUNTED_WORKSPACES = JSON.stringify([
       {
         workspace_id: backendWorkspaceId,
         workspace_root: defaultWorkspaceRoot,
@@ -464,7 +464,7 @@ async function main() {
   }
   const processes = [];
   const pendingGatewayRestart = Boolean(
-    environment.BOXTEAM_CONFIG_CANDIDATE_REF?.trim(),
+    environment.BACKYARD_CONFIG_CANDIDATE_REF?.trim(),
   );
   let gatewayProcess = null;
   if (serviceMode === "backend") {
@@ -511,7 +511,7 @@ async function main() {
       await waitForHttpOk({
         url: `http://${host}:${ports.backend}/api/v1/health`,
         label: "backend",
-        headers: { "X-BoxTeam-Workspace-Id": backendWorkspaceId },
+        headers: { "X-Backyard-Workspace-Id": backendWorkspaceId },
       });
     } else if (serviceMode === "web") {
       await waitForHttpOk({ url: `http://${host}:${ports.frontend}/health`, label: "frontend", timeoutMs: FRONTEND_START_TIMEOUT_MS });
@@ -536,7 +536,7 @@ async function main() {
           ready_at: new Date().toISOString(),
           project_root: projectRoot,
           frontend_root: frontendRoot,
-          boxteam_home: boxteamHome,
+          backyard_home: backyardHome,
         })}\n`,
         { encoding: "utf8", mode: 0o600 },
       );
@@ -556,9 +556,9 @@ async function main() {
         await gatewayProcess.exited;
         const fallbackEnvironment = { ...environment };
         for (const variable of [
-          "BOXTEAM_CONFIG_CANDIDATE_REF",
-          "BOXTEAM_CONFIG_GENERATION",
-          "BOXTEAM_CONFIG_FENCING_TOKEN",
+          "BACKYARD_CONFIG_CANDIDATE_REF",
+          "BACKYARD_CONFIG_GENERATION",
+          "BACKYARD_CONFIG_FENCING_TOKEN",
         ]) {
           delete fallbackEnvironment[variable];
         }
@@ -643,9 +643,9 @@ if (onlyLaunch) {
   if (restartDelayMs > 0) {
     await Bun.sleep(restartDelayMs);
   }
-  if (process.env.BOXTEAM_CONFIG_CANDIDATE_REF?.trim()) {
+  if (process.env.BACKYARD_CONFIG_CANDIDATE_REF?.trim()) {
     const handoff = await requestGatewayHandoff({
-      boxteamHome,
+      backyardHome,
       environment: process.env,
     });
     if (handoff.handled) {

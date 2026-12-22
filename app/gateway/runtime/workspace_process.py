@@ -11,7 +11,7 @@ import time
 from pathlib import Path, PureWindowsPath
 
 import httpx
-from boxteam_process_runtime import (
+from backyard_process_runtime import (
     OwnedProcess,
     process_supervisor_path,
     spawn_owned_process,
@@ -27,9 +27,9 @@ GATEWAY_PROCESS_READY_TIMEOUT_SECONDS = 120
 WORKSPACE_BACKEND_CONNECTION_DRAIN_TIMEOUT_SECONDS = 2
 _WORKSPACE_IDENTITY_TIMEOUT = 30
 _GATEWAY_STARTUP_ENVIRONMENT_KEYS = (
-    "BOXTEAM_CONFIG_CANDIDATE_REF",
-    "BOXTEAM_CONFIG_GENERATION",
-    "BOXTEAM_CONFIG_FENCING_TOKEN",
+    "BACKYARD_CONFIG_CANDIDATE_REF",
+    "BACKYARD_CONFIG_GENERATION",
+    "BACKYARD_CONFIG_FENCING_TOKEN",
 )
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,10 @@ def _local_child_environment() -> dict[str, str]:
     environment = os.environ.copy()
     for key in _GATEWAY_STARTUP_ENVIRONMENT_KEYS:
         environment.pop(key, None)
-    environment.pop("BOXTEAM_RUNTIME_CONTROL_TOKEN", None)
-    environment.pop("BOXTEAM_RUNTIME_LOG_SINK", None)
-    environment.pop("BOXTEAM_RUNTIME_LOGGING", None)
-    environment.pop("BOXTEAM_LAUNCHER_CONTROL", None)
+    environment.pop("BACKYARD_RUNTIME_CONTROL_TOKEN", None)
+    environment.pop("BACKYARD_RUNTIME_LOG_SINK", None)
+    environment.pop("BACKYARD_RUNTIME_LOGGING", None)
+    environment.pop("BACKYARD_LAUNCHER_CONTROL", None)
     return environment
 
 
@@ -53,7 +53,7 @@ def _uvicorn_graceful_shutdown_timeout_arg(timeout_seconds: float) -> str:
 
 
 def resolve_python_executable() -> Path:
-    configured = os.environ.get("BOXTEAM_PYTHON_BIN")
+    configured = os.environ.get("BACKYARD_PYTHON_BIN")
     if configured:
         executable = Path(configured).expanduser()
         is_absolute = (
@@ -62,7 +62,7 @@ def resolve_python_executable() -> Path:
             else executable.is_absolute()
         )
         if not is_absolute:
-            raise ValueError(f"BOXTEAM_PYTHON_BIN 必须是绝对路径: {configured}")
+            raise ValueError(f"BACKYARD_PYTHON_BIN 必须是绝对路径: {configured}")
         # 不解引用 venv 的 python 符号链接；真实路径会丢失 pyvenv.cfg 上下文。
         return executable
     return Path(sys.executable).absolute()
@@ -260,17 +260,17 @@ def start_local_backend_process(
         raise ValueError("启动 Backend 必须提供 generation")
     python_executable = resolve_python_executable()
     env = _local_child_environment()
-    env["BOXTEAM_PROJECT_ROOT"] = str(project_root)
-    env["BOXTEAM_BACKEND_GENERATION"] = backend_generation
+    env["BACKYARD_PROJECT_ROOT"] = str(project_root)
+    env["BACKYARD_BACKEND_GENERATION"] = backend_generation
     env[MountedWorkspaceRegistry.ENVIRONMENT_VARIABLE] = json.dumps(
         [mount.to_payload() for mount in mounts], separators=(",", ":"),
     )
     env["PYTHONUNBUFFERED"] = "1"
     if extra_env:
         env.update(extra_env)
-    env["BOXTEAM_RUNTIME_CONTROL_TOKEN"] = get_gateway_local_token()
+    env["BACKYARD_RUNTIME_CONTROL_TOKEN"] = get_gateway_local_token()
     if logging_startup is not None:
-        env["BOXTEAM_RUNTIME_LOGGING"] = json.dumps(logging_startup, separators=(",", ":"))
+        env["BACKYARD_RUNTIME_LOGGING"] = json.dumps(logging_startup, separators=(",", ":"))
     command = [str(python_executable)]
     if debug_port is not None:
         command.extend(

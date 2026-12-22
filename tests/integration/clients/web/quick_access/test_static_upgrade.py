@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.quick_access.source_snapshot import (
@@ -26,7 +26,7 @@ from tests.support.workspaces import prepare_test_workspace
 def localization_builds(request: pytest.FixtureRequest) -> list[dict[str, object]]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     runtime = context.runtime_root_for_node(request.node.nodeid)
-    prepared = os.getenv("BOXTEAM_LOCALIZATION_UPGRADE_BUILDS")
+    prepared = os.getenv("BACKYARD_LOCALIZATION_UPGRADE_BUILDS")
     if prepared:
         # 显式信任本测试已有收据；核入口指纹，NLS 配对和文案仍由真实页面验证。
         receipt_path = Path(prepared).resolve(strict=True)
@@ -102,7 +102,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     return str(prepare_test_workspace(
         workspace_root=context.workspace_root,
         template_root=context.project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     ))
 
 
@@ -118,17 +118,17 @@ async def test_cached_workbench_executes_upgraded_bundle_and_worker(
     shutil.copytree(web_workbench_assets, assets)
     # 仅副本加入观测标记；原构建、产品源码和其它测试不受影响。
     markers = {
-        "out/main.js": ';globalThis.__boxteamStaticUpgrade="version-1";',
+        "out/main.js": ';globalThis.__backyardStaticUpgrade="version-1";',
         "out/vs/editor/common/services/editorWebWorkerMain.js":
-            ';if(self.name==="boxteam-static-upgrade")self.postMessage({boxteamStaticUpgrade:"version-1"});',
+            ';if(self.name==="backyard-static-upgrade")self.postMessage({backyardStaticUpgrade:"version-1"});',
     }
     for path, marker in markers.items():
         with (assets / path).open("a", encoding="utf-8") as file:
             file.write("\n" + marker + "\n")
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None, port=search_gateway_port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     command = ["node", "tests/integration/clients/web/quick_access/static_upgrade.mjs"]
     supervised = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304",
                   "--timeout-seconds", "120", "--", *command]
@@ -136,9 +136,9 @@ async def test_cached_workbench_executes_upgraded_bundle_and_worker(
     try:
         with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
             process = await asyncio.to_thread(subprocess.run, supervised, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_STATIC_UPGRADE_ASSETS": str(assets),
-                     "BOXTEAM_BROWSER_RUNTIME_PATH": str(runtime),
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_STATIC_UPGRADE_ASSETS": str(assets),
+                     "BACKYARD_BROWSER_RUNTIME_PATH": str(runtime),
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                 capture_output=True, text=True, timeout=150, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_text(process.stdout)
@@ -169,17 +169,17 @@ async def test_cached_localization_pairs_real_builds_after_upgrade(
         for index, build in enumerate(localization_builds):
             gateway = await asyncio.to_thread(start_gateway_process,
                 workspace_root=Path(integration_workspace_root_path), default_backend_url=None, port=search_gateway_port,
-                boxteam_home=context.boxteam_home_for_node(request.node.nodeid),
+                backyard_home=context.backyard_home_for_node(request.node.nodeid),
                 artifacts_dir=context.artifacts_dir / f"gateway-{index}",
-                extra_env={**provider.environment, "BOXTEAM_WEB_ASSETS": str(build["assets"]),
+                extra_env={**provider.environment, "BACKYARD_WEB_ASSETS": str(build["assets"]),
                            "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
             result_path = context.artifacts_dir / f"localization-upgrade-{index}.json"
             try:
                 with chromium_temporary_environment(runtime / "chromium-tmp") as temporary:
                     process = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-                        env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                             "BOXTEAM_BROWSER_RESULT_PATH": str(result_path), "BOXTEAM_BROWSER_RUNTIME_PATH": str(runtime),
-                             "BOXTEAM_LOCALIZATION_EXPECTED": json.dumps(build, ensure_ascii=False),
+                        env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                             "BACKYARD_BROWSER_RESULT_PATH": str(result_path), "BACKYARD_BROWSER_RUNTIME_PATH": str(runtime),
+                             "BACKYARD_LOCALIZATION_EXPECTED": json.dumps(build, ensure_ascii=False),
                              "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium},
                         capture_output=True, text=True, timeout=105, check=False)
                 (context.artifacts_dir / f"browser-{index}.stdout.raw").write_text(process.stdout, encoding="utf-8")

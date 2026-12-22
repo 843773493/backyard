@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
@@ -11,7 +10,6 @@ from typing import Literal
 
 from langchain_core.messages import BaseMessage
 
-from app.agents.policy.tool_capability import ToolCapabilityPolicy, ToolMetadata
 from app.agents.providers.request_budget import estimate_wire_input_suffix
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
@@ -65,11 +63,6 @@ from app.domain.itemized.serde.registry import parse_context_ref
 from app.domain.itemized.serialization import normalize_wire_request
 from app.services.infrastructure.mcp.extension_catalog import (
     MCP_TOOL_CATALOG_RESOURCE_ID,
-    ExtensionCatalogUnavailableError,
-)
-from app.services.infrastructure.mcp.frozen_catalog import (
-    FrozenToolDefinition,
-    restore_frozen_tool_catalog,
 )
 from app.services.infrastructure.rollout_context.activation.body import (
     BODY_UNAVAILABLE_CODE,
@@ -131,10 +124,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.models 
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.skill_catalog import (
     skill_catalog_from_activation,
-)
-from app.services.infrastructure.rollout_context.runtime.context_sources.tool_definitions import (
-    DiscoveredToolRef,
-    tool_definition_batch,
 )
 from app.services.infrastructure.rollout_context.runtime.derived_compiler import (
     request_ref,
@@ -284,7 +273,6 @@ def prepare_context_or_reuse_seal(
     request_messages: Sequence[BaseMessage] = (),
     context_source_manager: ContextSourceManager | None = None,
     tool_set_supplier: Callable[[], ToolSetSnapshot] | None = None,
-    extension_policy_resolver: Callable[[Sequence[ToolMetadata]], Mapping[str, ToolCapabilityPolicy]] | None = None,
     provider_version: str, wire_profile: ChatWireProfile | ResponsesWireProfile,
     wire_params: Mapping[str, object],
     target_format: str, checkpoint_ns: str,
@@ -445,7 +433,6 @@ def prepare_context_or_reuse_seal(
 
                     frozen_skills = skill_catalog_from_activation(activation_snapshot, read_catalog_payload)
                     guidance = MCP_GUIDANCE_CONTEXT_SOURCE.read(activation_snapshot, read_catalog_payload)
-                    guidance_content, _ = guidance
                     activation_kinds = {binding.resource_kind for binding in activation_snapshot.bindings}
                     families = tuple(
                         (family, known) for family in owner.frozen_context_sources
@@ -519,14 +506,16 @@ def prepare_context_or_reuse_seal(
                         # 已退役资源的 diff 基准丢失时，继续从 canonical 历史和本次来源组装。
                         return None
 
-                install_frozen_agents_md_chain(
+                inherited_baselines = install_frozen_agents_md_chain(
                     context_source_manager, activation_snapshot, read_source_payload, read_committed_source,
+                    inherited_activation=read_committed_activation if rebuild is None and previous is not None
+                    and (previous.session_id, previous.thread_id) != (session_id, thread_id) else None,
                 )
                 install_frozen_resource_sources(
                     context_source_manager, frozen_sources, read_source_payload, read_committed_source,
                     rebuild=rebuild,
                 )
-                frozen = context_source_manager.prepare_sources(rebuild)
+                frozen = context_source_manager.prepare_sources(rebuild, inherited_baselines=inherited_baselines)
                 allowed = {
                     source.descriptor.source_id for source in frozen.sources
                     if source.descriptor.policy_key is None or source.descriptor.policy_key in tool_set.policy_keys
@@ -570,18 +559,10 @@ def prepare_context_or_reuse_seal(
                     missing_calls = owner._context_reader.frozen_missing_tool_calls(read_snapshot, tuple(
                         item.item_id for item in items if item.semantic_kind == "tool_call"
                     ))
-                    retained_items = owner._storage.checkpoints.precompaction_context_items(read_snapshot)
                     canonical_manifest = read_snapshot.manifest
                     item_sequence = read_snapshot.connection.execute(
                         "SELECT last_item_sequence FROM database_meta WHERE singleton_id=1",
                     ).fetchone()[0]
-                    # 工具定义借用当前快照，避免逐正文重开连接。
-                    def read_payload(frozen, binding):
-                        return owner.read_resource_activation_payload(
-                            frozen, binding, storage_owner=(session_id, thread_id), checkpoint_ns=checkpoint_ns,
-                            read_snapshot=read_snapshot,
-                        )
-
                     # 导入 assembly 是目标本地历史，不是目标已 applied 的请求前缀。
                     # 首次请求只携带实际复制并封存的来源，不回读源会话或未复制正文。
                     retained = rebuild.source_assembly if rebuild is not None else previous if initial_assembly else None
@@ -599,49 +580,6 @@ def prepare_context_or_reuse_seal(
                     )
                     retained_refs -= withdrawn_memory_refs
                     rewind_refs -= withdrawn_memory_refs
-                    def resolve_discoveries(
-                        refs: Sequence[DiscoveredToolRef],
-                    ) -> dict[DiscoveredToolRef, FrozenToolDefinition]:
-                        # 先汇总实际消费的定义，再逐原调用核归属；同一 activation 只读取这些正文。
-                        requested: dict[str, set[str]] = {}
-                        for ref in refs:
-                            requested.setdefault(ref.activation_snapshot_id, set()).add(ref.tool_id)
-                        activations: dict[str, ResourceActivationSnapshotRef] = {}
-                        for tool_call_id, original_call_id, activation_id in dict.fromkeys(
-                            (ref.tool_call_id, ref.model_call_id, ref.activation_snapshot_id) for ref in refs
-                        ):
-                            original, _ = owner.load_tool_call_resource_activation(
-                                session_id, thread_id=thread_id, tool_call_id=tool_call_id,
-                                model_call_id=original_call_id, checkpoint_ns=checkpoint_ns,
-                            )
-                            if original.activation_snapshot_id != activation_id:
-                                raise ExtensionCatalogUnavailableError("发现结果与原工具调用 activation 不一致")
-                            activations[activation_id] = original
-                        definitions = {
-                            activation_id: {value.metadata.tool_id: value for value in restore_frozen_tool_catalog(
-                                original, read_payload, tool_ids=frozenset(requested[activation_id]),
-                            ).definitions}
-                            for activation_id, original in activations.items()
-                        }
-                        resolved = {}
-                        for ref in refs:
-                            definition = definitions[ref.activation_snapshot_id].get(ref.tool_id)
-                            if (definition is None or definition.provenance.resource_id != ref.resource_id
-                                    or definition.provenance.revision != ref.revision):
-                                raise ExtensionCatalogUnavailableError("发现结果引用的原冻结定义缺失或身份冲突")
-                            resolved[ref] = definition
-                        return resolved
-
-                    automatic = frozenset(entry["tool_name"] for entry in json.loads(guidance_content)["automatic_definitions"]) if guidance_content else frozenset()
-                    batch = tool_definition_batch(
-                        batch, catalog_supplier=lambda tool_ids: restore_frozen_tool_catalog(
-                            activation_snapshot, read_payload, tool_ids=tool_ids,
-                        ), current_items=items, retained_items=retained_items,
-                        previous=previous, retained_assembly=retained if retained is not None else previous,
-                        retained_source_refs=retained_refs if retained is not None else None,
-                        resolve_discoveries=resolve_discoveries, policies_for=extension_policy_resolver,
-                        automatic_tool_ids=automatic, restoring=rebuild is not None or initial_assembly,
-                    )
                 receipt_bodies = {}
                 for item in items:
                     if item.item_id not in missing_calls:

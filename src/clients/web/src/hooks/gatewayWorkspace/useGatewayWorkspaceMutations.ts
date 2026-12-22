@@ -75,7 +75,7 @@ export function useGatewayWorkspaceMutations({
           const workspaces = await apiListGatewayWorkspaces(resolvedApiPort);
           activeWorkspaceChanged = nullableGatewayWorkspaceKey(workspaces.active_workspace) !== activeWorkspaceIdAtStart;
           setState((prev) => listRequest === gatewayListRequestRef.current ? ({
-            ...withFreshGatewayWorkspaceList(prev, workspaces.items),
+            ...withFreshGatewayWorkspaceList(prev, workspaces),
             ...(selectionIntent === selectionIntentRef.current
               ? activeGatewayWorkspaceFields(workspaces)
               : {}),
@@ -328,7 +328,7 @@ export function useGatewayWorkspaceMutations({
               );
               removingGatewayWorkspaceIds.delete(workspaceId);
               return {
-                ...withFreshGatewayWorkspaceList(prev, workspaceList.items),
+                ...withFreshGatewayWorkspaceList(prev, workspaceList),
                 ...(selectionIntent === selectionIntentRef.current ? activeGatewayWorkspaceFields(workspaceList) : {}),
                 removingGatewayWorkspaceIds,
               };
@@ -406,7 +406,7 @@ export function useGatewayWorkspaceMutations({
             workspaces: workspaceIds.map(key => { const owner = workspaceOwnerFromKey(key); return { gateway_id: owner.gatewayId, workspace_id: owner.workspaceId }; }),
           });
           setState((prev) => listRequest === gatewayListRequestRef.current ? {
-            ...withFreshGatewayWorkspaceList(prev, workspaceList.items),
+            ...withFreshGatewayWorkspaceList(prev, workspaceList),
             ...(selectionIntent === selectionIntentRef.current ? {
               ...activeGatewayWorkspaceFields(workspaceList), status: t("gateway.workspace.workspaceOrderUpdated"),
             } : {}),
@@ -423,7 +423,7 @@ export function useGatewayWorkspaceMutations({
           setState((prev) => {
             if (listRequest !== gatewayListRequestRef.current) return prev;
             const reconciled = workspaceList
-              ? withFreshGatewayWorkspaceList(prev, workspaceList.items)
+              ? withFreshGatewayWorkspaceList(prev, workspaceList)
               : { ...prev, gatewayWorkspacesStale: true };
             return selectionIntent === selectionIntentRef.current ? {
               ...reconciled,
@@ -460,7 +460,7 @@ export function useGatewayWorkspaceMutations({
           setState((prev) => {
             if (listRequest !== gatewayListRequestRef.current) return prev;
             return {
-              ...withFreshGatewayWorkspaceList(prev, workspaceList.items),
+              ...withFreshGatewayWorkspaceList(prev, workspaceList),
               ...(selectionIntent === selectionIntentRef.current ? {
                 ...activeGatewayWorkspaceFields(workspaceList), gatewayError: null, error: null,
                 status: t("gateway.workspace.workspaceRenamed", renamedWorkspace.name),
@@ -481,7 +481,7 @@ export function useGatewayWorkspaceMutations({
           setState((prev) => {
             if (listRequest !== gatewayListRequestRef.current) return prev;
             const reconciled = workspaceList
-              ? withFreshGatewayWorkspaceList(prev, workspaceList.items)
+              ? withFreshGatewayWorkspaceList(prev, workspaceList)
               : { ...prev, gatewayWorkspacesStale: true };
             return selectionIntent === selectionIntentRef.current
               ? {

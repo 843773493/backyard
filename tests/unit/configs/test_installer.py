@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import zipfile
 from pathlib import Path
 from unittest.mock import Mock
@@ -15,7 +16,7 @@ import pytest
 
 from app.core.filesystem import _atomic as atomic_fs
 from configs import installer
-from configs.boxteam import (
+from configs.backyard import (
     SSH_BLOCK_BEGIN,
     SSH_BLOCK_END,
     SSH_KEY_NAME,
@@ -45,7 +46,7 @@ def test_workspace_configuration_reports_sync_failure_after_replace(
         installer.install_workspace_configuration(workspace_root=tmp_path)
     assert caught.value is failure
     assert any("文件已替换" in note and "stage=sync_directory" in note for note in caught.value.__notes__)
-    target = tmp_path / ".boxteam" / "workspace.jsonc"
+    target = tmp_path / ".bkyd" / "workspace.jsonc"
     assert json.loads(target.read_bytes())["extends"] == "user:workspace_local"
     assert list(target.parent.iterdir()) == [target]
 
@@ -84,13 +85,13 @@ def test_bundled_plugin_install_is_idempotent_and_does_not_change_switches(tmp_p
         output.writestr("guide/SKILL.md", "---\nname: guide\ndescription: Test guidance\n---\nUse guide.\n")
     home = tmp_path / "home"
     entries = [{"package_id": "example.builtin", "package_version": "1.0.0", "archive": str(archive)}]
-    assert install_bundled_plugins(boxteam_home=home, packages=entries) == ["example.builtin@1.0.0"]
+    assert install_bundled_plugins(backyard_home=home, packages=entries) == ["example.builtin@1.0.0"]
     config = home / "config/gateway.jsonc"
     config.parent.mkdir()
     switches = '{"config_version":6,"extends":"builtin:gateway","settings":{"gateway":{"plugins":{"workspace_defaults":{"entries":[]}}}}}\n'
     config.write_text(switches)
     # 重复核实同一来源仍幂等，也不把空模板重新变成启用。
-    assert install_bundled_plugins(boxteam_home=home, packages=entries) == []
+    assert install_bundled_plugins(backyard_home=home, packages=entries) == []
     assert config.read_text() == switches
 
 
@@ -113,7 +114,7 @@ def test_development_restart_preserves_plugin_choices_and_environment(tmp_path: 
 
 def test_first_install_follows_bundled_version_without_rewriting_existing_defaults(tmp_path: Path) -> None:
     config_root = tmp_path / "home/config"
-    bundled = [{"package_id": "boxteam.developer-tools", "package_version": "0.1.0-dev.actual-content"}]
+    bundled = [{"package_id": "backyard.developer-tools", "package_version": "0.1.0-dev.actual-content"}]
     install_user_configuration(config_root=config_root, profile="default", bundled_packages=bundled)
     document = _load_jsonc_object(config_root / "gateway.jsonc")
     entries = document["settings"]["gateway"]["plugins"]["workspace_defaults"]["entries"]
@@ -128,8 +129,8 @@ def test_first_install_follows_bundled_version_without_rewriting_existing_defaul
 
 
 def test_bundled_selector_follows_manifest_and_keeps_pinned_exact(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
-    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    entry = {"package_id": "backyard.developer-tools", "plugin_id": "terminal", "package_version": BUNDLED_PLUGIN_VERSION}
+    monkeypatch.delenv("BACKYARD_RUNTIME_MANIFEST", raising=False)
     with pytest.raises(ValueError, match="未提供内置插件"):
         resolve_plugin_version(entry)
     with pytest.raises(ValueError, match="固定插件"):
@@ -140,7 +141,7 @@ def test_bundled_selector_follows_manifest_and_keeps_pinned_exact(tmp_path: Path
     for version in ("0.1.1+bundle.old", "0.1.1+bundle.new"):
         manifest = tmp_path / version
         manifest.write_text(json.dumps({"bundled_plugins": [{"package_id": entry["package_id"], "package_version": version}]}))
-        monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+        monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
         assert resolve_plugin_version(entry)["package_version"] == version
         # 未固定的确切内置绑定同样跟随当前清单，升级后不再运行旧制品。
         assert resolve_plugin_version(exact)["package_version"] == version
@@ -153,16 +154,16 @@ def test_bundled_selector_follows_manifest_and_keeps_pinned_exact(tmp_path: Path
 
 
 def test_follows_bundled_requires_manifest_and_absence_of_pin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    entry = {"package_id": "boxteam.developer-tools", "plugin_id": "terminal",
+    entry = {"package_id": "backyard.developer-tools", "plugin_id": "terminal",
              "package_version": "0.1.1+bundle.old"}
-    monkeypatch.delenv("BOXTEAM_RUNTIME_MANIFEST", raising=False)
+    monkeypatch.delenv("BACKYARD_RUNTIME_MANIFEST", raising=False)
     # 没有发行清单时没有“内置”概念，不能推断为跟随。
     assert not follows_bundled(entry)
     manifest = tmp_path / "runtime-manifest.json"
     manifest.write_text(json.dumps({"bundled_plugins": [
         {"package_id": entry["package_id"], "package_version": "0.1.1+bundle.new"},
     ]}))
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
     assert follows_bundled(entry)
     assert not follows_bundled({**entry, "pinned": True})
     assert not follows_bundled({**entry, "package_id": "example.external"})
@@ -236,7 +237,7 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
     assert gateway_dev["workspaces"][0]["enabled"] is True  # type: ignore[index]
     assert (
         gateway_dev["workspaces"][0]["ssh_config_host"]  # type: ignore[index]
-        == "boxteam-container"
+        == "backyard-container"
     )
     assert workspace["development"] == {"test_tools": False}
     assert workspace_dev["development"] == {"test_tools": True}
@@ -262,7 +263,12 @@ def test_development_templates_enable_development_capabilities_and_docker_gatewa
         "evaluate_expression",
     }
     assert debugging_tools <= _default_custom_tool_names(workspace)
-    assert "default_agent" not in workspace_dev and "agents" not in workspace_dev
+    assert "default_agent" not in workspace_dev
+    assert workspace["llm"]["providers"] == workspace["llm"]["model_plans"] == {}  # type: ignore[index]
+    assert workspace_dev["llm"]["providers"] and workspace_dev["llm"]["model_plans"]  # type: ignore[index]
+    assert workspace_dev["agents"] == {
+        agent_id: {"model_plan_id": "default"} for agent_id in workspace["agents"]  # type: ignore[attr-defined]
+    }
 
 
 def test_initialize_user_configuration_only_creates_missing_configs(
@@ -348,11 +354,11 @@ def test_explicit_workspace_initialization_writes_only_its_default_parent_chain(
         "$schema": "./workspace_schema.jsonc", "config_version": 7,
         "extends": "user:workspace", "settings": {},
     }
-    path = workspace / ".boxteam/workspace.jsonc"
+    path = workspace / ".bkyd/workspace.jsonc"
     assert _load_jsonc_object(path) == {
         "config_version": 7, "extends": "user:workspace_local", "settings": {},
     }
-    assert not (other / ".boxteam").exists()
+    assert not (other / ".bkyd").exists()
     custom = '{"config_version":7,"extends":"custom.jsonc","settings":{}}\n'
     path.write_text(custom)
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
@@ -388,7 +394,7 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
     source_configs_root = source_project_root / "configs"
     source_configs_root.mkdir(parents=True)
     (source_project_root / ".env").write_text(
-        "BOXTEAM_TEST=source\n",
+        "BACKYARD_TEST=source\n",
         encoding="utf-8",
     )
     for config_resource_name in (
@@ -401,7 +407,7 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
             Path.cwd() / "configs" / config_resource_name,
             source_configs_root / config_resource_name,
         )
-    config_root = tmp_path / "boxteam-home" / "config"
+    config_root = tmp_path / "backyard-home" / "config"
     config_root.mkdir(parents=True)
     (config_root / "gateway.jsonc").write_text('{"stale": true}\n')
 
@@ -412,7 +418,7 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
     )
 
     assert result.env_path is not None
-    assert result.env_path.read_text(encoding="utf-8") == "BOXTEAM_TEST=source\n"
+    assert result.env_path.read_text(encoding="utf-8") == "BACKYARD_TEST=source\n"
     assert _load_jsonc_object(config_root / "gateway.jsonc")["settings"]["gateway"]["workspaces"][0]["enabled"] is True  # type: ignore[index]
     assert _load_jsonc_object(config_root / "workspace.jsonc")["settings"]["workspace"]["development"] == {"test_tools": True}
 
@@ -432,21 +438,21 @@ def test_generator_main_installs_both_domains(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    boxteam_home = tmp_path / "boxteam-home"
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    backyard_home = tmp_path / "backyard-home"
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.setattr(
         "sys.argv",
-        ["boxteam", "--project-root", str(Path.cwd()), "--home", str(tmp_path)],
+        ["backyard", "--project-root", str(Path.cwd()), "--home", str(tmp_path)],
     )
 
-    from configs.boxteam import main
+    from configs.backyard import main
 
     main()
 
     output = json.loads(capsys.readouterr().out)
     assert len(output["config_paths"]) == 4
-    assert (boxteam_home / "config" / "gateway.jsonc").is_file()
-    assert (boxteam_home / "config" / "workspace.jsonc").is_file()
+    assert (backyard_home / "config" / "gateway.jsonc").is_file()
+    assert (backyard_home / "config" / "workspace.jsonc").is_file()
 
 
 def test_cli_migrate_preserves_legacy_user_configuration_without_release_baseline(
@@ -454,19 +460,19 @@ def test_cli_migrate_preserves_legacy_user_configuration_without_release_baselin
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    boxteam_home = tmp_path / "boxteam-home"
-    config_root = boxteam_home / "config"
+    backyard_home = tmp_path / "backyard-home"
+    config_root = backyard_home / "config"
     config_root.mkdir(parents=True)
     legacy = _legacy_aggregate_config()
-    (config_root / "boxteam.jsonc").write_text(
+    (config_root / "backyard.jsonc").write_text(
         json.dumps(legacy, ensure_ascii=False),
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.setattr(
         "sys.argv",
         [
-            "boxteam",
+            "backyard",
             "migrate",
             "--project-root",
             str(Path.cwd()),
@@ -475,7 +481,7 @@ def test_cli_migrate_preserves_legacy_user_configuration_without_release_baselin
         ],
     )
 
-    from configs.boxteam import main
+    from configs.backyard import main
 
     before = {path: path.read_bytes() for path in config_root.rglob("*") if path.is_file()}
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
@@ -487,18 +493,18 @@ def test_cli_initialize_preserves_legacy_layout_without_release_baseline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    boxteam_home = tmp_path / "boxteam-home"
-    config_root = boxteam_home / "config"
+    backyard_home = tmp_path / "backyard-home"
+    config_root = backyard_home / "config"
     config_root.mkdir(parents=True)
-    legacy_path = config_root / "boxteam.jsonc"
+    legacy_path = config_root / "backyard.jsonc"
     legacy = _legacy_aggregate_config()
     original = json.dumps(legacy).encode()
     legacy_path.write_bytes(original)
-    monkeypatch.setenv("BOXTEAM_HOME", str(boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.setattr(
         "sys.argv",
         [
-            "boxteam",
+            "backyard",
             "initialize",
             "--project-root",
             str(Path.cwd()),
@@ -507,7 +513,7 @@ def test_cli_initialize_preserves_legacy_layout_without_release_baseline(
         ],
     )
 
-    from configs.boxteam import main
+    from configs.backyard import main
 
     with pytest.raises(ValueError, match="缺少已验收升级基线"):
         main()
@@ -515,16 +521,16 @@ def test_cli_initialize_preserves_legacy_layout_without_release_baseline(
     assert legacy_path.read_bytes() == original
 
 
-def test_cli_initialize_rejects_old_home_layout_without_moving_any_files(
+def test_cli_initialize_preserves_invalid_gateway_database(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     home = tmp_path / "old-home"
-    boxteam_home = home / ".boxteams"
-    legacy_config = home / ".boxteam" / "boxteam.jsonc"
-    legacy_schema = home / ".boxteam" / "config.schema.jsonc"
-    legacy_settings = home / ".boxteam" / "web_ui_settings.json"
-    legacy_gateway = boxteam_home / "boxteam_workspace" / ".boxteam" / "gateway"
+    backyard_home = home / ".backyard"
+    legacy_config = home / ".bkyd" / "backyard.jsonc"
+    legacy_schema = home / ".bkyd" / "config.schema.jsonc"
+    legacy_settings = home / ".bkyd" / "web_ui_settings.json"
+    legacy_gateway = backyard_home / "backyard_workspace" / ".bkyd" / "gateway"
     for path, payload in (
         (legacy_config, '{"legacy": "config"}\n'),
         (legacy_schema, '{"legacy": "schema"}\n'),
@@ -538,43 +544,47 @@ def test_cli_initialize_rejects_old_home_layout_without_moving_any_files(
         path: path.read_bytes()
         for path in (legacy_config, legacy_schema, legacy_settings, legacy_gateway / "gateway.sqlite")
     }
-    monkeypatch.delenv("BOXTEAM_HOME", raising=False)
-    monkeypatch.delenv("BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
+    monkeypatch.delenv("BACKYARD_HOME", raising=False)
+    monkeypatch.delenv("BACKYARD_DEFAULT_USER_WORKSPACE_ROOT", raising=False)
     monkeypatch.setattr(
         "sys.argv",
-        ["boxteam", "initialize", "--home", str(home)],
+        ["backyard", "initialize", "--home", str(home)],
     )
 
-    from configs.boxteam import main
+    from configs.backyard import main
 
-    with pytest.raises(ValueError, match="缺少已验收升级基线"):
+    with pytest.raises(sqlite3.DatabaseError, match="file is not a database"):
         main()
 
     assert {path: path.read_bytes() for path in original_files} == original_files
-    assert not (boxteam_home / "config").exists()
+    assert not (backyard_home / "config").exists()
     assert legacy_gateway.is_dir()
 
 
-def test_cli_initialize_custom_boxteam_home_ignores_unrelated_old_home(
+@pytest.mark.parametrize("custom", [False, True])
+def test_cli_initialize_ignores_unrelated_workspace_metadata_under_user_home(
+    custom: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     home = tmp_path / "user-home"
-    custom_home = tmp_path / "isolated-boxteams"
-    legacy = home / ".boxteam" / "boxteam.jsonc"
+    backyard_home = tmp_path / "isolated-backyard" if custom else home / ".backyard"
+    legacy = home / ".bkyd" / "backyard.jsonc"
     legacy.parent.mkdir(parents=True)
     legacy.write_text('{"legacy": true}\n', encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_HOME", str(custom_home))
-    monkeypatch.setattr("sys.argv", ["boxteam", "initialize", "--home", str(home)])
+    monkeypatch.delenv("BACKYARD_HOME", raising=False)
+    if custom:
+        monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
+    monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--home", str(home)])
 
-    from configs.boxteam import main
+    from configs.backyard import main
 
     main()
 
     assert json.loads(capsys.readouterr().out)["action"] == "initialize"
     assert legacy.read_text(encoding="utf-8") == '{"legacy": true}\n'
-    assert (custom_home / "config" / "gateway.jsonc").is_file()
+    assert (backyard_home / "config" / "gateway.jsonc").is_file()
 
 
 def test_install_gateway_development_assets_is_idempotent(tmp_path: Path) -> None:
@@ -616,8 +626,8 @@ def test_bundled_directory_and_zip_keep_original_source_identity(tmp_path: Path)
     for source, other in (({"directory": str(directory)}, {"archive": str(archive)}),
                           ({"archive": str(archive)}, {"directory": str(directory)})):
         home = tmp_path / next(iter(source))
-        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == ["example.sources@1.0.0"]
-        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == []
+        assert install_bundled_plugins(backyard_home=home, packages=[identity | source]) == ["example.sources@1.0.0"]
+        assert install_bundled_plugins(backyard_home=home, packages=[identity | source]) == []
         with pytest.raises(RuntimeError, match="摘要冲突"):
-            install_bundled_plugins(boxteam_home=home, packages=[identity | other])
-        assert install_bundled_plugins(boxteam_home=home, packages=[identity | source]) == []
+            install_bundled_plugins(backyard_home=home, packages=[identity | other])
+        assert install_bundled_plugins(backyard_home=home, packages=[identity | source]) == []

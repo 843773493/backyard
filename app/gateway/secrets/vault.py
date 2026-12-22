@@ -17,7 +17,7 @@ from app.core.filesystem import (
 from app.gateway.secrets.master_key import master_key
 from app.schemas.gateway.secrets import ResolvedSecret, SecretMetadataDTO
 
-VAULT_FORMAT_VERSION: Annotated[int, "boxteam.version:gateway.secret-vault"] = 1
+VAULT_FORMAT_VERSION: Annotated[int, "backyard.version:gateway.secret-vault"] = 1
 
 
 class SecretConflictError(ValueError):

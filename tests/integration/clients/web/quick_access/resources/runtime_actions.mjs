@@ -5,7 +5,7 @@ import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../../harness/js/run-context.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`缺少 ${name}`); return value; };
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/resources/test_runtime_actions.py');
 const result = { phase: 'initialize', pageErrors: [], requests: [], receipts: [], forbiddenWrites: [],
   boundary: '正式Workbench、真实Gateway与两个托管Backend；Session和运行资源由产品API创建；不替换响应或预写数据库，仅在真实Browser停止成功后丢弃一次HTTP回执；model_stream仅供启动' };
@@ -21,7 +21,7 @@ try {
   page.on('request', request => {
     const path = new URL(request.url()).pathname, method = request.method(), headers = request.headers();
     if (path.startsWith('/api/v1/resources') || /^\/api\/v1\/sessions\/[^/]+\/resources/.test(path)) result.requests.push({ phase: result.phase, path, method,
-      owner: { gateway_id: headers['x-boxteam-target-gateway-id'], workspace_id: headers['x-boxteam-workspace-id'] },
+      owner: { gateway_id: headers['x-backyard-target-gateway-id'], workspace_id: headers['x-backyard-workspace-id'] },
       body: method === 'POST' ? request.postDataJSON() : undefined });
     if (method === 'POST' && /\/(messages|jobs)(\/|$)/.test(path)) result.forbiddenWrites.push({ phase: result.phase, path });
   });
@@ -34,7 +34,7 @@ try {
         header: response.headers()['x-request-id'], data: body.data, detail: body.detail });
     })().catch(cause => collectionErrors.push(String(cause))));
   });
-  await page.goto(required('BOXTEAM_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
+  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   // 准备、并发控制与只读核验只发一次HTTP请求，避免Chromium在408后隐式重发非幂等创建。
   const api = async (path, owner, body) => {
@@ -44,7 +44,7 @@ try {
     if (recorded) result.requests.push({ phase: observedPhase, path, method, owner, body });
     const response = await page.request.fetch(new URL(path, page.url()).href, { method, data: body, maxRetries: 0,
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json', ...(owner ? {
-        'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id } : {}) } });
+        'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id } : {}) } });
     const payload = await response.json();
     const status = response.status(), header = response.headers()['x-request-id'];
     if (recorded) result.receipts.push({ phase: observedPhase, path, status, request_id: payload.request_id, header, data: payload.data, detail: payload.detail });
@@ -54,8 +54,8 @@ try {
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const health = await api('/api/gateway/health'), registered = await api('/api/gateway/workspaces?check_health=false');
   await phase('prepare');
-  const a = registered.items.find(item => item.workspace_id === required('BOXTEAM_SOURCE_WORKSPACE_A_ID'));
-  const b = registered.items.find(item => item.workspace_id === required('BOXTEAM_SOURCE_OTHER_WORKSPACE_ID'));
+  const a = registered.items.find(item => item.workspace_id === required('BACKYARD_SOURCE_WORKSPACE_A_ID'));
+  const b = registered.items.find(item => item.workspace_id === required('BACKYARD_SOURCE_OTHER_WORKSPACE_ID'));
   expect(a?.gateway_id).toBe(health.gateway_id); expect(b?.gateway_id).toBe(health.gateway_id);
   expect((await api('/api/v1/workspace', a)).workspace_id).toBe(a.workspace_id);
   const sessions = await Promise.all([a, b].map(async owner => {
@@ -76,7 +76,7 @@ try {
   const camel = owner => ({ gatewayId: owner.gateway_id, workspaceId: owner.workspace_id });
   const rows = id => quick.locator('.monaco-list-row').filter({ has: page.locator(`[data-quick-input-id$="/${id}"]`) });
   const find = async (owner, id) => {
-    await command('boxteam.quickAccess.resources', camel(owner));
+    await command('backyard.quickAccess.resources', camel(owner));
     await expect(input).toHaveValue('resource '); await input.fill(`resource ${id}`); await expect(rows(id)).toBeVisible();
   };
   const show = async (owner, id) => {
@@ -109,7 +109,7 @@ try {
     expect(response.status()).toBe(200); expect(payload.request_id).toBe(response.headers()['x-request-id']);
     return payload.data;
   };
-  await phase('browse'); await command('boxteam.quickAccess.resources', camel(a));
+  await phase('browse'); await command('backyard.quickAccess.resources', camel(a));
   await input.fill('resource Needle'); await expect(rows(terminals[0].resource_id)).toBeVisible();
   await page.keyboard.press('ArrowDown'); await page.keyboard.press('Escape'); expect(resourceActions(result.phase)).toEqual([]); result.browseOnly = true;
   const focus = async (owner, resourceId) => {
@@ -162,8 +162,8 @@ try {
     const payload = await response.json();
     expect(payload.request_id).toBe(response.headers()['x-request-id']);
     expect(response.request().postDataJSON()).toEqual({ expected_revision: terminals[0].owner_revision, ...change });
-    expect(response.request().headers()['x-boxteam-workspace-id']).toBe(a.workspace_id);
-    expect(response.request().headers()['x-boxteam-target-gateway-id']).toBe(a.gateway_id);
+    expect(response.request().headers()['x-backyard-workspace-id']).toBe(a.workspace_id);
+    expect(response.request().headers()['x-backyard-target-gateway-id']).toBe(a.gateway_id);
     expect(payload.data).toMatchObject({ resource_id: terminalId, owner_revision: terminals[0].owner_revision, status: 'running' });
     return payload.data;
   };
@@ -251,7 +251,7 @@ try {
   expect((await settle(terminals[0].resource_id, 'delete', () => dialog.getByRole('button', { name: '删除资源', exact: true }).click())).status).toBe('deleted');
   expect((await current(a, terminals[0].resource_id)).status).toBe('deleted');
   expect(resourceActions(result.phase)).toHaveLength(1); result.deletedSeparately = true;
-  await phase('react'); await command('boxteam.browser.focus');
+  await phase('react'); await command('backyard.browser.focus');
   const panel = page.locator('.native-workspace-panel[data-panel-kind="browser"]:visible');
   const browserRows = panel.locator('.resource-tree-item[data-resource-kind="browser"]');
   await expect(browserRows).toHaveCount(1);
@@ -265,8 +265,8 @@ try {
   // 收起底部预览，给右侧Session资源详情保留正常可操作的高度。
   await command('workbench.action.closePanel');
   const sessionTerminal = await api('/api/v1/resources/terminals', a, { ...sessions[0], title: 'Session 原资源', retention_scope: 'thread' });
-  await command('_workbench.open', `boxteam://${a.gateway_id}/workspace/${a.workspace_id}/resources/session/${sessions[0].session_id}/threads/${sessions[0].thread_id}`);
-  const threadPane = page.locator(`section.boxteam-thread[data-session-id="${sessions[0].session_id}"][data-thread-id="${sessions[0].thread_id}"]`).filter({ visible: true });
+  await command('_workbench.open', `backyard://${a.gateway_id}/workspace/${a.workspace_id}/resources/session/${sessions[0].session_id}/threads/${sessions[0].thread_id}`);
+  const threadPane = page.locator(`section.backyard-thread[data-session-id="${sessions[0].session_id}"][data-thread-id="${sessions[0].thread_id}"]`).filter({ visible: true });
   await expect(threadPane.locator('textarea[data-testid="composer-input"]')).toBeEnabled();
   const toggle = threadPane.getByRole('button', { name: '切换会话资源', exact: true });
   if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
@@ -343,7 +343,7 @@ try {
   expect(resourceActions(result.phase)).toHaveLength(1);
   expect(result.requests.filter(item => item.phase.startsWith('session-stop-') && item.method === 'POST' && item.path.includes('/control'))).toEqual([]);
   result.sessionStopBrowser = true; result.sessionStopUnknown = true;
-  await command('boxteam.browser.focus');
+  await command('backyard.browser.focus');
   // 恢复的 Browser attach 会聚焦地址栏；先正常结束预览，再进入独立资源管理场景。
   await page.locator('.workspace-browser-panel').getByRole('button', { name: '关闭运行时预览', exact: true }).click();
   await expect(page.locator('.workspace-browser-panel iframe')).toHaveCount(0);

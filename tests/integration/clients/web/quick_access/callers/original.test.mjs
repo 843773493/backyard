@@ -42,7 +42,7 @@ test('原空文件编辑器经真实 Controller／Provider 调用 delegate，隐
   const result = await exercise('emptyEditorContract');
   expect(result.patterns).toEqual(['', 'needle', '', '']);
   expect(result.roots).toHaveLength(1);
-  expect(result.roots[0]).toContain('boxteam-file://');
+  expect(result.roots[0]).toContain('backyard-file://');
   expect(result.filesOnly).toBe(true);
   expect(result.sideButton).toBe(false);
   expect(result.labels).toEqual(['needle.txt']);

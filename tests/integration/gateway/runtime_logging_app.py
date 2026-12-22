@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 import httpx
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingHttpService,
     RuntimeLoggingStatus,
@@ -22,8 +22,8 @@ from tests.support.e2e_control.gateway_app import app
 
 __all__ = ["app"]
 
-_failure = os.environ["BOXTEAM_LOGGING_TEST_FAILURE"]
-_audit = Path(os.environ["BOXTEAM_LOGGING_TEST_AUDIT"])
+_failure = os.environ["BACKYARD_LOGGING_TEST_FAILURE"]
+_audit = Path(os.environ["BACKYARD_LOGGING_TEST_AUDIT"])
 if _failure not in {"none", "reject", "cas", "rollback"}:
     raise ValueError(f"未知日志测试故障: {_failure}")
 

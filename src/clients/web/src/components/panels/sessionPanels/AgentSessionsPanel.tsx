@@ -358,7 +358,7 @@ export default function AgentSessionsPanel({
       className={`agent-sessions-panel${isOpen ? '' : ' preserve-mounted-hidden'}`}
       hidden={!isOpen}
       style={{ flexBasis: 0, flexGrow: flexRatio }}
-      data-bt-surface="chrome"
+      data-bkyd-surface="chrome"
     >
       <div className="agent-sessions-panel-shell">
         <div className="panel-body agent-sessions-panel-body">

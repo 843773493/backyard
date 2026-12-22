@@ -1,14 +1,4 @@
-import type { AttachmentRef } from "../../types/backend";
-
 export type AttachmentMediaKind = "image" | "video" | "file";
-
-export type SelectedAttachment = AttachmentRef & {
-  mediaKind: AttachmentMediaKind;
-  previewUrl: string;
-  previewBlob?: Blob;
-  uploadState?: "uploading" | "processing" | "paused" | "failed";
-  transfer?: { resultKey: string; source?: File };
-};
 
 // 与 Codex CLI 一致，按单次粘贴的 Unicode 码点计数。
 const LARGE_PASTE_CHAR_THRESHOLD = 1000;
@@ -99,21 +89,7 @@ function generatedAttachmentName(
   return `clipboard-${mediaKind}-${timestamp}-${index + 1}.${filenameExtension}`;
 }
 
-function inlineAttachmentFileId(name: string, index: number): string {
-  // 非 canonical 身份：本函数在浏览器（无 Bun.*，浏览器运行时无 Bun.randomUUIDv7）
-  // 中生成附件 file id，允许继续使用 v4；它不是 session/thread 身份，
-  // 不进入 canonical 校验器命名空间。
-  const uniqueId =
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : `${Date.now()}-${index}`;
-  return `inline:${uniqueId}:${name}`;
-}
-
-export function fileToSelectedAttachment(
-  file: File,
-  fallbackIndex = 0,
-): SelectedAttachment {
+export function describeAttachmentFile(file: File, fallbackIndex: number) {
   const mediaKind = detectAttachmentMediaKind(file);
   const contentType = fallbackContentType(file, mediaKind);
   const name = generatedAttachmentName(
@@ -123,12 +99,9 @@ export function fileToSelectedAttachment(
     fallbackIndex,
   );
   return {
-    file_id: inlineAttachmentFileId(name, fallbackIndex),
     name,
     content_type: contentType,
     mediaKind,
-    previewUrl: "",
-    previewBlob: mediaKind === "image" ? file : undefined,
   };
 }
 

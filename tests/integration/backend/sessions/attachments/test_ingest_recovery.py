@@ -104,12 +104,12 @@ if boundary.startswith(("accepted", "steer-")):
             original(control, **kwargs)
         os._exit(73)
     SessionControlStore.mark_lease_settling = stop
-components = build_session_catalog_components(Path(root) / ".boxteam/sessions", read_workspace_id(Path(root)))
+components = build_session_catalog_components(Path(root) / ".bkyd/sessions", read_workspace_id(Path(root)))
 options = {"clock": lambda: datetime.fromisoformat(sys.argv[4])} if len(sys.argv) == 5 else {}
 with (
     catalog_provider_scope(components),
     closing(AttachmentBlobStore(Path(root), path_resolver=components.resolver, **options)) as store,
-    RolloutCheckpointSaver(Path(root) / ".boxteam/sessions", attachment_store=store) as saver,
+    RolloutCheckpointSaver(Path(root) / ".bkyd/sessions", attachment_store=store) as saver,
 ):
     messages = MessageService(main_thread_resolver=components.resolver.main_thread_id,
         checkpointer=saver, attachment_store=store, workspace_root=Path(root))
@@ -168,8 +168,8 @@ def ingest_case(request: pytest.FixtureRequest, session_bundle_factory):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     root = prepare_test_workspace(workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces", template_items=())
-    session_bundle_factory(root / ".boxteam/sessions", SESSION)
-    with closing(AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"))) as store, RolloutCheckpointSaver(root / ".boxteam/sessions", attachment_store=store) as saver:
+    session_bundle_factory(root / ".bkyd/sessions", SESSION)
+    with closing(AttachmentBlobStore(root, leases=ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite"))) as store, RolloutCheckpointSaver(root / ".bkyd/sessions", attachment_store=store) as saver:
         messages = MessageService(main_thread_resolver=store._path_resolver.main_thread_id,
                                   checkpointer=saver, attachment_store=store, workspace_root=root)
         yield IngestCase(root, store, saver, messages)
@@ -249,7 +249,7 @@ async def test_thread_delete_waits_for_real_attachment_publication(ingest_case, 
         file_id="inline:delete-race", name="race.txt", content_type="text/plain",
         data_url="data:text/plain;base64," + base64.b64encode(BODY).decode(),
     )
-    with RolloutCheckpointSaver(case.root / ".boxteam/sessions", attachment_store=case.store) as saver:
+    with RolloutCheckpointSaver(case.root / ".bkyd/sessions", attachment_store=case.store) as saver:
         saver._storage.storage.initialize(SESSION, thread_id=thread)
 
         async def delete_thread():
@@ -501,7 +501,7 @@ async def test_concurrent_processes_publish_independent_directories_across_utc_d
 ):
     case = ingest_case
     other = "ses_019b781159d47374805bc4427d081a15"
-    session_bundle_factory(case.root / ".boxteam/sessions", other)
+    session_bundle_factory(case.root / ".bkyd/sessions", other)
     first = await upload_process_factory(SESSION, "concurrent-winner", claim_time="2026-10-23T23:59:59+00:00")
     assert await asyncio.wait_for(first.stdout.readline(), timeout=20) == b"durable\n"
     second = await upload_process_factory(other, "concurrent-contender", claim_time="2026-10-24T00:00:01+00:00")

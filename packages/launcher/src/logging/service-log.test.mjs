@@ -20,7 +20,7 @@ import {
   SERVICE_LOG_CAPTURED_ENV,
   SERVICE_LOG_PATH_ENV,
 } from "./service-log.mjs";
-import { loadRuntimeLogContract } from "@boxteam/plugin-sdk/logging";
+import { loadRuntimeLogContract } from "@backyard/plugin-sdk/logging";
 import { spawnDetachedProcess, terminateDetachedProcess } from "../detached-process.mjs";
 
 const contract = loadRuntimeLogContract();
@@ -63,8 +63,8 @@ describe("service log", async () => {
     const outerPath = path.join(home, "custom-launcher.log");
     const script = `
       import { openServiceLog } from ${JSON.stringify(import.meta.url.replace(".test.mjs", ".mjs"))};
-      import { loadRuntimeLogContract } from '@boxteam/plugin-sdk/logging';
-      const options = { contract: loadRuntimeLogContract(), boxteamHome: ${JSON.stringify(home)} };
+      import { loadRuntimeLogContract } from '@backyard/plugin-sdk/logging';
+      const options = { contract: loadRuntimeLogContract(), backyardHome: ${JSON.stringify(home)} };
       const launcher = await openServiceLog(options);
       const gateway = await openServiceLog({ ...options, role: 'gateway' });
       launcher.stdout.write('launcher only\\n');
@@ -82,20 +82,20 @@ describe("service log", async () => {
     }
   });
 
-  test("默认写入 BOXTEAM_HOME 的 Launcher 日志目录", async () => {
-    const boxteamHome = temporaryRoot();
+  test("默认写入 BACKYARD_HOME 的 Launcher 日志目录", async () => {
+    const backyardHome = temporaryRoot();
 
-    expect(resolveServiceLogPath(boxteamHome, {}, contract)).toBe(
-      path.join(boxteamHome, "state", "logs", "launcher", "services.log"),
+    expect(resolveServiceLogPath(backyardHome, {}, contract)).toBe(
+      path.join(backyardHome, "state", "logs", "launcher", "services.log"),
     );
   });
 
   test("同时写入持久化日志和前台输出", async () => {
-    const boxteamHome = temporaryRoot();
+    const backyardHome = temporaryRoot();
     const stdout = [];
     const stderr = [];
     const serviceLog = await openServiceLog({ contract,
-      boxteamHome,
+      backyardHome,
       environment: {},
       stdout: { write: (value) => stdout.push(String(value)) },
       stderr: { write: (value) => stderr.push(String(value)) },
@@ -116,12 +116,12 @@ describe("service log", async () => {
   });
 
   test("捕获标记缺少真实去向证明时明确拒绝", async () => {
-    const boxteamHome = temporaryRoot();
-    const logPath = path.join(boxteamHome, "artifacts", "services.log");
+    const backyardHome = temporaryRoot();
+    const logPath = path.join(backyardHome, "artifacts", "services.log");
     const stdout = { write() {} };
     const stderr = { write() {} };
     await expect(openServiceLog({ contract,
-      boxteamHome,
+      backyardHome,
       environment: {
         [SERVICE_LOG_PATH_ENV]: logPath,
         [SERVICE_LOG_CAPTURED_ENV]: "1",
@@ -133,14 +133,14 @@ describe("service log", async () => {
   });
 
   test("启动时轮转超过上限的旧日志", async () => {
-    const boxteamHome = temporaryRoot();
-    const logPath = resolveServiceLogPath(boxteamHome, {}, contract);
+    const backyardHome = temporaryRoot();
+    const logPath = resolveServiceLogPath(backyardHome, {}, contract);
     mkdirSync(path.dirname(logPath), { recursive: true });
     writeFileSync(logPath, "");
     truncateSync(logPath, maxLogBytes);
 
     const serviceLog = await openServiceLog({ contract,
-      boxteamHome,
+      backyardHome,
       environment: {},
       stdout: { write() {} },
       stderr: { write() {} },
@@ -153,7 +153,7 @@ describe("service log", async () => {
   });
 
   test.each(["launcher", "gateway"])("%s 集中写入运行期间轮转，保留最新归档及文件归属", async (role) => {
-    const options = { boxteamHome: temporaryRoot(), role, environment: {},
+    const options = { backyardHome: temporaryRoot(), role, environment: {},
       contract: { ...contract, rotation: { ...contract.rotation, max_bytes: 8 } },
       stdout: { write() {} }, stderr: { write() {} } };
     const log = await openServiceLog(options);
@@ -180,7 +180,7 @@ describe("service log", async () => {
 
   test("活动文件达到阈值时拒绝另一 owner，关闭后才允许轮转", async () => {
     const home = temporaryRoot();
-    const options = { boxteamHome: home, environment: {}, contract, stdout: { write() {} }, stderr: { write() {} } };
+    const options = { backyardHome: home, environment: {}, contract, stdout: { write() {} }, stderr: { write() {} } };
     const log = await openServiceLog(options);
     const inode = statSync(log.path).ino;
     try {
@@ -201,13 +201,13 @@ describe("service log", async () => {
     const secondHome = temporaryRoot();
     const target = path.join(temporaryRoot(), "shared.log");
     const options = { contract, environment: { [SERVICE_LOG_PATH_ENV]: target }, stdout: { write() {} }, stderr: { write() {} } };
-    const log = await openServiceLog({ ...options, boxteamHome: firstHome });
-    try { await expect(openServiceLog({ ...options, boxteamHome: secondHome })).rejects.toThrow("活动写入者"); }
+    const log = await openServiceLog({ ...options, backyardHome: firstHome });
+    try { await expect(openServiceLog({ ...options, backyardHome: secondHome })).rejects.toThrow("活动写入者"); }
     finally { await log.close(); }
   });
 
   test.skipIf(process.platform === "win32")("外部替换活跃日志不能绕过文件身份核验", async () => {
-    const options = { contract, boxteamHome: temporaryRoot(), environment: {}, stdout: { write() {} }, stderr: { write() {} } };
+    const options = { contract, backyardHome: temporaryRoot(), environment: {}, stdout: { write() {} }, stderr: { write() {} } };
     const log = await openServiceLog(options);
     try {
       renameSync(log.path, `${log.path}.moved`);
@@ -222,9 +222,9 @@ describe("service log", async () => {
 
   test("Python 与 Node 对同一路径的活动写入证明一致", async () => {
     const home = temporaryRoot();
-    const options = { contract, boxteamHome: home, environment: {}, stdout: { write() {} }, stderr: { write() {} } };
+    const options = { contract, backyardHome: home, environment: {}, stdout: { write() {} }, stderr: { write() {} } };
     const log = await openServiceLog(options);
-    const python = process.env.BOXTEAM_PYTHON_BIN ?? path.resolve(".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+    const python = process.env.BACKYARD_PYTHON_BIN ?? path.resolve(".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
     const script = `from pathlib import Path; from app.gateway.runtime.process_logs import ProcessLogStore; ProcessLogStore(Path(${JSON.stringify(contract.rootFor(home))})).open('launcher').close()`;
     const environment = { ...process.env, PYTHONIOENCODING: "utf-8" };
     let result;
@@ -242,12 +242,12 @@ describe("service log", async () => {
   test("Node 创建的冻结 sink 由 Python 的真实继承描述符核实", async () => {
     const logPath = path.join(temporaryRoot(), "node-to-python.log");
     const file = await openServiceLogFile(logPath, contract);
-    const python = process.env.BOXTEAM_PYTHON_BIN ?? path.resolve(".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
-    const script = "from dataclasses import asdict; import json; from boxteam_plugin_sdk.logging import configure_application_logging,runtime_logging_state; configure_application_logging(service='backend'); print(json.dumps(asdict(runtime_logging_state())),flush=True)";
+    const python = process.env.BACKYARD_PYTHON_BIN ?? path.resolve(".venv", process.platform === "win32" ? "Scripts/python.exe" : "bin/python");
+    const script = "from dataclasses import asdict; import json; from backyard_plugin_sdk.logging import configure_application_logging,runtime_logging_state; configure_application_logging(service='backend'); print(json.dumps(asdict(runtime_logging_state())),flush=True)";
     let result;
     try {
       result = spawnSync(python, ["-c", script], {
-        env: { ...process.env, PYTHONIOENCODING: "utf-8", BOXTEAM_RUNTIME_LOG_SINK: JSON.stringify(file.sink) },
+        env: { ...process.env, PYTHONIOENCODING: "utf-8", BACKYARD_RUNTIME_LOG_SINK: JSON.stringify(file.sink) },
         stdio: ["ignore", file.descriptor, file.descriptor], timeout: 10000,
       });
     } finally { file.close(); }
@@ -269,7 +269,7 @@ describe("service log", async () => {
     const script = `import { spawn } from 'node:child_process'; spawn(process.execPath, ['--input-type=module','--eval',${JSON.stringify(descendant)}], { stdio: 'inherit', detached: process.platform === 'win32', windowsHide: true }).unref();`;
     const child = await spawnDetachedProcess({ command: "node", args: ["--input-type=module", "--eval", script],
       cwd: process.cwd(), environment: process.env, logPath, contract });
-    const options = { contract, boxteamHome: home, environment: {}, stdout: { write() {} }, stderr: { write() {} } };
+    const options = { contract, backyardHome: home, environment: {}, stdout: { write() {} }, stderr: { write() {} } };
     try {
       expect(await once(child, "exit", { signal: AbortSignal.timeout(5000) })).toEqual([0, null]);
       const deadline = performance.now() + 5000;
@@ -298,10 +298,10 @@ describe("service log", async () => {
     const logPath = resolveServiceLogPath(home, {}, contract);
     const script = `
       import { openServiceLog } from ${JSON.stringify(import.meta.url.replace(".test.mjs", ".mjs"))};
-      import { loadRuntimeLogContract } from '@boxteam/plugin-sdk/logging';
-      const sink = JSON.parse(process.env.BOXTEAM_RUNTIME_LOG_SINK); sink.inode = 'changed';
-      process.env.BOXTEAM_RUNTIME_LOG_SINK = JSON.stringify(sink);
-      await openServiceLog({ contract: loadRuntimeLogContract(), boxteamHome: ${JSON.stringify(home)} });
+      import { loadRuntimeLogContract } from '@backyard/plugin-sdk/logging';
+      const sink = JSON.parse(process.env.BACKYARD_RUNTIME_LOG_SINK); sink.inode = 'changed';
+      process.env.BACKYARD_RUNTIME_LOG_SINK = JSON.stringify(sink);
+      await openServiceLog({ contract: loadRuntimeLogContract(), backyardHome: ${JSON.stringify(home)} });
     `;
     const child = await spawnDetachedProcess({ command: "node", args: ["--input-type=module", "--eval", script],
       cwd: process.cwd(), environment: process.env, logPath, contract });

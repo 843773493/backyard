@@ -1,5 +1,5 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionObject, definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
 import styles from '../../../../web/src/components/settings/configurationEntities.css?text';
 import toolStyles from '../../../../web/src/components/settings/agentTools.css?text';
 import { Action, toAction } from '../../../upstream/src/vs/base/common/actions.js';
@@ -211,7 +211,7 @@ export class ConfigurationEntityView extends Disposable {
     return result;
   };
   private async openSource(sourceKey?: string, definitionPath?: string): Promise<void> {
-    await this.commands.executeCommand('boxteam.settings.openSource', {
+    await this.commands.executeCommand('backyard.settings.openSource', {
       location: { ...this.source.location, source_key: sourceKey ?? this.source.location.source_key }, groupId: this.groupId, definitionPath,
     });
   }
@@ -312,7 +312,7 @@ export class ConfigurationEntityView extends Disposable {
       ...(reference === undefined ? {} : { primary: reference }),
       fallbacks: copy?.local.fallbacks ?? copy?.inherited.fallbacks ?? [] });
     if (this.kind === 'modelPlans') { this.selectedId = id; this.render(); }
-    else await this.commands.executeCommand('boxteam.settings.modelPlans', this.source.location, id);
+    else await this.commands.executeCommand('backyard.settings.modelPlans', this.source.location, id);
   }
 
   private showPlanActions(id: string, anchor: HTMLElement): void {
@@ -327,7 +327,7 @@ export class ConfigurationEntityView extends Disposable {
     if (plan.own) actions.push(toAction({ id: 'settings.plan.source', label: t('configuration.entities.openJsonc'),
       run: () => this.run(() => this.openSource(undefined, '/settings/workspace' + path)) }));
     else if (inheritedSource) actions.push(toAction({ id: 'settings.plan.source', label: t('configuration.entities.editOwningSource'),
-      run: () => this.run(() => this.commands.executeCommand('boxteam.settings.modelPlans',
+      run: () => this.run(() => this.commands.executeCommand('backyard.settings.modelPlans',
         { ...this.source.location, source_key: inheritedSource }, id)) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }

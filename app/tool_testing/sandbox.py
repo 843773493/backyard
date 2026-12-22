@@ -11,7 +11,7 @@ from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
 class ToolTestFilePaths(WorkspaceFilePaths):
     def __init__(self, *, workspace_root: Path, attempt_root: Path) -> None:
-        store = workspace_root.resolve() / ".boxteam" / "tool_tests"
+        store = workspace_root.resolve() / ".bkyd" / "tool_tests"
         attempt = attempt_root.absolute()
         resolved = attempt.resolve()
         if (
@@ -19,7 +19,7 @@ class ToolTestFilePaths(WorkspaceFilePaths):
             or resolved != attempt
             or resolved == store
         ):
-            raise ForbiddenError("工具测试目录必须位于当前工作区 .boxteam/tool_tests 内")
+            raise ForbiddenError("工具测试目录必须位于当前工作区 .bkyd/tool_tests 内")
         resolved.mkdir(parents=True)
         super().__init__(
             workspace=resolved,

@@ -71,9 +71,9 @@ describe("会话目录批量入队协议", () => {
 
     expect(request!.path).toBe("/api/v1/session-catalog/operations:enqueue");
     expect(request!.method).toBe("POST");
-    expect(new Headers(request!.init?.headers).get("X-BoxTeam-Workspace-Id"))
+    expect(new Headers(request!.init?.headers).get("X-Backyard-Workspace-Id"))
       .toBe("00000000-0000-4000-8000-000000000001");
-    expect(new Headers(request!.init?.headers).get("X-BoxTeam-Target-Gateway-Id"))
+    expect(new Headers(request!.init?.headers).get("X-Backyard-Target-Gateway-Id"))
       .toBe("gateway-test");
     expect(JSON.parse(String(request!.init?.body))).toEqual({ intents: [{
       client_operation_id: "op_00000000000000000000000000000001",

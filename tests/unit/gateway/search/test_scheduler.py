@@ -38,7 +38,7 @@ from app.schemas.search_federation import (
 
 
 def test_file_roots_keep_local_options_and_independent_continuations(scope: GatewaySearchScopeResolutionDTO) -> None:
-    targets = [{"owner": scope.scope.owners[0], "target": {"uri": f"boxteam://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/{root}",
+    targets = [{"owner": scope.scope.owners[0], "target": {"uri": f"backyard://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/{root}",
                 "search_options": {"include_globs": [pattern]}}} for root, pattern in (("one", "*.txt"), ("two", "*.md"))]
     request = FederatedSearchRequest.model_validate({"scope": {"mode": "resume", "scope": scope.scope},
         "queries": [{"category": "file", "query": "needle", "file_targets": targets}], "max_results": 3})
@@ -49,7 +49,7 @@ def test_file_roots_keep_local_options_and_independent_continuations(scope: Gate
     next_jobs = plan_search(resumed, scope)
     assert len(next_jobs) == 1 and next_jobs[0].request.cursor == "root-two-cursor"
     assert next_jobs[0].request.file == jobs[1].request.file
-    wrong = resumed.continuations[0].branch.model_copy(update={"resource_uri": "boxteam://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/other"})
+    wrong = resumed.continuations[0].branch.model_copy(update={"resource_uri": "backyard://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/other"})
     with pytest.raises(SearchScopeError, match="目录根"):
         plan_search(FederatedSearchRequest.model_validate({**request.model_dump(), "continuations": [{"branch": wrong}]}), scope)
     targets[0]["owner"] = {"gateway_id": "gateway_0123456789abcdef0123456789abcdef", "workspace_id": "00000000-0000-4000-8000-999999999998"}
@@ -59,7 +59,7 @@ def test_file_roots_keep_local_options_and_independent_continuations(scope: Gate
 
 @pytest.mark.parametrize("operation", ["name", "content"])
 async def test_file_page_counts_domain_units_and_rejects_wrong_root(scope: GatewaySearchScopeResolutionDTO, operation: str) -> None:
-    root = "boxteam://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/one"
+    root = "backyard://workspace/00000000-0000-4000-8000-000000000000/resources/files/root/one"
     request = FederatedSearchRequest.model_validate({"scope": {"mode": "resume", "scope": scope.scope},
         "queries": [{"category": "file", "operation": operation, "query": "needle", "limit": 1,
                      "file_targets": [{"owner": scope.scope.owners[0], "target": {"uri": root}}]}]})

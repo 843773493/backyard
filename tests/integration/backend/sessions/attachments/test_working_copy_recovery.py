@@ -77,13 +77,13 @@ async def test_hard_exit_resumes_working_copy_without_changing_resource_or_histo
             set_current_gateway_id(gateway_id)
         with ExitStack() as cleanup:
             catalog = cleanup.enter_context(closing(build_session_catalog_components(
-                root / ".boxteam/sessions", read_workspace_id(root))))
+                root / ".bkyd/sessions", read_workspace_id(root))))
             cleanup.enter_context(catalog_provider_scope(catalog))
-            ledger = ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite")
+            ledger = ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite")
             store = cleanup.enter_context(closing(module.AttachmentBlobStore(
                 root, path_resolver=catalog.resolver, leases=ledger)))
             saver = cleanup.enter_context(RolloutCheckpointSaver(
-                root / ".boxteam/sessions", attachment_store=store))
+                root / ".bkyd/sessions", attachment_store=store))
             def receipt(**values):
                 record = store._catalog.get_directory(attachment_id)
                 print(json.dumps({"state": record.availability,

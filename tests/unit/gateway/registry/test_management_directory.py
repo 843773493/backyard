@@ -100,7 +100,7 @@ async def test_reverse_access_authenticates_local_decision_and_cancels_owned_wai
     auth = {"X-Local-Token": "test-token"}
     decision = {"expected_revision": pending.revision, "allowed": True}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=management_app), base_url="http://gateway") as client:
-        assert (await client.put(path, json=decision, headers={"X-BoxTeam-Federation-Token": "test-token"})).status_code == 401
+        assert (await client.put(path, json=decision, headers={"X-Backyard-Federation-Token": "test-token"})).status_code == 401
         response = await client.put(path, headers=auth, json=decision)
         assert response.status_code == 200, response.text
         assert (await client.put(path, json=decision, headers=auth)).status_code == 409

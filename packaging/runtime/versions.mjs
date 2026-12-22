@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 
 const projectRoot = path.resolve(
-  process.env.BOXTEAM_PROJECT_ROOT?.trim() || process.cwd(),
+  process.env.BACKYARD_PROJECT_ROOT?.trim() || process.cwd(),
 );
 const projectPackagePath = path.join(projectRoot, "package.json");
 const projectPackage = JSON.parse(
@@ -15,7 +15,7 @@ if (
   throw new Error(`根 package.json 缺少有效 version: ${projectPackagePath}`);
 }
 
-export const BOXTEAM_VERSION = projectPackage.version;
+export const BACKYARD_VERSION = projectPackage.version;
 
 export const PYTHON_RUNTIME = Object.freeze({
   version: "3.12.13",

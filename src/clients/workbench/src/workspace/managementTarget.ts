@@ -7,7 +7,7 @@ import { IQuickInputService } from '../../upstream/src/vs/platform/quickinput/co
 import { t } from '../../../shared/core/i18n/index.js';
 import actionTitles from '../../../shared/core/i18n/actionTitles.en.json';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import type { GatewayManagementDirectoryDTO, GatewayManagementTargetDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/public.js';
+import type { GatewayManagementDirectoryDTO, GatewayManagementTargetDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/public.js';
 import { listGatewayManagementTargets } from '../../../web/src/gatewayApi.js';
 import { workspaceContext } from './workspaceContext.js';
 import type { GatewayWorkspace } from '../../../web/src/types/backend.js';
@@ -17,8 +17,8 @@ export type ManagementTarget = GatewayManagementTargetDTO;
 const selections = new Map<ManagementScope, { entryGatewayId: string; target: ManagementTarget }>();
 const selecting = new Map<ManagementScope, AbortController>();
 const workspaceSelections = new Map<string, string>();
-export const selectExtensionManagementTargetCommand = 'boxteam.extensions.selectTarget';
-export const selectSettingsManagementTargetCommand = 'boxteam.settings.selectTarget';
+export const selectExtensionManagementTargetCommand = 'backyard.extensions.selectTarget';
+export const selectSettingsManagementTargetCommand = 'backyard.settings.selectTarget';
 const extensionManagementChanged = new Emitter<void>();
 export const onDidChangeExtensionManagementTarget = extensionManagementChanged.event;
 

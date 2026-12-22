@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope, ReleaseCallback
+from backyard_plugin_sdk.lifecycle import LifetimeScope, ReleaseCallback
 
 from app.core.path_utils import get_session_path_resolver
 from app.core.thread_residency_contracts import ResidencyBlocker
@@ -78,7 +78,7 @@ def _create_session(sessions_root: Path, session_id: str) -> Path:
 
 @pytest.fixture
 def session_tree(tmp_path: Path):
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     _create_session(sessions_root, _PARENT_SESSION_ID)

@@ -4,6 +4,7 @@ import { ThreadInput } from '../../../../../src/clients/workbench/src/sessions/t
 import { ThreadPane } from '../../../../../src/clients/workbench/src/sessions/threadPane.js';
 import { InMemoryStorageService, IStorageService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/storage/common/storage.js';
 import { ILogService, NullLogService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/log/common/log.js';
+import { ILayoutService } from '../../../../../src/clients/workbench/upstream/src/vs/platform/layout/browser/layoutService.js';
 import { IMcpService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { WorkspaceMcpService } from '../../../../../src/clients/workbench/src/mcp/service.js';
 import { NotificationService } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/services/notification/common/notificationService.js';
@@ -16,7 +17,7 @@ import { ReportedError, ReportedAggregateError } from '../../../../../src/client
 import { HttpRequestError } from '../../../../../src/clients/web/src/api/http.js';
 import { CancellationToken } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/cancellation.js';
 import { EditorPaneSelectionChangeReason } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/common/editor.js';
-import { ChatSurface } from '../../../../../src/clients/workbench/src/sessions/chatView.js';
+import { ThreadEditorSurface } from '../../../../../src/clients/workbench/src/sessions/threadEditorSurface.js';
 import { PickerEditorState } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/browser/quickaccess.js';
 import { GotoSymbolQuickAccessProvider } from '../../../../../src/clients/workbench/upstream/src/vs/workbench/contrib/codeEditor/browser/quickaccess/gotoSymbolQuickAccess.js';
 import { Event, Emitter } from '../../../../../src/clients/workbench/upstream/src/vs/base/common/event.js';
@@ -47,7 +48,7 @@ export async function notificationFailureContract() {
     const item = service.model.notifications[0];
     const visible = { count: service.model.notifications.length, message: item.message.raw,
       actions: item.actions.secondary.map(action => action.id) };
-    await item.actions.secondary.find(action => action.id === 'boxteam.notification.copyDiagnostic').run();
+    await item.actions.secondary.find(action => action.id === 'backyard.notification.copyDiagnostic').run();
     const copied = await navigator.clipboard.readText();
     service.error(new ReportedAggregateError([reported, cause], '整体已展示'));
     const afterAggregate = service.model.notifications.length;
@@ -62,9 +63,9 @@ export async function notificationFailureContract() {
 export async function configurationSaveFailureContract() {
   const storage = new InMemoryStorageService(), logs = [], closes = [];
   const service = new NotificationService(storage, { error: message => logs.push(message) });
-  const resource = URI.parse('boxteam-config-source://original-gateway/workspace/original-workspace/source.jsonc');
+  const resource = URI.parse('backyard-config-source://original-gateway/workspace/original-workspace/source.jsonc');
   const http = new HttpRequestError(422, 'Unprocessable Content', { message: '原配置字段拒绝',
-    details: { source_uri: 'boxteam://workspace/original/resources/config/source', issues: [{ path: ['field'], message: '必须是字符串', path_exact: true }] } },
+    details: { source_uri: 'backyard://workspace/original/resources/config/source', issues: [{ path: ['field'], message: '必须是字符串', path_exact: true }] } },
     '/api/v1/config/sources/source/preflight', 'original-source-request');
   const source = new Error('配置修改失败，草稿已保留。原配置字段拒绝', { cause: http });
   const provider = { capabilities: 2, writeFile: async () => { throw source; } };
@@ -88,16 +89,17 @@ export async function configurationSaveFailureContract() {
     const item = service.model.notifications[0];
     const visible = { count: service.model.notifications.length, message: item.message.raw,
       actions: item.actions.primary.map(action => action.id) };
-    await item.actions.secondary.find(action => action.id === 'boxteam.notification.copyDiagnostic').run();
+    await item.actions.secondary.find(action => action.id === 'backyard.notification.copyDiagnostic').run();
     return { visible, copied: await navigator.clipboard.readText(), logs, closes, causePreserved: failure.cause === source,
       originalOptions: failure.options === options, result: failure.fileOperationResult, expectedResult: FileOperationResult.FILE_OTHER_ERROR };
   } finally { service.dispose(); storage.dispose(); }
 }
 
-function chatSurfaceServices(storage) {
+function threadEditorServices(storage) {
   const log = new NullLogService();
   const mcp = new WorkspaceMcpService({}, {}, {}, log);
-  const services = new Map([[IStorageService, storage], [ILogService, log], [IMcpService, mcp]]);
+  const layout = { getContainer: () => document.body };
+  const services = new Map([[IStorageService, storage], [ILogService, log], [IMcpService, mcp], [ILayoutService, layout]]);
   return {
     createInstance: () => ({ dispose() {}, hide() {} }),
     invokeFunction: callback => callback({ get(id) {
@@ -110,13 +112,13 @@ function chatSurfaceServices(storage) {
 
 /** 真实恢复入口与具名阅读控制器；原生恢复不得成为主动展示切换。 */
 export function viewportRestoreContract(ready) {
-  class Surface extends ChatSurface { render() {} }
+  class Surface extends ThreadEditorSurface { render() {} }
   const container = document.body.appendChild(document.createElement('div'));
   const moves = [], shows = [], reasons = [];
   const controller = { capture: () => undefined, navigate: (position, preview) => moves.push({ position, preview }),
     showConversation: preview => shows.push(preview ?? false), cancel() {} };
   const storage = new InMemoryStorageService();
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, reason => reasons.push(reason));
   const location = { kind: 'viewport', position: { reading_anchor: null, follow_latest: true } };
   try {
@@ -138,7 +140,7 @@ export async function threadViewStateContract() {
     getValue: (_resource, key) => key === 'workbench.editor.restoreViewState' ? restore : false };
   const group = { id: 21, contains: () => true }, otherGroup = { id: 22, contains: () => true };
   const groups = { getGroup: id => [group, otherGroup].find(item => item.id === id) };
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const contextKeys = { createScoped: () => ({ createKey() {}, dispose() {} }) };
   class Input extends ThreadInput { async resolveOwner() { return { owner: this.owner, workspaces: [] }; } }
   class Pane extends ThreadPane { mount(parent) { this.createEditor(parent); } }
@@ -152,11 +154,11 @@ export async function threadViewStateContract() {
   const first = { reading_anchor: null, follow_latest: true }, second = { reading_anchor: null, follow_latest: false };
   const open = (target, input, options, newInGroup = false) => target.setInput(input, options, { newInGroup }, CancellationToken.None);
   try {
-    await open(pane, inputs[0], { boxteamViewport: first });
+    await open(pane, inputs[0], { backyardViewport: first });
     pane.clearInput();
     await open(pane, inputs[0]);
     const switchedBack = pane.getViewState().threadLocation;
-    await open(other, inputs[1], { boxteamViewport: second }); other.clearInput();
+    await open(other, inputs[1], { backyardViewport: second }); other.clearInput();
     await open(other, inputs[1]);
     const separateGroup = other.getViewState().threadLocation;
     pane.clearInput(); inputs[0].dispose();
@@ -172,7 +174,7 @@ export async function threadViewStateContract() {
     await open(pane, inputs[2], undefined, true);
     const newWithRestoreDisabled = pane.getViewState().threadLocation;
     pane.clearInput();
-    await open(pane, inputs[2], { viewState: { threadLocation: { kind: 'viewport', position: second } }, boxteamViewport: first });
+    await open(pane, inputs[2], { viewState: { threadLocation: { kind: 'viewport', position: second } }, backyardViewport: first });
     return { switchedBack, separateGroup, reopened, partialOptions, newWithRestoreDisabled: newWithRestoreDisabled ?? null,
       existingWithRestoreDisabled, explicit: pane.getViewState().threadLocation, reasons };
   } finally {
@@ -183,7 +185,7 @@ export async function threadViewStateContract() {
 
 /** 真实宿主的阅读控制器接线；渲染和控制器是具名边界，不代替完整页面。 */
 export function loadingPreviewRestoreContract(accept) {
-  class Surface extends ChatSurface { render() {} }
+  class Surface extends ThreadEditorSurface { render() {} }
   const container = document.body.appendChild(document.createElement('div'));
   const events = [], moves = [];
   const original = { reading_anchor: null, follow_latest: true };
@@ -191,7 +193,7 @@ export function loadingPreviewRestoreContract(accept) {
     navigate: (position, preview) => moves.push({ position, preview }), cancel: () => events.push('cancel'),
     showConversation: preview => events.push(preview ? 'preview-presentation' : 'conversation') };
   const storage = new InMemoryStorageService();
-  const instantiation = chatSurfaceServices(storage);
+  const instantiation = threadEditorServices(storage);
   const surface = new Surface(container, {}, {}, true, () => {}, {}, {}, [], instantiation, 7, async () => {}, () => events.push('selection'));
   try {
     surface.onViewportReady(controller);
@@ -256,7 +258,7 @@ export async function outlineContract(accept) {
 }
 
 const owner = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
-const root = 'boxteam://workspace/workspace-a/resources/files/root';
+const root = 'backyard://workspace/workspace-a/resources/files/root';
 const uri = name => workspaceFileUri(owner, root + '/' + name, root);
 
 /** 仅替原 Picker 事件和宿主服务；实际 Provider、取消及接受逻辑均来自生产源码。 */
@@ -346,8 +348,8 @@ export async function quickNavigateContract() {
   const thread = new ThreadInput({ ...owner, workspaceKey: '', sessionId: 'session-a', threadId: 'thread-a', title: 'needle Thread' });
   const first = { resource: uri('needle-recent.txt'), label: 'needle recent' };
   const history = [first, { resource: workspaceFileUri({ ...owner, workspaceId: 'workspace-b' },
-    'boxteam://workspace/workspace-b/resources/files/root/needle-foreign.txt',
-    'boxteam://workspace/workspace-b/resources/files/root'), label: 'needle foreign' }, thread,
+    'backyard://workspace/workspace-b/resources/files/root/needle-foreign.txt',
+    'backyard://workspace/workspace-b/resources/files/root'), label: 'needle foreign' }, thread,
     { ...first }, { resource: uri('needle-hidden.txt'), label: 'needle hidden' }];
   let f;
   try {

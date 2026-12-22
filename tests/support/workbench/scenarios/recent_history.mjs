@@ -5,7 +5,7 @@ import { writeUserSettings } from '../settings.mjs';
 
 const required = name => { const value = process.env[name]; if (!value) throw new Error(`最近历史验收缺少 ${name}`); return value; };
 export async function runRecentHistory({ run, launch }) {
-const output = required('BOXTEAM_BROWSER_RESULT_PATH');
+const output = required('BACKYARD_BROWSER_RESULT_PATH');
 const result = { classification: 'Integration', phase: 'initialize', pageErrors: [], searches: [], executions: [], receipts: [], threadReads: [], recovery: [],
   boundary: '真实 Gateway／Backend／正式 Workbench。由产品创建Session并生成历史与草稿；恢复负例只在页面卸载后破坏一条真实Thread序列化记录，不预写业务状态。来源为普通文件预备。' };
 let page, failure;
@@ -45,7 +45,7 @@ try {
       const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data.token;
       const response = await fetch(path, { method,
         headers: { 'X-Local-Token': credential, 'Content-Type': 'application/json', ...(owner ? {
-          'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId,
+          'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId,
         } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
       return { status: response.status, payload: await response.json(), requestId: response.headers.get('X-Request-ID') };
     }, { path, owner, body, method });
@@ -82,7 +82,7 @@ try {
   const ownerA = { gatewayId: health.gateway_id, workspaceId: listing.active_workspace.workspace_id };
   expect((await api('/api/v1/workspace', ownerA)).workspace_id).toBe(ownerA.workspaceId);
   const registered = await api('/api/gateway/managed-workspaces', undefined,
-    { root_path: required('BOXTEAM_HISTORY_OTHER_WORKSPACE'), name: 'History B' });
+    { root_path: required('BACKYARD_HISTORY_OTHER_WORKSPACE'), name: 'History B' });
   const other = registered.items.find(item => item.name === 'History B');
   const ownerB = { gatewayId: other.gateway_id, workspaceId: other.workspace_id };
   expect(ownerA.workspaceId).not.toBe(ownerB.workspaceId);
@@ -93,8 +93,8 @@ try {
     const session = await api('/api/v1/sessions', owner, { title: '同名最近会话' });
     const thread = await api(`/api/v1/sessions/${session.session_id}/main-thread`, owner);
     identities.push({ owner, sessionId: session.session_id, threadId: thread.thread_id,
-      resource: `boxteam-thread://${owner.gatewayId}/${owner.workspaceId}/${session.session_id}/${thread.thread_id}`,
-      publicUri: `boxteam://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${thread.thread_id}` });
+      resource: `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${session.session_id}/${thread.thread_id}`,
+      publicUri: `backyard://${owner.gatewayId}/workspace/${owner.workspaceId}/resources/session/${session.session_id}/threads/${thread.thread_id}` });
   }
   result.identities = identities;
   const settings = { 'files.autoSave': 'off', 'search.quickOpen.includeHistory': true,
@@ -119,7 +119,7 @@ try {
     await quick().locator(`[data-quick-input-id="link:${uri}"]`).click();
     await expect(quick()).not.toBeVisible();
   };
-  const threadPane = identity => page.locator(`section.boxteam-thread[data-workspace-id="${identity.owner.workspaceId}"]`
+  const threadPane = identity => page.locator(`section.backyard-thread[data-workspace-id="${identity.owner.workspaceId}"]`
     + `[data-session-id="${identity.sessionId}"][data-thread-id="${identity.threadId}"]`);
   const [a, b] = identities;
   result.phase = 'original-input-memory-and-command-history';
@@ -177,8 +177,8 @@ try {
   await expect(commandPick().getByRole('button', { name: '从最近使用的内容中移除', exact: true })).toHaveCount(0);
   result.commandHistory = { originalCommandId: commandId, restoredAfterRestart: true, displayOnlyRemoval: true };
   await page.keyboard.press('Escape');
-  const fileUri = `boxteam://${ownerA.gatewayId}/workspace/${ownerA.workspaceId}/resources/files/root/history.txt`;
-  const sourceUri = `boxteam://${ownerA.gatewayId}/workspace/${ownerA.workspaceId}/resources/agent-spec/root/AGENTS.md`;
+  const fileUri = `backyard://${ownerA.gatewayId}/workspace/${ownerA.workspaceId}/resources/files/root/history.txt`;
+  const sourceUri = `backyard://${ownerA.gatewayId}/workspace/${ownerA.workspaceId}/resources/agent-spec/root/AGENTS.md`;
   const text = () => page.locator('.editor-instance .monaco-editor').filter({ visible: true }).last().locator('.view-lines');
   result.phase = 'open-products-to-create-history';
   await open(fileUri); await expect(text()).toContainText('A history file');
@@ -191,13 +191,13 @@ try {
   await expect(pick(b.resource)).toHaveCount(1); await expect(pick(a.resource)).toHaveCount(0);
   await page.keyboard.press('Escape');
   await command('workbench.action.closeAllEditors');
-  await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+  await expect(page.locator('section.backyard-thread')).toHaveCount(0);
   await expect(page.locator('.editor-instance .monaco-editor').filter({ visible: true })).toHaveCount(0);
   result.phase = 'closed-history-before-reload';
   await command('workbench.action.quickOpen', '');
   await expect(pick(a.resource)).toHaveCount(1); await expect(pick(b.resource)).toHaveCount(0);
-  await expect(quick().locator('[data-quick-input-id^="boxteam-file:"]')).toHaveCount(1);
-  await expect(quick().locator('[data-quick-input-id^="boxteam-source:"]')).toHaveCount(1);
+  await expect(quick().locator('[data-quick-input-id^="backyard-file:"]')).toHaveCount(1);
+  await expect(quick().locator('[data-quick-input-id^="backyard-source:"]')).toHaveCount(1);
   result.beforeReload = await quick().locator('[data-quick-input-id]').evaluateAll(rows => rows.map(row => row.dataset.quickInputId));
   await page.keyboard.press('Escape');
   await host.reload(); await ready();
@@ -205,7 +205,7 @@ try {
   expect(result.savedAfterRestart.flatMap(item => item.entries.map(entry => entry.editor.resource)))
     .toEqual(expect.arrayContaining([a.resource, b.resource, ...result.beforeReload]));
   result.phase = 'restored-closed-history';
-  await expect(page.locator('section.boxteam-thread')).toHaveCount(0);
+  await expect(page.locator('section.backyard-thread')).toHaveCount(0);
   await expect(page.locator('.editor-instance .monaco-editor').filter({ visible: true })).toHaveCount(0);
   // 冷启动没有发起编辑器；经原范围选择明确A，不以打开A来替产品生成待验历史。
   await selectHistoryOwner(ownerA);
@@ -228,10 +228,10 @@ try {
   await host.reload(); await ready();
   await selectHistoryOwner(ownerA);
   await expect(pick(a.resource)).toHaveCount(0);
-  const source = quick().locator('[data-quick-input-id^="boxteam-source:"]');
+  const source = quick().locator('[data-quick-input-id^="backyard-source:"]');
   await source.click(); await expect(text()).toContainText('A history source');
   await command('workbench.action.quickOpen', '');
-  await quick().locator('[data-quick-input-id^="boxteam-file:"]').click(); await expect(text()).toContainText('A history file');
+  await quick().locator('[data-quick-input-id^="backyard-file:"]').click(); await expect(text()).toContainText('A history file');
   result.phase = 'other-owner-and-draft-still-restorable';
   await open(b.publicUri);
   await expect(threadPane(b).getByTestId('composer-input')).toHaveValue('B 最近历史草稿');
@@ -279,7 +279,7 @@ try {
             const visit = value => {
               if (!value || typeof value !== 'object') return;
               if (Array.isArray(value.editors)) for (const editor of value.editors) {
-                if (editor.id !== 'boxteam.editor.thread') continue;
+                if (editor.id !== 'backyard.editor.thread') continue;
                 const stored = JSON.parse(editor.value);
                 if (stored.target?.sessionId !== sessionId) continue;
                 const replacement = mode === 'broken-json' ? '{"version":2,' : JSON.stringify(mode === 'unknown-version'
@@ -341,7 +341,7 @@ try {
   await expect(pick(b.resource)).toHaveCount(1);
   let revokedCommand;
   const revoke = async () => {
-    revokedCommand = await command('boxteam.workspace.activate', ownerA)
+    revokedCommand = await command('backyard.workspace.activate', ownerA)
       .then(() => ({ succeeded: true }), cause => ({ error: String(cause) }));
     expect(revokedCommand.error).toContain('Gateway 或访问凭据已改变');
   };
@@ -389,9 +389,9 @@ try {
     expected_backend_generation: oldRegistration.backend_generation,
     expected_workspace_ids: oldRegistration.affected_workspace_ids,
   }, 'DELETE');
-  const oldRoot = required('BOXTEAM_HISTORY_OTHER_WORKSPACE'), relocatedRoot = oldRoot + '-relocated';
+  const oldRoot = required('BACKYARD_HISTORY_OTHER_WORKSPACE'), relocatedRoot = oldRoot + '-relocated';
   await rename(oldRoot, relocatedRoot);
-  await rename(required('BOXTEAM_HISTORY_REPLACEMENT_WORKSPACE'), oldRoot);
+  await rename(required('BACKYARD_HISTORY_REPLACEMENT_WORKSPACE'), oldRoot);
   await api('/api/gateway/managed-workspaces', undefined, { root_path: oldRoot, name: 'History replacement C' });
   const replacement = (await api('/api/gateway/workspaces?check_health=false')).items.find(item => item.name === 'History replacement C');
   expect(replacement.workspace_id).not.toBe(ownerB.workspaceId);

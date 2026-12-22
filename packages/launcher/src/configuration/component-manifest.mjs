@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
-export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/vscode-graph-agent-opencode/releases/latest/download/";
+export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
 const githubReleases = new URL("../../", DEFAULT_COMPONENT_ORIGIN);
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -95,7 +95,7 @@ export function compareReleaseVersions(left, right) {
   return 0;
 }
 
-export function readComponentManifest(manifest, target, version) {
+export function readComponentManifest(manifest, target, version, edition) {
   const platform = Object.hasOwn(componentTargets, target) && componentTargets[target];
   if (!platform || manifest?.protocol !== COMPONENT_PROTOCOL ||
       manifest.target !== target || manifest.product !== platform.product ||
@@ -104,6 +104,9 @@ export function readComponentManifest(manifest, target, version) {
       !/^[a-f0-9]{40}$/.test(manifest.commit) ||
       !Array.isArray(manifest.components) || !manifest.components.length) {
     throw new Error(`组件清单不适用: ${target}@${version}`);
+  }
+  if (edition !== undefined && (manifest.edition ?? "stable") !== edition) {
+    throw new Error(`组件清单的发行类别与本机安装不一致: ${target}@${version}`);
   }
   const assets = manifest.runtime_assets;
   if (assets !== undefined && (
@@ -161,7 +164,7 @@ export function readSignedObject(bytes, publicKey, expectedSha) {
   const signature = Buffer.from(envelope.signature, "base64");
   const key = createPublicKey(publicKey);
   if (key.asymmetricKeyType !== "ed25519" || signature.length !== 64 || !verify(null, payload, key, signature)) {
-    throw new Error("BoxTeam 发行签名无效");
+    throw new Error("Backyard 发行签名无效");
   }
   return { document: JSON.parse(payload.toString("utf8")), digest };
 }
@@ -173,8 +176,8 @@ export function readComponentChannel(bytes, { target, publicKey, channel, accept
       document.product !== componentTargets[target].product || document.channel !== channel ||
       !Number.isSafeInteger(document.sequence) || document.sequence <= 0 ||
       !Number.isFinite(Date.parse(document.expires_at)) || Date.parse(document.expires_at) <= now ||
-      !Array.isArray(document.sources) || document.sources.length === 0 ||
-      document.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))) {
+      (target === "linux-x64" && (!Array.isArray(document.sources) || document.sources.length === 0 ||
+        document.sources.some((commit) => !/^[a-f0-9]{40}$/.test(commit))))) {
     throw new Error(`组件更新渠道不适用或已过期: ${target}/${channel}`);
   }
   if (accepted && (document.sequence < accepted.sequence ||

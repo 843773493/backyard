@@ -164,6 +164,7 @@ class ContextContribution:
             "overlay_base",
             "overlay_delta",
             "notice",
+            "csm_protocol_update",
             "model_message",
             "fork_tool_receipt",
         }:

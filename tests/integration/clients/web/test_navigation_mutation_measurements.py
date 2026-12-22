@@ -54,7 +54,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     prepare_test_workspace(
         workspace_root=workspace,
         template_root=project_root / "tests/fixtures/workspaces/default_test_workspace",
-        template_items=(".boxteam/workspace-identity.json",),
+        template_items=(".bkyd/workspace-identity.json",),
     )
     return str(workspace)
 
@@ -80,7 +80,7 @@ async def navigation_measurement_stack(
     workspace = Path(integration_workspace_root_path)
     default_workload_profile = (
         "concurrent-only"
-        if os.environ.get("BOXTEAM_NAVIGATION_FOCUS") == "concurrent"
+        if os.environ.get("BACKYARD_NAVIGATION_FOCUS") == "concurrent"
         else "full-measurement"
     )
     workload_profile = getattr(request, "param", default_workload_profile)
@@ -154,10 +154,10 @@ async def navigation_measurement_stack(
         workspace_root=str(workspace), port=ports.port(0), log_name="measurements",
         asgi_app="tests.integration.clients.web.navigation_measurement_app:app",
         env_overrides={
-            "BOXTEAM_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
-            "BOXTEAM_MEASUREMENT_RUNTIME": "backend",
-            "BOXTEAM_MEASUREMENT_READ_ROOTS": json.dumps([str(workspace)]),
-            "BOXTEAM_NAVIGATION_TRACE": os.environ.get("BOXTEAM_NAVIGATION_TRACE", ""),
+            "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
+            "BACKYARD_MEASUREMENT_RUNTIME": "backend",
+            "BACKYARD_MEASUREMENT_READ_ROOTS": json.dumps([str(workspace)]),
+            "BACKYARD_NAVIGATION_TRACE": os.environ.get("BACKYARD_NAVIGATION_TRACE", ""),
         },
     )
     context.add_cleanup("measurement Backend", lambda: close_backend_process(backend))
@@ -167,8 +167,8 @@ async def navigation_measurement_stack(
             port=ports.port(1), artifacts_dir=context.artifacts_dir,
             asgi_app="tests.integration.clients.web.navigation_measurement_app:app",
             extra_env={
-                "BOXTEAM_MEASUREMENT_RUNTIME": "gateway",
-                "BOXTEAM_MEASUREMENT_READ_ROOTS": json.dumps([str(context.boxteam_home)]),
+                "BACKYARD_MEASUREMENT_RUNTIME": "gateway",
+                "BACKYARD_MEASUREMENT_READ_ROOTS": json.dumps([str(context.backyard_home)]),
             },
         )
     except BaseException:
@@ -199,7 +199,7 @@ async def navigation_measurement_stack(
             try:
                 yield context, client
             except BaseException as original_error:
-                if os.environ.get("BOXTEAM_NAVIGATION_TRACE") == "concurrent" and not trace_path.exists():
+                if os.environ.get("BACKYARD_NAVIGATION_TRACE") == "concurrent" and not trace_path.exists():
                     try:
                         await save_trace()
                     except (httpx.HTTPError, json.JSONDecodeError, OSError) as diagnostic_error:
@@ -219,7 +219,7 @@ async def navigation_measurement_stack(
                             )
                 raise
             else:
-                if os.environ.get("BOXTEAM_NAVIGATION_TRACE") == "concurrent" and not trace_path.exists():
+                if os.environ.get("BACKYARD_NAVIGATION_TRACE") == "concurrent" and not trace_path.exists():
                     await save_trace()
     finally:
         context.close()
@@ -230,7 +230,7 @@ async def test_navigation_mutation_measurement_gate(
     navigation_measurement_stack: tuple[TestRunContext, httpx.AsyncClient],
 ) -> None:
     context, client = navigation_measurement_stack
-    focus_concurrent = os.environ.get("BOXTEAM_NAVIGATION_FOCUS") == "concurrent"
+    focus_concurrent = os.environ.get("BACKYARD_NAVIGATION_FOCUS") == "concurrent"
     if focus_concurrent:
         response = await client.post("/api/v1/sessions", json={"title": "并发阶段诊断会话"})
         assert response.status_code == 200, response.text
@@ -302,7 +302,7 @@ async def test_navigation_mutation_measurement_gate(
             for action in measurements["concurrent"]["actions"])
         assert measurements["file_gate"]["decision"] == "not_evaluated"
         trace_count = 0
-        if os.environ.get("BOXTEAM_NAVIGATION_TRACE") == "concurrent":
+        if os.environ.get("BACKYARD_NAVIGATION_TRACE") == "concurrent":
             trace = json.loads((context.artifacts_dir / "backend-concurrent-observation.json").read_text(encoding="utf-8"))
             assert trace["dropped_events"] == 0
             assert any(event["event"] == "scan_directory" for event in trace["events"])
@@ -370,7 +370,7 @@ async def test_navigation_mutation_measurement_gate(
     concurrent_operation_ids = {
         action["operation_id"] for action in measurements["concurrent"]["actions"]
     }
-    if os.environ.get("BOXTEAM_NAVIGATION_TRACE") == "concurrent":
+    if os.environ.get("BACKYARD_NAVIGATION_TRACE") == "concurrent":
         trace = json.loads((context.artifacts_dir / "backend-concurrent-observation.json").read_text(encoding="utf-8"))
         assert trace["dropped_events"] == 0
         assert any(event["event"] == "scan_directory" for event in trace["events"])

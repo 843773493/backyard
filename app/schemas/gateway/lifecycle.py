@@ -50,6 +50,7 @@ class GatewayRuntimeRestartResultDTO(BaseModel):
     affected_workspace_ids: list[str] = Field(default_factory=list)
     status: Literal["restarted", "stopped", "blocked"]
     forced: bool
+    committed_config_candidate_id: str | None = None
     blockers: list[GatewayRuntimeBlockerDTO] = Field(default_factory=list)
     workspaces: GatewayWorkspaceListDTO
 

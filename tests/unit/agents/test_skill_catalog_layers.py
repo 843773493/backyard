@@ -10,8 +10,8 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -24,7 +24,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
-from app.core.path_utils import get_boxteam_home
+from app.core.path_utils import get_backyard_home
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.services.business.resource_derivations.skills import SkillFacetLoader
@@ -80,27 +80,27 @@ def layered_workspace(
     gateway_identity: str,
 ) -> Path:
     """构造 workspace 与 gateway 两层同名/异名 Skill 的隔离环境。"""
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     _write_skill(
-        tmp_path / "boxteam-home" / "skills",
+        tmp_path / "backyard-home" / "skills",
         "shared",
         "Gateway 版本",
         "gateway body   \n",
     )
     _write_skill(
-        tmp_path / "boxteam-home" / "skills",
+        tmp_path / "backyard-home" / "skills",
         "gateway-only",
         "仅 Gateway",
         "# gateway-only\n",
     )
     _write_skill(
-        tmp_path / ".boxteam" / "skills",
+        tmp_path / ".bkyd" / "skills",
         "shared",
         "Workspace 版本",
         "workspace body\n",
     )
     _write_skill(
-        tmp_path / ".boxteam" / "skills",
+        tmp_path / ".bkyd" / "skills",
         "local-only",
         "仅 Workspace",
         "# local-only\n",
@@ -127,7 +127,7 @@ def _build(
         registry=registry,
         file_registry=file_registry,
         gateway_sources=accepted_gateway_skill_sources(
-            skills_root=get_boxteam_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
+            skills_root=get_backyard_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
             workspace_id=load_or_create_workspace_id(tmp_path), observation_channel=file_registry.observation_channel,
         ),
     )
@@ -166,7 +166,7 @@ async def test_background_catalog_publications_keep_their_frozen_gateway_owner(
     }
     for gateway_id, catalog in catalogs.items():
         assert catalog.gateway_id == gateway_id
-        assert catalog.entries[0].display_uri == f"boxteam://gateway/{gateway_id}/resources/skills/shared/SKILL.md"
+        assert catalog.entries[0].display_uri == f"backyard://gateway/{gateway_id}/resources/skills/shared/SKILL.md"
         # 后台任务继承空请求 Context，必须只依赖各 catalog 冻结的 owner。
         Context().run(
             start_workspace_skill_catalog_publication, catalog,
@@ -234,18 +234,18 @@ def test_inline_gateway_workspace_priority_and_cross_workspace_availability(tmp_
         set_current_gateway_id,
     )
 
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "boxteam-home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "backyard-home"))
     manifest = tmp_path / "runtime-manifest.json"
     manifest.write_text(
         '{"schema_version":1,"distribution":"source-development","version":"0.0.2"}',
         encoding="utf-8",
     )
-    monkeypatch.setenv("BOXTEAM_RUNTIME_MANIFEST", str(manifest))
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(manifest))
     project_root = tmp_path / "distribution"
     inline_root = project_root / "resources" / "skills"
     inline_root.mkdir(parents=True)
     _write_skill(inline_root, "shared", "Inline", "inline body\n")
-    gateway_root = tmp_path / "boxteam-home" / "skills"
+    gateway_root = tmp_path / "backyard-home" / "skills"
     _write_skill(gateway_root, "shared", "Gateway", "gateway body\n")
 
     workspace_a = tmp_path / "workspace-a"
@@ -253,8 +253,8 @@ def test_inline_gateway_workspace_priority_and_cross_workspace_availability(tmp_
     workspace_inline = tmp_path / "workspace-inline"
     for workspace in (workspace_a, workspace_b, workspace_inline):
         workspace.mkdir()
-        (workspace / ".boxteam" / "skills").mkdir(parents=True)
-    _write_skill(workspace_a / ".boxteam" / "skills", "shared", "Workspace", "workspace body\n")
+        (workspace / ".bkyd" / "skills").mkdir(parents=True)
+    _write_skill(workspace_a / ".bkyd" / "skills", "shared", "Workspace", "workspace body\n")
 
     gateway_id = "gateway_0123456789abcdef0123456789abcdef"
     gateway_token = set_current_gateway_id(gateway_id)
@@ -352,7 +352,7 @@ def test_activation_facet_uses_exact_bytes_after_frontmatter(
     layered_workspace, file_registry,
 ):
     workspace_skill = (
-        layered_workspace / ".boxteam" / "skills" / "shared" / "SKILL.md"
+        layered_workspace / ".bkyd" / "skills" / "shared" / "SKILL.md"
     )
     content = (
         "---\r\nname: shared\r\ndescription: Workspace 版本\r\n---\r\n"
@@ -400,7 +400,7 @@ def test_required_unavailable_skill_snapshot_never_uses_retained_content(
     monkeypatch,
 ):
     stale_snapshot = WorkspaceFileResourceSnapshot(
-        uri="boxteam://gateway/gateway_0123456789abcdef0123456789abcdef/resources/skills/shared/SKILL.md",
+        uri="backyard://gateway/gateway_0123456789abcdef0123456789abcdef/resources/skills/shared/SKILL.md",
         revision="sha256:" + "a" * 64,
         content=(
             "---\nname: shared\ndescription: stale retained metadata\n---\n"
@@ -422,7 +422,7 @@ def test_required_unavailable_skill_snapshot_never_uses_retained_content(
             file_registry=file_registry,
             bundled_skill_groups=(),
             gateway_sources=accepted_gateway_skill_sources(
-                skills_root=get_boxteam_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
+                skills_root=get_backyard_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
                 workspace_id=load_or_create_workspace_id(layered_workspace), observation_channel=file_registry.observation_channel,
             ),
         )
@@ -455,12 +455,12 @@ def test_metadata_facet_ignores_uri_and_identity_carriers():
 
     entry = SkillDerivationEntry(
         layer="workspace", name="shared",
-        display_uri="boxteam://workspace/one/resources/skills/shared/SKILL.md",
+        display_uri="backyard://workspace/one/resources/skills/shared/SKILL.md",
         entry_identity="skill-entry:workspace:shared", source_id="skill-source:workspace:shared",
     )
     renamed = SkillDerivationEntry(
         layer=entry.layer, name=entry.name,
-        display_uri="boxteam://workspace/two/resources/skills/shared/SKILL.md",
+        display_uri="backyard://workspace/two/resources/skills/shared/SKILL.md",
         entry_identity="skill-entry:workspace:renamed-carrier",
         source_id=entry.source_id,
     )
@@ -487,7 +487,7 @@ def test_published_snapshot_does_not_reresolve_current_file(
     frozen_payload = frozen.payload
 
     # 当前 display URI 指向的文件被整篇改写。
-    skill_file = layered_workspace / ".boxteam" / "skills" / "shared" / "SKILL.md"
+    skill_file = layered_workspace / ".bkyd" / "skills" / "shared" / "SKILL.md"
     skill_file.write_text(
         "---\nname: shared\ndescription: 改写版本\n---\nrewritten body\n",
         encoding="utf-8",
@@ -516,7 +516,7 @@ def test_graph_keeps_current_raw_lineage_when_ignored_fields_do_not_change_facet
     first = _build(layered_workspace, registry, file_registry)
     entry = next(item for item in first.entries if item.name == "shared")
     before = registry.snapshot(entry.metadata_resource_id)
-    source = layered_workspace / ".boxteam/skills/shared/SKILL.md"
+    source = layered_workspace / ".bkyd/skills/shared/SKILL.md"
     source.write_text(source.read_text().replace("---\nworkspace body", "ignored: audit\n---\nworkspace body"))
     raw = file_registry.refresh(entry.display_uri)
     current = _build(layered_workspace, registry, file_registry)
@@ -546,7 +546,7 @@ def test_graph_failure_preserves_audit_and_recovers_identical_skill_revision(
     registry = ResourceRegistry()
     original = _build(layered_workspace, registry, file_registry)
     entry = next(item for item in original.entries if item.name == "shared")
-    source = layered_workspace / ".boxteam/skills/shared/SKILL.md"
+    source = layered_workspace / ".bkyd/skills/shared/SKILL.md"
     valid_bytes = source.read_bytes()
     resource_ids = (entry.metadata_resource_id, entry.activation_resource_id, original.catalog_snapshot.resource_id)
     valid = {resource_id: registry.snapshot(resource_id) for resource_id in resource_ids}
@@ -587,7 +587,7 @@ async def test_background_catalog_loader_defect_exposes_original_error_without_s
 ):
     registry = ResourceRegistry()
     sources = accepted_gateway_skill_sources(
-        skills_root=get_boxteam_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
+        skills_root=get_backyard_home() / "skills", gateway_id=FAKE_GATEWAY_ID,
         workspace_id=load_or_create_workspace_id(layered_workspace), observation_channel=file_registry.observation_channel,
     )
     catalog = build_workspace_skill_catalog(
@@ -600,7 +600,7 @@ async def test_background_catalog_loader_defect_exposes_original_error_without_s
     prior_handler = loop.get_exception_handler()
     reported = []
     loop.set_exception_handler(lambda _loop, context: reported.append(context))
-    source = layered_workspace / ".boxteam/skills/shared/SKILL.md"
+    source = layered_workspace / ".bkyd/skills/shared/SKILL.md"
     defect = ValueError(f"loader 程序缺陷: {source} private-invalid-frontmatter")
 
     def broken_loader(_loader, _inputs):

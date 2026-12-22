@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import verify_local_control_request
+from backyard_plugin_sdk.http import verify_local_control_request
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 
 from app.api.deps import get_browser_resource_owner, get_workspace_service
@@ -36,7 +36,7 @@ def preview_callback(request: Request, workspace_id: str) -> str:
 async def read_preview_file(
     workspace: Annotated[WorkspaceService, Depends(get_workspace_service)],
     owner: Annotated[BrowserResourceOwner, Depends(get_browser_resource_owner)],
-    grant: Annotated[str, Header(alias="X-BoxTeam-Browser-Preview", max_length=8192)],
+    grant: Annotated[str, Header(alias="X-Backyard-Browser-Preview", max_length=8192)],
     path: Annotated[str, Query(min_length=1, max_length=4096)],
 ):
     try:

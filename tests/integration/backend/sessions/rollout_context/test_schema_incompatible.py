@@ -23,7 +23,7 @@ FROZEN_SCHEMA3 = Path("tests/integration/backend/sessions/rollout_context/frozen
 @pytest.fixture
 def incompatible_rollout(request: pytest.FixtureRequest, session_bundle_factory):
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session = "ses_" + create_uuid_hex()
     session_bundle_factory(sessions, session)
     with RolloutCheckpointSaver(sessions) as saver:

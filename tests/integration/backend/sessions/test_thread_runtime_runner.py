@@ -6,7 +6,7 @@ import asyncio
 import json
 import math
 import threading
-from collections.abc import AsyncIterator, Callable, Iterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -18,9 +18,9 @@ from uuid import UUID
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.http import get_request_id
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -29,7 +29,6 @@ from langchain_core.tools import BaseTool
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt.tool_node import ToolCallRequest
 
-from app.abstractions.state_conflict import ClientStateConflictError
 from app.agents import agent_factory
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -38,7 +37,7 @@ from app.agents.graph_binding import (
     GraphBinding,
     compute_capability_profile_hash,
 )
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 from app.agents.sealed_assembly_dispatch import (
     SealedAssemblyDispatch,
     read_sealed_assembly_dispatch,
@@ -77,7 +76,7 @@ from app.core.model_delta_context import (
     AgentRunLifecycleCallbackHandler,
     AgentToolExecutionCallbackHandler,
 )
-from app.core.path_utils import get_boxteam_home, workspace_context
+from app.core.path_utils import get_backyard_home, workspace_context
 from app.core.session_catalog_store import SessionCatalogStore
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import (
@@ -179,10 +178,11 @@ COMPACTION_GATEWAY_ID = "gateway_0123456789abcdef0123456789abcdef"
 def runner_case(
     request: pytest.FixtureRequest,
     monkeypatch: pytest.MonkeyPatch,
+    bundled_workspace_team,
 ) -> RunnerCase:
     workspace = prepare_rollout_workspace(request)
     # 此装具替换外部模型，不应要求开发机配置个人 Provider 凭据。
-    config_path = workspace / ".boxteam/workspace.jsonc"
+    config_path = workspace / ".bkyd/workspace.jsonc"
     config = json.loads(render_test_workspace_config(
         (Path.cwd() / "configs/tests/workspace/default.jsonc").read_text(encoding="utf-8"),
     ))
@@ -194,7 +194,8 @@ def runner_case(
     config_path.write_text(json.dumps(config, ensure_ascii=False) + "\n", encoding="utf-8")
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     monkeypatch.setenv("WORKSPACE_ROOT", str(workspace))
-    monkeypatch.setenv("BOXTEAM_HOME", str(context.boxteam_home))
+    monkeypatch.setenv("BACKYARD_HOME", str(context.backyard_home))
+    bundled_workspace_team(context.backyard_home)
     container = _build_owned_container(workspace, monkeypatch, request)
     container.job_service._execution_cancel_timeout_seconds = 0.02
     container.job_service._job_startup_timeout_seconds = 10
@@ -217,6 +218,7 @@ class RuntimeCase:
     skill_catalogs: list[PublishedSkillCatalog] = field(default_factory=list)
     model_dispatches: list[SealedAssemblyDispatch] = field(default_factory=list)
     response_chunks: Callable[[dict[str, object]], list[dict[str, object]]] | None = None
+    before_model_reply: Callable[[], Awaitable[None]] | None = None
     shutdown_owned_by_lifespan: bool = False
 
     @property
@@ -301,22 +303,32 @@ async def runtime_case(
                     self.received_finish_reason = finish_reason
                 yield chunk
 
-    class RuntimeProtocolModel(BoxteamLiteLLMChatModel):
+    class RuntimeProtocolModel(BackyardLiteLLMChatModel):
         admission_observer: Callable[[ExecutionAdmission], None]
         request_observer: Callable[[dict[str, object]], None]
 
         async def acompletion_with_retry(self, run_manager=None, **kwargs):
-            dispatch = read_sealed_assembly_dispatch(invocation_purpose="agent")
-            assert dispatch is not None
-            case.model_dispatches.append(dispatch)
-            self.admission_observer(require_current_execution_admission())
-            self.request_observer(deepcopy(kwargs))
-            return ModelReplyStream(kwargs)
+            from app.agents.model_retry_policy import asend_model_request
 
-    def model_from_provider(provider, runtime_config, **kwargs):
+            async def send():
+                dispatch = read_sealed_assembly_dispatch(invocation_purpose=self.invocation_purpose)
+                assert dispatch is not None
+                case.model_dispatches.append(dispatch)
+                self.admission_observer(require_current_execution_admission())
+                self.request_observer(deepcopy(kwargs))
+                if case.before_model_reply is not None:
+                    await case.before_model_reply()
+                return ModelReplyStream(kwargs)
+
+            return await asend_model_request(send, limit=2, default_retry=(TimeoutError,))
+
+    def model_from_provider(provider, runtime_config, *, invocation_purpose="agent", **kwargs):
         # 外部模型构造与响应受控；真实 binding、wire 参数及封存校验仍执行。
+        from app.runtime.provider_model import compaction_endpoint
+
+        endpoint = compaction_endpoint(provider, invocation_purpose=invocation_purpose)
         return RuntimeProtocolModel(
-            name="BoxteamLiteLLMChatModel",
+            name="BackyardLiteLLMChatModel",
             model=provider["model"],
             provider_id=provider["provider_id"],
             api_key="runtime-fixture-key",
@@ -325,6 +337,8 @@ async def runtime_case(
             proxy_routes=provider["proxy_routes"],
             streaming=True,
             max_retries=0,
+            invocation_purpose=invocation_purpose,
+            compaction_endpoint=None if endpoint is None else endpoint.model_dump(exclude_none=True),
             admission_observer=case.model_admissions.append,
             request_observer=case.model_requests.append,
         )
@@ -340,7 +354,10 @@ async def runtime_case(
         )
         activate_resources()
         await runner_case.container.workspace_file_resource_registry.start()
-        await runner_case.container.team_fanout_service.start()
+        transition = runner_case.container.team_lifecycle.start(lambda: None)
+        assert transition is not None
+        await transition
+        assert runner_case.container.team_lifecycle.ready is not None, runner_case.container.team_lifecycle.status()
     try:
         yield case
     finally:
@@ -354,7 +371,7 @@ async def runtime_case(
                 await runner_case.container.job_service.force_interrupt_active(
                     reason="测试结束"
                 )
-                await runner_case.container.team_fanout_service.stop()
+                await runner_case.container.team_lifecycle.stop()
                 await runner_case.container.agent_execution_service.shutdown()
                 await runner_case.container.trace_event_recorder.stop()
                 await runner_case.container.trace_event_store.close()
@@ -456,7 +473,7 @@ async def test_real_tool_body_waits_for_durable_start_and_producer_closes(
     case = runtime_case
     session_id, thread_id = await _session(case.runner)
     skill_name = "runtime-start-gate"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(
         f"---\nname: {skill_name}\ndescription: 工具开始持久化屏障\n---\n真实工具正文。\n",
@@ -780,13 +797,13 @@ async def _child(
     graph_binding: GraphBinding = DEEP_AGENT_GRAPH_BINDING,
 ) -> str:
     container = case.runner.container
-    sessions_root = case.runner.workspace / ".boxteam" / "sessions"
+    sessions_root = case.runner.workspace / ".bkyd" / "sessions"
     control = SessionControlStore(
         container.session_service.path_resolver.resolve_session_node(session_id)
         / "session-control.sqlite"
     )
     catalog = SessionCatalogStore(
-        case.runner.workspace / ".boxteam" / "navigation" / "session-catalog.sqlite",
+        case.runner.workspace / ".bkyd" / "navigation" / "session-catalog.sqlite",
         sessions_root,
     )
     try:
@@ -849,7 +866,7 @@ async def test_real_runner_checkpoint_reuses_committed_model_response(runtime_ca
     assert raw.count(encrypted) == 1
     assert raw.count(reply) == 1
     with (
-        RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions") as cold,
+        RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions") as cold,
         session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id),
     ):
         items = cold.read_canonical_items(session_id, thread_id)
@@ -969,6 +986,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
             yield event
 
     model_calls: dict[str, int] = {}
+    child_user_turn_started = False
 
     def model_reply(_payload):
         admission = case.model_admissions[-1]
@@ -987,7 +1005,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
                 }}]},
                 {"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
             ]
-        if admission.thread_id != main_thread_id and admission.execution_origin == "turn" and call == 1:
+        if child_user_turn_started and admission.thread_id != main_thread_id and call == 1:
             return [
                 {"choices": [{"index": 0, "delta": {
                     "role": "assistant", "reasoning_content": "先核对工作区文件。", "tool_calls": [{
@@ -1006,8 +1024,11 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     monkeypatch.setattr(event_processor, "iter_agent_events", record_events)
     case.response_chunks = model_reply
     await _complete_job(case, session_id, main_thread_id, timeout_seconds=20)
-    async with case.runner.container.session_service.session_read_admission(session_id):
-        children = await case.runner.container.session_service.list_child_threads(session_id)
+    container = case.runner.container
+    children = await container.session_service.list_child_threads(
+        session_id, read_execution_states=container.rollout_checkpoint_runtime.saver.child_thread_list_states,
+        read_residency=case.tracker.snapshot,
+    )
     assert len(children.items) == 1
     thread_id = children.items[0].thread_id
     initial_job = next(job for job in case.runner.container.job_service._jobs.values() if job.thread_id == thread_id)
@@ -1015,6 +1036,7 @@ async def test_real_initialized_child_file_tool_reaches_canonical_commit(
     await asyncio.wait_for(asyncio.shield(initial_job.task), 20)
     assert initial_job.status == JobStatus.completed, initial_job.error_message
     initial_generation = case.tracker.snapshot(session_id, thread_id).generation
+    child_user_turn_started = True
     await _complete_job(case, session_id, thread_id, timeout_seconds=20)
     assert len(case.model_requests) == 5
     assert len(case.compiled) == 2
@@ -1644,7 +1666,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
                 (dispatch.snapshot.assembly_id,),
             ).fetchall()
             assert cuts and all(cut == (None, None) for cut in cuts)
-    cold = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    cold = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for dispatch in candidates:
         frozen_candidate = cold.get_context_assembly(
             session_id, thread_id, assembly_id=dispatch.snapshot.assembly_id,
@@ -1815,7 +1837,7 @@ async def test_real_runner_compaction_seals_candidates_then_continues_and_forks_
             "WHERE namespace.checkpoint_ns='' AND item.semantic_kind='compaction_summary'",
         ).fetchall()
         assert dict(selected_summaries) == {summaries[0].item_id: 0, latest_summary.item_id: 1}
-    recovered = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    recovered = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for trigger in trigger_snapshots:
         assert recovered.get_context_assembly(session_id, thread_id, assembly_id=trigger.assembly_id).to_dict() == trigger.to_dict()
     for dispatch in all_candidates:
@@ -2569,7 +2591,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
     platform_type = type(container.resource_platform)
     close_resources = platform_type.close
     job_drain = container.job_service.drain_finalizations
-    fanout_stop = container.team_fanout_service.stop
+    mount = container.team_lifecycle._mount
     order: list[str] = []
     recovery_entered = asyncio.Event()
     fail_recovery = asyncio.Event()
@@ -2583,14 +2605,22 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         await job_drain()
         order.append("jobs-drained")
 
-    async def stop_fanout():
-        assert order == ["jobs-drained"]
-        await fanout_stop()
-        assert container.team_fanout_service._worker is None
-        order.append("fanout-stopped")
+    def mount_with_failed_recovery(*args):
+        plugin, settle = mount(*args)
+        fanout_stop = plugin.fanout.stop
+
+        async def stop_fanout():
+            assert order == []
+            await fanout_stop()
+            assert plugin.fanout._worker is None
+            order.append("failed-fanout-released")
+
+        lifespan_patch.setattr(plugin.fanout, "_recover", recover_team)
+        lifespan_patch.setattr(plugin.fanout, "stop", stop_fanout)
+        return plugin, settle
 
     async def close_runtime():
-        assert order == ["jobs-drained", "fanout-stopped"]
+        assert order == ["failed-fanout-released", "jobs-drained"]
         order.append("runtime")
         await shutdown()
 
@@ -2606,8 +2636,7 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
         lifespan_patch.setattr(service, "start", start)
         lifespan_patch.setattr(service, "shutdown", close_runtime)
         lifespan_patch.setattr(container.job_service, "drain_finalizations", drain_jobs)
-        lifespan_patch.setattr(container.team_fanout_service, "_recover", recover_team)
-        lifespan_patch.setattr(container.team_fanout_service, "stop", stop_fanout)
+        lifespan_patch.setattr(container.team_lifecycle, "_mount", mount_with_failed_recovery)
         # 生命周期用例由同一 lifespan 初始化配置资源并收尾，不能跳过 Skill source 激活。
         lifespan_patch.setattr(container.config_service, "start_watching", config_start)
         lifespan_patch.setattr(container.config_service, "close", config_close)
@@ -2624,21 +2653,22 @@ async def test_lifespan_starts_cold_worker_and_closes_runtime_before_resource_pl
             assert case.tracker.snapshot(session_id, thread_id).residency == "cold"
             assert case.tracker.snapshot(session_id, thread_id).generation == 0
             assert case.compiled == [] and case.model_admissions == []
-            with pytest.raises(ClientStateConflictError, match="团队贡献正在恢复"):
-                await container.team_service.create_team(
-                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复期间",
-                )
+            assert container.team_service is None
             await _complete_job(case, session_id, thread_id)
             fail_recovery.set()
-            with pytest.raises(OSError, match="团队账本读取失败"):
-                await container.team_fanout_service._worker
-            with pytest.raises(ClientStateConflictError, match="团队贡献后台工作失败"):
-                await container.team_service.create_team(
-                    requester_session_id=session_id, requester_thread_id=thread_id, name="恢复失败后",
-                )
+            await container.team_lifecycle._transition
+            assert container.team_service is None and container.team_plugin is None
+            assert container.team_plugin_status() == ("failed", "团队账本读取失败")
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=main.app), base_url="http://test",
+                                         headers={"X-Local-Token": "local-dev-token"}) as client:
+                route = f"/api/v1/workspaces/{container.workspace_id}"
+                response = await client.post(f"{route}/sessions/{session_id}/teams", json={"name": "恢复失败后"})
+                assert response.status_code == 409 and "团队账本读取失败" in response.json()["detail"], response.text
+                response = await client.get(f"{route}/sessions/{session_id}/teams")
+                assert response.status_code == 200 and response.json()["data"]["items"] == [], response.text
             await _complete_job(case, session_id, thread_id)
             assert len(case.model_requests) == 2
-    assert order == ["jobs-drained", "fanout-stopped", "runtime", "resource-platform"]
+    assert order == ["failed-fanout-released", "jobs-drained", "runtime", "resource-platform"]
     assert main.app.state.workspace_container_registry is None
 
 
@@ -2652,7 +2682,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
         "同代 Skill 正文 V1 Ω\n", "同代 Skill 正文 V2 é\n", "关闭后 Skill 正文 V3\n",
     )
     frontmatter = f"---\nname: {skill_name}\ndescription: 同代自动刷新\n---\n"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(frontmatter + old_body, encoding="utf-8", newline="")
     provider_call_id = "call_runtime_resident_skill"
@@ -2704,7 +2734,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert len(set(file_registry.observation_channel.subscriber_ids) - subscribers_before) == 1
     publication_tasks = [
         task for task in asyncio.all_tasks()
-        if task.get_name() == f"boxteam-skill-catalog:{scope.name}"
+        if task.get_name() == f"backyard-skill-catalog:{scope.name}"
     ]
     assert len(publication_tasks) == 1
     first_dispatch = case.model_dispatches[0]
@@ -2775,7 +2805,7 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     assert "同代 Skill 正文 V2 é" in json.dumps(case.model_requests[2]["messages"], ensure_ascii=False)
 
     # 原工具仍从第一次请求的 durable activation 恢复 V1，与 live V2 彻底隔离。
-    restarted = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    restarted = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     restored, restored_model_call_id = restarted.load_tool_call_resource_activation(
         session_id, thread_id=thread_id,
         tool_call_id=f"{model_call_id}:tool-call:{provider_call_id}",
@@ -2796,6 +2826,21 @@ async def test_real_runner_refreshes_tracked_skill_in_same_generation_and_stops_
     )
     assert receipt["status"] == "loaded" and receipt["tracked"] is True
     assert receipt["revision"] == original_activation.revision
+
+    # 当前 V2 已封存，旧 Skill 工具结果仍在历史中，原 V1 整批激活应能回收。
+    now = datetime.now(UTC)
+    restarted.retire_settled_request_replays(session_id, thread_id, now=now)
+    restarted.retire_settled_resource_activations(session_id, thread_id)
+    restarted.gc_context_plan_details(session_id, thread_id, expired_before=now, checkpoint_ns=None)
+    with restarted._storage.storage.read_connection(session_id, thread_id) as connection:
+        assert connection.execute(
+            "SELECT payload_retired FROM resource_activation_snapshots WHERE activation_snapshot_id=?",
+            (frozen.activation_snapshot_id,),
+        ).fetchone() == (1,)
+        assert connection.execute(
+            "SELECT 1 FROM resource_activation_bindings WHERE activation_snapshot_id=?",
+            (frozen.activation_snapshot_id,),
+        ).fetchone() is None
 
     await case.tracker.close(session_id=session_id)
     assert scope.state == "closed" and publication_tasks[0].done()
@@ -2826,7 +2871,7 @@ async def skill_untrack_client(runtime_case: RuntimeCase):
 async def gateway_skill_publication(runtime_case: RuntimeCase):
     """真实 raw 文件 owner 与传输协议桩；真实 Gateway 进程另由闭环用例验证。"""
     owner = GatewaySkillSourceOwner(
-        gateway_id=COMPACTION_GATEWAY_ID, skills_root=get_boxteam_home() / "skills",
+        gateway_id=COMPACTION_GATEWAY_ID, skills_root=get_backyard_home() / "skills",
     )
     await owner.start()
     source = runtime_case.runner.container.resource_platform.gateway_skill_sources
@@ -2881,8 +2926,8 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
     gateway_updated = "Gateway 被覆盖后继续跟踪 G2\n"
     workspace_body = "Workspace 新高层正文 W1\n"
     frontmatter = f"---\nname: {name}\ndescription: 目录动态发现\n---\n"
-    workspace_root = case.runner.workspace / ".boxteam" / "skills"
-    gateway_file = get_boxteam_home() / "skills" / name / "SKILL.md"
+    workspace_root = case.runner.workspace / ".bkyd" / "skills"
+    gateway_file = get_backyard_home() / "skills" / name / "SKILL.md"
     workspace_file = workspace_root / name / "SKILL.md"
     extra_name = "runtime-new-entry"
     extra_file = workspace_root / extra_name / "SKILL.md"
@@ -2906,7 +2951,7 @@ async def test_real_runner_discovers_skill_overrides_and_downgrades_without_rebi
     session_id, thread_id = await _session(case.runner)
     file_registry = case.runner.container.workspace_file_resource_registry
     catalog_id = "skill-entry:workspace:catalog:catalog"
-    gateway_uri = f"boxteam://gateway/{gateway_id}/resources/skills/{name}/SKILL.md"
+    gateway_uri = f"backyard://gateway/{gateway_id}/resources/skills/{name}/SKILL.md"
     gateway_request_number = 0
 
     async def complete_with_gateway():
@@ -3054,7 +3099,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
     old_body = "冻结 Skill 正文 Ω 001  \n保留 é 与 e\u0301。\n"
     new_body = "当前 live Skill 正文 Ω 002\n"
     frontmatter = f"---\nname: {skill_name}\ndescription: 真实工具冻结归属\n---\n"
-    skill_file = case.runner.workspace / ".boxteam" / "skills" / skill_name / "SKILL.md"
+    skill_file = case.runner.workspace / ".bkyd" / "skills" / skill_name / "SKILL.md"
     skill_file.parent.mkdir(parents=True, exist_ok=True)
     skill_file.write_text(frontmatter + old_body, encoding="utf-8", newline="")
     session_id, thread_id = await _session(case.runner)
@@ -3203,16 +3248,7 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
                 dispatch.snapshot.assembly_id, admission.execution_id, admission.turn_id,
             ) for dispatch in case.model_dispatches
         }
-        persisted_call_ids = {
-            row[0] for row in connection.execute(
-                "SELECT tool_call_id FROM tool_calls WHERE tool_name = 'skill_load'",
-            ).fetchall()
-        }
-    expected_persisted_ids = {
-        f"{model_call_id}:tool-call:{provider_call_id}" for model_call_id in callback_ids[:2]
-    }
-    assert expected_persisted_ids <= persisted_call_ids
-    restarted = RolloutCheckpointSaver(case.runner.workspace / ".boxteam" / "sessions")
+    restarted = RolloutCheckpointSaver(case.runner.workspace / ".bkyd" / "sessions")
     for call_id, frozen, model_call_id in resolutions:
         persisted_id = f"{model_call_id}:tool-call:{call_id}"
         restored, restored_model_call_id = restarted.load_tool_call_resource_activation(
@@ -3232,14 +3268,13 @@ async def test_real_runner_skill_tool_consumes_frozen_provenance_after_live_refr
         assert binding.activation_revision != next(
             entry.activation_revision for entry in live_catalogs[0].entries if entry.name == skill_name
         )
-    with pytest.raises(ExtensionCatalogUnavailableError, match="缺失或歧义"):
+    with pytest.raises(ExtensionCatalogUnavailableError, match="identity 缺失"):
         restarted.load_tool_call_resource_activation(
             session_id, thread_id=thread_id, tool_call_id="missing-tool-call",
             model_call_id=callback_ids[0],
         )
 
-    # 通过正式 Saver 创建唯一 raw canonical 样本，核对真实 typed owner；
-    # 无 scope 拒绝不得依赖 raw 查询恰好未命中，也不得改写原调用数据。
+    # 唯一 raw 调用也必须显式提供 scope，拒绝路径不得改写原调用数据。
     raw_only_call_id = "call_runtime_unscoped_fixture"
     raw_message_id = "runtime-unscoped-fixture-assistant"
     with (

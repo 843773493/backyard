@@ -1,7 +1,7 @@
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { useEffect, useId, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import { definitionValue } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionValue } from '../../../../web/src/components/settings/configurationDefinition.js';
 import TooltipButton from '../../../../web/src/components/overlays/TooltipButton.js';
 import { SearchDropdownField } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
@@ -42,7 +42,7 @@ export function auxiliaryWindowSettings(source: SourceSettings, check: () => voi
     return <AuxiliaryWindowSettings key={source.resource.toString()} source={source} windows={windows} inherited={!local && Boolean(inherited)}
       check={check} notifications={notifications} actions={actions} />;
   } catch (error) {
-    return <div className="settings-auxiliary-window-content"><p className="bt-error-notice" role="alert">{errorSummary(error)}</p></div>;
+    return <div className="settings-auxiliary-window-content"><p className="bkyd-error-notice" role="alert">{errorSummary(error)}</p></div>;
   }
 }
 

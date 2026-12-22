@@ -512,7 +512,7 @@ def test_canonical_group_jsonl_locator_commit_and_fresh_process(tmp_path, group_
     group = items[1:5]
     assert all(
         "token_usage"
-        not in item.extensions.get("boxteam.checkpoint.annotations", {}).get(
+        not in item.extensions.get("backyard.checkpoint.annotations", {}).get(
             "value", {}
         )
         for item in group[:-1]
@@ -531,21 +531,21 @@ def test_canonical_group_jsonl_locator_commit_and_fresh_process(tmp_path, group_
         group[-1].projection_manifest(), ensure_ascii=False
     )
     assert (
-        items[0].extensions["boxteam.checkpoint.annotations"]["value"]["source"]
+        items[0].extensions["backyard.checkpoint.annotations"]["value"]["source"]
         == "session_subagent_delegation"
     )
     assert (
-        items[0].extensions["boxteam.checkpoint.annotations"]["value"][
+        items[0].extensions["backyard.checkpoint.annotations"]["value"][
             "parent_session_id"
         ]
         == "parent-1"
     )
     assert (
         "message_role"
-        not in items[0].extensions["boxteam.checkpoint.annotations"]["value"]
+        not in items[0].extensions["backyard.checkpoint.annotations"]["value"]
     )
     assert group[-1].projection_identity.phase == "commentary"
-    assert group[-1].extensions["boxteam.checkpoint.annotations"]["value"][
+    assert group[-1].extensions["backyard.checkpoint.annotations"]["value"][
         "token_usage"
     ] == {"input_tokens": 12, "output_tokens": 5}
     with sqlite3.connect(
@@ -1133,7 +1133,7 @@ def test_tool_result_matches_real_id_when_distinct_messages_share_call_index(tmp
     a, b = (calls[f"{model_call_id}:tool-call:{call_id}"] for call_id in ("a", "b"))
     assert a.source.call_index == b.source.call_index == 0
     assert a.source.item_id != b.source.item_id
-    assert result.tool_call_id == "a" and result.tool_name == "read_file"
+    assert result.tool_call_id == a.tool_call_id and result.tool_name == "read_file"
     assert result.source.assistant_message_sequence == a.source.assistant_message_sequence
     assert result.source.assistant_message_sequence != b.source.assistant_message_sequence
     assert result.result == "A的结果"

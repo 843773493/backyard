@@ -54,7 +54,7 @@ class AddRemoteGatewayRequest(BaseModel):
 
 class SshConnectionOptionDTO(BaseModel):
     connection_id: str
-    source: Literal["boxteam", "ssh_config"]
+    source: Literal["backyard", "ssh_config"]
     label: str
     host: str | None = None
     port: int | None = None

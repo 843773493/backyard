@@ -105,7 +105,7 @@ def lifespan_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _LifespanC
         restore=AsyncMock(),
         close=AsyncMock(side_effect=lambda: drain("ssh")),
     )
-    for name in ("configure_application_logging", "load_boxteam_env", "get_gateway_local_token"):
+    for name in ("configure_application_logging", "load_backyard_env", "get_gateway_local_token"):
         monkeypatch.setattr(gateway_lifespan, name, Mock())
     monkeypatch.setattr(gateway_lifespan, "runtime_logging_state",
         lambda: SimpleNamespace(runtime_instance_id="pool-runtime"))
@@ -470,7 +470,7 @@ async def test_handoff_keeps_backend_under_original_owner(
 async def test_unpromoted_gateway_closes_only_its_own_backend_before_http_drain(
     lifespan_case: _LifespanCase, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_CONFIG_CANDIDATE_REF", "test-handoff")
+    monkeypatch.setenv("BACKYARD_CONFIG_CANDIDATE_REF", "test-handoff")
     lifespan_case.gateway_state.get_gateway_restart_intent.return_value = SimpleNamespace(
         candidate_id="test-candidate", old_generation=None,
     )

@@ -18,15 +18,29 @@ export function useArchivePage<T>(enabled: boolean, revision: string | number | 
   const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<string>();
   const active = useRef<AbortController>();
-  const read = useCallback(async (cursor?: string) => {
+  const loadedPages = useRef(0);
+  const read = useCallback(async (cursor?: string, restart = false) => {
     active.current?.abort();
     const request = new AbortController();
     active.current = request;
     setLoading(true);
     setError(undefined);
     try {
-      const next = await fetchPage(cursor, request.signal);
-      if (!request.signal.aborted) setPage(previous => cursor ? { ...next, items: [...previous.items, ...next.items] } : next);
+      const count = restart ? loadedPages.current + 1 : 1;
+      const items: T[] = [];
+      let nextCursor = restart ? undefined : cursor;
+      let reads = 0;
+      do {
+        const next = await fetchPage(nextCursor, request.signal);
+        items.push(...next.items);
+        nextCursor = next.cursor;
+        reads++;
+      } while (!request.signal.aborted && nextCursor && reads < count);
+      if (!request.signal.aborted) {
+        const append = cursor !== undefined && !restart;
+        loadedPages.current = append ? loadedPages.current + reads : reads;
+        setPage(previous => ({ cursor: nextCursor, items: append ? [...previous.items, ...items] : items }));
+      }
     } catch (cause) {
       if (!request.signal.aborted) setError(errorMessage(cause));
     } finally {

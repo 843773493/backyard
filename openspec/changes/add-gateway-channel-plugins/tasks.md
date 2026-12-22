@@ -45,7 +45,7 @@
 ## 6. 复用闭环的必要验收
 
 - [x] 6.1 复用现有真实 Gateway／Workspace／Workbench 装具、不可变插件包和 model_stream，通过产品入口生成“通道输入 → 通信 Skill／工具绑定 → 工具进度 → 普通工作工具 → 工具结论”的完整执行；断言 Turn 完成前的下一次真实模型请求包含原调用配对的 ToolMessage、发送状态及回执，不以 Gateway 记录代替，另设不同 final 验证无自动重复投递；增加通过工作台／现有任务入口生成无通道来源执行并主动发送的闭环，核单绑定默认、多绑定显式 target 及真实下一次模型请求中的回执。隔离 Home／端口／工作区并带进程外保护；另一个独立最小插件验证同一工具入口，不用首包第二 provider 代替。
-- [x] 6.2 按用户授权仅将 Kunlun 的 QQ／飞书测试应用凭据复制到当前忽略的 .env，使用 BOXTEAM_TEST_QQ_APP_ID／BOXTEAM_TEST_QQ_APP_SECRET／BOXTEAM_TEST_FEISHU_APP_ID／BOXTEAM_TEST_FEISHU_APP_SECRET；.env.example 只加空占位，真实值不进 Git、日志或发行包。
+- [x] 6.2 按用户授权仅将 Kunlun 的 QQ／飞书测试应用凭据复制到当前忽略的 .env，使用 BACKYARD_TEST_QQ_APP_ID／BACKYARD_TEST_QQ_APP_SECRET／BACKYARD_TEST_FEISHU_APP_ID／BACKYARD_TEST_FEISHU_APP_SECRET；.env.example 只加空占位，真实值不进 Git、日志或发行包。
 ### 原 6.3 真实平台实测记录（已移出本轮验收）
 
 按用户要求删除原 6.3 的必做任务，以下仅保留历史证据与当时结论。新版工具链实测使用 model_stream 固定模型响应；平台连接、真实入站、工具执行及实际消息发送并非模拟。未完成场景及真实模型自主通知体验不再作为本轮完成条件，也不标记为已验收。

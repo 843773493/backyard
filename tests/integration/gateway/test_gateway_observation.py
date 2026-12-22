@@ -31,7 +31,7 @@ def observation_gateway(request: pytest.FixtureRequest, integration_workspace_ro
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None,
         port=integration_ports_for_file(Path(request.node.path)).port(0),
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
         extra_env={name: os.environ.get(name, "unused-observation-test-key") for name in (
             "OPENCODE_ZEN_API_KEY", "KILO_API_KEY", "OPENROUTER_API_KEY", "CCTQ_API_KEY",
         )},

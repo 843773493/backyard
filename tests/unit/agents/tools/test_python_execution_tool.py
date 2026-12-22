@@ -39,9 +39,9 @@ def interpreter_paths(
         path.parent.mkdir(parents=True)
         path.touch()
 
-    monkeypatch.delenv("BOXTEAM_PYTHON_EXECUTABLE", raising=False)
+    monkeypatch.delenv("BACKYARD_PYTHON_EXECUTABLE", raising=False)
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(uv_env))
-    monkeypatch.setenv("BOXTEAM_PROJECT_ROOT", str(project_root))
+    monkeypatch.setenv("BACKYARD_PROJECT_ROOT", str(project_root))
     monkeypatch.setattr(python_execution, "get_workspace_root", lambda: workspace_root)
     monkeypatch.setattr(python_execution, "get_project_root", lambda: project_root)
     return paths
@@ -54,7 +54,7 @@ def test_python_executable_selection(
     source: str,
 ) -> None:
     if source == "explicit":
-        monkeypatch.setenv("BOXTEAM_PYTHON_EXECUTABLE", str(interpreter_paths["explicit"]))
+        monkeypatch.setenv("BACKYARD_PYTHON_EXECUTABLE", str(interpreter_paths["explicit"]))
     elif source == "workspace":
         monkeypatch.delenv("UV_PROJECT_ENVIRONMENT")
     elif source == "project":
@@ -75,15 +75,15 @@ def test_python_executable_rejects_invalid_explicit_override(
 ) -> None:
     missing_python = interpreter_paths["explicit"]
     missing_python.unlink()
-    monkeypatch.setenv("BOXTEAM_PYTHON_EXECUTABLE", str(missing_python))
+    monkeypatch.setenv("BACKYARD_PYTHON_EXECUTABLE", str(missing_python))
 
-    with pytest.raises(FileNotFoundError, match="BOXTEAM_PYTHON_EXECUTABLE"):
+    with pytest.raises(FileNotFoundError, match="BACKYARD_PYTHON_EXECUTABLE"):
         python_execution.get_python_executable()
 
 
 @pytest.fixture
 def python_tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("BOXTEAM_PYTHON_EXECUTABLE", sys.executable)
+    monkeypatch.setenv("BACKYARD_PYTHON_EXECUTABLE", sys.executable)
     monkeypatch.setattr(python_execution, "get_workspace_root", lambda: tmp_path)
     return python_execution.create_python_execution_tool(None, invocation_context=ToolInvocationContext())
 
@@ -96,7 +96,7 @@ async def test_python_tool_rejects_timeout_above_published_limit(python_tool, tm
     with bind_execution_pause(pause), pytest.raises(ValidationError, match="timeout_seconds"):
         await python_tool.ainvoke({"code": "pass", "timeout_seconds": 1_000_000_000})
     assert pause.latest_operation_deadline is None
-    assert not (tmp_path / ".boxteam").exists()
+    assert not (tmp_path / ".bkyd").exists()
 
 
 async def test_cancellation_waits_for_processes_holding_output_pipes(python_tool, tmp_path: Path) -> None:
@@ -121,7 +121,7 @@ async def test_cancellation_waits_for_processes_holding_output_pipes(python_tool
                     await invocation
                     pytest.fail("Python 工具在进程树准备前已完成")
                 await asyncio.sleep(0.02)
-        script, = (tmp_path / ".boxteam/cache/python_exec").glob("*.py")
+        script, = (tmp_path / ".bkyd/cache/python_exec").glob("*.py")
         pids = json.loads(marker.read_text())
         deadline = pause.latest_operation_deadline
         assert deadline is not None and deadline >= earliest_deadline

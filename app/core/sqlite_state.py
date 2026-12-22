@@ -134,7 +134,7 @@ def sqlite_vfs_max_pathname() -> int:
                     connection.load_extension(str(probe))
                 finally:
                     connection.enable_load_extension(False)
-                return int(connection.execute("SELECT boxteam_vfs_max_pathname()").fetchone()[0])
+                return int(connection.execute("SELECT backyard_vfs_max_pathname()").fetchone()[0])
         except sqlite3.Error as error:
             projected = type(error)(_sqlite_runtime_failure(probe, "当前 SQLite 原生 VFS 探针失败", "vfs_probe", error))
             for name in ("sqlite_errorcode", "sqlite_errorname"):

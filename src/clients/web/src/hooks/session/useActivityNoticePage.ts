@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listActivityNotices, type ActivityNoticePageSelector, type ThreadNoticeOwner } from "../../api/threadNotices";
 import type { ConversationView } from "../../types/frontend";
-import type { ThreadActivityNoticePage } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { ThreadActivityNoticePage } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 
 const PAGE_SIZE = 64;

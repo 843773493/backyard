@@ -35,7 +35,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
   const [error, setError] = useState<string>();
   const [attempt, setAttempt] = useState(0);
   const parent = folders.at(-1);
-  const root = (target: GatewayWorkspace) => `boxteam://${target.gateway_id}/workspace/${target.workspace_id}/resources`;
+  const root = (target: GatewayWorkspace) => `backyard://${target.gateway_id}/workspace/${target.workspace_id}/resources`;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -61,7 +61,7 @@ export function SessionForkDestination({ workspaces, workspace, creationKind, di
   };
   return <div className="fork-option-content">
     <div className="session-name-field"><span>{label}</span>
-      <button type="button" className="boxteam-search-trigger" aria-label={`${label} · ${workspace.name}`}
+      <button type="button" className="backyard-search-trigger" aria-label={`${label} · ${workspace.name}`}
         aria-haspopup="listbox" aria-expanded="false" disabled={disabled} onClick={event => {
           closeMenu.current = showWorkspaceMenu(event.currentTarget, {
             label, selected: workspaceRequestKey(workspace),

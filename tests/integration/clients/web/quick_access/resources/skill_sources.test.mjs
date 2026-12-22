@@ -157,7 +157,7 @@ for (const mode of ['open', 'side', 'pinned', 'background', 'freeze']) test(`${m
   expect(result.errors).toEqual([]); expect(parses).toHaveLength(1); expect(result.opened).toHaveLength(1);
   expect(parses[0].body.resource_gateway_id).toBe(`gateway_${'b'.repeat(32)}`);
   expect(result.opened[0].source.gatewayId).toBe(`gateway_${'b'.repeat(32)}`);
-  expect(result.opened[0].source.uri).toBe(parses[0].body.uri.replace('boxteam://', `boxteam://gateway_${'b'.repeat(32)}/`));
+  expect(result.opened[0].source.uri).toBe(parses[0].body.uri.replace('backyard://', `backyard://gateway_${'b'.repeat(32)}/`));
   expect(result.opened[0].group).toBe(mode === 'side' ? -2 : -1);
   expect(result.opened[0].options).toMatchObject({ preserveFocus: mode === 'background', pinned: ['pinned', 'background'].includes(mode) });
   expect(result.references).toHaveLength(1); expect(result.released).toBe(1);
@@ -205,7 +205,7 @@ test('远端插件 Skill 沿唯一解析器的限定 URI 打开原只读内容 P
   const read = result.requests.filter(item => item.path === '/api/v1/resources/navigation');
   expect(read).toHaveLength(1);
   expect(read[0].gateway).toBe(`gateway_${'b'.repeat(32)}`);
-  expect(read[0].body.uri).toBe(`boxteam://gateway_${'b'.repeat(32)}/gateway/gateway_${'b'.repeat(32)}/resources/skills/plugin/SKILL.md`);
+  expect(read[0].body.uri).toBe(`backyard://gateway_${'b'.repeat(32)}/gateway/gateway_${'b'.repeat(32)}/resources/skills/plugin/SKILL.md`);
   expect(result.documents).toEqual([{ content: 'Relay plugin body', source: result.opened[0].source }]);
   expect(result.references).toHaveLength(1); expect(result.released).toBe(1);
 });
@@ -213,7 +213,7 @@ test('远端插件 Skill 沿唯一解析器的限定 URI 打开原只读内容 P
 test('Gateway Skill复制引用复用唯一解析器，不读取正文或打开资源', async () => {
   const result = await exercise('gateway-skill-copy');
   expect(result.errors).toEqual([]);
-  expect(result.documents).toEqual([{ reference: `boxteam://gateway_${'b'.repeat(32)}/gateway/gateway_${'b'.repeat(32)}/resources/skills/plugin/SKILL.md` }]);
+  expect(result.documents).toEqual([{ reference: `backyard://gateway_${'b'.repeat(32)}/gateway/gateway_${'b'.repeat(32)}/resources/skills/plugin/SKILL.md` }]);
   expect(result.requests.filter(item => item.path.endsWith('/parse'))).toHaveLength(1);
   expect(result.requests.filter(item => item.path === '/api/v1/resources/navigation')).toHaveLength(0);
   expect(result.opened).toEqual([]); expect(result.references).toEqual([]);

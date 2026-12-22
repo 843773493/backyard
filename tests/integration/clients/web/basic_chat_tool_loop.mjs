@@ -17,10 +17,10 @@ function requiredEnvironment(name) {
   return value;
 }
 
-const baseUrl = requiredEnvironment("BOXTEAM_BROWSER_BASE_URL");
-const expectedWorkspaceId = requiredEnvironment("BOXTEAM_BROWSER_WORKSPACE_ID");
-const resultPath = requiredEnvironment("BOXTEAM_BROWSER_RESULT_PATH");
-const screenshotPath = requiredEnvironment("BOXTEAM_BROWSER_SCREENSHOT_PATH");
+const baseUrl = requiredEnvironment("BACKYARD_BROWSER_BASE_URL");
+const expectedWorkspaceId = requiredEnvironment("BACKYARD_BROWSER_WORKSPACE_ID");
+const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
+const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
 const userMessage = "请读取 README.md，然后告诉我工具调用是否完成。";
 const expectedFinalText = "浏览器 SSE 工具调用已完成。";
 const executablePath =
@@ -80,13 +80,13 @@ function isSessionMessageRequest(request) {
 }
 
 function ownerHeaders(owner) {
-  return { "X-BoxTeam-Target-Gateway-Id": owner.gatewayId, "X-BoxTeam-Workspace-Id": owner.workspaceId };
+  return { "X-Backyard-Target-Gateway-Id": owner.gatewayId, "X-Backyard-Workspace-Id": owner.workspaceId };
 }
 
 function hasWorkspaceOwner(request, owner) {
   const headers = request.headers();
-  return headers["x-boxteam-target-gateway-id"] === owner.gatewayId
-    && headers["x-boxteam-workspace-id"] === owner.workspaceId;
+  return headers["x-backyard-target-gateway-id"] === owner.gatewayId
+    && headers["x-backyard-workspace-id"] === owner.workspaceId;
 }
 
 function workspaceSelectionKey(owner) {
@@ -181,14 +181,14 @@ async function verifyPreviewTabs(page, owner) {
     await current.getByRole("button", { name: /^(?:Close|关闭)(?: \(|$)/ }).click();
     await expect(current).toHaveCount(0);
   }
-  await expect(group.locator("section.boxteam-thread")).toHaveCount(0);
+  await expect(group.locator("section.backyard-thread")).toHaveCount(0);
   for (const sessionId of [owner.sessionId, spare.session_id]) {
     const session = (await api(page, `/api/v1/sessions/${sessionId}`, { headers })).data;
     expect(session.session_id).toBe(sessionId);
     expect(session.workspace_id).toBe(owner.workspaceId);
   }
   await mainRow.click();
-  const restored = group.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const restored = group.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   await expect(restored.locator(webSelectors.composer)).toBeVisible();
   await expect(mainTab.locator(".tab-label.italic")).toBeVisible();
   return { spareSessionId: spare.session_id, spareThreadId: spareThread.thread_id,
@@ -247,7 +247,7 @@ async function verifyClipboardFailure(page, owner, composer, codeBlock) {
     await expect(copyError).toHaveCount(0);
     await page.evaluate(() => globalThis.clipboardFailureFixture.acceptDiagnostic());
     await copy.click();
-    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic?.trimEnd())).toBe("echo BoxTeam");
+    await expect.poll(() => page.evaluate(() => globalThis.clipboardFailureFixture.diagnostic?.trimEnd())).toBe("echo Backyard");
     await expect(copy.locator(".codicon-check")).toBeVisible();
     expect(await codeBlock.evaluate(block => block.offsetHeight)).toBe(height);
     await notice.hover();
@@ -285,7 +285,7 @@ async function verifyParallelThreads(page, owner, initialJobId) {
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
   const groups = page.locator(".editor-group-container");
   await expect(groups).toHaveCount(2);
-  const threadSelector = `section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"]`;
+  const threadSelector = `section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"]`;
   const main = groups.nth(0).locator(`${threadSelector}[data-thread-id="${owner.threadId}"]`);
   const mainResourceToggle = main.getByRole("button", { name: "切换会话资源", exact: true });
   await expect(mainResourceToggle).toHaveAttribute("aria-expanded", "false");
@@ -318,7 +318,7 @@ async function verifyParallelThreads(page, owner, initialJobId) {
   try {
     for (const [index, threadId] of [owner.threadId, fork.thread_id].entries()) {
       const planned = await testControl({ action: "plan_model", session_id: owner.sessionId, thread_id: threadId,
-        interactions: [JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_PARALLEL_INTERACTIONS"))[index]] });
+        interactions: [JSON.parse(requiredEnvironment("BACKYARD_BROWSER_PARALLEL_INTERACTIONS"))[index]] });
       expect(planned).toHaveLength(1);
       calls.push({ threadId, callId: planned[0], message: messages[index], reply: replies[index] });
       await testControl({ action: "arm", operation_id: planned[0], phase: "model.response_ready" });
@@ -331,8 +331,8 @@ async function verifyParallelThreads(page, owner, initialJobId) {
       await target.locator(webSelectors.sendButton).click();
       const sent = await response;
       expect(sent.status()).toBe(200);
-      expect(sent.request().headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
-      expect(sent.request().headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+      expect(sent.request().headers()["x-backyard-workspace-id"]).toBe(owner.workspaceId);
+      expect(sent.request().headers()["x-backyard-target-gateway-id"]).toBe(owner.gatewayId);
       expect(sent.request().postDataJSON().message.content).toBe(messages[index]);
       const receipt = (await sent.json()).data;
       expect(receipt.thread_id).toBe(calls[index].threadId);
@@ -374,16 +374,16 @@ async function verifyInterruptFailure(page, owner, main, child, receipt) {
   const reject = async route => {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
-    expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
-    expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+    expect(request.headers()["x-backyard-workspace-id"]).toBe(owner.workspaceId);
+    expect(request.headers()["x-backyard-target-gateway-id"]).toBe(owner.gatewayId);
     const payload = request.postDataJSON();
     expect(payload).toEqual({ action: "interrupt", expected_execution_id: expect.any(String) });
     rejectedAt = Date.now();
     const target = new URL(request.url());
     interceptions.push({ path, sessionId: target.searchParams.get("session_id"), threadId: target.searchParams.get("thread_id"),
       executionId: payload.expected_execution_id,
-      gatewayId: request.headers()["x-boxteam-target-gateway-id"],
-      workspaceId: request.headers()["x-boxteam-workspace-id"] });
+      gatewayId: request.headers()["x-backyard-target-gateway-id"],
+      workspaceId: request.headers()["x-backyard-workspace-id"] });
     await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail }) });
   };
   await page.route(url, reject);
@@ -434,7 +434,7 @@ async function verifyNativeFileEditor(page, owner) {
   const file = listing.items.find(item => item.name === "README.md");
   expect(file).toBeDefined();
   const group = page.locator(".editor-group-container").nth(0);
-  const main = group.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const main = group.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   const toggle = main.getByRole("button", { name: "切换会话资源", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
   await main.getByRole("tab", { name: "文件", exact: true }).click();
@@ -467,8 +467,8 @@ async function verifyNativeFileEditor(page, owner) {
   await editor.press("ControlOrMeta+S");
   const saved = await response;
   expect(saved.status()).toBe(200);
-  expect(saved.request().headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
-  expect(saved.request().headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+  expect(saved.request().headers()["x-backyard-workspace-id"]).toBe(owner.workspaceId);
+  expect(saved.request().headers()["x-backyard-target-gateway-id"]).toBe(owner.gatewayId);
   expect(saved.request().postDataJSON()).toEqual({ content, expected_revision: original.revision });
   const result = (await saved.json()).data;
   expect(result.path).toBe(file.path);
@@ -482,7 +482,7 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
   await waitForCompletedJob(page, jobId, headers);
   expect(typeof messageId).toBe("string");
   expect(messageId.length).toBeGreaterThan(0);
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`);
   const turn = thread.locator(`.chat-turn[data-turn-id="${turnId}"]`);
   const composer = thread.locator(webSelectors.composer);
   const draft = "编辑失败后仍保留的下一条草稿";
@@ -496,8 +496,8 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
   const rejectReplay = async route => {
     const request = route.request();
     expect(request.method()).toBe("POST");
-    expect(request.headers()["x-boxteam-workspace-id"]).toBe(owner.workspaceId);
-    expect(request.headers()["x-boxteam-target-gateway-id"]).toBe(owner.gatewayId);
+    expect(request.headers()["x-backyard-workspace-id"]).toBe(owner.workspaceId);
+    expect(request.headers()["x-backyard-target-gateway-id"]).toBe(owner.gatewayId);
     expect(request.postDataJSON()).toEqual({
       action: "edit_and_continue", content: edited, acknowledge_context_only: true,
       operation_id: expect.stringMatching(/^op_/),
@@ -505,8 +505,8 @@ async function verifyReplayFailure(page, owner, turnId, messageId, jobId) {
       selection_revision: before.thread_selection.revision,
     });
     interceptions.push({ method: request.method(), path: new URL(request.url()).pathname,
-      gatewayId: request.headers()["x-boxteam-target-gateway-id"],
-      workspaceId: request.headers()["x-boxteam-workspace-id"], payload: request.postDataJSON() });
+      gatewayId: request.headers()["x-backyard-target-gateway-id"],
+      workspaceId: request.headers()["x-backyard-workspace-id"], payload: request.postDataJSON() });
     await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail }) });
   };
   const replayUrl = new URL(replayPath, baseUrl).href;
@@ -576,14 +576,14 @@ async function verifyDeletionRefresh(page, owner, tabs) {
   const groups = page.locator(".editor-group-container");
   await expect(groups).toHaveCount(1);
   await row.dblclick();
-  await expect(groups.nth(0).locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${source.sessionId}"][data-thread-id="${source.threadId}"]`)
+  await expect(groups.nth(0).locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${source.sessionId}"][data-thread-id="${source.threadId}"]`)
     .getByTestId("composer-input")).toBeVisible();
   await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
   await expect(groups).toHaveCount(2);
   const sourceTabs = page.locator(`.tabs-container .tab[data-resource-name="${source.threadId}"]`);
   await expect(sourceTabs).toHaveCount(2);
   // 先将两个原版标签真实持久化，后续立即刷新不能靠恰好尚未保存而通过。
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   const snapshot = (await api(page, "/api/v1/session-catalog/snapshot", { headers })).data;
   const operationId = `op_${Bun.randomUUIDv7().replaceAll("-", "")}`;
   const acceptance = await api(page, "/api/v1/session-catalog/operations:enqueue", {
@@ -599,12 +599,12 @@ async function verifyDeletionRefresh(page, owner, tabs) {
     return receipt?.state === "committed" && receipt.settlement === "settled";
   }, "删除会话完整提交");
   await expect(sourceTabs).toHaveCount(0);
-  await expect(page.locator(`section.boxteam-thread[data-session-id="${source.sessionId}"]`)).toHaveCount(0);
+  await expect(page.locator(`section.backyard-thread[data-session-id="${source.sessionId}"]`)).toHaveCount(0);
   const restoredReads = [];
   const record = request => {
     if (new URL(request.url()).pathname === `/api/v1/sessions/${source.sessionId}`) {
-      restoredReads.push({ url: request.url(), gatewayId: request.headers()["x-boxteam-target-gateway-id"],
-        workspaceId: request.headers()["x-boxteam-workspace-id"] });
+      restoredReads.push({ url: request.url(), gatewayId: request.headers()["x-backyard-target-gateway-id"],
+        workspaceId: request.headers()["x-backyard-workspace-id"] });
     }
   };
   page.on("request", record);
@@ -615,7 +615,7 @@ async function verifyDeletionRefresh(page, owner, tabs) {
     await expect(sessionRow(page, owner)).toBeVisible();
     await page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.focusFirstEditorGroup"));
     await sessionRow(page, owner).dblclick();
-    await expect(groups.nth(0).locator(`section.boxteam-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`)
+    await expect(groups.nth(0).locator(`section.backyard-thread[data-workspace-id="${owner.workspaceId}"][data-session-id="${owner.sessionId}"][data-thread-id="${owner.threadId}"]`)
       .getByTestId("composer-input")).toBeVisible();
     await expect(sourceTabs).toHaveCount(0);
     expect(restoredReads, "删除后立即刷新不得从旧布局恢复已删除 Session").toEqual([]);
@@ -650,12 +650,12 @@ try {
     const match = new URL(request.url).pathname.match(/\/sessions\/([^/]+)\/traces\/stream$/);
     if (match && response.headers['content-type']?.split(';', 1)[0] === 'application/x-ndjson') traceStreams.push({
       session_id: match[1], thread_id: new URL(request.url).searchParams.get('thread_id'),
-      gatewayId: request.headers['x-boxteam-target-gateway-id'], workspaceId: request.headers['x-boxteam-workspace-id'],
+      gatewayId: request.headers['x-backyard-target-gateway-id'], workspaceId: request.headers['x-backyard-workspace-id'],
     });
   } });
   result.phase = "gateway-bootstrap";
   await openWorkbenchPage(page);
-  const gatewayId = requiredEnvironment("BOXTEAM_BROWSER_GATEWAY_ID");
+  const gatewayId = requiredEnvironment("BACKYARD_BROWSER_GATEWAY_ID");
   const workspaces = await api(page, "/api/gateway/workspaces");
   const workspaceId = expectedWorkspaceId;
   expect(workspaces.data.active_workspace).toEqual({ gateway_id: gatewayId, workspace_id: workspaceId });
@@ -685,7 +685,7 @@ try {
   Object.assign(result, { sessionId, threadId });
   const modelCallIds = await testControl({
     action: "plan_model", session_id: sessionId, thread_id: threadId,
-    interactions: JSON.parse(requiredEnvironment("BOXTEAM_BROWSER_MODEL_INTERACTIONS")),
+    interactions: JSON.parse(requiredEnvironment("BACKYARD_BROWSER_MODEL_INTERACTIONS")),
   });
   result.modelCallIds = modelCallIds;
 
@@ -696,7 +696,7 @@ try {
   const sessionButton = sessionRow(page, owner);
   await sessionButton.waitFor({ state: "visible", timeout: 30_000 });
   await sessionButton.click();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${workspaceId}"][data-session-id="${sessionId}"][data-thread-id="${threadId}"]`);
   await thread.waitFor({ state: "visible", timeout: 30_000 });
   const composer = thread.locator(webSelectors.composer);
   await composer.waitFor({ state: "visible", timeout: 30_000 });
@@ -705,7 +705,7 @@ try {
   await expect(composerToolbar.getByRole("button", { name: /^(思考强度|Reasoning effort)/ })).toHaveCount(0);
   const catalogRow = target => target.getByTestId(`catalog-node-${workspaceSelectionKey(owner)}-${sessionId}`);
   const tabLabel = target => target.locator(`.tabs-container .tab[data-resource-name="${threadId}"] .tab-label`);
-  const threadTitle = target => target.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);
+  const threadTitle = target => target.locator(`section.backyard-thread[data-thread-id="${threadId}"] .native-thread-picker .button-label`);
   await expect(tabLabel(page)).toHaveText(/^新会话/);
   await expect(threadTitle(page)).toHaveText("新会话");
   await waitUntil(
@@ -828,12 +828,14 @@ try {
     await button.click({ delay: fromMenu ? 120 : 0 });
     const response = await binding;
     expect(response.ok()).toBe(true);
-    expect(new URL(response.url()).searchParams.get("path")).toBe(filename);
+    const path = new URL(response.url()).searchParams.get("path");
+    expect(path).toMatch(/^backyard:\/\//u);
+    expect(decodeURIComponent(path.split("/").at(-1))).toBe(filename);
     const file = await download;
     expect(file.suggestedFilename()).toBe(filename);
     const bytes = await readFile(await file.path());
     if (fromMenu) expect(bytes.toString("utf8")).toContain("统一测试工作区");
-    else expect(bytes).toEqual(Buffer.from([0, ...Buffer.from("BoxTeam"), 255]));
+    else expect(bytes).toEqual(Buffer.from([0, ...Buffer.from("Backyard"), 255]));
   }
   result.phase = "tool-details";
   perf.record("end", "ui.send.final_visible", { stage_id: crypto.randomUUID(), status: "passed", inclusive: true,
@@ -887,7 +889,7 @@ try {
       },
     });
     await sessionRow(historyPage, owner).click();
-    const historyTurn = historyPage.locator(`section.boxteam-thread[data-thread-id="${threadId}"] .chat-turn[data-turn-id="${turnId}"]`);
+    const historyTurn = historyPage.locator(`section.backyard-thread[data-thread-id="${threadId}"] .chat-turn[data-turn-id="${turnId}"]`);
     await expect(historyTurn.getByText(expectedFinalText, { exact: true })).toBeVisible();
     await expect(historyTurn.locator(".chat-usage-total")).toHaveText("Token 13.3k");
     await expect(historyTurn.locator(".chat-usage-cache")).toHaveText("缓存命中 89.9%");
@@ -897,7 +899,7 @@ try {
     await historyContext.close();
   }
   result.phase = "clipboard-failure";
-  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer, turn.locator(".chat-code-block").filter({ hasText: "echo BoxTeam" }));
+  result.clipboardFailure = await verifyClipboardFailure(page, owner, composer, turn.locator(".chat-code-block").filter({ hasText: "echo Backyard" }));
   result.phase = "replay-failure";
   result.replayFailure = await verifyReplayFailure(page, owner, turnId, accepted.message_id, accepted.job_id);
   result.phase = "parallel-threads";

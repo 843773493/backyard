@@ -44,7 +44,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     case = source_case
     name = "mixed-boundary"
     agents = case.workspace / "AGENTS.md"
-    skill = case.workspace / ".boxteam/skills" / name / "SKILL.md"
+    skill = case.workspace / ".bkyd/skills" / name / "SKILL.md"
     skill.parent.mkdir(parents=True, exist_ok=True)
     agent_versions = ("MIXED_AGENTS_A\n", "MIXED_AGENTS_B Ω\n", "MIXED_AGENTS_C 🧭\n")
     bodies = ("MIXED_SKILL_BODY_A\n", "MIXED_SKILL_BODY_B é\n", "MIXED_SKILL_BODY_C Ω\n")
@@ -54,7 +54,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
         skill.write_text(f"---\nname: {name}\ndescription: 同一metadata的混合边界验收\n---\n{bodies[index]}", encoding="utf-8")
 
     write_sources(0)
-    config_path = case.workspace / ".boxteam/workspace.jsonc"
+    config_path = case.workspace / ".bkyd/workspace.jsonc"
     config = read_jsonc_object(config_path)
     context_config = config.setdefault("context", {})
     assert isinstance(context_config, dict)
@@ -145,7 +145,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
         assert receipt["status"] == "loaded" and receipt["error"] is None and not receipt["tracked"], receipt
         assert expected_body.strip() in json.dumps(wire, ensure_ascii=False)
         assert expected_body.strip() not in json.dumps(receipt, ensure_ascii=False)
-        assert receipt["display_uri"].startswith("boxteam://workspace/")
+        assert receipt["display_uri"].startswith("backyard://workspace/")
         receipts.append(receipt)
     assert len({row["revision"] for row in receipts}) == 3
     for index, wire in enumerate(wires):
@@ -164,7 +164,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     saver = case.container.checkpointer
     originals = {row.model_call_id: canonical_json_bytes(row.to_dict())
                  for row in read_retained_request_snapshots(saver._storage, session, thread)}
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     audit = audit_sealed_requests(saver._storage.storage.root(session, thread_id=thread) / "index.sqlite",
         (resolver.resolve_session_node(session) / "logs/llm_requests").glob("*.json"), captures)
     # 当前文件已不可读；冷恢复只能使用原owner封存正文与lineage，不能猜当前来源。
@@ -172,7 +172,7 @@ async def test_mixed_sources_keep_turn_agents_and_call_frozen_skill(
     skill.unlink()
     frozen = []
     receipt_by_call = {first: receipts[0], second: receipts[1], fourth: receipts[2]}
-    with RolloutCheckpointSaver(case.workspace / ".boxteam/sessions") as cold:
+    with RolloutCheckpointSaver(case.workspace / ".bkyd/sessions") as cold:
         assemblies = {row.model_call_id: row for row in read_retained_request_snapshots(cold._storage, session, thread)}
         assert set(assemblies) == set(calls)
         for index, call in enumerate(calls):

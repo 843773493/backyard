@@ -98,7 +98,7 @@ export async function workspaceControlContract(mode) {
   let activeEditor = mode === 'command-origin' || mode === 'command-priority' ? origin : undefined;
   if (mode.startsWith('command-corrupt-')) {
     const kind = mode.slice('command-corrupt-'.length);
-    activeEditor = { resource: URI.from({ scheme: `boxteam-${kind}`, authority: owners[1].gatewayId,
+    activeEditor = { resource: URI.from({ scheme: `backyard-${kind}`, authority: owners[1].gatewayId,
       path: `/${owners[1].workspaceId}/${kind === 'file' ? '%' : kind === 'source' ? '%/source.txt' : 'session'}` }) };
   } else if (mode === 'command-empty-editor') activeEditor = { resource: URI.from({ scheme: 'untitled', path: '/空文档' }) };
   const accessor = { get(service) {
@@ -106,7 +106,7 @@ export async function workspaceControlContract(mode) {
     if (service === IEditorService) return { activeEditor };
     if (service === IViewsService) return { openView: async () => view };
     if (service === ICommandService) return { async executeCommand(id, gatewayId, workspaceId) {
-      if (id !== 'boxteam.gateway.runtime') throw new Error(`额外宿主命令：${id}`);
+      if (id !== 'backyard.gateway.runtime') throw new Error(`额外宿主命令：${id}`);
       calls.push({ action: 'manageBackend', workspaceKey: gatewayWorkspaceKey({ gatewayId, workspaceId }) });
     } };
     throw new Error(`工作区命令请求了额外宿主服务：${service}`);

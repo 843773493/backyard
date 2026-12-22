@@ -87,7 +87,7 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
         archive.writestr("server.py", STREAM_PLUGIN_SOURCE.replace(
             "app.include_router(plugin_command_router({}, shutdown=shutdown))",
             """import logging
-from boxteam_plugin_sdk.request_context import require_current_request_id
+from backyard_plugin_sdk.request_context import require_current_request_id
 parallel_calls = asyncio.Barrier(2)
 command_calls = 0
 async def probe(arguments, context):
@@ -124,7 +124,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
     connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
     headers = {
         TARGET_GATEWAY_ID_HEADER: gateway_b,
-        "X-BoxTeam-Gateway-Connection-Id": connection_id,
+        "X-Backyard-Gateway-Connection-Id": connection_id,
     }
 
     contents = {version: _plugin_archive(version) for version in ("1.0.0", "1.1.0")}

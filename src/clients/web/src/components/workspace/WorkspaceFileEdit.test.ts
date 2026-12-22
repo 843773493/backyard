@@ -29,8 +29,8 @@ function installSaveBackend(requests: RecordedRequest[]): void {
           message: "ok",
           request_id: "req_save",
           data: {
-            root_path: "boxteam://workspace/workspace-test/resources/files/root",
-            path: "boxteam://workspace/workspace-test/resources/files/root/notes/a%20b.txt",
+            root_path: "backyard://workspace/workspace-test/resources/files/root",
+            path: "backyard://workspace/workspace-test/resources/files/root/notes/a%20b.txt",
             name: "a b.txt",
             content: "after\n",
             language: "plaintext",
@@ -67,7 +67,7 @@ describe("工作区文件保存请求", () => {
     );
     expect(request.init?.method).toBe("PUT");
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(FILE_OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(FILE_OWNER.workspaceId);
     expect(headers.get("X-Local-Token")).toBe("test-token");
     expect(request.init?.body).toBe(JSON.stringify({
       content: "after\n",

@@ -111,7 +111,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
     replay.arm_match(claim_barrier, "execution.queue.claimed", {
         "session_id": session, "thread_id": thread, "claim_generation": 1,
     })
-    control_endpoint = json.loads(replay.environment["BOXTEAM_E2E_TEST_CONTROL"])
+    control_endpoint = json.loads(replay.environment["BACKYARD_E2E_TEST_CONTROL"])
     resumed_at = perf_counter()
     resume_request = asyncio.create_task(case.client.post(control, json={"action": "resume", "expected_execution_id": None}))
     try:

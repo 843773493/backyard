@@ -42,7 +42,7 @@ from tests.support.workspaces import prepare_test_workspace
 
 CUSTOM_TOOL_WORKSPACE_TEMPLATE_ITEMS = (
     "AGENTS.md",
-    ".boxteam/skills",
+    ".bkyd/skills",
 )
 GATEWAY_CONTEXT_SKILL_NAME = "gateway-context"
 
@@ -64,7 +64,7 @@ def e2e_workspace_root_path(request: pytest.FixtureRequest) -> str:
     )
     shutil.copytree(
         project_root / "resources" / "skills" / GATEWAY_CONTEXT_SKILL_NAME,
-        workspace_root / ".boxteam" / "skills" / GATEWAY_CONTEXT_SKILL_NAME,
+        workspace_root / ".bkyd" / "skills" / GATEWAY_CONTEXT_SKILL_NAME,
     )
     return str(workspace_root)
 
@@ -78,7 +78,7 @@ def e2e_backend_process(
     e2e_model_stream_runtime_config_path: str | None,
 ) -> Generator[subprocess.Popen[str], None, None]:
     debugpy_port = (
-        int(os.getenv("BOXTEAM_E2E_BACKEND_DEBUGPY_PORT")) if is_debug else None
+        int(os.getenv("BACKYARD_E2E_BACKEND_DEBUGPY_PORT")) if is_debug else None
     )
     env_overrides = {}
     workspace_root = Path(e2e_workspace_root_path).resolve()
@@ -86,7 +86,7 @@ def e2e_backend_process(
         load_or_create_workspace_id(workspace_root), workspace_root,
     )
     if e2e_model_stream_runtime_config_path is not None:
-        env_overrides["BOXTEAM_TEST_MODEL_STREAM_CONFIG"] = (
+        env_overrides["BACKYARD_TEST_MODEL_STREAM_CONFIG"] = (
             e2e_model_stream_runtime_config_path
         )
     handle = start_backend_process(
@@ -96,7 +96,7 @@ def e2e_backend_process(
         debugpy_port=debugpy_port,
         env_overrides=env_overrides,
         startup_mount=startup_mount,
-        env_unset=("BOXTEAM_TEST_MODEL_STREAM_CONFIG",),
+        env_unset=("BACKYARD_TEST_MODEL_STREAM_CONFIG",),
     )
     try:
         yield handle.process
@@ -217,7 +217,7 @@ async def _write_source_session_checkpoint(
     source_marker: str,
 ) -> None:
     saver = RolloutCheckpointSaver(
-        sessions_dir=Path(workspace_root) / ".boxteam" / "sessions"
+        sessions_dir=Path(workspace_root) / ".bkyd" / "sessions"
     )
     messages = [
         HumanMessage(
@@ -409,7 +409,7 @@ async def test_large_custom_tool_output_is_persisted_and_bounded_for_model(
         LARGE_TEST_OUTPUT.encode("utf-8")
     ).hexdigest()
     session_root = get_session_path_resolver(
-        Path(e2e_workspace_root_path) / ".boxteam" / "sessions"
+        Path(e2e_workspace_root_path) / ".bkyd" / "sessions"
     ).resolve_session_node(session_id)
     output_path = session_root / "tool-results" / output_name
     assert output_path.parent == session_root / "tool-results"
@@ -522,7 +522,7 @@ async def test_custom_tool_reads_searches_and_expands_another_session_context(
 
     prompt = (
         f"先调用 skill_load，参数只能是 name={GATEWAY_CONTEXT_SKILL_NAME}；它不计入下面的业务步骤。"
-        "随后严格完成以下三个业务调用，不要改写资源地址，也不要使用 boxteam://gateway："
+        "随后严格完成以下三个业务调用，不要改写资源地址，也不要使用 backyard://gateway："
         f"第一步调用 read_context，原样使用这些资源字段 {json.dumps(source_ref)}，view=overview。"
         "第二步调用 search_context，原样使用同一组 resource_identity、uri、scope，"
         f"query 原样使用 {source_marker}；将第一步响应的 revision 原样复制到第二步的 revision。"

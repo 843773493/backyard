@@ -162,7 +162,7 @@ test('原显示语言动作只列出两种内置语言', async () => {
   expect(output).toContain('vs/workbench/contrib/localization/common/localizationsActions#currentDisplayLanguage');
   expect(output).toContain("'Select Display Language'");
   expect(output).toContain("'Current'");
-  expect(output).toContain('localizationsActions#boxteamConfigureLocaleDescription');
+  expect(output).toContain('localizationsActions#backyardConfigureLocaleDescription');
   expect(output).toContain('Choose Simplified Chinese or English as the Workbench display language.');
   expect(output).toContain('notificationService.error(error)');
   expect(output).toContain('await localeService.setLocale(selectedLanguage)');
@@ -178,7 +178,7 @@ test('原本地化命令贡献在恢复 UI 前通过原 Registry 注册', async 
   expect(transformedSourcePaths).toContain(relativePath);
   const output = await sourceTransform(root, { commit: pinnedUpstreamCommit }, [])(path, await readFile(path, 'utf8'));
   expect(output).toContain('BaseLocalizationWorkbenchContribution');
-  expect(output).toContain("registerWorkbenchContribution2('boxteam.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
+  expect(output).toContain("registerWorkbenchContribution2('backyard.localization.web', WebLocalizationWorkbenchContribution, WorkbenchPhase.BlockRestore);");
   expect(output).not.toContain('registerWorkbenchContribution(');
   expect(output).not.toContain('LifecyclePhase.Eventually');
 });
@@ -308,7 +308,7 @@ test('内置扩展的启动激活不扫描窗口容器，真实工作区仍按�
   const description = { activationEvents: ['workspaceContains:package.json'], identifier: { value: 'builtin.test' } };
   expect(await activate({ folders: [{ scheme: 'workbench' }] }, description)).toBeUndefined();
   expect(calls).toEqual([]);
-  const resource = { scheme: 'boxteam-file', authority: 'gateway', path: '/project' };
+  const resource = { scheme: 'backyard-file', authority: 'gateway', path: '/project' };
   expect(await activate({ folders: [{ scheme: 'workbench' }, resource] }, description)).toEqual({ activationEvent: 'workspaceContains:package.json' });
   expect(calls).toEqual([[resource]]);
 });

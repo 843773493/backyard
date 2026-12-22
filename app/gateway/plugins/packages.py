@@ -21,6 +21,7 @@ import portalocker
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
+from app.core.distribution_identity import bundled_plugin_source
 from app.core.filesystem import fsync_directory
 from app.gateway.federation.policy import CAPABILITIES
 from app.gateway.plugins.dependencies import (
@@ -37,6 +38,7 @@ from app.schemas.gateway.service_plugin import (
     PluginPackageManifest,
     ServicePluginManifest,
 )
+from configs.plugin_versions import TEAM_PLUGIN_PACKAGE
 
 _MAX_ARCHIVE_BYTES = 256 * 1024 * 1024
 _MAX_EXPANDED_BYTES = 512 * 1024 * 1024
@@ -249,6 +251,35 @@ class PluginPackageStore:
     def package_root(self, package_id: str, version: str) -> Path:
         return self.get(package_id, version).root
 
+    def workspace_entrypoint(self, package_id: str, version: str, plugin_id: str) -> Path:
+        """在 Workspace 装配边界校验当前发行制品和已发布内容。"""
+        source, archived = bundled_plugin_source(package_id, version)
+        installed = self.get(package_id, version)
+        if installed.bundled_at_ns is None:
+            raise ValueError(f"Workspace 入口没有原随附安装记录: {package_id}@{version}")
+        selected, digest = self.inspect_zip(source) if archived else self.inspect_directory(source)
+        if selected != installed.manifest or digest != installed.digest:
+            raise ValueError(f"已发布包不匹配当前发行制品: {package_id}@{version}")
+        plugin = next((item for item in selected.plugins if item.id == plugin_id), None)
+        if plugin is None or plugin.workspace_host_contract_version != 1 or plugin.entrypoint is None:
+            raise ValueError(f"包未声明匹配的 Workspace 宿主入口: {package_id}/{plugin_id}")
+
+        paths = _directory_entries(installed.root, installed=True)
+        if sum((installed.root / name).stat().st_size for name in paths) > _MAX_EXPANDED_BYTES:
+            raise ValueError(f"已安装 Workspace 插件超出发布大小限制: {package_id}@{version}")
+        if archived:
+            with zipfile.ZipFile(source) as archive:
+                entries = {name: info for name, info in _zip_entries(archive).items() if not info.is_dir()}
+                matches = set(paths) == set(entries) and all(
+                    (installed.root / name).read_bytes() == archive.read(entries[name]) for name in paths
+                )
+        else:
+            # 摘要同时覆盖已安装路径集合与正文。
+            matches = _directory_digest(installed.root, paths) == digest
+        if not matches:
+            raise ValueError(f"已安装文件偏离当前发行制品: {package_id}@{version}")
+        return installed.root / plugin.entrypoint[0]
+
     def validate_runtime_dependencies(self, package_id: str, version: str, *, plugin_id: str) -> None:
         installed = self.get(package_id, version)
         if not any(item.id == plugin_id and item.runtime is not None for item in installed.manifest.plugins):
@@ -293,6 +324,9 @@ class PluginPackageStore:
         bundled: bool = False,
     ) -> InstalledPluginPackage:
         _validate_identity(manifest.package_id, manifest.version)
+        if not bundled and (manifest.package_id == TEAM_PLUGIN_PACKAGE
+                or any(plugin.workspace_host_contract_version is not None for plugin in manifest.plugins)):
+            raise ValueError("Workspace 进程内插件只能由当前应用发行装配安装")
         _validate_windows_identity_sibling(self.root, manifest.package_id, "package_id")
         package_dir = self.root / manifest.package_id
         destination = package_dir / manifest.version
@@ -328,7 +362,7 @@ class PluginPackageStore:
             metadata = {"digest": digest, "manifest": manifest.model_dump(mode="json")}
             if bundled_at_ns is not None:
                 metadata["bundled_at_ns"] = bundled_at_ns
-            metadata_path = staging / ".boxteam-plugin.json"
+            metadata_path = staging / ".backyard-plugin.json"
             with metadata_path.open("x", encoding="utf-8") as stream:
                 stream.write(json.dumps(metadata, ensure_ascii=False, separators=(",", ":")))
                 stream.flush()
@@ -432,12 +466,12 @@ def _zip_entries(archive: zipfile.ZipFile) -> dict[str, zipfile.ZipInfo]:
             raise ValueError(f"插件 ZIP 不支持加密条目: {name}")
         entries[name] = info
     _validate_case_insensitive_paths(entries)
-    if any(name.casefold() == ".boxteam-plugin.json" for name in entries):
+    if any(name.casefold() == ".backyard-plugin.json" for name in entries):
         raise ValueError("包内不能包含安装器保留的元数据文件")
     return entries
 
 
-def _directory_entries(source: Path) -> tuple[str, ...]:
+def _directory_entries(source: Path, *, installed: bool = False) -> tuple[str, ...]:
     entries: list[str] = []
     for item in source.rglob("*"):
         relative = item.relative_to(source).as_posix()
@@ -447,6 +481,8 @@ def _directory_entries(source: Path) -> tuple[str, ...]:
             raise ValueError(f"开发插件不能携带 Python 虚拟环境或 npm 凭据配置: {relative}")
         if item.is_symlink():
             raise ValueError(f"插件目录不允许符号链接: {relative}")
+        if installed and relative == ".backyard-plugin.json" and item.is_file():
+            continue
         if item.is_file():
             entries.append(relative)
         elif not item.is_dir():
@@ -455,7 +491,7 @@ def _directory_entries(source: Path) -> tuple[str, ...]:
         raise ValueError("插件目录文件数量超过限制")
     entries.sort()
     _validate_case_insensitive_paths(entries)
-    if any(entry.casefold() == ".boxteam-plugin.json" for entry in entries):
+    if any(entry.casefold() == ".backyard-plugin.json" for entry in entries):
         raise ValueError("包内不能包含安装器保留的元数据文件")
     return tuple(entries)
 
@@ -485,13 +521,13 @@ def _validate_package_files(manifest: PluginPackageManifest, names: Iterable[str
         _validate_contribution_schemas(plugin)
         for theme in plugin.contributes.themes:
             validate_theme_assets(theme, lambda path, label: _declared_file(path, available, label) is not None, read_file)
-        if plugin.runtime is not None:
+        if plugin.runtime is not None or plugin.workspace_host_contract_version is not None:
             entrypoint = plugin.entrypoint
             if entrypoint is None or _declared_file(entrypoint[0], available, f"插件入口: {plugin.id}") is None:
                 raise ValueError(f"插件入口文件不存在: {plugin.id}")
             if plugin.runtime == "node" and not entrypoint[0].endswith((".js", ".mjs", ".cjs")):
                 raise ValueError(f"Node 插件入口必须是 JavaScript 文件: {plugin.id}")
-            if plugin.runtime == "python" and not entrypoint[0].endswith(".py"):
+            if (plugin.runtime == "python" or plugin.workspace_host_contract_version is not None) and not entrypoint[0].endswith(".py"):
                 raise ValueError(f"Python 插件入口必须是 Python 文件: {plugin.id}")
         for skill in plugin.contributes.skills:
             skill_path = skill.path
@@ -592,7 +628,7 @@ def _read_installed(path: Path) -> InstalledPluginPackage:
     if path.is_symlink() or path.parent.is_symlink() or not path.is_dir():
         raise FileNotFoundError(f"插件包版本不存在或不是普通目录: {path.parent.name}@{path.name}；"
                                 "请在目标 Gateway 安装此确切版本的兼容完整插件 ZIP，不会自动改用其他版本")
-    metadata_path = path / ".boxteam-plugin.json"
+    metadata_path = path / ".backyard-plugin.json"
     if metadata_path.is_symlink():
         raise RuntimeError("已安装插件元数据不能是符号链接")
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))

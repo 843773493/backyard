@@ -252,7 +252,7 @@ def test_ssh_command_preserves_config_alias_and_explicit_connection(
 ):
     known_hosts_path = tmp_path / "known_hosts"
     monkeypatch.setenv(
-        "BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE",
+        "BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE",
         str(known_hosts_path),
     )
     alias_command = build_ssh_command(
@@ -295,9 +295,9 @@ def test_ssh_command_rejects_literal_environment_expression(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, field: str,
 ) -> None:
     path = str(tmp_path / "${HOME}" / "file")
-    monkeypatch.delenv("BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE", raising=False)
+    monkeypatch.delenv("BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE", raising=False)
     if field == "known_hosts":
-        monkeypatch.setenv("BOXTEAM_GATEWAY_SSH_KNOWN_HOSTS_FILE", path)
+        monkeypatch.setenv("BACKYARD_GATEWAY_SSH_KNOWN_HOSTS_FILE", path)
     with pytest.raises(ValueError, match="路径不支持 OpenSSH 环境变量语法"):
         build_ssh_command(
             host="fixture.invalid", port=22, username="fixture",

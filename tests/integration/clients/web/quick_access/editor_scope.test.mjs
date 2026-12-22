@@ -12,14 +12,14 @@ await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/
   plugins: [buildSourcePlugin(root, sourceTransform(root, { commit: pinnedUpstreamCommit }, []))], logLevel: 'silent' });
 const m = await import(pathToFileURL(bundle).href);
 const scope = { version: 1, kind: 'workspace', workspaces: [{ gatewayId: 'gateway-a', workspaceId: 'workspace-a',
-  rootUri: 'boxteam://workspace/workspace-a/resources/files/root', label: '工作区 A' }] };
+  rootUri: 'backyard://workspace/workspace-a/resources/files/root', label: '工作区 A' }] };
 
 describe('原 Search Editor 唯一持久格式（不替代真实 Pane 查询／恢复验收）', () => {
   test('磁盘、backup 和模型 header 保留范围、末尾选项、多行／emoji 与结果正文', () => {
     const config = { ...m.defaultSearchConfig(), scope, query: '🧪\\n\nneedle', isRegexp: true,
       isCaseSensitive: true, matchWholeWord: true, filesToInclude: '**/*.txt', filesToExclude: '**/skip/**',
       contextLines: 7, onlyOpenEditors: true, showIncludesExcludes: true };
-    const body = '1 result - 1 file\n\nboxteam-file://gateway-a/workspace-a/root/one.txt:\n  2: 🧪needle\n';
+    const body = '1 result - 1 file\n\nbackyard-file://gateway-a/workspace-a/root/one.txt:\n  2: 🧪needle\n';
     const header = m.serializeSearchConfiguration(config), serialized = header + '\n' + body;
     const restored = m.parseSerializedSearchEditor(serialized);
     expect(restored.config).toEqual(config);
@@ -44,9 +44,9 @@ describe('原 Search Editor 唯一持久格式（不替代真实 Pane 查询／�
   test('损坏或未知范围明确拒绝；展示名不影响同范围复用，另一个 owner 不能复用', () => {
     for (const invalid of [null, {}, { ...scope, version: 2 }, { ...scope, workspaces: [] },
       { ...scope, workspaces: [{ ...scope.workspaces[0], gatewayId: undefined }] }]) {
-      expect(() => m.parseSerializedSearchEditor('# Query: needle\n# BoxTeamScope: ' + JSON.stringify(invalid) + '\n\nbody')).toThrow('范围');
+      expect(() => m.parseSerializedSearchEditor('# Query: needle\n# BackyardScope: ' + JSON.stringify(invalid) + '\n\nbody')).toThrow('范围');
     }
-    expect(() => m.parseSerializedSearchEditor('# BoxTeamScope: {broken\n\nbody')).toThrow();
+    expect(() => m.parseSerializedSearchEditor('# BackyardScope: {broken\n\nbody')).toThrow();
     expect(m.searchEditorScopeKey({ ...scope, workspaces: [{ ...scope.workspaces[0], label: '重命名' }] })).toBe(m.searchEditorScopeKey(scope));
     expect(m.searchEditorScopeKey({ ...scope, workspaces: [{ ...scope.workspaces[0], gatewayId: 'gateway-b' }] })).not.toBe(m.searchEditorScopeKey(scope));
     expect(m.searchEditorScopeKey(undefined)).not.toBe(m.searchEditorScopeKey({ version: 1, kind: 'native' }));

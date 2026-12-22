@@ -75,8 +75,8 @@ class ConfigurationAccess:
 async def configuration_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[ConfigurationAccess]:
     home = tmp_path / "home"
     root = home / "gateway"
-    monkeypatch.setenv("BOXTEAM_HOME", str(home))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_HOME", str(home))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     gateway_id = load_or_create_gateway_id(root / "identity.json")
     token = FederationCredentialStore(storage_path=root / "credentials/federation.json").issue(
         connection_id="configuration-peer", peer_gateway_id=PEER,
@@ -122,7 +122,7 @@ async def configuration_access(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             app.state.http_client = app.state.streaming_http_client = upstream
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
-                headers={"X-BoxTeam-Federation-Token": token, "X-Request-ID": "configuration-access"},
+                headers={"X-Backyard-Federation-Token": token, "X-Request-ID": "configuration-access"},
             ) as client:
                 yield ConfigurationAccess(app, client, registry, policy, backend, service, state, token, gateway_id)
     finally:
@@ -137,7 +137,7 @@ async def test_other_capabilities_never_authorize_configuration_read(
 ) -> None:
     case = configuration_access
     case.allow(capability)
-    response = await case.client.get(f"/api/v1/{path}", headers={"X-BoxTeam-Gateway-Id": "forged-principal"})
+    response = await case.client.get(f"/api/v1/{path}", headers={"X-Backyard-Gateway-Id": "forged-principal"})
     assert response.status_code == 403, response.text
     assert response.json()["request_id"] == response.headers["X-Request-ID"] == "configuration-access"
     assert not case.backend.requests
@@ -177,8 +177,8 @@ async def test_exact_read_write_reaches_original_backend_and_revocation_stops_ne
     assert response.status_code == 200 and response.json()["data"]["source_key"] == "native-source"
     forwarded, = case.backend.requests
     assert forwarded.url.host == "backend.test" and forwarded.url.path == path
-    assert forwarded.headers["X-BoxTeam-Gateway-Id"] == case.gateway_id
-    assert not forwarded.headers.get("X-BoxTeam-Federation-Token")
+    assert forwarded.headers["X-Backyard-Gateway-Id"] == case.gateway_id
+    assert not forwarded.headers.get("X-Backyard-Federation-Token")
     assert json.loads(forwarded.content) == {"idempotency_key": "same-intent"}
     case.allow("configuration_read")
     denied = await case.client.put(path, json={"idempotency_key": "next-intent"})
@@ -301,7 +301,7 @@ async def _consume_events_with_revocation(case: ConfigurationAccess, path: str) 
     await asyncio.wait_for(case.app({
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
         "method": "GET", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
-        "headers": [(b"x-boxteam-federation-token", case.token.encode())], "server": ("gateway.test", 80), "client": ("unit", 1),
+        "headers": [(b"x-backyard-federation-token", case.token.encode())], "server": ("gateway.test", 80), "client": ("unit", 1),
     }, receive, send), timeout=3)
     return b"".join(frames)
 

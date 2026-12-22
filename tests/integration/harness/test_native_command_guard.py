@@ -13,7 +13,7 @@ from pathlib import Path
 
 import psutil
 import pytest
-from boxteam_process_runtime import (
+from backyard_process_runtime import (
     bounded_command_args,
     process_supervisor_path,
     spawn_owned_process,

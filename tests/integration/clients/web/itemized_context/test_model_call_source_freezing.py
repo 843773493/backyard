@@ -34,7 +34,7 @@ def integration_workspace_config_path(integration_workspace_config_path: str) ->
 
 async def test_tool_loop_updates_agents_at_model_call_and_preserves_other_turn_sources(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
 ) -> None:
     await verify_agents_source_boundary(request, prefix_runtime, agents_source, boundary="model_call")

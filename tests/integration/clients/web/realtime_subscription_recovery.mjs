@@ -6,12 +6,13 @@ import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 
-const input = JSON.parse(process.env.BOXTEAM_REALTIME_RECOVERY_INPUT ?? "null");
+const input = JSON.parse(process.env.BACKYARD_REALTIME_RECOVERY_INPUT ?? "null");
 if (!input?.baseUrl || !input?.resultPath || !input?.chromium) {
   throw new Error("实时订阅恢复验收缺少 baseUrl、resultPath 或 Chromium");
 }
 
 const MANAGEMENT_PATH = "/api/gateway/management/gateways/events";
+const WORKSPACES_PATH = "/api/gateway/workspaces/events";
 const ACTIVITY_PATH = "/api/v1/session-catalog/events/stream";
 const CATALOG_PATH = "/api/v1/session-catalog/snapshot/events";
 const PERMANENT_MARKER = "受控永久拒绝 realtime-recovery-permanent";
@@ -101,7 +102,29 @@ async function realtimeProxy(page, label, monitor) {
   const observed = { subscriptions: [], headers: [], events: [], ends: [] };
   let managementMode = "pass";
 
-  const relevant = path => path === MANAGEMENT_PATH || path.startsWith(ACTIVITY_PATH) || path === CATALOG_PATH;
+  const injectManagementFault = (subscription, mode) => {
+    const frame = mode === "permanent" ? {
+      type: "error",
+      subscription_id: subscription.subscriptionId,
+      status: 403,
+      request_id: PERMANENT_REQUEST_ID,
+      message: PERMANENT_MARKER,
+      detail: { code: "realtime_recovery_permanent", message: PERMANENT_MARKER },
+    } : { type: "end", subscription_id: subscription.subscriptionId };
+    subscription.scenario = mode;
+    subscription.injected = frame;
+    subscription.endedAt = performance.now();
+    subscription.suppressed = true;
+    subscription.route.send(JSON.stringify(frame));
+    subscription.upstream.send(JSON.stringify({
+      type: "unsubscribe",
+      subscription_id: subscription.subscriptionId,
+      headers: {},
+    }));
+    return subscription;
+  };
+
+  const relevant = path => [MANAGEMENT_PATH, WORKSPACES_PATH, CATALOG_PATH].includes(path) || path.startsWith(ACTIVITY_PATH);
   const observation = observeRealtime(page, {
     subscribe(request) {
       if (relevant(request.path)) observed.subscriptions.push({
@@ -124,6 +147,10 @@ async function realtimeProxy(page, label, monitor) {
         subscriptionId: request.subscription_id,
         event: frame.event,
         id: frame.id ?? null,
+        ...(frame.event === "ready" && request.path.startsWith(ACTIVITY_PATH) ? { cursor: frame.data.cursor } : {}),
+        ...(request.path === WORKSPACES_PATH && frame.event === "snapshot" ? {
+          directoryCursor: frame.data.directory_cursor, workspaceNames: frame.data.items.map(item => item.name),
+        } : {}),
       });
     },
     end(request, frame) {
@@ -188,45 +215,14 @@ async function realtimeProxy(page, label, monitor) {
       if (frame.type === "headers") {
         subscription.headersAt = performance.now();
         route.send(message);
-        if (subscription.path === MANAGEMENT_PATH && subscription.scenario === "permanent") {
-          if (frame.status !== 200) proxyErrors.push(`永久错误前真实响应头不是 200: ${frame.status}`);
-          const failure = {
-            type: "error",
-            subscription_id: subscription.subscriptionId,
-            status: 403,
-            request_id: PERMANENT_REQUEST_ID,
-            message: PERMANENT_MARKER,
-            detail: { code: "realtime_recovery_permanent", message: PERMANENT_MARKER },
-          };
-          subscription.injected = failure;
-          subscription.endedAt = performance.now();
-          subscription.suppressed = true;
-          route.send(JSON.stringify(failure));
-          upstream.send(JSON.stringify({
-            type: "unsubscribe",
-            subscription_id: subscription.subscriptionId,
-            headers: {},
-          }));
-        }
         return;
       }
 
       route.send(message);
       if (frame.type === "event" && frame.event === "snapshot") {
         subscription.snapshotAt = performance.now();
-        if (subscription.path === MANAGEMENT_PATH
-          && (subscription.scenario === "cancel" || subscription.scenario === "exhaust")) {
-          const ending = { type: "end", subscription_id: subscription.subscriptionId };
-          subscription.injected = ending;
-          subscription.endedAt = performance.now();
-          subscription.suppressed = true;
-          route.send(JSON.stringify(ending));
-          upstream.send(JSON.stringify({
-            type: "unsubscribe",
-            subscription_id: subscription.subscriptionId,
-            headers: {},
-          }));
-        }
+        if (subscription.path === MANAGEMENT_PATH && subscription.scenario === "exhaust")
+          injectManagementFault(subscription, "exhaust");
       } else if (frame.type === "end" || frame.type === "error") {
         subscription.endedAt = performance.now();
       }
@@ -235,6 +231,8 @@ async function realtimeProxy(page, label, monitor) {
 
   const records = scenario => subscriptions.filter(subscription =>
     subscription.path === MANAGEMENT_PATH && subscription.scenario === scenario);
+  const activeManagement = () => subscriptions.findLast(subscription =>
+    subscription.path === MANAGEMENT_PATH && subscription.snapshotAt !== null && subscription.endedAt === null);
   return {
     label,
     physicalConnections,
@@ -245,6 +243,12 @@ async function realtimeProxy(page, label, monitor) {
     dispose: observation.dispose,
     setManagementMode(mode) { managementMode = mode; },
     managementRecords: records,
+    activeManagement,
+    breakManagement(mode) {
+      const subscription = activeManagement();
+      if (!subscription) throw new Error(`${label} 没有已建立的共享连接目录订阅`);
+      return injectManagementFault(subscription, mode);
+    },
     activityRecords() {
       return subscriptions.filter(subscription => subscription.path.startsWith(ACTIVITY_PATH));
     },
@@ -285,17 +289,17 @@ async function command(page, id, ...args) {
 
 async function api(page, path, { method = "GET", body, owner, expectedStatus = 200 } = {}) {
   const response = await page.evaluate(async ({ path, method, body, owner }) => {
-    globalThis.__boxteamRealtimeRecoveryToken ??= await (async () => {
+    globalThis.__backyardRealtimeRecoveryToken ??= await (async () => {
       const credential = await fetch("/api/gateway/auth/local-credential");
       if (!credential.ok) throw new Error(`本机凭据读取失败: ${credential.status}`);
       return (await credential.json()).data.token;
     })();
     const headers = {
-      "X-Local-Token": globalThis.__boxteamRealtimeRecoveryToken,
+      "X-Local-Token": globalThis.__backyardRealtimeRecoveryToken,
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
       ...(owner ? {
-        "X-BoxTeam-Target-Gateway-Id": owner.gatewayId,
-        "X-BoxTeam-Workspace-Id": owner.workspaceId,
+        "X-Backyard-Target-Gateway-Id": owner.gatewayId,
+        "X-Backyard-Workspace-Id": owner.workspaceId,
       } : {}),
     };
     const started = performance.now();
@@ -425,6 +429,7 @@ async function initialize(client) {
   if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
   await waitFor(() => proxy.activityRecords().some(record => record.headersAt !== null && record.endedAt === null), `${label} 活动订阅响应头`, 15_000);
   await waitFor(() => proxy.subscriptions.some(record => record.path === CATALOG_PATH && record.headersAt !== null && record.endedAt === null), `${label} 目录订阅响应头`, 15_000);
+  await waitFor(() => proxy.activeManagement(), `${label} 窗口共享连接目录首帧`, 15_000);
   await waitFor(() => monitor.pending.size === 0, `${label} 初始化请求结清`, 10_000);
   return value;
 }
@@ -486,13 +491,13 @@ try {
 
   result.phase = "cancel-during-backoff";
   clientB.monitor.setPhase("cancellation");
-  clientB.proxy.setManagementMode("cancel");
   const cancellation = await perf.stage("realtime.cancel-during-backoff", { client: "B" }, async fields => {
     const started = performance.now();
-    await command(clientB.page, "boxteam.gateway.connections");
+    const shared = clientB.proxy.activeManagement();
+    await command(clientB.page, "backyard.gateway.connections");
     await expect(panelB).toBeVisible({ timeout: 3_000 });
-    const first = await waitFor(() => clientB.proxy.managementRecords("cancel")[0]?.endedAt
-      ? clientB.proxy.managementRecords("cancel")[0] : null, "取消场景首帧后的受控 end", 3_000);
+    const first = clientB.proxy.breakManagement("cancel");
+    assert.equal(first, shared, "打开面板应复用窗口已有的连接目录订阅");
     const firstReadMs = first.endedAt - started;
     assert(firstReadMs <= 3_000, `连接管理首次读取超过 3000ms: ${firstReadMs}`);
     await sleep(50);
@@ -500,31 +505,32 @@ try {
     await expect(panelB).toHaveCount(0);
     const closeAfterFaultMs = performance.now() - first.endedAt;
     assert(closeAfterFaultMs < 1_000, `连接管理未在首轮 1 秒退避内关闭: ${closeAfterFaultMs}`);
-    await sleep(1_300);
-    assert.equal(clientB.proxy.managementRecords("cancel").length, 1, "取消后不得再次发起逻辑订阅");
+    const resumed = await waitFor(() => clientB.proxy.activeManagement(), "关闭面板后窗口的连接目录观察恢复", 3_000);
+    assert.notEqual(resumed.subscriptionId, first.subscriptionId);
+    assert.equal(resumed.socketIndex, first.socketIndex);
+    assert.equal(clientB.proxy.managementRecords("pass").length, 1, "面板关闭后只恢复窗口共享的订阅");
     fields.logical_attempts = 1;
     fields.first_read_ms = Math.round(firstReadMs);
     fields.close_after_fault_ms = Math.round(closeAfterFaultMs);
-    return { firstReadMs, closeAfterFaultMs, subscription: compactSubscription(first) };
+    return { firstReadMs, closeAfterFaultMs, subscription: compactSubscription(first), resumed: compactSubscription(resumed) };
   });
   clientB.proxy.setManagementMode("pass");
   result.cancellation = cancellation;
 
   result.phase = "permanent-error";
   clientB.monitor.setPhase("permanent-error");
-  clientB.proxy.setManagementMode("permanent");
   const permanent = await perf.stage("realtime.permanent-error", { client: "B", status: 403 }, async fields => {
     const started = performance.now();
-    await command(clientB.page, "boxteam.gateway.connections");
+    await command(clientB.page, "backyard.gateway.connections");
     await expect(panelB).toBeVisible({ timeout: 2_000 });
+    const record = clientB.proxy.breakManagement("permanent");
     const alert = panelB.getByRole("alert");
     await expect(alert).toContainText(PERMANENT_MARKER, { timeout: 2_000 });
     const visibleMs = performance.now() - started;
     assert(visibleMs <= 2_000, `永久错误可见耗时超过 2000ms: ${visibleMs}`);
-    const record = await waitFor(() => clientB.proxy.managementRecords("permanent")[0]?.endedAt
-      ? clientB.proxy.managementRecords("permanent")[0] : null, "永久错误逻辑订阅", 2_000);
     await sleep(1_300);
     assert.equal(clientB.proxy.managementRecords("permanent").length, 1, "403 永久错误不得重试");
+    assert(!clientB.proxy.activeManagement(), "403 后窗口共享连接目录也不得重试");
     const diagnostic = await waitFor(async () => {
       const entries = await readWindowLogs(clientB.page);
       const text = entries.map(entry => entry.text).join("\n");
@@ -555,8 +561,9 @@ try {
   const panelA = clientA.page.locator('[data-management-page="connections"]');
   const exhaustionPending = perf.stage("realtime.budget-exhaustion", { client: "A", expected_attempts: 7 }, async fields => {
     const started = performance.now();
-    await command(clientA.page, "boxteam.gateway.connections");
+    await command(clientA.page, "backyard.gateway.connections");
     await expect(panelA).toBeVisible({ timeout: 3_000 });
+    const first = clientA.proxy.breakManagement("exhaust");
     await expect(panelA.getByRole("alert")).toContainText("实时订阅连续重连失败，已停止重试", { timeout: 85_000 });
     const attempts = clientA.proxy.managementRecords("exhaust");
     assert.equal(attempts.length, 7, "六次重试必须恰好产生七次逻辑订阅");
@@ -564,7 +571,7 @@ try {
       "每次尝试必须先收到真实响应头和 snapshot，再在控制帧边界结束");
     assert.equal(new Set(attempts.map(attempt => attempt.subscriptionId)).size, 7);
     assert.deepEqual([...new Set(attempts.map(attempt => attempt.socketIndex))], [0]);
-    const retryWindowMs = attempts.at(-1).subscribedAt - attempts[0].subscribedAt;
+    const retryWindowMs = attempts.at(-1).subscribedAt - first.endedAt;
     assert(retryWindowMs >= 59_500, `重试退避未覆盖 1/2/4/8/16/30 秒: ${retryWindowMs}`);
     assert(retryWindowMs <= 90_000, `重试退避异常缓慢: ${retryWindowMs}`);
     fields.logical_attempts = attempts.length;
@@ -593,6 +600,21 @@ try {
   });
   result.activity = activity;
 
+  const name = "订阅验证工作区名称";
+  const requestCounts = clients.map(client => client.monitor.requests.length);
+  const renamed = await api(clientB.page, `/api/gateway/workspaces/${owner.workspaceId}`, {
+    method: "PATCH", body: { name }, owner,
+  });
+  await Promise.all(clients.map(client => waitFor(() => client.proxy.observed.events.some(event =>
+    event.path === WORKSPACES_PATH && event.directoryCursor === renamed.body.data.directory_cursor
+      && event.workspaceNames?.includes(name)), `${client.label} 收到目录提交快照`)));
+  await Promise.all(clients.map(client => expect(client.page.getByTestId(
+    `workspace-node-${JSON.stringify([owner.gatewayId, owner.workspaceId])}`)).toContainText(name)));
+  const directoryReads = clients.flatMap((client, index) => client.monitor.requests.slice(requestCounts[index])
+    .filter(request => request.method === "GET" && new URL(request.path, input.baseUrl).pathname === "/api/gateway/workspaces"));
+  assert.deepEqual(directoryReads, [], "工作区目录推送后不得回读列表");
+  result.workspaceDirectory = { cursor: renamed.body.data.directory_cursor, clients: clients.map(client => client.label), directoryReads };
+
   result.phase = "cursor-recovery";
   clientB.monitor.setPhase("recovery");
   const recovery = await perf.stage("realtime.cursor-recovery", { client: "B" }, async fields => {
@@ -602,42 +624,32 @@ try {
       const url = new URL(response.url());
       return response.request().method() === "GET" && url.pathname === "/api/v1/sessions";
     }, { timeout: 5_000 });
-    const cursorResponse = clientB.page.waitForResponse(response => {
-      const url = new URL(response.url());
-      return response.request().method() === "GET"
-        && url.pathname === "/api/v1/session-catalog/events"
-        && url.searchParams.get("limit") === "1000";
-    }, { timeout: 5_000 });
     const started = performance.now();
     const old = clientB.proxy.injectActivityCursorGone();
-    const [sessionsResponse, activityResponse] = await Promise.all([sessionListResponse, cursorResponse]);
+    const sessionsResponse = await sessionListResponse;
     assert.equal(sessionsResponse.status(), 200);
-    assert.equal(activityResponse.status(), 200);
-    const [sessionsBody, activityBody] = await Promise.all([sessionsResponse.json(), activityResponse.json()]);
+    const sessionsBody = await sessionsResponse.json();
     assert.equal(sessionsBody.request_id, sessionsResponse.headers()["x-request-id"]);
-    assert.equal(activityBody.request_id, activityResponse.headers()["x-request-id"]);
     assert(sessionsBody.data.items.some(session => session.session_id === activity.sessionId),
       "cursor_gone 权威补读必须包含新 Session");
-    const items = activityBody.data.items;
-    const expectedCursor = Number(activityBody.data.next_cursor ?? items.at(-1)?.event_seq ?? 0);
     const next = await waitFor(() => clientB.proxy.activityRecords().length > before
       ? clientB.proxy.activityRecords().at(-1) : null, "活动流以权威 cursor 重订阅", 3_000);
-    const actualCursor = Number(new URL(next.path, input.baseUrl).searchParams.get("after"));
-    assert.equal(actualCursor, expectedCursor);
+    assert.equal(next.path, ACTIVITY_PATH);
+    const ready = await waitFor(() => clientB.proxy.observed.events.find(event =>
+      event.subscriptionId === next.subscriptionId && event.event === "ready"), "活动订阅交接当前游标");
+    assert(Number.isSafeInteger(ready.cursor) && ready.cursor >= 0);
     await expect(clientB.page.getByTestId(activity.nodeId)).toBeVisible();
     const recoveredMs = performance.now() - started;
     assert(recoveredMs <= 2_000, `旧游标补读并恢复订阅超过 2000ms: ${recoveredMs}`);
-    fields.authoritative_reads = 2;
+    fields.authoritative_reads = 1;
     fields.recovered_ms = Math.round(recoveredMs);
-    fields.cursor = expectedCursor;
+    fields.cursor = ready.cursor;
     return {
       old: compactSubscription(old),
       next: compactSubscription(next),
-      expectedCursor,
-      actualCursor,
+      cursor: ready.cursor,
       recoveredMs,
       sessionListRequestId: sessionsBody.request_id,
-      activityRequestId: activityBody.request_id,
     };
   });
   result.recovery = recovery;
@@ -684,8 +696,9 @@ try {
   assert(requestAccounting.initialization.some(request => request.path === "/api/gateway/health"));
   assert(requestAccounting.initialization.some(request => request.path === "/api/gateway/workspaces?check_health=false"));
   assert(requestAccounting.initialization.some(request => request.path === "/api/v1/workspace"));
-  assert(requestAccounting.recovery.some(request => request.path.startsWith("/api/v1/sessions")));
-  assert(requestAccounting.recovery.some(request => request.path.startsWith("/api/v1/session-catalog/events?")));
+  assert.equal(requestAccounting.recovery.filter(request =>
+    request.method === "GET" && new URL(request.path, input.baseUrl).pathname === "/api/v1/sessions").length, 1);
+  assert(!Object.values(requestAccounting).flat().some(request => request.path.startsWith("/api/v1/session-catalog/events?")));
   assert.deepEqual(requestAccounting.idle, []);
   result.requestAccounting = requestAccounting;
   result.logicalAttemptAccounting = {

@@ -175,7 +175,7 @@ def test_generated_session_notice_keeps_provider_prompt_and_safe_display_separat
 
 
 @pytest.mark.parametrize("field", [
-    "boxteam_generation_run_id", "boxteam_generator_id", "boxteam_generation_phase",
+    "backyard_generation_run_id", "backyard_generator_id", "backyard_generation_phase",
     "branch_result", "generated_job_id",
     "unregistered_annotation",
 ])
@@ -192,7 +192,7 @@ def test_generated_notice_rejects_control_annotations_on_write_and_cold_projecti
         execution_id="result-execution", timestamp="2026-10-03T00:00:00+00:00",
     )
     extension = {
-        "boxteam.checkpoint.annotations": {
+        "backyard.checkpoint.annotations": {
             "extension_version": "1", "protection": "public", "value": {field: "禁止的控制或正文"},
         },
     }
@@ -964,7 +964,7 @@ def test_rewind_keeps_sealed_assembly_bytes_unchanged(frozen_provider_activation
     manager.register(ContextSourceDescriptor(
         source_id="agents:rewind-policy", source_kind="workspace_agents",
         name="rewind policy", description="边界保护策略",
-        internal_locator="boxteam://workspace/test/resources/agent-spec/root/AGENTS.md",
+        internal_locator="backyard://workspace/test/resources/agent-spec/root/AGENTS.md",
     ), tracking_status="tracked")
     manager.observe(
         "agents:rewind-policy", "rewind-guard-prompt", revision="rewind-guard-prompt",

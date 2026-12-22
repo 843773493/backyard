@@ -8,10 +8,11 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { productEdition } from "./configuration/product-edition.mjs";
 
-export async function withLauncherAdmission(boxteamHome, action) {
+export async function withLauncherAdmission(backyardHome, action) {
   const { Lock, openLock } = await import("@lickle/lock");
-  const lockPath = launcherLockPath(boxteamHome);
+  const lockPath = launcherLockPath(backyardHome);
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   // 串行检查和发布实例身份，避免两个启动入口同时替换失效锁或读到半份记录。
   const guard = await openLock(`${lockPath}.admission`, Lock.Exclusive, { timeout: 5_000 });
@@ -19,13 +20,13 @@ export async function withLauncherAdmission(boxteamHome, action) {
   finally { await guard.drop(); }
 }
 
-export function npmSwitchPath(boxteamHome) {
-  return path.join(boxteamHome, "state", "npm-switch.json");
+export function npmSwitchPath(backyardHome) {
+  return path.join(backyardHome, "state", "npm-switch.json");
 }
 
-export function readNpmSwitch(boxteamHome) {
+export function readNpmSwitch(backyardHome) {
   try {
-    return JSON.parse(readFileSync(npmSwitchPath(boxteamHome), "utf8"));
+    return JSON.parse(readFileSync(npmSwitchPath(backyardHome), "utf8"));
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -33,21 +34,21 @@ export function readNpmSwitch(boxteamHome) {
 }
 
 export async function acquireLauncherInstance(options) {
-  const { boxteamHome, runtime, killImpl = process.kill, npmSwitchToken } = options;
-  return withLauncherAdmission(boxteamHome, () => {
-    const switching = readNpmSwitch(boxteamHome);
+  const { backyardHome, runtime, killImpl = process.kill, npmSwitchToken } = options;
+  return withLauncherAdmission(backyardHome, () => {
+    const switching = readNpmSwitch(backyardHome);
     if (switching && (switching.token !== npmSwitchToken ||
         ![switching.from, switching.to].includes(runtime.manifestPath))) {
-      throw new Error(`本 Home 的安装切换尚未结清，请检查 ${npmSwitchPath(boxteamHome)}`);
+      throw new Error(`本 Home 的安装切换尚未结清，请检查 ${npmSwitchPath(backyardHome)}`);
     }
-    const current = readLauncherLock(boxteamHome);
+    const current = readLauncherLock(backyardHome);
     if (current && processIsAlive(current.value.pid, killImpl)) {
       if (current.value.version !== runtime.version ||
           (current.value.distribution === "source-development") !== (runtime.distribution === "source-development")) {
         throw new Error(`同一 Home 已有不兼容的 Launcher，原实例保持运行。` +
-          ` home=${path.resolve(boxteamHome)} pid=${current.value.pid}` +
+          ` home=${path.resolve(backyardHome)} pid=${current.value.pid}` +
           ` 运行版本=${current.value.version} 来源=${current.value.distribution} manifest=${current.value.manifest_path}` +
-          ` 请求版本=${runtime.version} 来源=${runtime.distribution}；需要切换时请显式执行 boxteam restart`);
+          ` 请求版本=${runtime.version} 来源=${runtime.distribution}；需要切换时请显式执行 ${productEdition(runtime.edition).cliName} restart`);
       }
       return { owned: false, ...current };
     }
@@ -55,12 +56,12 @@ export async function acquireLauncherInstance(options) {
   });
 }
 
-export function launcherLockPath(boxteamHome) {
-  return path.join(path.resolve(boxteamHome), "state", "launcher.lock");
+export function launcherLockPath(backyardHome) {
+  return path.join(path.resolve(backyardHome), "state", "launcher.lock");
 }
 
-export function readLauncherLock(boxteamHome) {
-  const lockPath = launcherLockPath(boxteamHome);
+export function readLauncherLock(backyardHome) {
+  const lockPath = launcherLockPath(backyardHome);
   try {
     const value = JSON.parse(readFileSync(lockPath, "utf8"));
     if (value === null || typeof value !== "object" || Array.isArray(value) || value.schema_version !== 1 ||
@@ -75,6 +76,7 @@ export function readLauncherLock(boxteamHome) {
       `读取 Launcher 锁失败: ${lockPath}: ${
         error instanceof Error ? error.message : String(error)
       }`,
+      { cause: error },
     );
   }
 }
@@ -92,21 +94,21 @@ export function processIsAlive(pid, killImpl = process.kill) {
   }
 }
 
-export function removeLauncherLock(boxteamHome, token) {
-  const current = readLauncherLock(boxteamHome);
+export function removeLauncherLock(backyardHome, token) {
+  const current = readLauncherLock(backyardHome);
   if (current?.value?.token !== token) return false;
   rmSync(current.path);
   return true;
 }
 
 export function acquireLauncherLock({
-  boxteamHome,
+  backyardHome,
   runtime,
   npmEntry,
   processObject = process,
   killImpl = process.kill,
 }) {
-  const lockPath = launcherLockPath(boxteamHome);
+  const lockPath = launcherLockPath(backyardHome);
   mkdirSync(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   const token = randomUUID();
   const value = {
@@ -126,13 +128,13 @@ export function acquireLauncherLock({
       descriptor = openSync(lockPath, "wx", 0o600);
     } catch (error) {
       if (error?.code !== "EEXIST") throw error;
-      const current = readLauncherLock(boxteamHome);
+      const current = readLauncherLock(backyardHome);
       if (
         current !== null &&
         processIsAlive(current.value.pid, killImpl)
       ) {
         throw new Error(
-          `BOXTEAM_HOME 已由另一个 Launcher 使用: ${boxteamHome} ` +
+          `BACKYARD_HOME 已由另一个 Launcher 使用: ${backyardHome} ` +
             `(pid=${String(current.value.pid)}, ` +
             `distribution=${String(current.value.distribution)}, ` +
             `version=${String(current.value.version)})`,
@@ -174,7 +176,7 @@ export function acquireLauncherLock({
       path: lockPath,
       value,
       release() {
-        removeLauncherLock(boxteamHome, token);
+        removeLauncherLock(backyardHome, token);
       },
     };
   }

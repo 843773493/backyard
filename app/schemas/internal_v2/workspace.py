@@ -122,6 +122,8 @@ class WorkspaceGitStatusDTO(_WorkspaceMetadataDTO):
     repositories: list[WorkspaceGitRepositoryDTO]
     parent: WorkspaceGitParentDTO | None = None
     unsafe_repositories: list[WorkspaceGitUnsafeRepositoryDTO] = Field(default_factory=list)
+    status_cursor: str | None = None
+    partial: bool = False
 
 
 class WorkspaceGitMergeDTO(_WorkspaceMetadataDTO):
@@ -628,6 +630,15 @@ class WorkspaceFileContentDTO(BaseModel):
     size: int
     modified_at: str | None = None
     revision: str
+
+
+class WorkspaceFileReferenceTargetDTO(BaseModel):
+    path: WorkspaceFileURI
+    kind: Literal["file", "directory"]
+    root_label: str | None = None
+    preview: WorkspaceFileContentDTO | None = None
+    previewable: bool
+    native_reveal: bool
 
 
 class WorkspaceFileUpdateRequest(BaseModel):

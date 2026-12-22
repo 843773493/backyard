@@ -50,7 +50,7 @@ import path from "node:path";
 
 // 仅在原Node诊断writer制造真实ENOTDIR，不替换PTY、fs状态写入或资源回执。
 if (path.basename(process.argv[1] || "") === "entry.js") {
-  const control = process.env.BOXTEAM_TEST_TERMINAL_STORAGE_CONTROL;
+  const control = process.env.BACKYARD_TEST_TERMINAL_STORAGE_CONTROL;
   if (!control) throw new Error("Terminal存储诊断测试缺少显式control");
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = (chunk, ...args) => {
@@ -65,7 +65,7 @@ if (path.basename(process.argv[1] || "") === "entry.js") {
 }
 """, encoding="utf-8")
         monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-        monkeypatch.setenv("BOXTEAM_TEST_TERMINAL_STORAGE_CONTROL", str(control))
+        monkeypatch.setenv("BACKYARD_TEST_TERMINAL_STORAGE_CONTROL", str(control))
         port = integration_service_ports.port(62)
         process = start_developer_tools_plugin(plugin_id="terminal", backend_port=port, workspace_root=str(root), artifacts_dir=run.artifacts_dir, prepared_package_root=prepared_developer_tools_package)
         run.add_cleanup("Terminal 插件进程", lambda: stop_developer_tools_plugin(process))
@@ -78,7 +78,7 @@ async def test_resize_storage_failure_preserves_native_identity_and_same_size_re
 ) -> None:
     plugin, root, control, run = terminal_service
     terminal_id = f"term_{uuid4().hex}"
-    state_dir = root / ".boxteam/terminal-manager"
+    state_dir = root / ".bkyd/terminal-manager"
     state_file = state_dir / "terminals.sqlite"
     async with httpx.AsyncClient(base_url=plugin.http_url, headers=plugin.headers, timeout=15, trust_env=False) as http, AsyncExitStack() as cleanup:
         response = await http.post("/api/terminals", json={

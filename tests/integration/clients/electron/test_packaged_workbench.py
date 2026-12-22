@@ -87,16 +87,16 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         packed = await asyncio.to_thread(subprocess.run, ["bun", "scripts/plugins/pack-alpine-lake.mjs", "--output", str(theme_archive)],
             cwd=context.project_root, capture_output=True, text=True, timeout=30, check=False)
         assert packed.returncode == 0, packed.stderr
-        assert install_bundled_plugins(boxteam_home=server_home, packages=[{
-            "package_id": "boxteam.alpine-lake", "package_version": theme_version, "archive": str(theme_archive),
-        }]) == [f"boxteam.alpine-lake@{theme_version}"]
+        assert install_bundled_plugins(backyard_home=server_home, packages=[{
+            "package_id": "backyard.alpine-lake", "package_version": theme_version, "archive": str(theme_archive),
+        }]) == [f"backyard.alpine-lake@{theme_version}"]
         gateway = start_gateway_process(
             workspace_root=workspace, default_backend_url=None,
-            port=ports.port(20), boxteam_home=server_home, artifacts_dir=artifacts,
+            port=ports.port(20), backyard_home=server_home, artifacts_dir=artifacts,
             asgi_app="tests.support.e2e_control.gateway_app:app",
             extra_env=browser_temporary | replay.environment | {
                 "OPENCODE_ZEN_API_KEY": "integration-replay-key",
-                "BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(0)),
+                "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(0)),
             },
         )
         services.callback(close_gateway_process, gateway)
@@ -126,13 +126,13 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         result_path = artifacts / "native-result.json"
         environment = os.environ | replay.environment | {
             **browser_temporary,
-            "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-            "BOXTEAM_ELECTRON_GATEWAY": base_url,
-            "BOXTEAM_ELECTRON_OWNER": json.dumps(active_owner),
-            "BOXTEAM_ELECTRON_PROXY_PORT": str(ports.port(21)),
-            "BOXTEAM_ELECTRON_RUNTIME": str(runtime),
-            "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-            "BOXTEAM_ELECTRON_INTERACTIONS": json.dumps(interactions),
+            "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+            "BACKYARD_ELECTRON_GATEWAY": base_url,
+            "BACKYARD_ELECTRON_OWNER": json.dumps(active_owner),
+            "BACKYARD_ELECTRON_PROXY_PORT": str(ports.port(21)),
+            "BACKYARD_ELECTRON_RUNTIME": str(runtime),
+            "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+            "BACKYARD_ELECTRON_INTERACTIONS": json.dumps(interactions),
         }
         # TODO：Bun 1.3.11 的 Playwright inspector WebSocket 握手不完成，修复后再统一驱动。
         command = ["xvfb-run", "-a", node, "tests/integration/clients/electron/packaged_workbench.mjs"]
@@ -165,8 +165,8 @@ async def test_packaged_electron_chat_files_and_restart_cache(
         assert (workspace / "native-history.txt").read_text() == history_content
         assert result["file"]["sha256"] == hashlib.sha256((workspace / "README.md").read_bytes()).hexdigest()
         async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS | {
-            "X-BoxTeam-Target-Gateway-Id": active_owner["gateway_id"],
-            "X-BoxTeam-Workspace-Id": active_owner["workspace_id"],
+            "X-Backyard-Target-Gateway-Id": active_owner["gateway_id"],
+            "X-Backyard-Workspace-Id": active_owner["workspace_id"],
         }, timeout=60) as client:
             history = await client.post(f"/api/v1/sessions/{owner['session_id']}/threads/{owner['thread_id']}/history", json={})
             assert history.status_code == 200, history.text

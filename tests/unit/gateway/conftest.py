@@ -10,7 +10,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.logging_contract import load_runtime_log_contract
+from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.logging_layout import get_runtime_log_root
 from app.gateway.config import GatewayConfig
@@ -63,10 +63,10 @@ WORKSPACE_SHARED = "00000000-0000-4000-8000-000000000003"
 
 @pytest.fixture
 def diagnostic_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[GatewayWorkspaceRegistry]:
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     launcher = tmp_path / "explicit-launcher.log"
     launcher.write_text("launcher sharedword\n", encoding="utf-8")
-    monkeypatch.setenv("BOXTEAM_SERVICE_LOG_PATH", str(launcher))
+    monkeypatch.setenv("BACKYARD_SERVICE_LOG_PATH", str(launcher))
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=GATEWAY_ID)
     for workspace_id, name, port in ((WORKSPACE_A, "A", 41001), (WORKSPACE_B, "B", 41002), (WORKSPACE_SHARED, "C", 41001)):
         registry.upsert(WorkspaceTarget(

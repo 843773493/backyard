@@ -9,6 +9,14 @@
 !ifndef OUTPUT
   !error "OUTPUT is required"
 !endif
+!ifndef PRODUCT_NAME
+  !define PRODUCT_NAME "Backyard"
+!endif
+!ifndef PRODUCT_HOME
+  !define PRODUCT_HOME ".backyard"
+!endif
+!define DEFAULT_INSTALL_DIRECTORY "$LOCALAPPDATA\Programs\${PRODUCT_NAME}"
+!define DEFAULT_HOME_DIRECTORY "$PROFILE\${PRODUCT_HOME}"
 
 !define MUI_ICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
 !define MUI_UNICON "${INPUTDIR}\runtime\application\resources\branding\icon.ico"
@@ -22,9 +30,9 @@
 !endif
 !include "${COMPONENT_PAYLOAD}"
 
-Name "BoxTeam"
+Name "${PRODUCT_NAME}"
 OutFile "${OUTPUT}"
-InstallDir "$LOCALAPPDATA\Programs\BoxTeam"
+InstallDir "${DEFAULT_INSTALL_DIRECTORY}"
 RequestExecutionLevel user
 ShowInstDetails show
 ShowUninstDetails show
@@ -42,11 +50,12 @@ Var RetainedRoot
 Var LaunchPath
 Var LaunchArguments
 Var ShortcutsChanged
-Var MachineInstall
 Var InstallHome
-Var HomeLabel
-Var HomeInput
-!define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\BoxTeam"
+!ifndef ONLINE_UPDATE
+Var ProgramLocation
+Var HomeLocation
+!endif
+!define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 !ifdef ONLINE_UPDATE
 Var UpdateRoot
 Var UpdateId
@@ -57,17 +66,17 @@ Var TrialStarted
 Var RollingBack
 Var UpdateFailure
 Var UpdateWhenIdle
-Var UpdateBlocked
+Var RestartOriginalDesktop
 !endif
 
 ; 只替换这些程序资产；Home、工作区和安装目录中的其它文件均不参与。
 !macro ProgramEntries ACTION
   !insertmacro ${ACTION} "launcher" "directory"
   !insertmacro ${ACTION} "runtime" "directory"
-  !insertmacro ${ACTION} "BoxTeam.exe" "file"
-  !insertmacro ${ACTION} "BoxTeamDoctor.exe" "file"
-  !insertmacro ${ACTION} "boxteam.cmd" "file"
-  !insertmacro ${ACTION} "boxteam-doctor.cmd" "file"
+  !insertmacro ${ACTION} "Backyard.exe" "file"
+  !insertmacro ${ACTION} "BackyardDoctor.exe" "file"
+  !insertmacro ${ACTION} "bkyd.cmd" "file"
+  !insertmacro ${ACTION} "backyard-doctor.cmd" "file"
   !insertmacro ${ACTION} "README.txt" "file"
   !insertmacro ${ACTION} "Uninstall.exe" "file"
 !macroend
@@ -77,7 +86,7 @@ Function ${PREFIX}LogMessage
   Exch $0
   Push $1
   DetailPrint "$0"
-  FileOpen $1 "$TEMP\BoxTeam-install.log" a
+  FileOpen $1 "$TEMP\${PRODUCT_NAME}-install.log" a
   FileSeek $1 0 END
   FileWriteUTF16LE $1 "$0$\r$\n"
   FileClose $1
@@ -93,26 +102,44 @@ FunctionEnd
   Call ${PREFIX}LogMessage
   !if "${PREFIX}" == ""
     !ifdef ONLINE_UPDATE
-      ${If} $UpdateAccepted == 1
-      ${AndIf} $RollingBack != 1
+      ${If} $RollingBack != 1
         StrCpy $UpdateFailure "${MESSAGE}"
-      ${Else}
-        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+      ${EndIf}
+      ${If} $UpdateAccepted != 1
+      ${OrIf} $RollingBack == 1
+        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
       ${EndIf}
     !else
-      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
     !endif
   !else
-    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\BoxTeam-install.log" /SD IDOK
+    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
   !endif
   Abort
+!macroend
+
+!macro DescribeDesktopCloseFailure STATUS
+  ; nsExec 输出可能采用不同的代码页，界面按退出回执编码显示原因。
+  ${If} ${STATUS} == 20
+    StrCpy $1 "未找到当前 Home 的桌面实例。请从对应实例的托盘退出后重试。"
+  ${ElseIf} ${STATUS} == 21
+    StrCpy $1 "工作台没有同意关闭。请处理未保存内容或关闭确认，然后重试。"
+  ${ElseIf} ${STATUS} == 22
+    StrCpy $1 "关闭前保存工作台状态失败。请检查客户端错误后重试。"
+  ${ElseIf} ${STATUS} == 23
+    StrCpy $1 "桌面已确认接收退出请求，但仍未关闭。请检查客户端。"
+  ${ElseIf} ${STATUS} == 24
+    StrCpy $1 "未收到桌面确认。请从托盘退出后重试。"
+  ${Else}
+    StrCpy $1 "Backyard 客户端未退出（${STATUS}）。"
+  ${EndIf}
 !macroend
 
 !macro SelectComponent KEY DIGEST
   ; 同版修复重新解包，即使组件清单仍然匹配。
   ${If} $PreviousInstall != ""
   ${AndIf} $PreviousVersion != "${VERSION}"
-    ReadINIStr $0 "$INSTDIR\runtime\.boxteam-components.ini" "sha256-v1" "${KEY}"
+    ReadINIStr $0 "$INSTDIR\runtime\.backyard-components.ini" "sha256-v1" "${KEY}"
     ${If} $0 == "${DIGEST}"
       ClearErrors
       CreateDirectory "$PLUGINSDIR\retain\${KEY}"
@@ -124,7 +151,7 @@ FunctionEnd
 
 !ifndef ONLINE_UPDATE
 Function PreviewInstalledUpgrade
-  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\BoxTeam-install.log"'
+  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\${PRODUCT_NAME}-install.log"'
   Pop $4
   Pop $1
   ${If} $4 != 0
@@ -137,86 +164,27 @@ Function PreviewInstalledUpgrade
 FunctionEnd
 !endif
 
-; 已有机器安装沿原路径和管理员令牌更新，普通首装使用当前用户。
-!macro RunElevated EXE
-  ; NSIS 为 32 位进程。保留 ShellExecuteEx 的进程句柄，传递实际安装退出码。
-  System::Call '*(i 60, i 0x40, p 0, w "runas", w "${EXE}", w r1, p 0, i 1, p 0, p 0, p 0, p 0, p 0, p 0, p 0) p .r4'
-  System::Call 'shell32::ShellExecuteExW(p r4) i .r2 ?e'
-  Pop $0
-  ${If} $2 != 0
-    System::Call '*$4(i, i, p, p, p, p, p, i, p, p, p, p, p, p, p .r3)'
-    System::Call 'kernel32::WaitForSingleObject(p r3, i -1) i .r2'
-    ${If} $2 == 0
-      System::Call 'kernel32::GetExitCodeProcess(p r3, *i .r0)'
-    ${Else}
-      StrCpy $0 1
-    ${EndIf}
-    System::Call 'kernel32::CloseHandle(p r3)'
+Function RequireCurrentUserToken
+  System::Call 'kernel32::GetCurrentProcess() p .r0'
+  System::Call 'advapi32::OpenProcessToken(p r0, i 8, *p .r1) i .r2'
+  ${If} $2 == 0
+    !insertmacro Fail "" "无法读取当前用户的安装权限。"
   ${EndIf}
-  System::Free $4
-  SetErrorLevel $0
-  Quit
-!macroend
-
-!macro InstallScope PREFIX
-Function ${PREFIX}SelectInstallScope
-  SetRegView 64
-  SetShellVarContext current
-  ReadRegStr $PreviousInstall HKCU "${INSTALL_RECORD}" "InstallLocation"
-  !if "${PREFIX}" != ""
-    ${If} $PreviousInstall != $INSTDIR
-      StrCpy $PreviousInstall ""
-    ${EndIf}
-  !endif
-  ${If} $PreviousInstall == ""
-    ReadRegStr $PreviousInstall HKLM "${INSTALL_RECORD}" "InstallLocation"
-    ${If} $PreviousInstall != ""
-      !if "${PREFIX}" != ""
-        ${If} $PreviousInstall != $INSTDIR
-          !insertmacro Fail "un." "卸载路径与已登记的 BoxTeam 安装不同。"
-        ${EndIf}
-      !endif
-      StrCpy $MachineInstall 1
-      SetShellVarContext all
-      System::Call 'kernel32::GetCurrentProcess() p .r0'
-      System::Call 'advapi32::OpenProcessToken(p r0, i 8, *p .r1) i .r2'
-      ${If} $2 == 0
-        !insertmacro Fail "${PREFIX}" "无法核对系统安装所需的管理员令牌。"
-      ${EndIf}
-      System::Call 'advapi32::GetTokenInformation(p r1, i 20, *i .r0, i 4, *i .r3) i .r2'
-      System::Call 'kernel32::CloseHandle(p r1)'
-      ${If} $2 == 0
-        !insertmacro Fail "${PREFIX}" "无法读取系统安装所需的管理员令牌。"
-      ${EndIf}
-      ${If} $0 == 0
-        !ifdef ONLINE_UPDATE
-          !insertmacro Fail "${PREFIX}" "请从受保护的 BoxTeam 更新入口启动系统安装。"
-        !else
-          ${GetParameters} $1
-          !if "${PREFIX}" == ""
-            !insertmacro RunElevated "$EXEPATH"
-          !else
-            !insertmacro RunElevated "$INSTDIR\Uninstall.exe"
-          !endif
-        !endif
-      ${EndIf}
-    ${EndIf}
+  ; TokenElevationTypeFull 表示进程正在使用通过 UAC 提升后的令牌。
+  System::Call 'advapi32::GetTokenInformation(p r1, i 18, *i .r0, i 4, *i .r3) i .r2'
+  System::Call 'kernel32::CloseHandle(p r1)'
+  ${If} $2 == 0
+    !insertmacro Fail "" "无法验证当前用户的安装权限。"
   ${EndIf}
-  !if "${PREFIX}" != ""
-    ${If} $PreviousInstall == ""
-      !insertmacro Fail "un." "找不到当前 BoxTeam 安装的卸载登记。"
-    ${EndIf}
-  !endif
-  ReadRegStr $PreviousVersion SHCTX "${INSTALL_RECORD}" "DisplayVersion"
+  ${If} $0 == 2
+    !insertmacro Fail "" "请用当前用户直接打开安装包，勿选择以管理员身份运行。"
+  ${EndIf}
 FunctionEnd
-!macroend
-!insertmacro InstallScope ""
-!insertmacro InstallScope "un."
 
 !macro ReadInstallHome PREFIX
 Function ${PREFIX}ReadInstallHome
   ClearErrors
-  FileOpen $0 "$INSTDIR\runtime\.boxteam-install-home" r
+  FileOpen $0 "$INSTDIR\runtime\.backyard-install-home" r
   ${IfNot} ${Errors}
     FileReadUTF16LE $0 $InstallHome
     FileClose $0
@@ -228,10 +196,20 @@ FunctionEnd
 !insertmacro ReadInstallHome "un."
 
 Function .onInit
-  Call SelectInstallScope
+  SetRegView 64
+  SetShellVarContext current
+  ReadRegStr $PreviousInstall HKCU "${INSTALL_RECORD}" "InstallLocation"
+  ${If} $PreviousInstall == ""
+    ReadRegStr $0 HKLM "${INSTALL_RECORD}" "InstallLocation"
+    ${If} $0 != ""
+      !insertmacro Fail "" "检测到旧的系统级安装：$0。请先从 Windows 设置卸载旧版程序。原 Home 和工作区保留，可在重新安装时继续使用。"
+    ${EndIf}
+  ${EndIf}
+  Call RequireCurrentUserToken
   Call AcquireInstallationMutex
   ${If} $PreviousInstall != ""
     StrCpy $INSTDIR $PreviousInstall
+    ReadRegStr $PreviousVersion HKCU "${INSTALL_RECORD}" "DisplayVersion"
     ${VersionCompare} $PreviousVersion "${VERSION}" $0
     ${If} $0 == 1
       Push "拒绝降级：已安装 $PreviousVersion，请求 ${VERSION}"
@@ -241,29 +219,27 @@ Function .onInit
       Quit
     ${EndIf}
   ${EndIf}
-  ${If} $MachineInstall != 1
-    ${If} $PreviousInstall == ""
-      StrCpy $InstallHome "$PROFILE\.boxteams"
-      ${GetParameters} $0
-      ClearErrors
-      ${GetOptions} $0 "/BOXTEAM_HOME=" $1
-      ${IfNot} ${Errors}
-        StrCpy $InstallHome $1
-      ${EndIf}
-    ${Else}
-      Call ReadInstallHome
-      ${If} $InstallHome == ""
-        !insertmacro Fail "" "按用户安装缺少 Home 登记，原程序保留。"
-      ${EndIf}
+  ${If} $PreviousInstall == ""
+    StrCpy $InstallHome "${DEFAULT_HOME_DIRECTORY}"
+    ${GetParameters} $0
+    ClearErrors
+    ${GetOptions} $0 "/BACKYARD_HOME=" $1
+    ${IfNot} ${Errors}
+      StrCpy $InstallHome $1
+    ${EndIf}
+  ${Else}
+    Call ReadInstallHome
+    ${If} $InstallHome == ""
+      !insertmacro Fail "" "按用户安装缺少 Home 登记，原程序保留。"
     ${EndIf}
   ${EndIf}
   Push "开始安装 ${VERSION}：$INSTDIR"
   Call LogMessage
   !ifdef ONLINE_UPDATE
-    ; 提升引导程序只保留系统路径，工作进程的就绪核对也需要系统 PowerShell。
+    ; 更新工作进程的就绪核对使用系统 PowerShell。
     System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$WINDIR\System32;$WINDIR\System32\WindowsPowerShell\v1.0")'
     ${GetParameters} $0
-    ${GetOptions} $0 "/BOXTEAM_UPDATE=" $UpdateId
+    ${GetOptions} $0 "/BACKYARD_UPDATE=" $UpdateId
     StrCpy $0 $UpdateId
     ; RPC 将 UUID 写入调用者提供的 16 字节缓冲区。
     System::Alloc 16
@@ -272,26 +248,26 @@ Function .onInit
     System::Free $1
     ${If} $2 != 0
     ${OrIf} $PreviousInstall == ""
-      !insertmacro Fail "" "增量执行器必须由已安装的 BoxTeam 受保护入口启动。"
+      !insertmacro Fail "" "增量执行器必须由已安装的 Backyard 受保护入口启动。"
     ${EndIf}
-    StrCpy $UpdateRoot "$INSTDIR\.boxteam-updates\$UpdateId"
-    ReadINIStr $0 "$UpdateRoot\transaction.ini" "transaction" "id"
-    ReadINIStr $1 "$UpdateRoot\transaction.ini" "transaction" "to"
-    ReadINIStr $2 "$UpdateRoot\transaction.ini" "transaction" "from"
-    ReadINIStr $3 "$INSTDIR\runtime\.boxteam-components.ini" "installation" "generation"
+    StrCpy $4 "$INSTDIR\.backyard-updates\$UpdateId"
+    ReadINIStr $0 "$4\transaction.ini" "transaction" "id"
+    ReadINIStr $1 "$4\transaction.ini" "transaction" "to"
+    ReadINIStr $2 "$4\transaction.ini" "transaction" "from"
+    ReadINIStr $3 "$INSTDIR\runtime\.backyard-components.ini" "installation" "generation"
     ${If} $0 != $UpdateId
     ${OrIf} $1 != "${VERSION}"
     ${OrIf} $2 != $3
     ${OrIf} $2 == ""
       !insertmacro Fail "" "安装代次变化或增量暂存不存在，原程序未修改。"
     ${EndIf}
-    ReadINIStr $UpdateHome "$UpdateRoot\transaction.ini" "transaction" "home"
-    ReadINIStr $UpdateWhenIdle "$UpdateRoot\transaction.ini" "transaction" "when_idle"
-    ${If} $MachineInstall != 1
-    ${AndIf} $UpdateHome != $InstallHome
+    ReadINIStr $UpdateHome "$4\transaction.ini" "transaction" "home"
+    ReadINIStr $UpdateWhenIdle "$4\transaction.ini" "transaction" "when_idle"
+    ${If} $UpdateHome != $InstallHome
       !insertmacro Fail "" "暂存更新的 Home 与当前安装登记不同。"
     ${EndIf}
-    System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_HOME", w "$UpdateHome")'
+    StrCpy $UpdateRoot $4
+    System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$UpdateHome")'
     ReadINIStr $0 "$UpdateRoot\transaction.ini" "transaction" "installer_pid"
     System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r0) p .r1'
     ${If} $1 != 0
@@ -306,7 +282,7 @@ FunctionEnd
 
 !ifdef ONLINE_UPDATE
 !macro UpdateWorker PHASE
-  nsExec::ExecToStack /TIMEOUT=300000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\update-worker.mjs" --worker ${PHASE} "$INSTDIR" "$UpdateRoot"'
+  nsExec::ExecToStack /TIMEOUT=300000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\update-worker.mjs" --worker ${PHASE} "$INSTDIR" "$UpdateRoot" "$TEMP\${PRODUCT_NAME}-install.log"'
   Pop $0
   Pop $1
   Push "$1"
@@ -323,7 +299,7 @@ Function ReleaseUpdateStaging
   ClearErrors
 FunctionEnd
 !macro StopOwnedLauncher
-  nsExec::ExecToStack /TIMEOUT=180000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --stop "$TEMP\BoxTeam-install.log"'
+  nsExec::ExecToStack /TIMEOUT=180000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --stop "$TEMP\${PRODUCT_NAME}-install.log"'
   Pop $0
   Pop $1
   Push "$1"
@@ -337,18 +313,18 @@ Function CloseUpdateDesktop
   ${AndIf} $0 == 0
     Return
   ${EndIf}
+  ${If} $3 != 234
+    !insertmacro Fail "" "无法检查桌面文件占用（$3），原程序保留。"
+  ${EndIf}
   ${If} $UpdateWhenIdle == 1
   ${AndIf} $TrialStarted != 1
     Call WaitForUpdateDesktopRelease
     Return
   ${EndIf}
-  nsExec::ExecToStack /TIMEOUT=15000 '"$INSTDIR\runtime\desktop\boxteam.exe" --installed-tray --update-quit=$UpdateId'
-  Pop $0
-  Pop $1
-  Push "$1"
-  Call LogMessage
+  !insertmacro UpdateWorker "close-desktop"
   ${If} $0 != 0
-    !insertmacro Fail "" "无法向桌面发送更新退出请求（$0），详见安装日志。"
+    !insertmacro DescribeDesktopCloseFailure "$0"
+    !insertmacro Fail "" "$1"
   ${EndIf}
   Call WaitForUpdateDesktopRelease
 FunctionEnd
@@ -382,6 +358,17 @@ Function CheckWritableDirectory
       ${If} $2 != 0
         !insertmacro Fail "" "请选择实际目录。安装位置不可通过联接或符号链接重定向：$3"
       ${EndIf}
+      ; 逐级核对已存在的父目录，短路径也必须满足同一规则。
+      System::Call 'kernel32::GetLongPathNameW(w r3, w .r4, i ${NSIS_MAX_STRLEN}) i .r2'
+      ${If} $2 == 0
+      ${OrIf} $2 >= ${NSIS_MAX_STRLEN}
+        !insertmacro Fail "" "无法确认目录：$3"
+      ${EndIf}
+      ${If} $4 == "$WINDIR"
+      ${OrIf} $4 == "$PROGRAMFILES32"
+      ${OrIf} $4 == "$PROGRAMFILES64"
+        !insertmacro Fail "" "禁止安装到 Windows 或 Program Files：$0。请选择当前用户目录或其他可写的本机磁盘位置。"
+      ${EndIf}
     ${EndIf}
     ${GetParent} "$3" $3
   ${LoopUntil} $3 == ""
@@ -401,12 +388,12 @@ Function CheckWritableDirectory
     ${EndIf}
     !insertmacro Fail "" "当前用户无法在此目录创建文件：$0。请选择其他位置。"
   ${EndIf}
-  Rename "$2" "$2.boxteam"
+  Rename "$2" "$2.backyard"
   ${If} ${Errors}
     Delete "$2"
     !insertmacro Fail "" "当前用户无法在此目录重命名文件：$0。请选择其他位置。"
   ${EndIf}
-  Delete "$2.boxteam"
+  Delete "$2.backyard"
   ${If} ${Errors}
     !insertmacro Fail "" "当前用户无法在此目录删除文件：$0。请选择其他位置。"
   ${EndIf}
@@ -414,14 +401,11 @@ Function CheckWritableDirectory
 FunctionEnd
 
 Function ValidateUserDirectories
-  ${If} $MachineInstall == 1
-    Return
-  ${EndIf}
   ${GetRoot} "$InstallHome" $0
   StrCpy $1 $InstallHome 3
   ${If} $0 == ""
   ${OrIf} $1 != "$0\"
-    !insertmacro Fail "" "请为 BoxTeam Home 输入本机绝对路径。"
+    !insertmacro Fail "" "请为 Backyard Home 输入本机绝对路径。"
   ${EndIf}
   ; Win32 长路径解析允许首装的目录尚未创建。
   System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r1'
@@ -437,20 +421,32 @@ Function ValidateUserDirectories
   System::Call 'kernel32::GetFullPathNameW(w "$InstallHome", i ${NSIS_MAX_STRLEN}, w .r0, p 0) i .r1'
   ${If} $1 == 0
   ${OrIf} $1 >= ${NSIS_MAX_STRLEN}
-    !insertmacro Fail "" "无法解析 BoxTeam Home：$InstallHome"
+    !insertmacro Fail "" "无法解析 Backyard Home：$InstallHome"
   ${EndIf}
   StrCpy $1 $0 1 -1
   ${If} $1 == "\"
     StrCpy $0 $0 -1
   ${EndIf}
   StrCpy $InstallHome $0
+  ${GetRoot} "$WINDIR" $0
+  ${GetRoot} "$INSTDIR" $1
+  ${If} $0 == $1
+    StrLen $0 "$PROFILE\"
+    StrLen $1 "$LOCALAPPDATA\"
+    StrCpy $2 "$INSTDIR\" $0
+    StrCpy $3 "$INSTDIR\" $1
+    ${If} $2 != "$PROFILE\"
+    ${AndIf} $3 != "$LOCALAPPDATA\"
+      !insertmacro Fail "" "系统盘只允许安装到当前用户目录：$INSTDIR。也可选择其他可写的本机磁盘。"
+    ${EndIf}
+  ${EndIf}
   StrLen $0 "$INSTDIR\"
   StrLen $1 "$InstallHome\"
   StrCpy $2 "$InstallHome\" $0
   StrCpy $3 "$INSTDIR\" $1
   ${If} $2 == "$INSTDIR\"
   ${OrIf} $3 == "$InstallHome\"
-    !insertmacro Fail "" "程序目录与 BoxTeam Home 必须彼此独立。"
+    !insertmacro Fail "" "程序目录与 Backyard Home 必须彼此独立。"
   ${EndIf}
   Push "$INSTDIR"
   Call CheckWritableDirectory
@@ -459,42 +455,105 @@ Function ValidateUserDirectories
 FunctionEnd
 
 !ifndef ONLINE_UPDATE
-Function ToggleHomeOptions
-  Pop $0
-  ${NSD_GetState} $0 $1
-  ${If} $1 == ${BST_CHECKED}
-    ShowWindow $HomeLabel ${SW_SHOW}
-    ShowWindow $HomeInput ${SW_SHOW}
-  ${Else}
-    ShowWindow $HomeLabel ${SW_HIDE}
-    ShowWindow $HomeInput ${SW_HIDE}
-  ${EndIf}
+Function RefreshInstallLocations
+  ${NSD_SetText} $ProgramLocation "$INSTDIR"
+  ${NSD_SetText} $HomeLocation "$InstallHome"
 FunctionEnd
 
-Function ShowHomeOptions
-  ${If} $MachineInstall == 1
-  ${OrIf} $PreviousInstall != ""
-    Abort
+!macro InstallLocationPicker FUNCTION DIRECTORY PROMPT CHILD
+Function ${FUNCTION}
+  Pop $0
+  StrCpy $1 "${DIRECTORY}"
+  ; 默认目录可能尚不存在，从最近已存在的父目录开始选择。
+  ${While} $1 != ""
+    ${If} ${FileExists} "$1\*"
+      ${ExitWhile}
+    ${EndIf}
+    ${GetParent} "$1" $1
+  ${EndWhile}
+  nsDialogs::SelectFolderDialog "${PROMPT}" "$1"
+  Pop $0
+  ${If} $0 != "error"
+  ${AndIf} $0 != ""
+    !if "${CHILD}" != ""
+      ${GetFileName} "$0" $1
+      ${If} $1 != "${CHILD}"
+        StrCpy $1 $0 1 -1
+        ${If} $1 != "\"
+          StrCpy $0 "$0\"
+        ${EndIf}
+        StrCpy $0 "$0${CHILD}"
+      ${EndIf}
+    !endif
+    StrCpy ${DIRECTORY} "$0"
+    Call RefreshInstallLocations
   ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro InstallLocationPicker PickProgramLocation $INSTDIR "选择程序的上级文件夹" "${PRODUCT_NAME}"
+!insertmacro InstallLocationPicker PickHomeLocation $InstallHome "选择配置和全局数据的上级文件夹" "${PRODUCT_HOME}"
+!insertmacro InstallLocationPicker PickExistingHomeLocation $InstallHome "选择已有的配置和全局数据目录" ""
+
+Function RestoreInstallLocations
+  Pop $0
+  StrCpy $INSTDIR "${DEFAULT_INSTALL_DIRECTORY}"
+  StrCpy $InstallHome "${DEFAULT_HOME_DIRECTORY}"
+  Call RefreshInstallLocations
+FunctionEnd
+
+Function ShowInstallLocations
+  ${If} $PreviousInstall == ""
+    StrCpy $1 "选择上级文件夹后，下方会显示完整路径。"
+  ${Else}
+    StrCpy $1 "升级或修复将沿用已登记的位置。"
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "安装位置" "$1"
   nsDialogs::Create 1018
   Pop $0
   ${If} $0 == "error"
-    Abort
+    Push "无法打开安装位置页面。"
+    Call LogMessage
+    MessageBox MB_ICONSTOP|MB_OK "无法打开安装位置页面。请重新运行安装器。"
+    SetErrorLevel 1
+    Quit
   ${EndIf}
-  ${NSD_CreateCheckbox} 0 6u 100% 12u "高级设置"
+
+  ${NSD_CreateLabel} 0 6u 72% 12u "程序目录"
   Pop $0
-  ${NSD_OnClick} $0 ToggleHomeOptions
-  ${NSD_CreateLabel} 0 28u 100% 14u "BoxTeam Home（配置和全局数据）"
-  Pop $HomeLabel
-  ${NSD_CreateDirRequest} 0 46u 100% 14u "$InstallHome"
-  Pop $HomeInput
-  ShowWindow $HomeLabel ${SW_HIDE}
-  ShowWindow $HomeInput ${SW_HIDE}
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 76% 2u 24% 16u "更改程序位置…"
+    Pop $0
+    ${NSD_OnClick} $0 PickProgramLocation
+  ${EndIf}
+  ${NSD_CreateText} 0 23u 100% 14u ""
+  Pop $ProgramLocation
+  ${NSD_Edit_SetReadOnly} $ProgramLocation 1
+
+  ${NSD_CreateLabel} 0 50u 72% 12u "配置和全局数据（Backyard Home）"
+  Pop $0
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 76% 46u 24% 16u "更改数据位置…"
+    Pop $0
+    ${NSD_OnClick} $0 PickHomeLocation
+  ${EndIf}
+  ${NSD_CreateText} 0 67u 100% 14u ""
+  Pop $HomeLocation
+  ${NSD_Edit_SetReadOnly} $HomeLocation 1
+
+  ${If} $PreviousInstall == ""
+    ${NSD_CreateButton} 0 95u 42% 16u "使用已有数据目录…"
+    Pop $0
+    ${NSD_OnClick} $0 PickExistingHomeLocation
+    ${NSD_CreateButton} 76% 95u 24% 16u "恢复默认"
+    Pop $0
+    ${NSD_OnClick} $0 RestoreInstallLocations
+  ${EndIf}
+  Call RefreshInstallLocations
   nsDialogs::Show
 FunctionEnd
 
-Function ApplyHomeOptions
-  ${NSD_GetText} $HomeInput $InstallHome
+Function ApplyInstallLocations
+  Call ValidateInstallationDirectory
   Call ValidateUserDirectories
 FunctionEnd
 !endif
@@ -623,17 +682,17 @@ FunctionEnd
 !macroend
 
 !macro SaveLaunchShortcut DIRECTORY BACKUP
-  ${If} ${FileExists} "${DIRECTORY}\BoxTeam.lnk"
+  ${If} ${FileExists} "${DIRECTORY}\${PRODUCT_NAME}.lnk"
     CreateDirectory "$PLUGINSDIR\${BACKUP}"
-    CopyFiles /SILENT "${DIRECTORY}\BoxTeam.lnk" "$PLUGINSDIR\${BACKUP}"
+    CopyFiles /SILENT "${DIRECTORY}\${PRODUCT_NAME}.lnk" "$PLUGINSDIR\${BACKUP}"
   ${EndIf}
 !macroend
 
 !macro RestoreLaunchShortcut DIRECTORY BACKUP
-  ${If} ${FileExists} "$PLUGINSDIR\${BACKUP}\BoxTeam.lnk"
-    CopyFiles /SILENT "$PLUGINSDIR\${BACKUP}\BoxTeam.lnk" "${DIRECTORY}"
+  ${If} ${FileExists} "$PLUGINSDIR\${BACKUP}\${PRODUCT_NAME}.lnk"
+    CopyFiles /SILENT "$PLUGINSDIR\${BACKUP}\${PRODUCT_NAME}.lnk" "${DIRECTORY}"
   ${Else}
-    Delete "${DIRECTORY}\BoxTeam.lnk"
+    Delete "${DIRECTORY}\${PRODUCT_NAME}.lnk"
   ${EndIf}
 !macroend
 
@@ -682,20 +741,20 @@ Function RollbackInstallation
     ${If} $PreviousInstall != ""
       ${If} $ShortcutsChanged == 1
         ClearErrors
-        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS\BoxTeam" "start-menu"
+        !insertmacro RestoreLaunchShortcut "$SMPROGRAMS" "start-menu"
         !insertmacro RestoreLaunchShortcut "$DESKTOP" "desktop"
         ${If} ${Errors}
           MessageBox MB_ICONSTOP|MB_OK "未能完整恢复旧版快捷方式。请从安装目录启动原程序。" /SD IDOK
         ${EndIf}
       ${EndIf}
-      WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayVersion" "$PreviousVersion"
-      WriteRegStr SHCTX "${INSTALL_RECORD}" "InstallLocation" "$PreviousInstall"
+      WriteRegStr HKCU "${INSTALL_RECORD}" "DisplayVersion" "$PreviousVersion"
+      WriteRegStr HKCU "${INSTALL_RECORD}" "InstallLocation" "$PreviousInstall"
     ${Else}
-      DeleteRegKey SHCTX "${INSTALL_RECORD}"
-      Delete "$DESKTOP\BoxTeam.lnk"
-      Delete "$SMPROGRAMS\BoxTeam\BoxTeam.lnk"
-      Delete "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk"
-      RMDir "$SMPROGRAMS\BoxTeam"
+      DeleteRegKey HKCU "${INSTALL_RECORD}"
+      Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
+      Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
+      RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
     ${EndIf}
   ${EndIf}
   ${If} $Incoming != ""
@@ -706,8 +765,8 @@ Function RollbackInstallation
       !insertmacro UpdateWorker "rollback"
       ${If} $0 == 0
         Call ReleaseUpdateStaging
-        ${If} $UpdateBlocked != 1
-          StrCpy $LaunchPath "$INSTDIR\runtime\desktop\boxteam.exe"
+        ${If} $RestartOriginalDesktop == 1
+          StrCpy $LaunchPath "$INSTDIR\runtime\desktop\backyard.exe"
           StrCpy $LaunchArguments "--installed-tray --show-client"
           Call StartApplication
         ${EndIf}
@@ -720,15 +779,30 @@ Function .onInstFailed
   Call RollbackInstallation
   !ifdef ONLINE_UPDATE
     ${If} $UpdateFailure != ""
-      MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\BoxTeam-install.log"
+      ${If} $UpdateRoot != ""
+        ClearErrors
+        FileOpen $0 "$UpdateRoot\error.txt" w
+        ${IfNot} ${Errors}
+          FileWriteUTF16LE /BOM $0 "$UpdateFailure"
+          FileClose $0
+        ${EndIf}
+      ${EndIf}
+      ${If} $UpdateAccepted == 1
+        MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
+      ${ElseIf} $UpdateRoot != ""
+        ; 安装主段失败但尚未提交事务时，释放准备文件，保留错误给原窗口。
+        ${IfNot} ${FileExists} "$INSTDIR\.backyard-updates\active.json"
+          Call ReleaseUpdateStaging
+        ${EndIf}
+      ${EndIf}
     ${EndIf}
   !endif
 FunctionEnd
 
 Function StartApplication
-  ; 由原生启动器委托桌面 Shell 启动，避免把安装器的管理员权限传给应用。
-  System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_NO_PAUSE", w "1")'
-  nsExec::ExecToLog '"$INSTDIR\BoxTeam.exe" --installer-launch "$LaunchPath" "$LaunchArguments"'
+  ; 由原生启动器委托交互桌面 Shell 启动。
+  System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_NO_PAUSE", w "1")'
+  nsExec::ExecToLog '"$INSTDIR\Backyard.exe" --installer-launch "$LaunchPath" "$LaunchArguments"'
   Pop $0
   ${If} $0 != 0
     MessageBox MB_ICONSTOP|MB_OK "程序已安装，但启动失败（$0）。请从桌面快捷方式重试。" /SD IDOK
@@ -737,50 +811,64 @@ Function StartApplication
 FunctionEnd
 
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey "ProductName" "BoxTeam"
+VIAddVersionKey "ProductName" "${PRODUCT_NAME}"
 VIAddVersionKey "ProductVersion" "${VERSION}"
-VIAddVersionKey "FileDescription" "BoxTeam Windows Installer"
+VIAddVersionKey "FileDescription" "${PRODUCT_NAME} Windows Installer"
 VIAddVersionKey "FileVersion" "${VERSION}"
-VIAddVersionKey "LegalCopyright" "BoxTeam"
+VIAddVersionKey "LegalCopyright" "Backyard"
 
 !define MUI_ABORTWARNING
 !define MUI_CUSTOMFUNCTION_ABORT RollbackInstallation
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ValidateInstallationDirectory
-!insertmacro MUI_PAGE_DIRECTORY
 !ifndef ONLINE_UPDATE
-Page custom ShowHomeOptions ApplyHomeOptions
+Page custom ShowInstallLocations ApplyInstallLocations
 !endif
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION StartApplication
-!define MUI_FINISHPAGE_RUN_TEXT "启动 BoxTeam"
+!define MUI_FINISHPAGE_RUN_TEXT "启动 ${PRODUCT_NAME}"
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
-Section "BoxTeam" MainSection
-  Call ValidateInstallationDirectory
-  Call ValidateUserDirectories
+Section "${PRODUCT_NAME}" MainSection
+  !ifndef ONLINE_UPDATE
+  ; 交互安装已在离开位置页时校验，其余入口在这里校验。
+  ${If} ${Silent}
+  !endif
+    Call ValidateInstallationDirectory
+    Call ValidateUserDirectories
+  !ifndef ONLINE_UPDATE
+  ${EndIf}
+  !endif
   ${If} $PreviousInstall == ""
     !insertmacro ProgramEntries RejectUnregisteredEntry
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\.boxteam-previous\*"
-    !insertmacro Fail "" "检测到上次安装的旧程序副本，请先处理 $INSTDIR\.boxteam-previous。"
+  ${If} ${FileExists} "$INSTDIR\.backyard-previous\*"
+    !insertmacro Fail "" "检测到上次安装的旧程序副本，请先处理 $INSTDIR\.backyard-previous。"
   ${EndIf}
-  ${If} ${FileExists} "$INSTDIR\.boxteam-incoming\*"
-    !insertmacro Fail "" "检测到上次安装的待安装目录，请先处理 $INSTDIR\.boxteam-incoming。"
+  ${If} ${FileExists} "$INSTDIR\.backyard-incoming\*"
+    !insertmacro Fail "" "检测到上次安装的待安装目录，请先处理 $INSTDIR\.backyard-incoming。"
   ${EndIf}
   !ifndef ONLINE_UPDATE
     ${If} $PreviousInstall != ""
-      MessageBox MB_ICONQUESTION|MB_OKCANCEL|MB_DEFBUTTON2 "升级会关闭正在运行的 BoxTeam 客户端和后台服务。是否继续？" /SD IDOK IDOK confirmed
+      MessageBox MB_ICONQUESTION|MB_OKCANCEL|MB_DEFBUTTON2 "升级会关闭正在运行的 Backyard 客户端和后台服务。是否继续？" /SD IDOK IDOK confirmed
       SetErrorLevel 1602
       Abort
       confirmed:
     ${EndIf}
   !endif
-  StrCpy $Incoming "$INSTDIR\.boxteam-incoming"
-  StrCpy $Backup "$INSTDIR\.boxteam-previous"
+  StrCpy $Incoming "$INSTDIR\.backyard-incoming"
+  StrCpy $Backup "$INSTDIR\.backyard-previous"
   InitPluginsDir
+  !ifdef COMPONENT_EXTRACT_DIR
+    SetOutPath "$PLUGINSDIR"
+    ClearErrors
+    File "${COMPONENT_EXTRACT_DIR}\extract.mjs"
+    File "${COMPONENT_EXTRACT_DIR}\payload.json"
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法释放组件解包器，原程序未修改。"
+    ${EndIf}
+  !endif
   !ifdef ONLINE_UPDATE
     ClearErrors
     Rename "$UpdateRoot\payload" "$Incoming"
@@ -794,23 +882,21 @@ Section "BoxTeam" MainSection
     !insertmacro Fail "" "无法生成安装代次，原程序未修改。"
   ${EndIf}
   ClearErrors
-  WriteINIStr "$Incoming\runtime\.boxteam-components.ini" "installation" "generation" "$0"
+  WriteINIStr "$Incoming\runtime\.backyard-components.ini" "installation" "generation" "$0"
   ${If} ${Errors}
     !insertmacro Fail "" "无法登记安装代次，原程序未修改。"
   ${EndIf}
-  ${If} $MachineInstall != 1
-    ClearErrors
-    FileOpen $0 "$Incoming\runtime\.boxteam-install-home" w
-    FileWriteUTF16LE $0 "$InstallHome"
-    FileClose $0
-    ${If} ${Errors}
-      !insertmacro Fail "" "无法写入安装的 Home 目录，原程序未修改。"
-    ${EndIf}
-    System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_HOME", w "$InstallHome")'
+  ClearErrors
+  FileOpen $0 "$Incoming\runtime\.backyard-install-home" w
+  FileWriteUTF16LE $0 "$InstallHome"
+  FileClose $0
+  ${If} ${Errors}
+    !insertmacro Fail "" "无法写入安装的 Home 目录，原程序未修改。"
   ${EndIf}
+  System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$InstallHome")'
   SetOutPath "$PLUGINSDIR"
   File /oname=windows-lifecycle.mjs "${__FILEDIR__}\windows-lifecycle.mjs"
-  System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_NO_PAUSE", w "1")'
+  System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_NO_PAUSE", w "1")'
   !ifdef ONLINE_UPDATE
     File /oname=update-worker.mjs "${INPUTDIR}\launcher\windows-apply-update.mjs"
     !insertmacro UpdateWorker "accept"
@@ -826,14 +912,15 @@ Section "BoxTeam" MainSection
     StrCpy $LifecycleScript "$PLUGINSDIR\windows-lifecycle.mjs"
     !ifdef ONLINE_UPDATE
       Call CloseUpdateDesktop
+      StrCpy $RestartOriginalDesktop 1
       ${If} $UpdateWhenIdle == 1
-        nsExec::ExecToStack /TIMEOUT=210000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop-when-idle "$TEMP\BoxTeam-install.log"'
+        nsExec::ExecToStack /TIMEOUT=210000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop-when-idle "$TEMP\${PRODUCT_NAME}-install.log"'
         Pop $0
         Pop $1
         Push "$1"
         Call LogMessage
         ${If} $0 == 25
-          StrCpy $UpdateBlocked 1
+          StrCpy $RestartOriginalDesktop 0
           Push "后台仍有任务或资源在用，推迟自动更新。"
           Call LogMessage
           Abort
@@ -875,10 +962,10 @@ Section "BoxTeam" MainSection
   ${EndIf}
   SetOutPath "$INSTDIR"
 
-  StrCpy $LaunchPath "$INSTDIR\BoxTeam.exe"
+  StrCpy $LaunchPath "$INSTDIR\Backyard.exe"
   StrCpy $LaunchArguments ""
-  ${If} ${FileExists} "$INSTDIR\runtime\desktop\boxteam.exe"
-    StrCpy $LaunchPath "$INSTDIR\runtime\desktop\boxteam.exe"
+  ${If} ${FileExists} "$INSTDIR\runtime\desktop\backyard.exe"
+    StrCpy $LaunchPath "$INSTDIR\runtime\desktop\backyard.exe"
     StrCpy $LaunchArguments "--installed-tray --show-client"
   ${EndIf}
   !ifdef ONLINE_UPDATE
@@ -893,24 +980,24 @@ Section "BoxTeam" MainSection
   !endif
   ClearErrors
   ${If} $PreviousInstall != ""
-    !insertmacro SaveLaunchShortcut "$SMPROGRAMS\BoxTeam" "start-menu"
+    !insertmacro SaveLaunchShortcut "$SMPROGRAMS" "start-menu"
     !insertmacro SaveLaunchShortcut "$DESKTOP" "desktop"
     ${If} ${Errors}
       !insertmacro Fail "" "无法备份快捷方式，恢复原程序。"
     ${EndIf}
     StrCpy $ShortcutsChanged 1
   ${EndIf}
-  CreateDirectory "$SMPROGRAMS\BoxTeam"
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
-  CreateShortCut "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk" "$INSTDIR\BoxTeamDoctor.exe" "--json" "$INSTDIR\BoxTeamDoctor.exe" 0
-  CreateShortCut "$DESKTOP\BoxTeam.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayName" "BoxTeam"
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayIcon" '"$INSTDIR\BoxTeam.exe",0'
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "DisplayVersion" "${VERSION}"
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "InstallLocation" "$INSTDIR"
-  WriteRegStr SHCTX "${INSTALL_RECORD}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
-  WriteRegDWORD SHCTX "${INSTALL_RECORD}" "NoModify" 1
-  WriteRegDWORD SHCTX "${INSTALL_RECORD}" "NoRepair" 1
+  CreateDirectory "$SMPROGRAMS\${PRODUCT_NAME}"
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
+  CreateShortCut "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk" "$INSTDIR\BackyardDoctor.exe" "--json" "$INSTDIR\BackyardDoctor.exe" 0
+  CreateShortCut "$DESKTOP\${PRODUCT_NAME}.lnk" "$LaunchPath" "$LaunchArguments" "$LaunchPath" 0
+  WriteRegStr HKCU "${INSTALL_RECORD}" "DisplayName" "${PRODUCT_NAME}"
+  WriteRegStr HKCU "${INSTALL_RECORD}" "DisplayIcon" '"$INSTDIR\Backyard.exe",0'
+  WriteRegStr HKCU "${INSTALL_RECORD}" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKCU "${INSTALL_RECORD}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${INSTALL_RECORD}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${INSTALL_RECORD}" "NoModify" 1
+  WriteRegDWORD HKCU "${INSTALL_RECORD}" "NoRepair" 1
   ${If} ${Errors}
     !insertmacro Fail "" "快捷方式或安装记录写入失败，恢复原程序。"
   ${EndIf}
@@ -924,6 +1011,9 @@ Section "BoxTeam" MainSection
     Call LogMessage
   !endif
   StrCpy $Replacing ""
+  ; 旧启动项在安装提交后退休，通知复用开始菜单根目录的启动项。
+  IfFileExists "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" 0 +2
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
   Push "$Backup"
   StrCpy $RemovalFailed 0
   Call RemoveProgramTree
@@ -931,27 +1021,31 @@ Section "BoxTeam" MainSection
   RMDir /r "$Incoming"
   ${If} $RemovalFailed == 1
     !ifdef ONLINE_UPDATE
-      MessageBox MB_ICONEXCLAMATION|MB_OK "已更新到 BoxTeam ${VERSION}，旧程序清理未完成：$Backup。"
+      MessageBox MB_ICONEXCLAMATION|MB_OK "已更新到 Backyard ${VERSION}，旧程序清理未完成：$Backup。"
     !else
       MessageBox MB_ICONEXCLAMATION|MB_OK "新版已安装，旧程序清理未完成：$Backup。用户数据未删除。" /SD IDOK
     !endif
   !ifdef ONLINE_UPDATE
   ${ElseIf} $UpdateWhenIdle != 1
-    MessageBox MB_ICONINFORMATION|MB_OK "已更新到 BoxTeam ${VERSION}。"
+    MessageBox MB_ICONINFORMATION|MB_OK "已更新到 Backyard ${VERSION}。"
   !endif
   ${EndIf}
 SectionEnd
 
 Function un.onInit
-  Call un.SelectInstallScope
-  Call un.AcquireInstallationMutex
-  ${If} $MachineInstall != 1
-    Call un.ReadInstallHome
-    ${If} $InstallHome == ""
-      !insertmacro Fail "un." "按用户安装缺少 Home 登记，原程序保留。"
-    ${EndIf}
-    System::Call 'kernel32::SetEnvironmentVariableW(w "BOXTEAM_HOME", w "$InstallHome")'
+  SetRegView 64
+  SetShellVarContext current
+  ReadRegStr $PreviousInstall HKCU "${INSTALL_RECORD}" "InstallLocation"
+  ${If} $PreviousInstall == ""
+  ${OrIf} $PreviousInstall != $INSTDIR
+    !insertmacro Fail "un." "卸载路径与当前用户登记的 Backyard 安装不同。"
   ${EndIf}
+  Call un.AcquireInstallationMutex
+  Call un.ReadInstallHome
+  ${If} $InstallHome == ""
+    !insertmacro Fail "un." "按用户安装缺少 Home 登记，原程序保留。"
+  ${EndIf}
+  System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$InstallHome")'
 FunctionEnd
 
 !macro UninstallEntry ENTRY KIND
@@ -967,10 +1061,14 @@ Section "Uninstall"
   ${If} $RemovalFailed == 1
     !insertmacro Fail "un." "部分程序文件仍被占用；用户数据与安装记录已保留，请关闭程序后重试。"
   ${EndIf}
-  Delete "$DESKTOP\BoxTeam.lnk"
-  Delete "$SMPROGRAMS\BoxTeam\BoxTeam.lnk"
-  Delete "$SMPROGRAMS\BoxTeam\BoxTeam Doctor.lnk"
-  RMDir "$SMPROGRAMS\BoxTeam"
-  DeleteRegKey SHCTX "${INSTALL_RECORD}"
+  Delete "$DESKTOP\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
+  Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME} Doctor.lnk"
+  RMDir "$SMPROGRAMS\${PRODUCT_NAME}"
+  DeleteRegKey HKCU "${INSTALL_RECORD}"
+  !ifdef TOAST_ACTIVATOR
+    DeleteRegKey HKCU "Software\Classes\CLSID\${TOAST_ACTIVATOR}"
+  !endif
   RMDir "$INSTDIR"
 SectionEnd

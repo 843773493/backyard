@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from dataclasses import replace
 
 import pytest
 
+from app.agents import instruction_producers
 from app.agents.agents_md_publication import (
     publish_agents_md_chain,
     register_workspace_agents_md_file,
@@ -15,9 +17,13 @@ from app.core.path_utils import get_session_path_resolver
 from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
-from app.domain.itemized.epoch.source_protocol import parse_source_blocks
+from app.domain.itemized.epoch.source_protocol import (
+    parse_source_blocks,
+    render_source_blocks,
+)
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
 from app.domain.itemized.serialization import normalize_wire_request
+from app.gateway.credentials import load_or_create_gateway_id
 from app.services.business.resource_derivations.agents import (
     WORKSPACE_AGENTS_RESOURCE_ID,
     WORKSPACE_AGENTS_SOURCE_ID,
@@ -36,6 +42,7 @@ from app.services.infrastructure.resource_platform.virtual_resources import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_control_state import (
     ContextSourceOwnerKey,
 )
@@ -269,8 +276,7 @@ async def test_live_agents_publication_appends_delta_without_changing_sealed_roo
         for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
         if ref.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
     expected_delta = (
-        f"--- AGENTS.md@{revision.previous_revision}\n"
-        f"+++ AGENTS.md@{revision.revision}\n"
+        "--- before\n+++ after\n"
         "@@ -1 +1,2 @@\n"
         "-CIL_LIVE_AGENTS_A\n"
         "+CIL_LIVE_AGENTS_B\r\n"
@@ -374,40 +380,102 @@ async def test_replay_before_first_input_preserves_automatic_agents_tracking(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "terminal": True, "browser": True}], indirect=True)
-async def test_agents_full_copy_target_restores_sealed_chain_before_real_provider(
-    source_case: RuntimeSourceCase, cold_fork_deadlines: ForkDeadlineRegistry,
+@pytest.mark.parametrize(("mode", "change"), [
+    ("full_rollout_copy", "unchanged"),
+    ("view_prefix_fork", "unchanged-after-delta"),
+    ("view_prefix_fork", "edit"),
+    ("view_prefix_fork", "remove"),
+    ("view_prefix_fork", "mixed-protocol"),
+])
+async def test_agents_fork_target_restores_sealed_chain_before_real_provider(
+    source_case: RuntimeSourceCase, cold_fork_deadlines: ForkDeadlineRegistry, mode: str, change: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
     body = "CIL_FORK_AGENTS 精确恢复来源链。\r\n保留空白  \n"
-    (case.container.workspace_file_resource_registry.workspace_root / "AGENTS.md").write_bytes(body.encode())
+    changed = change in {"edit", "remove"}
+    files = case.container.workspace_file_resource_registry
+    path = files.workspace_root / "AGENTS.md"
+    path.write_bytes(body.encode())
     source_session = await create_session(case.client, "CIL AGENTS fork 来源")
     await case.plan(source_session, [{"content": "CIL fork 目标回复"}])
-    first = await _send(case, source_session, "cil-fork-source-private")
-    assert isinstance(first["job_id"], str) and isinstance(first["thread_id"], str)
-    await _job(case, first["job_id"])
+    mixed = change == "mixed-protocol"
+    with monkeypatch.context() as legacy:
+        if mixed:
+            compile_prefix = preparation.compile_prefix_context
+
+            def legacy_initial_prefix(*args, **kwargs):
+                plan, prepared = compile_prefix(*args, **kwargs)
+                root = prepared.root
+                assert root is not None
+                revisions = {ref.source_identity: ref.revision for ref in root.sources}
+                frames = [
+                    replace(frame, source_protocol=3, content=render_source_blocks(tuple(
+                        replace(block, revision=revision) for block, revision in zip(
+                            parse_source_blocks(frame.content),
+                            revisions.values() if frame.role == "system"
+                            else (ref.source_revision for ref in frame.item_refs),
+                            strict=True,
+                        )
+                    ), version=3)) if frame.source_protocol is not None else frame
+                    for frame in prepared.prefix_state.frames
+                ]
+                root = replace(root, source_protocol=3, content=frames[0].content)
+                frames[0] = replace(frames[0], item_refs=(
+                    replace(frames[0].item_refs[0], source_revision=root.frame_hash()),
+                ))
+                return plan, replace(
+                    prepared, root=root,
+                    prefix_state=replace(prepared.prefix_state, frames=frames),
+                )
+
+            legacy.setattr(preparation, "compile_prefix_context", legacy_initial_prefix)
+            legacy.setattr(instruction_producers, "CSM_PROTOCOL_PROMPT", "早期 R10 来源说明")
+        first = await _send(case, source_session, "cil-fork-source-private")
+        assert isinstance(first["job_id"], str) and isinstance(first["thread_id"], str)
+        await _job(case, first["job_id"])
     source_thread = first["thread_id"]
     saver = case.container.checkpointer
-    original, = read_retained_request_snapshots(saver._storage, source_session, source_thread)
+    if mixed:
+        await case.container.thread_residency_tracker.close(session_id=source_session, thread_id=source_thread)
+    if change in {"edit", "unchanged-after-delta", "mixed-protocol"}:
+        # 父 Thread 已经使用过一次差分，目标必须继承完整的 base/delta 链。
+        path.write_bytes(body.replace("保留空白", "父 Thread 改过").encode())
+        files.refresh(workspace_agent_spec_display_uri(load_or_create_workspace_id(files.workspace_root)))
+        await case.plan(source_session, [{"content": "CIL fork 前的第二条回复"}])
+        second = await _send(case, source_session, "cil-fork-source-second")
+        await _job(case, second["job_id"])
+        body = body.replace("保留空白", "父 Thread 改过")
+    original = read_retained_request_snapshots(saver._storage, source_session, source_thread)[-1]
     _assert_sealed_agents_facets(saver, original, body)
     original_bytes = canonical_json_bytes(original.to_dict())
     source_owner = ContextSourceOwnerKey(source_session, source_thread)
     original_control = saver.load_context_source_control_states(source_owner)
+    point_params = {"mode": mode}
+    if mode == "view_prefix_fork":
+        (item_id,), = case.sql(
+            source_session, source_thread, "SELECT item_id FROM item_catalog WHERE semantic_kind='assistant_output' "
+            "ORDER BY item_sequence DESC LIMIT 1",
+        )
+        point_params["item_id"] = item_id
     point_response = await case.client.get(
-        f"/api/v1/sessions/{source_session}/fork-source-point", params={"mode": "full_rollout_copy"},
+        f"/api/v1/sessions/{source_session}/fork-source-point", params=point_params,
     )
     assert point_response.status_code == 200, point_response.text
     point = point_response.json()["data"]
-    key = "cil-agents-full-copy-provider"
+    key = "cil-agents-fork-provider"
     deadline = cold_fork_deadlines.for_operation(point["main_container_uri"], key)
     requests_before = len(case.requests())
+    branch_context = {"branch_context": {}} if change == "remove" else {}
     response = await deadline.wait(case.client.post(
         f"/api/v1/sessions/{source_session}/fork-context", json={
             "idempotency_key": key, "source_uri": point["source_uri"],
             "source_view_id": point["source_view_id"], "source_view_revision": point["source_view_revision"],
-            "mode": "full_rollout_copy", "target_container_uri": point["main_container_uri"],
+            "mode": mode, "anchor_item_id": point["anchor_item_id"], "target_container_uri": point["main_container_uri"],
             "creation_kind": "new_session_main", "title": "CIL AGENTS fork 目标",
+            **branch_context,
         },
-    ), "AGENTS full-copy public HTTP commit")
+    ), "AGENTS fork public HTTP commit")
     assert response.status_code == 200, response.text
     cold_fork_deadlines.complete(deadline)
     target = response.json()["data"]
@@ -426,20 +494,72 @@ async def test_agents_full_copy_target_restores_sealed_chain_before_real_provide
         assert agents_content(saver.read_resource_activation_payload(
             copied, binding, storage_owner=(target_session, target_thread),
         )) == body
+    target_body = body
+    if changed:
+        if change == "remove":
+            path.unlink()
+            target_body = ""
+        else:
+            target_body = body.replace("父 Thread 改过  ", "修改空白  ")
+            path.write_bytes(target_body.encode())
+        files.refresh(workspace_agent_spec_display_uri(load_or_create_workspace_id(files.workspace_root)))
     await case.plan(target_session, [{"content": "CIL fork 目标回复"}], thread_id=target_thread)
     sent = await _send(case, target_session, "cil-fork-target-private")
     assert isinstance(sent["job_id"], str) and sent["thread_id"] == target_thread
     await _job(case, sent["job_id"])
     current, = [assembly for assembly in read_retained_request_snapshots(saver._storage, target_session, target_thread)
                 if (assembly.session_id, assembly.thread_id) == (target_session, target_thread)]
-    _assert_sealed_agents_facets(saver, current, body)
+    _assert_sealed_agents_facets(saver, current, target_body)
     wire = case.requests()[-1]
     assert len(case.requests()) == requests_before + 1
     assert normalize_wire_request(wire) == current.request_hash_preimage
-    assert sum(_wire_text(message["content"]).count("CIL_FORK_AGENTS") for message in _messages(wire)) == 1
+    parent_wire = case.requests()[requests_before - 1]
+    inherited = _messages(parent_wire)
+    if mixed:
+        assert "backyard-context-sources:v3" in inherited[0]["content"]
+        assert "早期 R10 来源说明" in inherited[0]["content"]
+        guide_index, = [index for index, message in enumerate(inherited)
+                        if message["role"] == "user" and isinstance(message["content"], str)
+                        and "CSM 来源协议 v4" in message["content"]]
+        assert inherited[guide_index]["content"].startswith("<system_reminder>")
+        assert "backyard-context-sources:v4" in inherited[guide_index + 1]["content"]
+        assert _messages(wire).count(inherited[guide_index]) == 1
+    assert wire["tools"] == parent_wire["tools"]
+    assert _messages(wire)[:len(inherited)] == inherited
+    suffix = _messages(wire)[len(inherited):]
+    assert suffix[0]["role"] == "assistant"
+    assert suffix[1] == {"role": "user", "content": "cil-fork-target-private"}
+    added_sources = [
+        block for message in suffix[2:]
+        if message["role"] == "user" and isinstance(message["content"], str)
+        and message["content"].startswith("<context_sources")
+        for block in parse_source_blocks(message["content"])
+    ]
+    expected_kinds = (["fork_branch"] if branch_context else []) + (["workspace_agents"] if changed else [])
+    assert sorted(block.source_kind for block in added_sources) == expected_kinds
+    revision = sha256_jcs({"content": target_body})
+    if changed:
+        diff, = [block for block in added_sources if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+        assert (diff.operation, diff.representation, diff.base_revision, diff.revision) == (
+            "update", "unified_diff", None, None,
+        )
+        hunk = (
+            "@@ -1,2 +0,0 @@\n-CIL_FORK_AGENTS 精确恢复来源链。\r\n-保留空白  \n"
+            if change == "remove" else
+            "@@ -1,2 +1,2 @@\n CIL_FORK_AGENTS 精确恢复来源链。\r\n-父 Thread 改过  \n+修改空白  \n"
+        )
+        assert diff.body == "--- before\n+++ after\n" + hunk
+    history = await case.client.post(
+        f"/api/v1/sessions/{target_session}/threads/{target_thread}/history", json={"turn_ids": [current.turn_id]},
+    )
+    assert history.status_code == 200, history.text
+    turn, = history.json()["data"]["items"]
+    marks = [part for part in turn["response_items"] if part["kind"] == "context_notice"]
+    assert sorted(part["context_kind"] for part in marks) == expected_kinds
+    assert all(part["context_anchor"] == "before_model_call" for part in marks)
     control, = [state for state in saver.load_context_source_control_states(ContextSourceOwnerKey(target_session, target_thread))
                 if state.source_id == WORKSPACE_AGENTS_SOURCE_ID]
-    assert control.latest_revision == control.latest_visible_committed_revision == sha256_jcs({"content": body})
+    assert control.latest_revision == control.latest_visible_committed_revision == revision
     assert saver.load_context_source_control_states(source_owner) == original_control
     for session_id, thread_id in ((source_session, source_thread), (target_session, target_thread)):
         assert canonical_json_bytes(saver.get_context_assembly(
@@ -477,14 +597,15 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
     first = await _send(case, session_id, first_prompt)
     assert isinstance(first["job_id"], str)
     await _job(case, first["job_id"])
-    catalog = await case.client.get("/api/v1/session-catalog/export")
+    gateway_id = load_or_create_gateway_id(case.workspace.parent / "backyard-home/state/gateway/identity.json")
+    catalog = await case.client.get("/api/v1/session-catalog/export", headers={"X-Backyard-Gateway-Id": gateway_id})
     assert catalog.status_code == 200, catalog.text
     node = next(item for item in catalog.json()["data"]["items"] if item["node_id"] == session_id)
-    resolver = get_session_path_resolver(case.workspace / ".boxteam/sessions")
+    resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
     thread_node = resolver.resolve_thread_node(session_id, resolver.main_thread_id(session_id))
     assert "storage_relative_path" not in node
     assert resolver.resolve_session_node(session_id).name == session_id
-    sessions = case.workspace / ".boxteam/sessions"
+    sessions = case.workspace / ".bkyd/sessions"
     with RolloutCheckpointSaver(sessions) as cold:
         owner = cold.forks.source.resolve_main_thread_owner(session_id)
         owner_key = ContextSourceOwnerKey(owner.session_id, owner.thread_id)
@@ -574,7 +695,7 @@ async def test_cold_agents_restart_reconciles_before_second_provider(
             ]
             assert len(new_members) == 1
             expected_delta = (
-                f"--- AGENTS.md@{old_revision}\n+++ AGENTS.md@{current.latest_revision}\n"
+                "--- before\n+++ after\n"
                 + ("@@ -1 +1 @@\n-CIL_OLD_AGENTS 已完成首帧。\n+CIL_NEW_AGENTS 停机期间的新指令。\n"
                    if agents_after == "changed" else "@@ -1 +0,0 @@\n-CIL_OLD_AGENTS 已完成首帧。\n")
             )

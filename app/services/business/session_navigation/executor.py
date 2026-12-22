@@ -44,10 +44,12 @@ from app.core.session_catalog_store import (
     SourceRetentionOperationPendingError,
 )
 from app.core.session_catalog_store.contracts import (
+    CatalogNodeChange,
     CatalogTransactionHook,
     SessionCatalogNode,
     SubtreeDeleteRecord,
 )
+from app.core.session_catalog_store.queries import catalog_node_insertion_index
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import (
@@ -370,9 +372,10 @@ class NavigationMutationExecutor:
     ) -> NavigationExecutionOutcome:
         """topology exclusive 内领取、变更 node、写 terminal 与事件（同一事务）。"""
         changed_session = None
+        update = None
         try:
             async with self._node_mutation_admission(record):
-                with self._store.write_transaction() as connection:
+                with self._store.write_transaction(committed_change=lambda: update) as connection:
                     # 领取、node 变更、终态 record 与事件 outbox 在**同一**写事务内
                     # 提交。备份 generation 按事务推进；导航 triggers 按实际变化的
                     # node 行推进 revision，receipt 在所有 node 写入后读取该事务值。
@@ -383,6 +386,9 @@ class NavigationMutationExecutor:
                     expected_revision = self._resolve_expected_revision(
                         connection, claimed
                     )
+                    previous = (self._store.get_node(str(claimed.target_node_id), connection=connection)
+                                if claimed.target_node_id is not None else None)
+                    base_revision = self._committed_revision(connection)
                     change = self._apply_node_change(
                         connection, claimed, parent_node_id, expected_revision
                     )
@@ -410,6 +416,18 @@ class NavigationMutationExecutor:
                             result_node_revision=node.revision,
                             affected=affected,
                         )
+                        if (node.state == "active" and node.archived_at is None
+                                and terminal.committed_catalog_revision == base_revision + 1
+                                and (previous is None or (previous.state == "active" and previous.archived_at is None))):
+                            update = CatalogNodeChange(
+                                revision=base_revision + 1,
+                                node_id=node.node_id,
+                                index=catalog_node_insertion_index(connection, node),
+                                parent_node_id=node.parent_node_id,
+                                operation_id=terminal.operation_id,
+                                previous_parent_node_id=None if previous is None else previous.parent_node_id,
+                                replace_existing=previous is not None,
+                            )
         except (NavigationSkipped, NavigationQueueOwnerError):
             raise
         except (KeyError, ValueError, RuntimeError) as error:

@@ -38,14 +38,14 @@ describe('Thread 编辑器稳定身份', () => {
     expect(input.resource.query).toBe('');
     const restored = ThreadInput.fromResource(input.resource);
     expect(restored.owner).toMatchObject({ ...owner, workspaceKey: '', title: owner.threadId });
-    expect(() => ThreadInput.fromResource(URI.from({ scheme: 'boxteam-thread', authority: owner.workspaceId,
+    expect(() => ThreadInput.fromResource(URI.from({ scheme: 'backyard-thread', authority: owner.workspaceId,
       path: `/${owner.sessionId}/${owner.threadId}`, query: 'route=old-route' }))).toThrow('稳定 Gateway');
   });
 
   test('序列化仅保存稳定目标并保留每组展示态，分屏复制互不覆盖', () => {
     const input = new ThreadInput({ ...owner, workspaceKey });
     input.resourcesVisible = true; input.resourceTab = 'changes'; input.fileTreeExpandedPaths = ['src'];
-    input.selectedAttachment = { file_id: 'boxteam://workspace/' + owner.workspaceId + '/resources/attachments/att_' + 'a'.repeat(32) + '/original/content',
+    input.selectedAttachment = { file_id: 'backyard://workspace/' + owner.workspaceId + '/resources/attachments/att_' + 'a'.repeat(32) + '/original/content',
       name: '原图片.png', content_type: 'image/png', availability: 'available' };
     const stored = serializer.serialize(input)!;
     expect(JSON.parse(stored)).toEqual({ version: 2,

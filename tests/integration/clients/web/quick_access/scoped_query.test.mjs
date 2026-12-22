@@ -16,7 +16,7 @@ await build({ entryPoints: [resolve('tests/integration/clients/web/quick_access/
   tsconfig: join(workbench, 'tsconfig.jsonc'), plugins: [buildSourcePlugin(workbench, transform)], logLevel: 'silent' });
 const m = await import(pathToFileURL(bundle).href);
 const owner = { gatewayId: 'gateway-a', workspaceId: 'workspace-a' };
-const root = 'boxteam://workspace/workspace-a/resources/files/root';
+const root = 'backyard://workspace/workspace-a/resources/files/root';
 const scope = { version: 1, workspaces: [{ ...owner, rootUri: root, label: '工作区 A' }] };
 const uri = (name = '', target = owner) => m.workspaceFileUri(target, root + (name ? '/' + name : ''), root);
 

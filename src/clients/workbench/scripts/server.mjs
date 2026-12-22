@@ -23,7 +23,7 @@ function acceptsGzip(header = '') {
 export function gatewayProxyFailureHeaders(cause, request, component) {
   const context = { source: { component }, stage: 'gateway_connect',
     target: { component: 'gateway' }, error_type: cause.code ?? cause.name };
-  return { 'X-BoxTeam-Error-Context': JSON.stringify(context),
+  return { 'X-Backyard-Error-Context': JSON.stringify(context),
     ...(request.headers['x-request-id'] ? { 'X-Request-ID': request.headers['x-request-id'] } : {}),
   };
 }

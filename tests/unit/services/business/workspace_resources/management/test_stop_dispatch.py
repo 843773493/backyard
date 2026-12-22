@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -55,7 +56,7 @@ async def test_stop_committed_externally_is_not_replayed_after_local_failure(
 
     def reject_write(target: Path) -> None:
         nonlocal failures
-        target_path = owner._store.path if failure_stage == "owner" else path if failure_stage == "ledger" else None
+        target_path = native_io_path(owner._store.path) if failure_stage == "owner" else path if failure_stage == "ledger" else None
         if committed and failures == 0 and target == target_path:
             failures += 1
             raise native

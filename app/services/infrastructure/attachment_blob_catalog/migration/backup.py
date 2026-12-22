@@ -112,7 +112,7 @@ def verify_backup(directory: Path) -> dict[str, object]:
 @contextmanager
 def offline_attachment_workspace(workspace: Path) -> Iterator[None]:
     """同步持有启动使用的附件锁和持续到 Backend 退出的 Workspace owner 锁。"""
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     attachments = checked_path(root, "attachments")
     state = checked_path(root, "state/workspace.sqlite")
     with AttachmentMaintenanceLock(attachments, exclusive=True):
@@ -127,7 +127,7 @@ def offline_attachment_workspace(workspace: Path) -> Iterator[None]:
 def prepare_backup(workspace: Path, directory: Path | None = None) -> dict[str, object]:
     """持独占锁完成只读预检和一致备份；失败保留已生成产物，绝不修改源库。"""
     workspace = workspace.expanduser().resolve(strict=True)
-    root = workspace / ".boxteam"
+    root = workspace / ".bkyd"
     if directory is None:
         workspace_id, generation, sources = plan_backup(workspace)
         return {"state": "migration_required", "workspace_id": workspace_id,

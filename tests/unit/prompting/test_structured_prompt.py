@@ -167,7 +167,7 @@ def test_backend_display_projection_follows_registered_policy():
 
 
 @pytest.mark.parametrize("field", [
-    "boxteam_generation_run_id", "boxteam_generator_id", "boxteam_generation_phase",
+    "backyard_generation_run_id", "backyard_generator_id", "backyard_generation_phase",
     "generated_session_id", "generated_job_id", "branch_result", "secret_route",
 ])
 def test_generated_result_factory_rejects_control_or_unknown_metadata(field: str) -> None:
@@ -202,7 +202,7 @@ def test_middleware_validates_nested_checkpoint_metadata():
 @pytest.mark.parametrize("mutation", [None, "unmarked_block", "extra_block", "fake_preview", "wrong_reference", "bare_prompt"])
 def test_middleware_validates_prompt_before_generated_attachment_blocks(mutation):
     prepared = internal_message_factory.build(kind="checkpoint_reminder", control="继续处理附件。")
-    uri = "boxteam://workspace/prompt-tests/resources/files/root/input.png"
+    uri = "backyard://workspace/prompt-tests/resources/files/root/input.png"
     metadata = {"origin": "generated", "schema_version": 1, "file_id": uri, "path": uri}
     blocks = [
         {"type": "text", "text": f'<attachment id="{uri}" path="{uri}" name="input.png">',
@@ -245,7 +245,7 @@ def test_middleware_validates_typed_source_even_without_control_message_metadata
         source_tracking_at_seal="untracked", root_placement="tail_only", body="背景说明",
     ),))
     request = MagicMock()
-    request.messages = [HumanMessage(content=content, response_metadata={"context_source_protocol": 3})]
+    request.messages = [HumanMessage(content=content, response_metadata={"context_source_protocol": 4})]
     StructuredPromptValidationMiddleware._validate(request)
     request.messages[0].content = content.replace('trust="source_defined"', 'trust="control"')
     with pytest.raises(ValueError, match="trust"):

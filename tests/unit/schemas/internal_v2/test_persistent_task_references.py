@@ -34,8 +34,8 @@ REFERENCES = [
 @pytest.mark.parametrize("uri", [
     "", "/private/task-reference", r"C:\private\task-reference", r"\\target\private\task-reference",
     "file:///private/task-reference", URI + "?revision=1", URI + "#snapshot",
-    "boxteam://workspace/ws_reference/resources/session/ses_reference",
-    "boxteam://workspace/ws_reference/resources/files/root/source.txt",
+    "backyard://workspace/ws_reference/resources/session/ses_reference",
+    "backyard://workspace/ws_reference/resources/files/root/source.txt",
 ])
 def test_task_references_reject_native_or_inexact_thread(
     model: type[BaseModel], field: str, fields: dict[str, object], uri: str,

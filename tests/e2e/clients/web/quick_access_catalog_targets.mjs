@@ -8,9 +8,9 @@ import { verifyQuickAccessPagination } from './quick_access_pagination.mjs';
 import { verifyResourceLinks } from './quick_access_resource_links.mjs';
 import { gatewayWorkspaceKey } from '../../../../src/clients/web/src/api/workspaceIdentity.ts';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL, resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const otherWorkspace = process.env.BOXTEAM_CATALOG_OTHER_WORKSPACE;
-const workspace = process.env.BOXTEAM_CATALOG_WORKSPACE;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL, resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const otherWorkspace = process.env.BACKYARD_CATALOG_OTHER_WORKSPACE;
+const workspace = process.env.BACKYARD_CATALOG_WORKSPACE;
 if (!baseUrl || !resultPath || !otherWorkspace || !workspace) throw new Error('目录快速访问缺少运行参数');
 const run = TestRunContext.fromTestFile('tests/e2e/clients/web/test_quick_access_catalog_targets.py');
 const result = { classification: 'E2E', phase: 'prepare', pageErrors: [], receipts: [], searches: [], forbidden: [],
@@ -23,7 +23,7 @@ async function api(path, owner, data) {
     const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
     const response = await fetch(path, { method: data === undefined ? 'GET' : 'POST',
       headers: { 'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-        ...(owner ? { 'X-BoxTeam-Target-Gateway-Id': owner.gatewayId, 'X-BoxTeam-Workspace-Id': owner.workspaceId } : {}) },
+        ...(owner ? { 'X-Backyard-Target-Gateway-Id': owner.gatewayId, 'X-Backyard-Workspace-Id': owner.workspaceId } : {}) },
       body: data === undefined ? undefined : JSON.stringify(data) });
     const body = await response.json();
     if (!response.ok || body.request_id !== response.headers.get('X-Request-ID')) throw new Error(JSON.stringify({ path, status: response.status, body }));
@@ -102,21 +102,21 @@ try {
     const url = new URL(request.url());
     if (/^\/api\/v1\/sessions\//.test(url.pathname) || url.pathname === '/api/gateway/workspaces') {
       result.businessRequests.push({ phase: result.phase, method: request.method(), path: url.pathname, search: url.search,
-        gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+        gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     }
     if (/^\/api\/v1\/session-catalog\/(?:breadcrumb\/[^/]+|children)$/.test(url.pathname)) {
       result.navigationRequests.push({ phase: result.phase, path: url.pathname, search: url.search,
-        gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+        gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
     }
     const observed = searchRequest(request);
-    if (observed) result.searches.push({ ...observed, targetGatewayId: request.headers()['x-boxteam-target-gateway-id'] });
+    if (observed) result.searches.push({ ...observed, targetGatewayId: request.headers()['x-backyard-target-gateway-id'] });
     if (request.method() !== 'GET' && /\/(messages|jobs)(\/|$)/.test(url.pathname)) result.forbidden.push(url.pathname);
   });
   await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const ownerA = { gatewayId: health.gateway_id,
-    workspaceId: JSON.parse(await readFile(join(workspace, '.boxteam/workspace-identity.json'), 'utf8')).workspace_id };
+    workspaceId: JSON.parse(await readFile(join(workspace, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
   expect(workspaces.active_workspace).toEqual({ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId });
   const ownTargets = workspaces.items.filter(item => item.gateway_id === ownerA.gatewayId && item.workspace_id === ownerA.workspaceId);
   expect(ownTargets).toHaveLength(1); expect(ownTargets[0].connection_kind).toBe('local');
@@ -124,7 +124,7 @@ try {
   expect(identity.workspace_id).toBe(ownerA.workspaceId);
   const registered = await api('/api/gateway/managed-workspaces', undefined, { root_path: otherWorkspace, name: '目录目标 B' });
   const ownerB = { gatewayId: ownerA.gatewayId,
-    workspaceId: JSON.parse(await readFile(join(otherWorkspace, '.boxteam/workspace-identity.json'), 'utf8')).workspace_id };
+    workspaceId: JSON.parse(await readFile(join(otherWorkspace, '.bkyd/workspace-identity.json'), 'utf8')).workspace_id };
   expect(ownerB.workspaceId).not.toBe(ownerA.workspaceId);
   const otherTargets = registered.items.filter(item => item.gateway_id === ownerB.gatewayId && item.workspace_id === ownerB.workspaceId);
   expect(otherTargets).toHaveLength(1); expect(otherTargets[0].name).toBe('目录目标 B');
@@ -161,11 +161,11 @@ try {
   await expect(child).toHaveCount(1);
   await expect(quick.locator(`[data-quick-input-id$="/${main.thread_id}"]`)).toHaveCount(1);
   await expect(quick.locator(`[data-quick-input-id="session:${health.gateway_id}/${identity.workspace_id}/${session.session_id}"]`)).toHaveCount(1);
-  expect(await page.locator(`section.boxteam-thread[data-thread-id="${fork.thread_id}"]`).count()).toBe(0);
+  expect(await page.locator(`section.backyard-thread[data-thread-id="${fork.thread_id}"]`).count()).toBe(0);
   const openThread = async (pick, id) => {
     const started = performance.now();
     result.openIntent = { id, pickId: await pick.getAttribute('data-quick-input-id'),
-      pickText: await pick.innerText(), openThreads: await page.locator('section.boxteam-thread').evaluateAll(
+      pickText: await pick.innerText(), openThreads: await page.locator('section.backyard-thread').evaluateAll(
         nodes => nodes.map(node => ({ sessionId: node.dataset.sessionId, threadId: node.dataset.threadId }))) };
     const [response] = await Promise.all([page.waitForResponse(response => {
       const url = new URL(response.url());
@@ -178,7 +178,7 @@ try {
       elapsedMs: performance.now() - started });
   };
   await openThread(child, fork.thread_id);
-  const thread = id => page.locator(`section.boxteam-thread[data-workspace-id="${identity.workspace_id}"][data-session-id="${session.session_id}"][data-thread-id="${id}"]`);
+  const thread = id => page.locator(`section.backyard-thread[data-workspace-id="${identity.workspace_id}"][data-session-id="${session.session_id}"][data-thread-id="${id}"]`);
   await expect(thread(fork.thread_id).getByTestId('composer-input')).toBeVisible();
   result.unopenedChildKeepsIdentity = true;
   await command('workbench.action.quickOpen', 'catalogexact');
@@ -252,7 +252,7 @@ try {
   expect((await api(`/api/v1/sessions/${session.session_id}/main-thread`, ownerA)).thread_id).toBe(main.thread_id);
   result.deletedFolderRejected = true;
   await verifyQuickAccessPagination({ page, command, api, result, owner: result.owner,
-    workspace: process.env.BOXTEAM_CATALOG_WORKSPACE });
+    workspace: process.env.BACKYARD_CATALOG_WORKSPACE });
   await verifyResourceLinks({ page, command, api, result, owner: result.owner });
   result.phase = 'dedicated-name-modes';
   const modeRequests = [];
@@ -280,21 +280,21 @@ try {
   };
   page.on('request', observeMode);
   try {
-    await command('boxteam.quickAccess.sessions');
+    await command('backyard.quickAccess.sessions');
     await queryMode('session catalogexact', 'catalog', 'catalogexact');
     const sessionPick = quick.locator(`[data-quick-input-id="session:${health.gateway_id}/${identity.workspace_id}/${session.session_id}"]`);
     await expect(sessionPick).toHaveCount(1);
-    await expect(quick.locator('[data-quick-input-id^="boxteam-thread:"]')).toHaveCount(0);
+    await expect(quick.locator('[data-quick-input-id^="backyard-thread:"]')).toHaveCount(0);
     await sessionPick.click();
-    await expect(page.locator(`.editor-group-container.active section.boxteam-thread[data-thread-id="${main.thread_id}"]`)).toBeVisible();
-    await command('boxteam.quickAccess.threads');
+    await expect(page.locator(`.editor-group-container.active section.backyard-thread[data-thread-id="${main.thread_id}"]`)).toBeVisible();
+    await command('backyard.quickAccess.threads');
     // 最近历史也可包含同一 child；等本次查询回执后再接受，不能用旧历史替代查询验收。
     await queryMode(`thread ${fork.thread_id}`, 'thread', fork.thread_id);
     const exactChild = quick.locator(`[data-quick-input-id$="/${fork.thread_id}"]`);
     await expect(exactChild).toHaveCount(1);
     await expect(quick.locator('[data-quick-input-id^="session:"]')).toHaveCount(0);
     await exactChild.click();
-    await expect(page.locator(`.editor-group-container.active section.boxteam-thread[data-thread-id="${fork.thread_id}"]`)).toBeVisible();
+    await expect(page.locator(`.editor-group-container.active section.backyard-thread[data-thread-id="${fork.thread_id}"]`)).toBeVisible();
     expect(modeRequests).toEqual([
       { path: '/api/gateway/search', categories: ['catalog'], owners: [{ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId }] },
       { path: '/api/gateway/search', categories: ['thread'], owners: [{ gateway_id: ownerA.gatewayId, workspace_id: ownerA.workspaceId }] },

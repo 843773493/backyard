@@ -14,7 +14,7 @@ from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 @pytest.fixture
 def background_mailbox_case(empty_workspace_scope: tuple[str, Path], session_bundle_factory):
     workspace_root = empty_workspace_scope[1]
-    sessions = workspace_root / ".boxteam" / "sessions"
+    sessions = workspace_root / ".bkyd" / "sessions"
     session_ids = [
         "ses_019c3df7f8527d568e834acf3c0f6612",
         "ses_019c70f868da751480de63aa344e28c9",

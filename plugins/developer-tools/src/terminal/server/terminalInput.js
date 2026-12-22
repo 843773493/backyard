@@ -1,5 +1,5 @@
-import { parseJsonInput } from "@boxteam/plugin-sdk/http";
-import { normalizeTerminalClientMessage } from "@boxteam/plugin-sdk/terminal-protocol";
+import { parseJsonInput } from "@backyard/plugin-sdk/http";
+import { normalizeTerminalClientMessage } from "@backyard/plugin-sdk/terminal-protocol";
 
 function protocolFailure(message, stage, cause, logger) {
   const error = new Error(message, { cause });

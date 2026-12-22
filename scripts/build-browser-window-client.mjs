@@ -3,7 +3,7 @@ import { cpSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { buildSync } from "esbuild";
 
-const relative = "node_modules/.cache/boxteam/browser-window";
+const relative = "node_modules/.cache/backyard/browser-window";
 
 export function buildBrowserWindowClient({ projectRoot = process.cwd(), outputRoot = projectRoot } = {}) {
   const require = createRequire(path.join(projectRoot, "package.json"));

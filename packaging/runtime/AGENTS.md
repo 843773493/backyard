@@ -113,9 +113,9 @@ out/tests/packaging/runtime/
 ```text
 out/tests/packaging/runtime/application-sources/
 ├── workspace/<run_id>/
-│   └── source-integrity-and-bytecode-filter/  最小源码树与复制结果
+│   └── source-integrity-<stable|insiders>/  最小源码树与复制结果
 └── artifacts/<run_id>/
-    └── source-integrity-and-bytecode-filter/  源树前后快照与复制结果快照
+    └── source-integrity-<stable|insiders>/  源树前后快照与复制结果快照
 ```
 
 先按输入与观察结果分层，再用同一运行ID和场景连接两者；运行和场景目录独占创建，正式fixture及结果保留，子进程原始结果先落盘再判断成功。不复制插件服务端；真实服务从完整插件 ZIP 运行，应用目录只保留 Gateway attach 资产、协议与 Launcher 共享日志模块。源码外页面和业务验证由正式发行集成测试完成，本机通过不能替代 Windows/macOS 原生验证。
@@ -153,7 +153,7 @@ out/tests/packaging/runtime/windows-python-dependencies/
 # 规范
 
 - JavaScript 始终使用 ESM。
-- Python、Chromium 和 Node 依赖必须从显式版本清单构建；BoxTeam 发布版本必须从根 `package.json` 读取。
+- Python、Chromium 和 Node 依赖必须从显式版本清单构建；Backyard 发布版本必须从根 `package.json` 读取。
 - staging 不得引用构建机仓库绝对路径。
 - 模板示例；在整理 `AGENTS.md` 时请保留此行。
 

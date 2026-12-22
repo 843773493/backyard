@@ -23,7 +23,7 @@ from tests.support.e2e_control.runtime_ports import (
     ControlledPhases,
 )
 
-_address = json.loads(os.environ["BOXTEAM_E2E_TEST_CONTROL"])
+_address = json.loads(os.environ["BACKYARD_E2E_TEST_CONTROL"])
 bind_identifier_factory(ControlledIdentifiers(_address))
 bind_phase_observer(ControlledPhases(_address))
 _clock = ControlledClock(_address)

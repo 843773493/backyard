@@ -67,7 +67,7 @@ def integration_workspace_config_path(integration_workspace_config_path: str) ->
 
 
 def plan(target: HistoryTarget, session: str, thread: str, replies: list[dict[str, object]]) -> list[str]:
-    config = commentjson.loads((target.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((target.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
     model = provider["models"]["default"]["model"]
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
@@ -149,7 +149,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
             "content": changed_text, "expected_revision": current.json()["data"]["revision"],
         })
         assert saved.status_code == 200 and saved.json()["data"]["content"] == changed_text, saved.text
-        resolver = get_session_path_resolver(target.workspace / ".boxteam/sessions")
+        resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
         index = resolver.resolve_thread_node(session, thread) / "rollout/index.sqlite"
         canonical = index.with_name("rollout.jsonl").read_bytes()
         captures = {call: json.loads((target.replay.artifacts / (call + ".json")).read_text(encoding="utf-8")) for call in calls}
@@ -177,7 +177,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as connection:
             assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
         with closing(AttachmentBlobStore(target.workspace)) as store:
-            saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+            saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
             for call in calls:
                 snapshot = saver.get_context_assembly(session, thread, assembly_id=assemblies[call])
                 frozen[call] = snapshot.to_dict()
@@ -216,7 +216,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         with closing(sqlite3.connect(fork_index.as_uri() + "?mode=ro", uri=True)) as connection:
             fork_assemblies = dict(connection.execute("SELECT model_call_id,assembly_id FROM model_calls"))
         with closing(AttachmentBlobStore(target.workspace)) as store:
-            saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+            saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
             fork_frozen = {**frozen, warm_call: saver.get_context_assembly(
                 fork_session, fork_thread, assembly_id=fork_assemblies[warm_call],
             ).to_dict()}
@@ -232,7 +232,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
             assert (root / "original/content").read_bytes() == original
             assert (root / "derived/result.txt").read_text(encoding="utf-8") == changed_text
         with closing(AttachmentBlobStore(target.workspace, leases=ExternalResourceLeaseLedger(
-                state_path=target.workspace / ".boxteam/resources.sqlite",
+                state_path=target.workspace / ".bkyd/resources.sqlite",
             ))) as store:
             assert await store.process_pending_directories() == ()
             assert (root / "derived/result.txt").read_text(encoding="utf-8") == changed_text
@@ -245,7 +245,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         historical_ref, = loaded.json()["data"]["items"][0]["user_messages"][0]["attachments"]
         assert historical_ref["file_id"] == ref["file_id"] and historical_ref["availability"] == "available"
         with closing(AttachmentBlobStore(target.workspace)) as store:
-            saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+            saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
             assert_frozen_requests(saver, session, thread, assemblies=assemblies, frozen=frozen,
                                    captures=captures, provider_versions=dict.fromkeys(assemblies, provider_version))
         assert index.with_name("rollout.jsonl").read_bytes() == canonical
@@ -265,7 +265,7 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         assert fork_ref["file_id"] == ref["file_id"] and fork_ref["availability"] == "available"
         assert fork_index.with_name("rollout.jsonl").read_bytes() == fork_canonical
         with closing(AttachmentBlobStore(target.workspace)) as store:
-            saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+            saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
             assert_frozen_requests(saver, fork_session, fork_thread, assemblies=fork_assemblies, frozen=fork_frozen,
                                    captures=fork_captures, provider_versions=dict.fromkeys(fork_assemblies, provider_version))
         removal, continuation = plan(target, fork_session, fork_thread, [
@@ -299,13 +299,13 @@ async def test_attachment_request_rebuild_survives_derived_edit_release_and_rest
         fork_evidence = audit_sealed_requests(
             fork_index, (resolver.resolve_session_node(fork_session) / "logs/llm_requests").glob("*.json"),
             {warm_call: warm_capture, removal: removed, continuation: continued},
-            read_inherited_items=RolloutContextStore(target.workspace / ".boxteam/sessions").storage.read_shared_fork_items,
+            read_inherited_items=RolloutContextStore(target.workspace / ".bkyd/sessions").storage.read_shared_fork_items,
         )
         await asyncio.to_thread(target.restart)
         assert not root.exists()
         with closing(AttachmentBlobStore(target.workspace)) as store:
             assert store._catalog.get_directory(aid).availability == "released"
-            saver = RolloutCheckpointSaver(target.workspace / ".boxteam/sessions", attachment_store=store)
+            saver = RolloutCheckpointSaver(target.workspace / ".bkyd/sessions", attachment_store=store)
             assert_frozen_requests(saver, fork_session, fork_thread, assemblies=fork_assemblies, frozen=fork_frozen,
                                    captures=fork_captures, provider_versions=dict.fromkeys(fork_assemblies, provider_version))
         rebuilt = await client.get("/api/v1/workspace/files/download", params={"path": ref["file_id"]})

@@ -42,8 +42,8 @@ def _create_run_task_fixture(
     artifact_root = project / "out/tests/temp/a"
     workdir.mkdir(parents=True)
     artifact_root.mkdir(parents=True)
-    boxteam_home = project / "out/boxteam-home"
-    boxteam_home.mkdir(parents=True)
+    backyard_home = project / "out/backyard-home"
+    backyard_home.mkdir(parents=True)
     temporary_root = project / "out/tmp"
     temporary_root.mkdir(parents=True)
     profile: dict[str, object] = {
@@ -53,7 +53,7 @@ def _create_run_task_fixture(
         "max_seconds": 20,
         "source_paths": source_paths,
         "environment": {
-            "BOXTEAM_HOME": str(boxteam_home),
+            "BACKYARD_HOME": str(backyard_home),
             "TMPDIR": str(temporary_root),
             "TMP": str(temporary_root),
             "TEMP": str(temporary_root),

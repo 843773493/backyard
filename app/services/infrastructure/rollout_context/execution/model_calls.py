@@ -65,14 +65,14 @@ class RolloutModelCallsMixin:
         row = connection.execute(
             """SELECT (
                    SELECT json_extract(i.projection_manifest_json,
-                          '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')
+                          '$.extensions."backyard.checkpoint.annotations".value.token_usage.input_tokens')
                    FROM item_catalog i JOIN storage_commits c USING(commit_id)
                    WHERE json_extract(i.projection_manifest_json,'$.projection_identity.model_call_id')=+m.model_call_id
                      AND i.status='completed' AND c.status='committed'
                      AND json_type(i.projection_manifest_json,
-                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')='integer'
+                           '$.extensions."backyard.checkpoint.annotations".value.token_usage.input_tokens')='integer'
                      AND json_extract(i.projection_manifest_json,
-                           '$.extensions."boxteam.checkpoint.annotations".value.token_usage.input_tokens')>0
+                           '$.extensions."backyard.checkpoint.annotations".value.token_usage.input_tokens')>0
                    ORDER BY i.item_sequence DESC LIMIT 1
                )
                FROM model_calls m WHERE m.assembly_id=?

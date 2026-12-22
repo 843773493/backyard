@@ -55,6 +55,19 @@ class SessionCatalogNode:
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogNodeChange:
+    """单节点变更在提交时冻结的目录坐标。"""
+
+    revision: int
+    node_id: str
+    index: int
+    parent_node_id: str | None
+    operation_id: str | None = None
+    previous_parent_node_id: str | None = None
+    replace_existing: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class SessionCreationRecord:
     """session_creation_records 表行的不可变投影（8.1-A 创建流 journal）。
 

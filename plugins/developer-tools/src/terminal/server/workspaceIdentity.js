@@ -11,7 +11,7 @@ export function validateWorkspaceId(workspaceId) {
 }
 
 export async function verifyWorkspaceIdentity(workspaceRoot, workspaceId) {
-  const identityPath = path.join(workspaceRoot, ".boxteam", "workspace-identity.json");
+  const identityPath = path.join(workspaceRoot, ".bkyd", "workspace-identity.json");
   const identity = JSON.parse(await readFile(identityPath, "utf8"));
   const actual = validateWorkspaceId(identity.workspace_id);
   if (actual !== workspaceId) {

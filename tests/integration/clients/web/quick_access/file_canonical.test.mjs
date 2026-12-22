@@ -24,8 +24,8 @@ export { WorkingCopyBackupService } from '${upstream}workbench/services/workingC
   tsconfig: join(workbench, 'tsconfig.jsonc'), logLevel: 'silent' });
 const m = await import(pathToFileURL(bundle).href);
 const owner = { gatewayId: 'canonical-gateway', workspaceId: 'canonical-workspace' };
-const root = `boxteam://workspace/${owner.workspaceId}/resources/files/root`;
-const qualified = root.replace('boxteam://workspace/', `boxteam://${owner.gatewayId}/workspace/`);
+const root = `backyard://workspace/${owner.workspaceId}/resources/files/root`;
+const qualified = root.replace('backyard://workspace/', `backyard://${owner.gatewayId}/workspace/`);
 const uri = (name, old = false, target = owner) => m.workspaceFileUri(target, (old ? qualified : root) + '/' + name, old ? qualified : root);
 const identifier = resource => ({ resource, typeId: '' });
 const body = text => m.bufferToStream(m.VSBuffer.fromString(text));
@@ -34,7 +34,7 @@ const text = async backup => (await m.streamToBuffer(backup.value)).toString();
 /** 真实文件／备份服务；仅 owner 元数据 HTTP 与编辑器组展示是明确边界。 */
 async function fixture(callback, project = path => path.replace(qualified, root).replace('/mixed/doc.json', '/Mixed/Doc.json')) {
   const files = new m.FileService(new m.NullLogService());
-  const providers = ['backup', 'boxteam-file'].map(scheme => {
+  const providers = ['backup', 'backyard-file'].map(scheme => {
     const provider = new m.InMemoryFileSystemProvider();
     files.registerProvider(scheme, provider); return provider;
   });

@@ -72,7 +72,7 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
   expect(tools).not.toContain('createInstalledPluginItem');
   expect(tools).toContain('selection: file.range');
 
-  const windowsRoot = 'C:\\work\\boxteam\\src\\clients\\workbench';
+  const windowsRoot = 'C:\\work\\backyard\\src\\clients\\workbench';
   const windowsToolsPath = `${windowsRoot}\\upstream\\${toolsPath.replaceAll('/', '\\')}`;
   const windowsTools = transformLegacyCustomizationPlugins(
     windowsRoot,
@@ -87,7 +87,7 @@ test('停用独立插件浏览视图并从管理区隐藏插件 section', async 
 
   const nonUpstream = transformLegacyCustomizationPlugins(
     windowsRoot,
-    'C:\\work\\boxteam\\reference_repo\\src\\vs\\workbench\\' + toolsPath.slice('src/vs/workbench/'.length).replaceAll('/', '\\'),
+    'C:\\work\\backyard\\reference_repo\\src\\vs\\workbench\\' + toolsPath.slice('src/vs/workbench/'.length).replaceAll('/', '\\'),
     await source(toolsPath),
     () => { throw new Error('工作台转换不得匹配上游目录外的路径'); },
   );

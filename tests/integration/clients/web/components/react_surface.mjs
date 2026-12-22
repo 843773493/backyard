@@ -53,8 +53,8 @@ try {
     const declared = request.method() === "GET";
     const data = declared && pathname === "/api/gateway/auth/local-credential" ? { token: "fixture-surface-token" }
       : declared && pathname === "/api/v1/workspace/files/roots" ? {
-        workspace_uri: "boxteam://workspace/backend_surface/resources/files/root",
-        filesystem_uri: "boxteam://gateway/gateway_surface/resources/files/root", filesystem_label: "装具文件系统",
+        workspace_uri: "backyard://workspace/backend_surface/resources/files/root",
+        filesystem_uri: "backyard://gateway/gateway_surface/resources/files/root", filesystem_label: "装具文件系统",
       } : declared && /^\/api\/v1\/sessions\/(first|second)\/file-tree-settings$/.test(pathname) ? {
         session_id: pathname.split("/")[4], session_shortcuts: [],
       } : null;
@@ -64,7 +64,7 @@ try {
   });
   await page.goto(`http://127.0.0.1:${address.port}/react_surface_harness.html`, { waitUntil: "networkidle", timeout: 30_000 });
   await page.waitForFunction(() => typeof window.reactSurfaceHarness?.mount === "function", null, { timeout: 30_000 });
-  const outsideColors = () => page.locator("#outside").evaluate(element => Array.from(element.querySelectorAll("[data-bt-surface],.auxiliary-view-body"), node => getComputedStyle(node).backgroundColor));
+  const outsideColors = () => page.locator("#outside").evaluate(element => Array.from(element.querySelectorAll("[data-bkyd-surface],.thread-resource-view-body"), node => getComputedStyle(node).backgroundColor));
   const before = await outsideColors();
   assert.deepEqual(before, ["rgb(21, 31, 41)", "rgb(21, 31, 41)", "rgb(21, 31, 41)"]);
   await page.evaluate(() => window.reactSurfaceHarness.mount());
@@ -73,30 +73,31 @@ try {
   await expect(first.getByRole("button", { name: "first 计数 0", exact: true })).toBeVisible();
   await expect(second.getByRole("button", { name: "second 计数 0", exact: true })).toBeVisible();
   assert.deepEqual(await outsideColors(), before, "产品样式泄漏到了外层工作台");
-  observations.styles = await first.locator(".boxteam-react-surface").evaluate(host => {
+  observations.styles = await first.locator(".backyard-react-surface").evaluate(host => {
     const root = host.shadowRoot;
     const color = selector => {
       const node = root?.querySelector(selector);
       if (!node) throw new Error(`样式检查缺少正向节点 ${selector}`);
       return getComputedStyle(node).backgroundColor;
     };
-    return { layout: color('[data-bt-surface="layout"]'), panel: color('[data-bt-surface="panel"]'),
-      expectedPanel: color('[data-testid="expected-panel"]'), auxiliary: color(".auxiliary-view-body") };
+    return { layout: color('[data-bkyd-surface="layout"]'), panel: color('[data-bkyd-surface="panel"]'),
+      expectedPanel: color('[data-testid="expected-panel"]'), auxiliary: color(".thread-resource-view-body") };
   });
   assert.equal(observations.styles.layout, "rgba(0, 0, 0, 0)");
   assert.equal(observations.styles.auxiliary, "rgba(0, 0, 0, 0)");
   assert.notEqual(observations.styles.panel, "rgba(0, 0, 0, 0)", "正向面板样式未加载");
   assert.equal(observations.styles.panel, observations.styles.expectedPanel);
   observations.resourceTabs = [];
-  for (const tab of ["files", "goal", "resources", "threads", "debug"]) {
+  for (const tab of ["files", "tasks", "connections", "threads", "teams", "debug"]) {
     await first.getByRole("combobox", { name: "first 资源标签", exact: true }).selectOption(tab);
-    const bodies = first.locator(".auxiliary-panel > .auxiliary-view-body");
-    await expect(bodies).toHaveCount(5);
-    await expect(first.locator(".auxiliary-panel > .auxiliary-view-body:not([hidden])")).toHaveCount(1);
+    const bodies = first.locator(".thread-resource-panel > .thread-resource-view-body");
+    const mounted = tab === "teams" ? 6 : 5;
+    await expect(bodies).toHaveCount(mounted);
+    await expect(first.locator(".thread-resource-panel > .thread-resource-view-body:not([hidden])")).toHaveCount(1);
     const colors = await bodies.evaluateAll(elements => elements.map(element => ({
-      surface: element.getAttribute("data-bt-surface"), background: getComputedStyle(element).backgroundColor,
+      surface: element.getAttribute("data-bkyd-surface"), background: getComputedStyle(element).backgroundColor,
     })));
-    assert.deepEqual(colors, Array.from({ length: 5 }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
+    assert.deepEqual(colors, Array.from({ length: mounted }, () => ({ surface: "layout", background: "rgba(0, 0, 0, 0)" })));
     observations.resourceTabs.push({ tab, colors });
   }
   const tabs = first.getByRole("tablist");
@@ -179,7 +180,7 @@ try {
       const exec = document.execCommand;
       Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
       document.execCommand = () => {
-        if (mode === "switch-focus") document.querySelector("#first .boxteam-react-surface").shadowRoot.querySelector("input").focus();
+        if (mode === "switch-focus") document.querySelector("#first .backyard-react-surface").shadowRoot.querySelector("input").focus();
         return mode !== "denied";
       };
       window.restoreClipboard = () => {
@@ -196,7 +197,7 @@ try {
     await expect(draft).toHaveValue("保留的原草稿");
     await expect(mode === "switch-focus" ? first.getByRole("textbox", { name: "first 输入", exact: true }) : draft).toBeFocused();
     const state = await page.evaluate(() => ({ temporary: document.querySelectorAll('body > textarea').length,
-      value: document.querySelector('#second .boxteam-react-surface').shadowRoot.querySelector('input').value }));
+      value: document.querySelector('#second .backyard-react-surface').shadowRoot.querySelector('input').value }));
     assert.equal(state.temporary, 0);
     observations.clipboard.push({ mode, ...state });
     await page.evaluate(() => window.restoreClipboard());
@@ -243,7 +244,7 @@ try {
     await first.getByText("安全诊断", { exact: true }).click();
     await expect(first.locator('pre')).toContainText(expected);
     await first.getByRole("button", { name: "复制安全诊断", exact: true }).click();
-    await expect(first.getByRole('status')).toHaveText('已复制');
+    await expect(first.getByRole('status', { name: '已复制', exact: true })).toBeVisible();
     assert.ok((await page.evaluate(() => navigator.clipboard.readText())).includes(expected));
     await expect(first.getByRole("note")).toHaveCount(0);
     await second.getByRole("button", { name: `second 计数 ${count}`, exact: true }).click();
@@ -262,10 +263,10 @@ try {
     await expect(second.getByRole("button", { name: `second 计数 ${count + 1}`, exact: true })).toBeVisible();
   }
   await page.evaluate(() => {
-    document.documentElement.style.setProperty("--bt-background-image", "linear-gradient(red, blue)");
+    document.documentElement.style.setProperty("--bkyd-background-image", "linear-gradient(red, blue)");
   });
   for (const region of [first, second]) {
-    assert.equal(await region.locator(".boxteam-react-surface").evaluate(host => getComputedStyle(host).getPropertyValue("--bt-background-image")), "linear-gradient(red, blue)");
+    assert.equal(await region.locator(".backyard-react-surface").evaluate(host => getComputedStyle(host).getPropertyValue("--bkyd-background-image")), "linear-gradient(red, blue)");
   }
   const beforeDispose = await page.evaluate(() => window.reactSurfaceHarness.events);
   await page.evaluate(() => window.reactSurfaceHarness.dispose());
@@ -282,9 +283,9 @@ try {
   failure = error;
   if (page) {
     try { observations.themeState = await page.evaluate(() => ({
-      hosts: Array.from(document.querySelectorAll(".boxteam-react-surface"), host => ({
+      hosts: Array.from(document.querySelectorAll(".backyard-react-surface"), host => ({
         background: getComputedStyle(host).backgroundImage,
-        pageBackground: host.style.getPropertyValue("--bt-page-background"),
+        pageBackground: host.style.getPropertyValue("--bkyd-page-background"),
         colorScheme: getComputedStyle(host).colorScheme,
       })),
     })); }

@@ -94,7 +94,7 @@ async def test_original_sources_and_owner_page_are_preserved(context_source, sea
     ))
     assert page.context == direct and page.context.matches
     assert page.result_count == 1 and page.cursor == direct.next_cursor
-    assert all(hit.source == source and hit.uri.startswith(f"boxteam://{GATEWAY}/") for hit in direct.matches)
+    assert all(hit.source == source and hit.uri.startswith(f"backyard://{GATEWAY}/") for hit in direct.matches)
     if direct.has_more:
         following = await search_service.search(request.model_copy(update={"cursor": page.cursor}), gateway_id=GATEWAY)
         assert following.context is not None and following.context.matches != direct.matches
@@ -174,7 +174,7 @@ async def test_insufficient_budget_keeps_original_query_owner_on_both_http_entri
     owner = {"resource_identity": workspace_session_inventory_identity(BACKEND_WORKSPACE_ID),
              "uri": workspace_session_inventory_uri(BACKEND_WORKSPACE_ID, gateway_authority=GATEWAY), "scope": "workspace"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=context_http), base_url="http://test",
-        headers={"X-Request-ID": "req_context_budget", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "req_context_budget", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         responses = [
             await client.post("/api/v1/context/search", json={**owner, "query": "问题", "max_chars": 256}),
             await client.post("/api/v1/search", json={"workspace_id": BACKEND_WORKSPACE_ID, "category": "context",
@@ -203,7 +203,7 @@ async def test_old_and_unified_http_entries_keep_same_revision_conflict(context_
     owner = {"resource_identity": workspace_session_inventory_identity(BACKEND_WORKSPACE_ID),
              "uri": workspace_session_inventory_uri(BACKEND_WORKSPACE_ID, gateway_authority=GATEWAY), "scope": "workspace"}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=context_http), base_url="http://test",
-        headers={"X-Request-ID": "req_context_stale", "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": "req_context_stale", "X-Backyard-Gateway-Id": GATEWAY}) as client:
         responses = [
             await client.post("/api/v1/context/search", json={**owner, "query": "问题", "revision": "stale"}),
             await client.post("/api/v1/context/read", json={**owner, "view": "inventory", "revision": "stale"}),
@@ -242,7 +242,7 @@ async def test_cursor_rejection_keeps_original_owner_across_http_entries(context
                                               "operation": "content", "match_mode": "literal", "query": "问题", "limit": 1}
     request_id = f"req_cursor_{entry}_{mutation}"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=context_http), base_url="http://test",
-        headers={"X-Request-ID": request_id, "X-BoxTeam-Gateway-Id": GATEWAY}) as client:
+        headers={"X-Request-ID": request_id, "X-Backyard-Gateway-Id": GATEWAY}) as client:
         first = await client.post(endpoint, json=request)
         assert first.status_code == 200, first.text
         page = first.json()["data"]

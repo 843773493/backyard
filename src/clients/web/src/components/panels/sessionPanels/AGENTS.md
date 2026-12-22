@@ -8,6 +8,7 @@
 - `components/panels/`：其它可停靠面板容器（对话、事件、请求、资源树、底部面板族、Agent 状态）；本目录只承载会话与子线程这一条链路。
 - `components/workspace/`：工作区文件、端口与 Gateway 工作区面板；本目录的会话面板只通过回调触发工作区动作，不实现工作区面板。
 - `components/chat/`：内嵌对话从这里复用消息正文、附件、技能与回合活动渲染，面板决定可用动作及报告定位。
+- `ArchivedThreadDirectory.tsx` 承载归档目录，目录行按钮与活动 Thread 列表共用 `ThreadDirectoryRowButton.tsx`。
 - `components/shell/`：应用外壳与工具栏；本目录只消费 AnchoredOverlay 等通用浮层，不实现外壳。
 - `state/display/`：权威数据的展示投影（资源、事件队列、Agent State、工具）；本目录不复制其展示映射。子线程状态文案来自 `state/childThreadDisplay`。
 - `state/uiSettings/`：会话侧栏持久化偏好的唯一权威；本目录只读写其中的纯函数，不另存一份集合切换实现。

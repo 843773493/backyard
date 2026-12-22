@@ -1,6 +1,6 @@
 # 目录用途
 
-BoxTeam 的默认品牌图标，供 Web 工作台、Electron、Windows 原生启动器及安装器使用。`icon-source.png` 为用户提供的原始透明图片。
+Backyard 的默认品牌图标，供 Web 工作台、Electron、Windows 原生启动器及安装器使用。`icon-source.png` 为用户提供的原始透明图片。
 
 # 可修改内容
 
@@ -13,5 +13,7 @@ BoxTeam 的默认品牌图标，供 Web 工作台、Electron、Windows 原生启
 # 规范
 
 原图保持原始字节。派生图裁去透明外沿、等比缩放至 1024 方形画布内的 960 范围并居中，保留透明背景；PNG 为 512，favicon 为 32，ICO 包含 16–256 多尺寸，ICNS 使用标准多尺寸。工作台构建发布必要派生文件至 `out/branding/`，源码开发沿相同品牌来源解析，上游图标引用由构建解析器替换。
+
+`branding.mjs` 按发行类别选择图标目录。稳定版及默认源码开发使用本目录的绿色树叶，Insiders 使用 `insiders/` 的黄色派生图。发行包只携带所选图标。
 
 Windows 原生启动器经 `launcher.rc` 嵌入同一 `icon.ico` 的全部尺寸；NSIS 的安装与卸载图标读取包内相同资源，快捷方式和应用列表引用已嵌入图标的 EXE。标题栏、欢迎页与空编辑器水印由同一开发／构建资源解析规则替换，不修改上游原件。

@@ -17,7 +17,7 @@ from app.services.infrastructure.workspace_files.store import WorkspaceFileStore
 @pytest.fixture
 def accepted_file_store(empty_workspace_scope: tuple[str, Path]) -> Iterator[WorkspaceFileStore]:
     workspace_id, workspace = empty_workspace_scope
-    root = f"boxteam://workspace/{workspace_id}/resources/files/root"
+    root = f"backyard://workspace/{workspace_id}/resources/files/root"
     store = WorkspaceFileStore(workspace, workspace_id)
     try:
         intent = WorkspaceFileMutationIntentDTO(

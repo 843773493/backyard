@@ -13,12 +13,10 @@ runtime/
 ├── prefix_compiler.py     canonical facts → Provider 请求前缀
 ├── composer.py            ContextRequestPlan 组装与 request hash
 ├── summary_compiler.py    独立摘要候选请求
-└── detail_*               受保护 detail 的 manifest、envelope、文件与保留期
+└── detail_*               受保护 detail 的 manifest、envelope 和 SQLite 正文读取
     ├── detail_manifest.py typed identity、locator 与登记记录校验
     ├── detail_payload.py  v3 envelope 编码、解析与 hash/length 校验
-    ├── detail_files.py    物理路径、非跟随读取与排他发布
-    ├── detail_store.py    detail 唯一写入/读取 owner
-    └── detail_removal.py  已批准 detail 的删除与 retention GC
+    └── detail_store.py    准备冻结正文，从 Thread SQLite 按 typed identity 读取
 ```
 
 `context_sources/` 不写持久状态；`stream_accumulator.py` 只产生内存 draft；`detail_store.py` 是唯一 detail I/O 入口。请求前缀、摘要请求和 history reconciliation 各守自己的边界，不互相维护第二份状态。

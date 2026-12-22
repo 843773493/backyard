@@ -84,7 +84,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
 ):
     case = source_case
     grouping = "aggregate"
-    path = case.workspace / ".boxteam/workspace.jsonc"
+    path = case.workspace / ".bkyd/workspace.jsonc"
     config = json.loads(path.read_text())
     workspace_settings = config["settings"]["workspace"]
     workspace_settings["runtime"]["agent"]["run"]["mode"] = "single_agent"
@@ -105,7 +105,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
             assert await case.container.config_service.reload(idempotency_key="grouping-switch")
         names = (f"group-{batch}-tracked", f"group-{batch}-snapshot")
         for name in names:
-            skill = case.workspace / ".boxteam/skills" / name / "SKILL.md"
+            skill = case.workspace / ".bkyd/skills" / name / "SKILL.md"
             skill.parent.mkdir(parents=True, exist_ok=True)
             skill.write_text(f"---\nname: {name}\ndescription: 分组验收\n---\n{name} 唯一正文 Ω\n")
         calls = await case.plan(session, [{"tool_calls": [
@@ -132,7 +132,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
                    if block.name in names]
         assert [block.name for _, _, block in members] == list(names)
         assert [ref.source_tracking_at_seal for _, ref, _ in members] == ["tracked", "untracked"]
-        assert [ref.source_revision for _, ref, _ in members] == [block.revision for _, _, block in members]
+        assert all(block.revision is None and block.base_revision is None for _, _, block in members)
         assert len({frame.ordinal for frame, _, _ in members}) == (1 if active_grouping == "aggregate" else 2)
         for _, ref, block in members:
             assert block.body == block.name + " 唯一正文 Ω\n"

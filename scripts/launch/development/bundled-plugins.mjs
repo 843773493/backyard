@@ -6,6 +6,7 @@ import { buildPluginSdk } from "../../plugins/build-sdk.mjs";
 import { pluginDirectoryDigest } from "../../plugins/artifact-directory.mjs";
 import { buildDeveloperToolsDirectory, developerToolsSourceDigest } from "../../plugins/pack-developer-tools.mjs";
 import { ALPINE_LAKE_FILES, buildAlpineLakeDirectory } from "../../../plugins/alpine-lake/assemble.mjs";
+import { TEAM_FILES, buildTeamDirectory } from "../../../plugins/team/assemble.mjs";
 
 function stampDevelopmentVersion(directory) {
   const manifestPath = path.join(directory, "plugin.jsonc");
@@ -62,6 +63,21 @@ export async function prepareDevelopmentPlugins({ projectRoot, pythonExecutable,
     } finally { rmSync(temporary, { recursive: true, force: true }); }
   }
   const theme = parse(readFileSync(path.join(themeDirectory, "plugin.jsonc"), "utf8"));
+  const teamHash = createHash("sha256");
+  for (const file of [...TEAM_FILES.map(file => `plugins/team/${file}`), "plugins/team/assemble.mjs"]) {
+    teamHash.update(file).update(readFileSync(path.join(projectRoot, file)));
+  }
+  const teamDirectory = path.join(projectRoot, "out/development-runtime/bundled-plugins", "team", teamHash.digest("hex"));
+  if (!existsSync(teamDirectory)) {
+    const temporary = `${teamDirectory}-${process.pid}`;
+    try {
+      buildTeamDirectory(temporary);
+      stampDevelopmentVersion(temporary);
+      renameSync(temporary, teamDirectory);
+    } finally { rmSync(temporary, { recursive: true, force: true }); }
+  }
+  const team = parse(readFileSync(path.join(teamDirectory, "plugin.jsonc"), "utf8"));
   return [{ package_id: manifest.package_id, package_version: manifest.version, directory: packageDirectory },
-    { package_id: theme.package_id, package_version: theme.version, directory: themeDirectory }];
+    { package_id: theme.package_id, package_version: theme.version, directory: themeDirectory },
+    { package_id: team.package_id, package_version: team.version, directory: teamDirectory }];
 }

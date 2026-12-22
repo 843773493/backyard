@@ -35,7 +35,7 @@ async def test_settings_source_editor_preserves_owner_and_draft(
     integration_workspace_root_path: str,
     integration_workspace_config_path: str,
 ) -> None:
-    prepared = os.getenv("BOXTEAM_SOURCE_WEB_ASSETS")
+    prepared = os.getenv("BACKYARD_SOURCE_WEB_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "version.json").is_file(), assets
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
@@ -58,12 +58,12 @@ async def test_settings_source_editor_preserves_owner_and_draft(
                     "password": {"type": "string", "writeOnly": True}}}}}]}
     with ZipFile(package_path, "w") as archive:
         archive.writestr("plugin.jsonc", json.dumps(manifest, ensure_ascii=False))
-    gateway_home = context.boxteam_home_for_node(request.node.nodeid)
+    gateway_home = context.backyard_home_for_node(request.node.nodeid)
     # 该场景验收安装器生成的默认父链，不沿用共享 fixture 的独立完整根节点。
     (gateway_home / "config/gateway.jsonc").unlink()
     gateway = start_gateway_process(workspace_root=workspace_root, default_backend_url=None,
-        port=ports.port(20), boxteam_home=gateway_home,
-        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BOXTEAM_WEB_ASSETS": str(assets)})
+        port=ports.port(20), backyard_home=gateway_home,
+        artifacts_dir=context.artifacts_dir / "gateway", extra_env={"BACKYARD_WEB_ASSETS": str(assets)})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=30) as client:
             health = client.get("/api/gateway/health").raise_for_status().json()["data"]
@@ -72,7 +72,7 @@ async def test_settings_source_editor_preserves_owner_and_draft(
             assert workspace_list["active_workspace"]["gateway_id"] == health["gateway_id"]
         result_path = context.artifacts_dir / "settings-source-editor.json"
         environment = os.environ | {
-            "BOXTEAM_SETTINGS_SOURCE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
+            "BACKYARD_SETTINGS_SOURCE_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{gateway.port}",
                 "artifacts": str(context.artifacts_dir), "resultPath": str(result_path), "packagePath": str(package_path)}),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
         }

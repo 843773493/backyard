@@ -37,7 +37,7 @@ export function appendSearchTrigger(container: HTMLElement, label: string) {
   const doc = container.ownerDocument;
   const button = doc.createElement('button');
   button.type = 'button';
-  button.className = 'boxteam-search-trigger';
+  button.className = 'backyard-search-trigger';
   button.setAttribute('aria-label', label);
   button.setAttribute('aria-haspopup', 'listbox');
   button.setAttribute('aria-expanded', 'false');
@@ -81,7 +81,7 @@ export class SearchDropdown extends Disposable {
       parent.append(element);
       return element;
     };
-    const listId = `boxteam-search-dropdown-list-${nextListId++}`;
+    const listId = `backyard-search-dropdown-list-${nextListId++}`;
     let update: ((content: DropdownContent<T>, preserveScroll?: boolean) => void) | undefined;
     let focusTarget: HTMLElement;
     let restoreFocus = false;
@@ -103,7 +103,7 @@ export class SearchDropdown extends Disposable {
       render: host => {
         const listeners = new DisposableStore();
         const rowHover = listeners.add(new MutableDisposable<IHoverWidget>());
-        const popup = create('div', 'boxteam-search-dropdown', host);
+        const popup = create('div', 'backyard-search-dropdown', host);
         const width = options.width ?? trigger?.getBoundingClientRect().width;
         if (width !== undefined) popup.style.setProperty('--search-dropdown-anchor-width', `${width}px`);
         popup.style.setProperty('--search-dropdown-visible-items', String(visibleItemLimit));
@@ -286,11 +286,12 @@ export class SearchDropdown extends Disposable {
     this.view.layout();
   }
 
-  close(anchor?: HTMLElement): void {
-    if (anchor && this.anchor !== anchor) return;
+  close(anchor?: HTMLElement): boolean {
     const view = this.view;
+    if (!view || (anchor && this.anchor !== anchor)) return false;
     this.view = undefined;
-    view?.dispose();
+    view.dispose();
+    return true;
   }
 
   override dispose(): void { this.close(); super.dispose(); }

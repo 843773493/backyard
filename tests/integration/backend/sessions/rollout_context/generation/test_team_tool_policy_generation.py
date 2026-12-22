@@ -10,7 +10,6 @@ import pytest
 from langchain_core.messages import messages_to_dict
 
 from app.agents.model_call_execution import ModelCallExecution
-from app.agents.policy.custom_tool_spec import TEAM_TOOL_SPECS
 from app.agents.tool_node_adapter import extract_agent_tools_by_name
 from app.core.execution_admission_context import (
     execution_admission_scope,
@@ -35,6 +34,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceOwnerKey,
 )
 from configs.runtime import read_jsonc_object
+from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.integration.backend.sessions.test_thread_runtime_runner import (
     RuntimeCase,
     _complete_job,
@@ -42,6 +42,7 @@ from tests.integration.backend.sessions.test_thread_runtime_runner import (
     runner_case,
     runtime_case,
 )
+from tests.support.rollout.request_snapshots import read_retained_request_snapshots
 
 __all__ = ["runner_case", "runtime_case"]
 
@@ -56,7 +57,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
     saver = case.runner.saver
     config = case.runner.container.config_service
     source_store = case.runner.container.workspace_activity_service.store
-    config_path = case.runner.workspace / ".boxteam" / "workspace.jsonc"
+    config_path = case.runner.workspace / ".bkyd" / "workspace.jsonc"
     retired_source_id = "instruction:team-coordination-policy"
     session_id = None
     thread_id = None
@@ -237,7 +238,7 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
         }
         assert retired_source_id not in descriptors
 
-        assemblies = saver.list_context_assemblies(session_id, thread_id)
+        assemblies = read_retained_request_snapshots(saver._storage, session_id, thread_id)
         assert len(assemblies) == step + 1
         snapshot = assemblies[-1]
         assert snapshot.execution_id == admission.execution_id
@@ -326,12 +327,12 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
                 block = blocks[-1]
                 assert isinstance(block.body, str)
                 if block.representation == "unified_diff":
-                    assert block.base_revision is not None
-                    assert apply_source_unified_diff(guidance_versions[block.base_revision], block.body) == content
+                    assert revision.previous_revision is not None
+                    assert apply_source_unified_diff(guidance_versions[revision.previous_revision], block.body) == content
                 else:
                     assert block.body == content
                 assert block.source_tracking_at_seal == "tracked"
-                guidance_versions[block.revision] = content
+                guidance_versions[revision.revision] = content
                 if revision.decision_id.startswith("source-rebuild:"):
                     assert revision.expected_control_revision is not None
                 assert control[revision.source_id].tracking_status == "tracked"

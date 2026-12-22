@@ -38,11 +38,11 @@ Web 与 Electron 共用的唯一完整 Code OSS 工作台入口。复用同级 w
 
 原 HistoryService 对已有稳定输入和 resolver 的 Thread／文件／来源／更改保存原 untyped resource input；只读 TextResourceEditorInput 只投影引用与标签，不保存模型正文。关闭、去重、移除与恢复继续用原历史存储和 URI identity，不为无文件系统 Provider 的业务资源伪造 Provider 或另建历史库；其它 scheme 保持原行为。
 
-业务文件 `boxteam-file` 沿原 WorkingCopyHistoryTracker、创建历史命令和 Timeline 保存与读取本地历史，保留 Gateway／Workspace 资源身份及原大小、启用和排除规则；不得投影为容器目录或另建文件快照库。
+业务文件 `backyard-file` 沿原 WorkingCopyHistoryTracker、创建历史命令和 Timeline 保存与读取本地历史，保留 Gateway／Workspace 资源身份及原大小、启用和排除规则；不得投影为容器目录或另建文件快照库。
 
 ConfigurationCache 继续使用原 type／key、cacheHome 与单条目队列；目录准备和正文写入必须一起排队，防止迟到保存越过后发更新或删除。目录或写入失败保留原原因，不以返回成功掩盖；本地 workbench 设置仍不重复缓存，非本地配置由原消费者更新。FolderConfiguration 的默认值／scope／信任重解析只使用已加载正文，不重新读盘刷新原文缓存；首次 provider 就绪与真实文件变化仍由原 onDidFolderConfigurationChange 更新缓存。
 
-扩展 staging／发布的目录过滤仅检查复制源内部的相对路径；源码祖先目录名不得影响结果，路径分隔符使用当前平台约定。`extensions.test.mjs` 用真实文件复制验证祖先目录、内部测试／依赖排除及上游原件不变；不代替完整扩展编译与 Workbench 页面验收。
+扩展只复制一次上游源码到 staging，过滤相对路径中的测试及依赖目录。编译后移除 staging 内的构建依赖，再把扩展目录移入制品。源码祖先目录名不得影响结果。`extensions.test.mjs` 用真实文件复制验证祖先目录、内部测试／依赖排除及上游原件不变；不代替完整扩展编译与 Workbench 页面验收。
 
 Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker／FileService 加载；根外 URL 保留原直接加载规则。Markdown 在首次生成贡献资源地址前更新同一允许根，HTTP Provider 的占位 stat 不充当缓存 validator；业务文件保留原 ETag／NotModified。字体 MIME 在原映射补齐，不复制 Worker、放宽 CSP 或建立第二份字节缓存。构建与 Vite 共用转换清单；类型检查按原 Workbench 与各扩展的宿主声明和精确依赖别名分别检查全部转换源码。
 
@@ -57,7 +57,7 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 
 原用户 Node／Web Extension Host、VSIX／Gallery 安装与专用构建脚本已退役。浏览器 scanner 只保留产品内置贡献和派生缓存，原 Worker 与 Registry 继续运行；自有包管理沿原配置及 Gateway 插件 owner。
 
-产品内置 Worker 使用随产品交付的可信同源 iframe，其无效的同源 sandbox 不作为插件隔离边界；自有用户插件仍由 Gateway 独立进程托管。窗口容器 `workbench` 不参与内置扩展的 workspaceContains 激活，业务搜索沿 `boxteam-file` 的真实工作区。浏览器文档退出通过原宿主集合同步释放内置 Worker，不登记 Web 不支持的异步 shutdown join；原 Copilot 云端自动连接与使用统计贡献不启动。
+产品内置 Worker 使用随产品交付的可信同源 iframe，其无效的同源 sandbox 不作为插件隔离边界；自有用户插件仍由 Gateway 独立进程托管。窗口容器 `workbench` 不参与内置扩展的 workspaceContains 激活，业务搜索沿 `backyard-file` 的真实工作区。浏览器文档退出通过原宿主集合同步释放内置 Worker，不登记 Web 不支持的异步 shutdown join；原 Copilot 云端自动连接与使用统计贡献不启动。
 
 没有原版 Chat／编辑会话时不创建空的异步保存任务；真实会话继续沿原存储保存。语言检测库的 CPU 分块在构建时静态合并，保留实际模型推断，不在浏览器模拟 Node require 或关闭检测。设置布局先消费细分类再消费类别父项，诊断排除主动隐藏和有意多组展示的设置，真正遗漏的类别仍报告警告。
 
@@ -69,4 +69,4 @@ Webview 允许根中的 HTTP 扩展资源沿原 `asWebviewUri`／隔离 Worker�
 
 `editorGroupTransform.mjs` 为原 IEditorOptions 增加可选 sourceGroup 和单次 sideBySideDirection，交原 finder 确定普通／侧开起点及方向；不复制锁定、复用和焦点算法。业务入口不自行查找相邻组。缺失发起组明确拒绝；未传选项的原生调用保持原行为。构建、Vite 和转换源码类型检查共用同一接缝。
 
-产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用 `resources/branding/icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。
+产品品牌在构建与 Vite 的资源解析阶段统一替换：标题栏／欢迎页的 code-icon 和四种主题的空编辑器 letterpress 均使用发行类别选中的 `icon.png`；不修改固定 upstream 的 SVG 或 CSS 原件。

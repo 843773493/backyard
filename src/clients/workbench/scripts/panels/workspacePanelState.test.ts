@@ -77,12 +77,12 @@ test('面板手动选工作区与导航激活互不联动，并写入原 Workben
   expect(workspaceContext.getSnapshot().activeId).toBe('remote/remote-workspace');
   workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: null });
   expect(fixture.selected().workspace_id).toBe('other');
-  expect(fixture.saved.get('boxteam.panel.selection.local')).toMatchObject({ target: { gateway_id: 'local' }, workspaceId: 'other' });
+  expect(fixture.saved.get('backyard.panel.selection.local')).toMatchObject({ target: { gateway_id: 'local' }, workspaceId: 'other' });
 });
 
 test('窗口重载恢复自己的目标和工作区，不恢复第二套尺寸或强制展开面板', async () => {
   const fixture = await setup();
-  fixture.saved.set('boxteam.panel.selection.local', { target: { gateway_id: 'remote', gateway_connection_id: 'connection-1', connection_kind: 'remote_gateway', name: 'Remote' }, workspaceId: 'remote-workspace' });
+  fixture.saved.set('backyard.panel.selection.local', { target: { gateway_id: 'remote', gateway_connection_id: 'connection-1', connection_kind: 'remote_gateway', name: 'Remote' }, workspaceId: 'remote-workspace' });
   fixture.createOwner();
   expect(fixture.selected().workspace_id).toBe('remote-workspace');
   expect(fixture.managementGateway('panel').gateway_connection_id).toBe('connection-1');
@@ -101,7 +101,7 @@ test('显式定位远端资源选择原 owner，不激活导航工作区', async
 test('授权深链打开精确工作区的 MCP，后续激活变化不再展开', async () => {
   const fixture = await setup('?mcp_workspace=' + encodeURIComponent(JSON.stringify(['local', 'home']))); fixture.createOwner();
   expect(fixture.selected().workspace_id).toBe('home');
-  expect(fixture.openView).toHaveBeenCalledWith('boxteam.mcp.view', true);
+  expect(fixture.openView).toHaveBeenCalledWith('backyard.mcp.view', true);
   workspaceContext.publish({ ...workspaceContext.getSnapshot(), activeId: null });
   expect(fixture.openView).toHaveBeenCalledTimes(1);
 });
@@ -114,13 +114,13 @@ test('MCP 授权深链用显式连接替换面板原有连接与名称', async (
   workspaceContext.publish({ ...workspaceContext.getSnapshot(), workspaces: fixture.workspaces.map(item => item.gateway_id === 'remote'
     ? { ...item, remote_gateways: [...item.remote_gateways, { ...item.remote_gateways[0]!, gateway_connection_id: 'connection-2', name: 'Alternate' }] }
     : item), activeId: null });
-  fixture.saved.set('boxteam.panel.selection.local', { target: { gateway_id: 'remote', gateway_connection_id: 'connection-1', connection_kind: 'remote_gateway', name: 'Original' }, workspaceId: 'remote-workspace' });
+  fixture.saved.set('backyard.panel.selection.local', { target: { gateway_id: 'remote', gateway_connection_id: 'connection-1', connection_kind: 'remote_gateway', name: 'Original' }, workspaceId: 'remote-workspace' });
 
   fixture.createOwner();
 
   expect(fixture.managementGateway('panel')).toMatchObject({ gateway_connection_id: 'connection-2', name: 'Alternate' });
   expect(fixture.selected().workspace_id).toBe('remote-workspace');
-  expect(fixture.openView).toHaveBeenCalledWith('boxteam.mcp.view', true);
+  expect(fixture.openView).toHaveBeenCalledWith('backyard.mcp.view', true);
   expect(fixture.errors).not.toHaveBeenCalled();
   expect(workspaceContext.getSnapshot().activeId).toBeNull();
 });

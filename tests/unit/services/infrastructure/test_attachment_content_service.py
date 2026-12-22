@@ -39,7 +39,7 @@ def test_video_frame_extraction_passes_bounded_timeout(monkeypatch) -> None:
             video_source=b"fake",
             content_type="video/mp4",
             attachment_name="clip.mp4",
-            attachment_uri="boxteam://workspace/test/files/clip.mp4",
+            attachment_uri="backyard://workspace/test/files/clip.mp4",
         )
 
     assert captured["startup_timeout"] == svc.VIDEO_FRAME_TIMEOUT_SECONDS
@@ -144,6 +144,6 @@ def test_attachment_relative_path_uses_explicit_target_and_missing_error_uses_ur
     assert service._read_workspace_attachment(reference) == "目标工作区".encode()
     with pytest.raises(FileNotFoundError) as failure:
         service.resolve_reference(AttachmentRef(file_id=str(root / "missing.txt")))
-    assert "boxteam://" in str(failure.value)
+    assert "backyard://" in str(failure.value)
     assert str(root) not in str(failure.value)
 

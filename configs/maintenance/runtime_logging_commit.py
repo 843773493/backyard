@@ -6,9 +6,11 @@ import hashlib
 import json
 import shutil
 import sqlite3
-from collections.abc import Callable
+import stat
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing
 from copy import deepcopy
+from os import stat_result
 from pathlib import Path
 from typing import NotRequired, TypedDict, cast
 from uuid import uuid4
@@ -25,7 +27,7 @@ from app.core.config_sources import (
     config_revision,
     read_stable_config_file,
 )
-from app.core.filesystem import fsync_directory
+from app.core.filesystem import fsync_directory, native_io_path, rename_entry_exclusive
 from app.core.sqlite_state import SQLiteProcessOwnership, sqlite_file_uri
 from app.core.workspace_identity import read_workspace_id
 from app.services.infrastructure.config.recovery import live_gateway_generations
@@ -45,6 +47,7 @@ from configs.maintenance.runtime_logging_storage import (
     migrate_database,
     migrated_active_payload,
     migrated_payload,
+    prepare_workspace_v7_maintenance_snapshot,
     prepare_workspace_v7_snapshot,
     replace_configuration_rows,
 )
@@ -88,6 +91,55 @@ def _json_bytes(value: object) -> bytes:
 
 def _digest(path: Path) -> str | None:
     return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
+def _migration_directory_entries(root: Path) -> Iterator[tuple[Path, bool]]:
+    try:
+        root_info = root.lstat()
+    except FileNotFoundError:
+        return
+
+    def visit(entry: Path, info: stat_result) -> Iterator[tuple[Path, bool]]:
+        reparse = getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        if not reparse and stat.S_ISDIR(info.st_mode):
+            yield entry, True
+            for child in sorted(entry.iterdir()):
+                yield from visit(child, child.lstat())
+        elif not reparse and stat.S_ISREG(info.st_mode) and entry != root:
+            yield entry, False
+        else:
+            raise ValueError(f"迁移目录含非普通目录或文件，保留原件: {entry}")
+
+    yield from visit(root, root_info)
+
+
+def require_migration_directory_readable(path: Path) -> None:
+    """用当前用户打开升级原件，在停旧前探测访问权限，无须读取正文或计算摘要。"""
+    try:
+        for entry, is_directory in _migration_directory_entries(native_io_path(path)):
+            if not is_directory:
+                with entry.open("rb"):
+                    pass
+    except PermissionError as error:
+        raise PermissionError(
+            error.errno, "当前用户无法读取升级原件，请检查文件权限", error.filename or str(path),
+        ) from error
+
+
+def _directory_digest(path: Path) -> str | None:
+    root = native_io_path(path)
+    entries = _migration_directory_entries(root)
+    if next(entries, None) is None:
+        return None
+    digest = hashlib.sha256(_json_bytes([".", "directory"]))
+    for entry, is_directory in entries:
+        relative = entry.relative_to(root).as_posix()
+        if is_directory:
+            digest.update(_json_bytes([relative, "directory"]))
+        else:
+            with entry.open("rb") as stream:
+                digest.update(_json_bytes([relative, hashlib.file_digest(stream, "sha256").hexdigest()]))
+    return digest.hexdigest()
 
 
 def _database_digest(connection: sqlite3.Connection) -> str:
@@ -137,7 +189,8 @@ def validate_runtime_logging_plan(
     }
     connection_entries = list(next((cast(list[dict[str, object]], item.payload["entries"])
                                     for item in plan.inputs if item.kind == "connection_identity" and item.payload), []))
-    files = {item.path: migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+    files = {item.path: migrated_payload(plan.retained_model_files.get(item.path, item.payload or {}),
+                                        item.domain, plan, connection_entries, source_key=item.key)
              for item in plan.inputs if item.kind == "file" and (
                  item.payload is not None or item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None
              )}
@@ -199,9 +252,11 @@ def validate_runtime_logging_plan(
         )
     for item in plan.inputs:
         if item.domain == "workspace" and item.kind in {"file", "source_layer"} and item.payload is not None:
-            candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
             if item.kind == "source_layer":
+                candidate = migrated_payload(item.payload, item.domain, plan, source_key=item.key)
                 candidate = cast(dict[str, object], restore_environment_secret_references(candidate))
+            else:
+                candidate = files[item.path]
             validate_config_document_payload(candidate, schema=schemas["workspace"])
     if any(item.domain == "workspace" and item.config_version == 3 for item in plan.inputs):
         from app.services.infrastructure.config_service import ConfigService
@@ -233,6 +288,11 @@ def validate_runtime_logging_plan(
                 continue
             if item.domain == "workspace" and item.config_version == 6:
                 prepare_workspace_v7_snapshot(
+                    plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
+                )
+                continue
+            if item.upgrades_dev_request_logs or item.retires_workspace_team:
+                prepare_workspace_v7_maintenance_snapshot(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )
                 continue
@@ -273,7 +333,8 @@ def _prepare(
             raise RuntimeError(f"迁移预览后配置文件已变化: {item.path}")
         if item.payload is None and not (item.domain == "gateway" and item.key == "gateway.jsonc" and plan.settings is not None):
             continue
-        payload = migrated_payload(item.payload or {}, item.domain, plan, connection_entries, source_key=item.key)
+        payload = migrated_payload(plan.retained_model_files.get(item.path, item.payload or {}),
+                                   item.domain, plan, connection_entries, source_key=item.key)
         content = _json_bytes(payload) if payload != item.payload or original.raw_bytes is None else original.raw_bytes
         assert content is not None
         before = migration_root / f"file-{index}.before"
@@ -325,7 +386,10 @@ def _publish(
 ) -> None:
     restore = restore or journal["state"] == "restoring"
     assets = journal["assets"]
-    guarded_paths = dict.fromkeys(Path(path) for path in [*journal["guards"], *(asset["path"] for asset in assets)])
+    guarded_paths = dict.fromkeys([
+        *(Path(path) for path in journal["guards"]),
+        *(Path(asset["path"]) for asset in assets if asset["kind"] != "directory_move"),
+    ])
     pointer = _json_bytes({"journal": str(journal_path)})
     for path in guarded_paths:
         marker = config_migration_marker(path)
@@ -334,6 +398,12 @@ def _publish(
     # 全部 CAS 通过后才允许写第一个资产；中断重放只接受原版或计划结果。
     for asset in assets:
         path = Path(str(asset["path"]))
+        if asset["kind"] == "directory_move":
+            original = asset["before_digest"]
+            directory_state = (_directory_digest(path), _directory_digest(Path(asset["before"])))
+            if original is None or directory_state not in ((original, None), (None, original)):
+                raise RuntimeError(f"迁移目录与冻结原件不一致，拒绝移动: {path}")
+            continue
         observed = database_digest(connections[path]) if asset["kind"] == "database" else _digest(path)
         if observed not in (asset["before_digest"], asset["after_digest"]):
             raise RuntimeError(f"迁移期间配置被外部修改，拒绝覆盖；请核对备份: {path}")
@@ -355,7 +425,15 @@ def _publish(
         path = Path(str(asset["path"]))
         content_path = Path(asset["before"] if restore else asset["after"])
         expected_digest = asset["before_digest"] if restore else asset["after_digest"]
-        if asset["kind"] == "database":
+        if asset["kind"] == "directory_move":
+            backup = Path(asset["before"])
+            source, destination = (backup, path) if restore else (path, backup)
+            if native_io_path(source).exists():
+                rename_entry_exclusive(source, destination)
+            # 重入时目录可能已移动，但两侧目录项尚未完成同步。
+            fsync_directory(destination.parent)
+            fsync_directory(source.parent)
+        elif asset["kind"] == "database":
             connection = connections[path]
             if database_digest(connection) != expected_digest:
                 with closing(_connection(content_path)) as source:
@@ -377,11 +455,11 @@ def _publish(
 
 
 def commit_runtime_logging_migration(
-    *, boxteam_home: Path, workspaces: tuple[Path, ...] = (), level: str | None = None,
+    *, backyard_home: Path, workspaces: tuple[Path, ...] = (), level: str | None = None,
     pretty: bool | None = None, project_root: Path | None = None, gateway_sqlite_path: Path | None = None,
     restore: bool = False,
 ) -> dict[str, object]:
-    home = boxteam_home.expanduser().resolve()
+    home = backyard_home.expanduser().resolve()
     workspaces = tuple(dict.fromkeys(path.expanduser().resolve() for path in workspaces))
     config_root = home / "config"
     config_root.mkdir(parents=True, exist_ok=True)
@@ -414,7 +492,7 @@ def commit_runtime_logging_migration(
                 connections[source_owner] = shared_connection
         else:
             plan = preview_runtime_logging_migration(
-                boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
+                backyard_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
             if plan.conflicts or plan.blockers:
@@ -423,7 +501,7 @@ def commit_runtime_logging_migration(
             connections = _lock_databases(paths, stack)
             # 锁后重新核对候选、claim、来源层和 active，不能沿用锁外的预览。
             locked = preview_runtime_logging_migration(
-                boxteam_home=home, workspaces=workspaces, level=level, pretty=pretty,
+                backyard_home=home, workspaces=workspaces, level=level, pretty=pretty,
                 project_root=project_root, gateway_sqlite_path=gateway_sqlite_path,
             )
             if locked != plan:

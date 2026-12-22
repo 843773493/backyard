@@ -39,7 +39,7 @@ export function copyLocalConfiguration(context, target, settings) {
   for (const file of [...files].sort()) {
     relativeFile(file);
     if (!/^\.env(?:\..+)?$/.test(path.basename(file)) && !file.endsWith("_local.jsonc")) throw new Error(`本地配置复制仅接受 .env、.env.* 或 *_local.jsonc: ${file}`);
-    if (file.split("/").some((part) => [".boxteam", "out", ".venv", "node_modules"].includes(part))) throw new Error(`本地配置清单不得复制运行数据: ${file}`);
+    if (file.split("/").some((part) => [".bkyd", "out", ".venv", "node_modules"].includes(part))) throw new Error(`本地配置清单不得复制运行数据: ${file}`);
     if (git(context.root, ["ls-files", "--error-unmatch", "--", file], { allowFailure: true }).status === 0) continue;
     const source = path.join(context.root, file);
     assertNoLinkedParents(context.root, source);

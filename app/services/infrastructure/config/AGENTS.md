@@ -43,7 +43,7 @@ app/services/infrastructure/config/
 - Workspace pending candidate 的启动契约、重启失败记录、重试、健康证明与提升/丢弃。
 - 配置事件的游标重放、消费者独立认领、投递确认与游标保留窗口校验。
 - 从生效配置解析 LLM provider（含 api_key 环境变量展开）与默认模型。
-- 读写 `${workspace_root}/.boxteam/settings/session_defaults.json` 的会话默认 Agent/provider。
+- 读写 `${workspace_root}/.bkyd/settings/session_defaults.json` 的会话默认 Agent/provider。
 - 把状态库的 active/pending 记录叠加到快照重载状态之上。
 
 # 不可修改内容
@@ -61,7 +61,7 @@ app/services/infrastructure/config/
 - 待重启协作者的状态库和配置域必须通过构造参数显式注入，回读状态只允许通过注入的 reload status provider。
 - 事件游标协作者只做逐字转发，after/limit/consumer_id 语义与越界异常必须由状态库承担，不得在本目录改写分页或吞掉 CursorGone。
 - LLM 解析协作者只接收当前不可变 `ConfigGraph`、默认 Agent id 和 schema 的叶子提供者，不得注入整个 `ConfigService` 或快照存储。Provider／Model 目录只用 `config_ref` 选择节点，选项沿该节点唯一父链解析，不恢复 defaults／overrides 二次合并；inspection 及实际调用共用解析结果。命名密钥由异步执行边界经所属 Gateway 批量解析，再在构建作用域显式绑定；同步列表查询不联网、不解密，快照只保存引用。驻留模型的代身份包含所需密钥修订号，后续 Turn 不复用旧密钥实例。
-- 会话默认值协作者复用宿主传入的 `workspace_root`，不得另造 `.boxteam` 根路径拼接，也不得自行向上推导工作区根目录。
+- 会话默认值协作者复用宿主传入的 `workspace_root`，不得另造 `.bkyd` 根路径拼接，也不得自行向上推导工作区根目录。
 - 会话默认值文件必须校验可解析、是对象且 schema 版本匹配；损坏或过期文件直接报错，不得静默回落默认值。
 - 重载状态协作者只接收快照状态的叶子提供者（无参、返回不可变 `ConfigReloadStatus`），不得注入 `ConfigSnapshotStore`，以免把候选快照构建反向拖入本目录。
 - 重载状态聚合不得抹掉快照基底的 `healthy`/`reason`/`last_error`，叠加 active/pending 只能补充字段。

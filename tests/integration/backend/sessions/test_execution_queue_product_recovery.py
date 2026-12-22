@@ -213,7 +213,7 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         control.release(head_call, "model.response_ready")
         control.release(middle_call, "model.response_ready")
         if barrier_armed:
-            control_request(json.loads(control.environment["BOXTEAM_E2E_TEST_CONTROL"]), {
+            control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {
                 "action": "release_match", "barrier_id": barrier,
             })
 

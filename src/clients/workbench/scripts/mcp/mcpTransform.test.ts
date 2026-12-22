@@ -97,7 +97,7 @@ test('实际插件管理注册只提供自有入口，搜索和安装回执仍�
     },
   );
   expect([...commands.keys()].sort()).toEqual([
-    'boxteam.plugins.installPackage', 'workbench.extensions.action.clearExtensionsSearchResults',
+    'backyard.plugins.installPackage', 'workbench.extensions.action.clearExtensionsSearchResults',
     'workbench.extensions.action.focusExtensionsView', 'workbench.extensions.action.installedExtensions',
     'workbench.extensions.action.refreshExtension', 'workbench.extensions.search',
   ].sort());
@@ -111,18 +111,18 @@ test('实际插件管理注册只提供自有入口，搜索和安装回执仍�
   } };
   await commands.get('workbench.extensions.search')!(accessor, '@mcp');
   await commands.get('workbench.extensions.action.installedExtensions')!(accessor);
-  await commands.get('boxteam.plugins.installPackage')!(accessor);
+  await commands.get('backyard.plugins.installPackage')!(accessor);
   expect(calls).toEqual(['@mcp', '', 'install', 'refresh']);
   accessorValid = true;
   calls.length = 0;
   installFailure = new Error('原安装失败');
-  await expect(commands.get('boxteam.plugins.installPackage')!(accessor)).rejects.toBe(installFailure);
+  await expect(commands.get('backyard.plugins.installPackage')!(accessor)).rejects.toBe(installFailure);
   expect(calls).toEqual(['install', 'refresh']);
   accessorValid = true;
   calls.length = 0;
   rejectRefresh = true;
   let combinedFailure: unknown;
-  try { await commands.get('boxteam.plugins.installPackage')!(accessor); }
+  try { await commands.get('backyard.plugins.installPackage')!(accessor); }
   catch (error) { combinedFailure = error; }
   expect(combinedFailure).toBeInstanceOf(AggregateError);
   expect((combinedFailure as AggregateError).errors).toEqual([installFailure, failure]);
@@ -182,7 +182,7 @@ test('语言选择器保留语言和配置选项，既不查询市场也不提�
     'ITextFileService', 'IPreferencesService', 'IConfigurationService', 'ITelemetryService'];
   const Action = new Function(...ids, 'getCodeEditor', 'EditorResourceAccessor', 'SideBySideEditor', 'Schemas',
     'getIconClassesForLanguageId', 'extname', 'basename', 'localize', javascript + '\nreturn Action;')(
-    ...ids, (control: object) => control, { getOriginalUri: () => ({ scheme: 'boxteam-file', path: '/source.ts' }) },
+    ...ids, (control: object) => control, { getOriginalUri: () => ({ scheme: 'backyard-file', path: '/source.ts' }) },
     { PRIMARY: 1 }, { untitled: 'untitled' }, () => [], () => '.ts', () => 'source.ts',
     (_key: string, message: string, ...args: string[]) => message.replace(/\{(\d+)\}/g, (_, index) => args[Number(index)] ?? ''),
   ) as new () => { run(accessor: object): Promise<void> };
@@ -416,7 +416,7 @@ test('原 Add Action 原样转交显式 URI，同一 seam 承接命令、Chat �
   const run = new Function('addWorkspaceMcpConfiguration', javascript + '\nreturn run;')(
     async (...args: unknown[]) => { calls.push(args); },
   ) as (accessor: object, configUri?: object | string) => Promise<void>;
-  const accessor = {}, folder = { scheme: 'boxteam-file', path: '/exact-root' };
+  const accessor = {}, folder = { scheme: 'backyard-file', path: '/exact-root' };
   await run(accessor);
   await run(accessor, folder);
   await run(accessor, 'file:///exact/.vscode/mcp.json');
@@ -528,7 +528,7 @@ test('插件包刷新保留原 MCP 列表查询，错误交回原命令，不再
   const panes = [{}];
   const failure = new Error('目录 HTTP 503');
   await expect(refresh.call({ panes,
-    getView: (id: string) => { expect(id).toBe('boxteam.views.extensionPackages'); return { refresh: async () => { events.push('packages'); } }; },
+    getView: (id: string) => { expect(id).toBe('backyard.views.extensionPackages'); return { refresh: async () => { events.push('packages'); } }; },
     showExtensionsViews: async (views: object[]) => { expect(views).toBe(panes); events.push('mcp'); throw failure; },
   })).rejects.toBe(failure);
   expect(events).toEqual(['packages', 'mcp']);
@@ -785,7 +785,7 @@ test('项目原列表自身接回 Extensions 隐藏作用域，恢复后隐藏�
   }) as new () => { id: string; element: { classList: { add(token: string): void } }; renderBody(container: object): void };
   const classes = new Set<string>();
   const view = new View();
-  view.id = 'boxteam.mcp.view';
+  view.id = 'backyard.mcp.view';
   view.element = { classList: { add: token => { classes.add(token); } } };
   expect(() => view.renderBody({ classList: { add() {} } })).toThrow(stop);
   expect(classes.has('extensions-viewlet')).toBe(true);

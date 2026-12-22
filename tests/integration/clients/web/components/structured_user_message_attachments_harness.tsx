@@ -12,7 +12,7 @@ const gatewayId = parameters.get("gatewayId");
 const workspaceId = parameters.get("workspaceId");
 if (!gatewayId || !workspaceId) throw new Error("附件装具缺少完整工作区 owner");
 const workspaceKey = gatewayWorkspaceKey({ gatewayId, workspaceId });
-const attachmentRoot = `boxteam://workspace/${workspaceId}/resources/session/ses_0a66466c292b7d138cb8baf7bd444745/attachments`;
+const attachmentRoot = `backyard://workspace/${workspaceId}/resources/session/ses_0a66466c292b7d138cb8baf7bd444745/attachments`;
 
 const attachments: AttachmentRef[] = [
   {

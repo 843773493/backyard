@@ -4,7 +4,7 @@ import asyncio
 import inspect
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 
 @pytest.mark.asyncio

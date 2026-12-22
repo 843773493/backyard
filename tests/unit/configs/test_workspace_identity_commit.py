@@ -222,15 +222,15 @@ def test_cli_exports_only_successful_explicit_migration(
     legacy_gateway: LegacyGateway, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     output = legacy_gateway.directory / "recovery.json"
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-workspace-identity", "--recovery-output", str(output)])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-workspace-identity", "--recovery-output", str(output)])
     main()
     report = json.loads(capsys.readouterr().out)
     assert report["state"] == "completed" and output.exists()
     assert json.loads(output.read_text())["migration_id"] == report["migration_id"]
     expanduser = Path.expanduser
     monkeypatch.setattr(Path, "expanduser", lambda path: legacy_gateway.root if path == Path("~/selected-gateway") else expanduser(path))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", "~/selected-gateway")
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", "~/selected-gateway")
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
     main()
     assert json.loads(capsys.readouterr().out) == report
 
@@ -378,11 +378,11 @@ def test_cli_reverifies_restored_source_before_new_migration(
         return await verify(preview, **options)
 
     monkeypatch.setattr(workspace_identity_migration, "verify_remote_workspace_identities", checked)
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-workspace-identity", "--restore", "--verify-remote"])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-workspace-identity", "--restore", "--verify-remote"])
     main()
     assert json.loads(capsys.readouterr().out)["state"] == "restored" and observed == []
     output = legacy_gateway.directory / "new-recovery.json"
-    monkeypatch.setattr("sys.argv", ["boxteam", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate-workspace-identity", "--verify-remote", "--recovery-output", str(output)])
     main()
     result = json.loads(capsys.readouterr().out)
     assert len(observed) == 1 and result["state"] == "completed"

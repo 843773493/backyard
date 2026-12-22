@@ -378,7 +378,7 @@ SQLite 中的 `Turn.status` 必须使用闭合集合 `open | active | completed 
 
 ### Requirement: 大型正文只保存在 JSONL
 
-系统 SHALL 将大型 canonical assistant output、工具参数、工具结果和 encrypted reasoning 正文完整保存在对应 thread rollout JSONL。SQLite 只能保存类型、状态、长度、哈希、有界投影和 offset/length；`ContextPlanDetailStore` MUST 位于由 session catalog与thread catalog/resolver定位的真实thread node下的精确相对路径 `rollout/context-plan-details/<assembly_id>/<detail_id>`，不得写入全局 `${BOXTEAM_HOME}`、workspace attachment blob store或按显示名定位。该物理 detail store 只服务已分配 assembly 的 sealed manifest；unsealed plan 不得创建或解析 assembly detail path。`detail_id` 是 assembly 内 target-local 的不可变物理叶名；sealed `detail_ref` 是不暴露物理路径、规范化为 `{session_id, thread_id, assembly_id, detail_id}` 的逻辑 typed reference，由 resolver 唯一映射到该路径，调用方不得自行拼接路径。它只允许保存 request-only prompt、middleware 输入和 assembly 诊断详情，必须绑定同一 `session_id`/`thread_id`/`assembly_id` 并受 visibility/protection、retention/GC 和显式 detail capability 控制；credential/token/secret 的存储归来源凭据 owner，attachment live 正文归原目录 owner，历史已用版本归原 immutable asset owner；detail owner 只保存其合同允许的单份精确上下文正文，sensitive 只约束访问和默认外部脱敏。detail store 不得保存可替代 canonical item正文或attachment blob的第二副本。
+系统 SHALL 将大型 canonical assistant output、工具参数、工具结果和 encrypted reasoning 正文完整保存在对应 thread rollout JSONL。SQLite 只能保存类型、状态、长度、哈希、有界投影和 offset/length；`ContextPlanDetailStore` MUST 位于由 session catalog与thread catalog/resolver定位的真实thread node下的精确相对路径 `rollout/context-plan-details/<assembly_id>/<detail_id>`，不得写入全局 `${BACKYARD_HOME}`、workspace attachment blob store或按显示名定位。该物理 detail store 只服务已分配 assembly 的 sealed manifest；unsealed plan 不得创建或解析 assembly detail path。`detail_id` 是 assembly 内 target-local 的不可变物理叶名；sealed `detail_ref` 是不暴露物理路径、规范化为 `{session_id, thread_id, assembly_id, detail_id}` 的逻辑 typed reference，由 resolver 唯一映射到该路径，调用方不得自行拼接路径。它只允许保存 request-only prompt、middleware 输入和 assembly 诊断详情，必须绑定同一 `session_id`/`thread_id`/`assembly_id` 并受 visibility/protection、retention/GC 和显式 detail capability 控制；credential/token/secret 的存储归来源凭据 owner，attachment live 正文归原目录 owner，历史已用版本归原 immutable asset owner；detail owner 只保存其合同允许的单份精确上下文正文，sensitive 只约束访问和默认外部脱敏。detail store 不得保存可替代 canonical item正文或attachment blob的第二副本。
 
 #### Scenario: 默认工具摘要
 
@@ -551,7 +551,7 @@ itemized storage SHALL 只持久化 ResourceActivationCoordinator 已冻结的 `
 
 execution/Turn 的合法性、默认冻结复用与 internal NULL 语义只引用`itemized-rollout-context` 的 requirement「Context plan 必须绑定精确资源激活快照和安全来源」合同；storage 以 owner/execution FK及可空Turn relation验证 root/model-call parent，唯一持久冻结记录保证同用户Turn的原policy/binding可恢复，不另立第二冻结owner。旧实验activation开发数据按用户授权清除，fresh库显式创建当前schema；正常运行遇到缺失/陈旧marker明确拒绝，不隐式升级/清库，也不新增旧activation版本读写或迁移兼容。独立v1显式importer不受本裁定撤销。
 
-SQLite SHALL 保存 activation snapshot catalog、resource binding manifest、assembly binding 和按 owner/execution/非空turn/model-call/revision 的定点索引；资源正文仍按 protection policy 保存到 `ContextPlanDetailStore` 或受保护 snapshot body store，不能复制进 SQLite catalog。`display_uri` 只能使用经 统一资源寻址 校验的 `boxteam://` URI，且不得含物理绝对路径、provider locator、网络 credential、memory key、query、fragment 或 userinfo；内部 `provider_locator` 只能留在 ResourceRegistry/provider 私有存储，禁止进入 rollout JSONL、SQLite history manifest、trace、hash preimage或客户端响应。虚拟 URI 是安全展示和解析入口，不是资源 identity、权限 token、dedupe key 或幂等键；所有 lookup 仍以稳定 `resource_id + revision` 和 owner/capability 为准。
+SQLite SHALL 保存 activation snapshot catalog、resource binding manifest、assembly binding 和按 owner/execution/非空turn/model-call/revision 的定点索引；资源正文仍按 protection policy 保存到 `ContextPlanDetailStore` 或受保护 snapshot body store，不能复制进 SQLite catalog。`display_uri` 只能使用经 统一资源寻址 校验的 `backyard://` URI，且不得含物理绝对路径、provider locator、网络 credential、memory key、query、fragment 或 userinfo；内部 `provider_locator` 只能留在 ResourceRegistry/provider 私有存储，禁止进入 rollout JSONL、SQLite history manifest、trace、hash preimage或客户端响应。虚拟 URI 是安全展示和解析入口，不是资源 identity、权限 token、dedupe key 或幂等键；所有 lookup 仍以稳定 `resource_id + revision` 和 owner/capability 为准。
 
 seal 必须使用 activation coordinator 已冻结且仍完整的内存 snapshot，在 `assembly_sealed` metadata-only commit 中原子写入 resource snapshot/ref manifest 与 selection；Saver、storage、history 和 projector 均不得在 seal、restore、replay、rewind、compaction 或 fork 时重新读取当前文件、网络资源、内存源，或根据 `display_uri` 解析“最新版”内容。execution snapshot固定policy和turn-bound binding；存在model-call-bound kind时，后续model call绑定parent-linked新snapshot，只替换对应binding并复用parent其余binding。任何已sealed assembly及其前缀字节保持不变，policy热更新只影响后续新用户Turn或独立internal execution，同Turn retry/resume复用原冻结事实。跨 owner fork 保留历史 activation snapshot/ref local ID和原封存事实，由目标本地 snapshot binding 校验；新的非历史 materialization 仍创建目标当前身份。不得在线读取 source owner 或按 URI 重解最新版。
 
@@ -578,11 +578,11 @@ seal 必须使用 activation coordinator 已冻结且仍完整的内存 snapshot
 #### Scenario: 私有 locator 不得进入持久历史
 
 - **WHEN** provider 使用绝对文件路径、认证网络 URL 或内存 key 取得资源
-- **THEN** storage 只保存稳定 resource identity、安全 `boxteam://` display URI、revision、hash/length、availability 和受保护正文引用；对 SQLite、JSONL、trace 和客户端响应的结构检查均不得发现原 locator 或 credential
+- **THEN** storage 只保存稳定 resource identity、安全 `backyard://` display URI、revision、hash/length、availability 和受保护正文引用；对 SQLite、JSONL、trace 和客户端响应的结构检查均不得发现原 locator 或 credential
 
 #### Scenario: 旧路径 provenance 被拒绝
 
-- **WHEN** writer、migration 以外的 runtime 或 projector 尝试写入 `/.boxteam/skills/...`、`/.boxteam/bundled-skills/...`、绝对 Skill 路径、`read_file_path` 或其它 path-based provenance 字段
+- **WHEN** writer、migration 以外的 runtime 或 projector 尝试写入 `/.bkyd/skills/...`、`/.bkyd/bundled-skills/...`、绝对 Skill 路径、`read_file_path` 或其它 path-based provenance 字段
 - **THEN** schema validation 明确拒绝该记录且不 seal assembly；系统不提供字段别名、兼容 adapter、fallback lookup 或双写
 
 ### Requirement: Context plan selection 和 contribution ordinal 必须持久化

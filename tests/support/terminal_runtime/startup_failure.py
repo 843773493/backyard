@@ -64,7 +64,7 @@ def terminal_service(integration_backend_port: int, integration_service_ports: T
         (control / "log-parent").write_text("诊断writer的原生目录冲突", encoding="utf-8")
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_startup_failure.mjs').as_uri()}")
-            env.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
+            env.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(control))
             process = start_developer_tools_plugin(
                 plugin_id="terminal", backend_port=integration_service_ports.port(47), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
                 prepared_package_root=prepared_developer_tools_package,

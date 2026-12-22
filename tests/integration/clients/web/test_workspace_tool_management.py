@@ -25,10 +25,10 @@ from tests.support.workspaces import (
 
 @pytest.fixture(autouse=True)
 def tool_management_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_TOOLS_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_TOOLS_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
 async def test_workspace_tools_without_session_use_exact_workspace_agent_owner(mcp_plugin_case: McpPluginCase) -> None:
@@ -40,13 +40,13 @@ async def test_workspace_tools_without_session_use_exact_workspace_agent_owner(m
     other = prepare_default_test_workspace(workspace_root=case.context.workspace_root / "other",
         template_root=case.context.project_root / "tests/fixtures/workspaces/default_test_workspace", fresh_identity=True)
     install_test_workspace_config(workspace_root=other,
-        config_path=case.workspace_root / ".boxteam/workspace.jsonc", schema_path=case.workspace_root / ".boxteam/workspace_schema.jsonc")
+        config_path=case.workspace_root / ".bkyd/workspace.jsonc", schema_path=case.workspace_root / ".bkyd/workspace_schema.jsonc")
     registered = (await case.client.post("/api/gateway/managed-workspaces", json={
         "root_path": str(other), "name": "工具管理 B", "create_directory": False,
     })).raise_for_status().json()["data"]
     other_id, = [item["workspace_id"] for item in registered["items"] if item["workspace_id"] != case.workspace_id]
     activated = (await case.client.post(f"/api/gateway/workspaces/{other_id}/activate",
-        headers={"X-BoxTeam-Workspace-Id": other_id})).raise_for_status().json()["data"]
+        headers={"X-Backyard-Workspace-Id": other_id})).raise_for_status().json()["data"]
     assert activated["active_workspace"]["workspace_id"] == other_id
     node = shutil.which("node")
     assert node, "工具管理界面验收需要目标 Node"
@@ -55,7 +55,7 @@ async def test_workspace_tools_without_session_use_exact_workspace_agent_owner(m
         result = await asyncio.to_thread(subprocess.run, command, cwd=case.context.project_root,
             capture_output=True, text=True, check=False, timeout=150,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                 "BOXTEAM_BROWSER_ARTIFACTS": str(artifacts), "BOXTEAM_TOOLS_FIXTURE": json.dumps({
+                 "BACKYARD_BROWSER_ARTIFACTS": str(artifacts), "BACKYARD_TOOLS_FIXTURE": json.dumps({
                      "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id, "workspaceId": case.workspace_id,
                      "activeWorkspaceId": other_id})})
     (artifacts / "browser.stdout.raw").write_text(result.stdout)

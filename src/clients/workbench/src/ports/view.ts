@@ -22,7 +22,7 @@ import { PortRenderer, describeRule, formatEndpoint, gridColumns, type GridDeleg
 import { createElement } from 'react';
 import { ReactSurface } from '../react/surface.js';
 import { PortEditor } from './editor.js';
-import workspaceStyle from '../../../web/src/styles/workspace/workspace.css?text';
+import workspaceStyle from '../../../web/src/styles/workspace/workspaceDialogs.css?text';
 import panelStyle from '../../../web/src/styles/foundation/panelShared.css?text';
 import editorStyle from './editor.css?text';
 import './view.css';
@@ -130,7 +130,7 @@ export class PortsView extends ViewPane implements GridDelegate {
   }
 
   private action(id: string, label: string, icon: string, run: () => unknown, enabled = true): IAction {
-    return toAction({ id: `boxteam.ports.${id}`, label, class: `codicon codicon-${icon}`, enabled,
+    return toAction({ id: `backyard.ports.${id}`, label, class: `codicon codicon-${icon}`, enabled,
       run: async () => { await run(); } });
   }
   toggleAction(id: string): IAction {
@@ -157,7 +157,7 @@ export class PortsView extends ViewPane implements GridDelegate {
       new Separator(),
       this.action('edit', t('hostPorts.edit'), 'edit', () => this.openEditor(id), enabled && this.model.hosts.length > 0),
       this.action('details', t('hostPorts.showDetails'), 'info', () => this.dialogs.info(this.model.name(id), describeRule(this.model, id))),
-      new SubmenuAction('boxteam.ports.copy', t('hostPorts.copyAddress'), [
+      new SubmenuAction('backyard.ports.copy', t('hostPorts.copyAddress'), [
         this.action('copy.listener', t('hostPorts.copyListener'), 'copy', () => this.clipboard.writeText(this.endpoints(id, 'listener'))),
         this.action('copy.destination', t('hostPorts.copyDestination'), 'copy', () => this.clipboard.writeText(this.endpoints(id, 'destination'))),
         this.action('copy.rule', t('hostPorts.copyRule'), 'copy', () => this.clipboard.writeText(this.endpoints(id))),

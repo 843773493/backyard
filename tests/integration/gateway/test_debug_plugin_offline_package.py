@@ -183,20 +183,20 @@ def test_debug_plugin_runs_from_prepared_offline_package(
             config_path=project_root / "configs/tests/workspace/default.jsonc",
             schema_path=project_root / "configs/workspace_schema.jsonc",
         )
-        config_path = root / ".boxteam/workspace.jsonc"
+        config_path = root / ".bkyd/workspace.jsonc"
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
         config["settings"]["workspace"].setdefault("runtime", {}).setdefault("gateway", {}).setdefault("connection", {})[
             "url"
         ] = f"http://127.0.0.1:{unused_tcp_port}"
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    boxteam_home = context.boxteam_home_for_node(request.node.nodeid)
-    seed_developer_tools_package(prepared_developer_tools_package, boxteam_home)
+    backyard_home = context.backyard_home_for_node(request.node.nodeid)
+    seed_developer_tools_package(prepared_developer_tools_package, backyard_home)
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path),
         default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=boxteam_home,
+        backyard_home=backyard_home,
         artifacts_dir=context.artifacts_dir,
     )
     evidence: list[dict[str, object]] = []
@@ -217,12 +217,12 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                 item["workspace_id"] for item in managed["items"]
                 if item["gateway_id"] == gateway_id and item["name"] == "离线 SDK Debug 验收"
             )
-            headers = {"X-BoxTeam-Workspace-Id": workspace_id}
+            headers = {"X-Backyard-Workspace-Id": workspace_id}
             source_path = f"/api/v1/workspaces/{workspace_id}/config/sources/workspace_root_mutable_override"
             document = _data(client.get(source_path, headers=headers))
             config = commentjson.loads(document["jsonc"])
             config["settings"]["workspace"].setdefault("plugins", {})["runtime"] = {"entries": [{
-                "package_id": "boxteam.developer-tools",
+                "package_id": "backyard.developer-tools",
                 "package_version": prepared_developer_tools_package.name,
                 "plugin_id": "debugging",
                 "enabled": True,
@@ -308,10 +308,10 @@ def test_debug_plugin_runs_from_prepared_offline_package(
                     for sequence, command in enumerate(("initialize", "attach", "configurationDone"), start=1):
                         connection.send(json.dumps({"type": "request", "seq": sequence, "command": command}))
                         _dap_until(connection, response_to=sequence)
-                    pauses.append(_dap_until(connection, event="stopped")["body"]["boxteamPauseGeneration"])
+                    pauses.append(_dap_until(connection, event="stopped")["body"]["backyardPauseGeneration"])
                 assert pauses[0] == pauses[1]
                 normal.send(json.dumps({"type": "request", "seq": 4, "command": "continue",
-                                        "arguments": {"threadId": 1, "boxteamPauseGeneration": pauses[0]}}))
+                                        "arguments": {"threadId": 1, "backyardPauseGeneration": pauses[0]}}))
                 deadline = time.monotonic() + 20
                 normal_lines = 0
                 continued = complete = saw_result = saw_truncation = False

@@ -11,8 +11,8 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from boxteam_plugin_sdk.failures import failure_message
-from boxteam_plugin_sdk.http import (
+from backyard_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.http import (
     verify_local_control_request,
     verify_runtime_control_token,
 )
@@ -39,7 +39,7 @@ from app.services.infrastructure.workspace_file_watch_service import (
 from app.services.infrastructure.workspace_service import WorkspaceService
 
 WORKSPACE_ID = "workspace-file-validation"
-ROOT = f"boxteam://workspace/{WORKSPACE_ID}/resources/files/root"
+ROOT = f"backyard://workspace/{WORKSPACE_ID}/resources/files/root"
 BASE = "/api/v1/workspace/files"
 REQUEST_ID = "req-file-validation"
 OPERATION_ID = "op_" + "1" * 32
@@ -63,6 +63,7 @@ ENDPOINTS = [
     ("POST", "/transfers", {**MANIFEST, "intent": INTENT}, "begin"),
     ("GET", "/operations", None, "status"),
     ("POST", "/reveal", None, "reveal_file_entry"),
+    ("GET", "/directory-revision", None, "file_directory_revision"),
 ]
 
 
@@ -73,6 +74,7 @@ def boundary_client() -> Iterator[tuple[TestClient, Mock, Mock]]:
     service = Mock(spec=WorkspaceService, workspace_id=WORKSPACE_ID)
     service.file_operations.upload_receiver.begin = AsyncMock()
     service.file_paths = Mock(workspace=Path("/explicit-unit-placeholder"), workspace_uri=ROOT)
+    service.file_paths.resolve.return_value = (service.file_paths.workspace, ROOT)
     watcher = Mock(spec=WorkspaceFileWatchService)
     application = FastAPI()
     application.add_middleware(TraceMiddleware)
@@ -86,7 +88,7 @@ def boundary_client() -> Iterator[tuple[TestClient, Mock, Mock]]:
     application.dependency_overrides[get_workspace_service] = lambda: service
     application.dependency_overrides[get_workspace_file_watch_service] = lambda: watcher
     with TestClient(application, raise_server_exceptions=False, headers={
-        "X-Request-ID": REQUEST_ID, "X-BoxTeam-Navigation-Actor": "local",
+        "X-Request-ID": REQUEST_ID, "X-Backyard-Navigation-Actor": "local",
     }) as client:
         yield client, service, watcher
 
@@ -95,6 +97,8 @@ def _request(client: TestClient, method: str, suffix: str, payload: dict[str, ob
     params = {"path": "entry.txt"}
     if suffix == "/operations":
         params = {"operation_id": OPERATION_ID, "expected_workspace_id": WORKSPACE_ID}
+    if suffix == "/directory-revision":
+        params["scope"] = "workspace"
     return client.request(method, BASE + suffix, params=params, json=payload)
 
 
@@ -234,7 +238,7 @@ def test_real_file_response_validation_can_retry_without_modifying_source(
     monkeypatch.setattr(service, "_guess_language", language)
     assert isinstance(client.app, FastAPI)
     client.app.dependency_overrides[get_workspace_service] = lambda: service
-    uri = f"boxteam://workspace/{workspace_id}/resources/files/root/entry.txt"
+    uri = f"backyard://workspace/{workspace_id}/resources/files/root/entry.txt"
     response = client.get(BASE + "/content", params={"path": uri})
     assert response.status_code == 500, response.text
     assert response.json()["message"].startswith("请求处理失败: stage=http_request, error=ValidationError, reason=")

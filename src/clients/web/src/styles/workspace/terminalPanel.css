@@ -1,0 +1,305 @@
+/* 终端是主窗口底部面板中的工作区级交互区，和 Gateway 日志共享高度与切换入口。 */
+/* 高度与标题由原生 Panel 分配，内部只划分左侧内容与右侧终端列表。 */
+.terminal-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  color: var(--bkyd-terminal-foreground);
+}
+
+.terminal-panel-final-output {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
+  text-align: left;
+  color: var(--bkyd-terminal-foreground);
+}
+
+.terminal-panel-output-screen {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--bkyd-editor-font-family, monospace);
+}
+
+.terminal-panel-output-screen > .xterm { width: 100%; height: 100%; }
+
+/* 回放与交互终端一样使用 xterm 的主题滑块。 */
+.terminal-panel-output-screen .xterm .xterm-viewport { overflow: visible; }
+.terminal-panel-output-screen .xterm-slider { border-radius: 5px; }
+
+.terminal-panel-viewer-empty button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 25px;
+  padding: 0 8px;
+  border: 1px solid var(--bkyd-input-border);
+  border-radius: var(--bkyd-radius-small);
+  background: transparent;
+  color: var(--bkyd-text-muted);
+  font: inherit;
+  font-size: var(--bkyd-font-size);
+  cursor: pointer;
+}
+
+.terminal-panel-viewer-empty button:hover {
+  background: var(--bkyd-hover-background);
+  color: var(--bkyd-text-primary);
+}
+
+.terminal-panel-frame-fallback button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 25px;
+  padding: 0 8px;
+  border: 1px solid var(--bkyd-input-border);
+  border-radius: var(--bkyd-radius-small);
+  background: transparent;
+  color: var(--bkyd-text-muted);
+  font: inherit;
+  font-size: var(--bkyd-font-size);
+  cursor: pointer;
+}
+
+.terminal-panel-content {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  container: terminal-content / inline-size;
+}
+
+.terminal-panel-list {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 40px;
+  max-width: calc(100% - 127px);
+  min-height: 0;
+  border-left: 1px solid var(--bkyd-panel-border);
+  container: terminal-list / inline-size;
+}
+
+@container terminal-content (width < 480px) {
+  .terminal-panel-list { flex: 0 0 40px !important; }
+  .terminal-panel-sash { display: none; }
+}
+
+.terminal-panel-sash {
+  flex: 0 0 7px;
+  min-width: 7px;
+  border: 0;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.terminal-panel-sash:hover,
+.terminal-panel-sash:focus-visible {
+  background: color-mix(in srgb, var(--bkyd-accent) 24%, transparent);
+  outline: none;
+}
+
+.terminal-panel-list-scroll {
+  min-height: 0;
+  overflow: auto;
+}
+
+.terminal-panel-list-row {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  min-width: 0;
+  color: var(--bkyd-text-muted);
+}
+
+.terminal-panel-list-item {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  grid-template-columns: 17px minmax(0, 1fr);
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  height: 22px;
+  padding: 0 8px;
+  border: 0;
+  font: inherit;
+  font-size: var(--bkyd-font-size);
+  background: transparent;
+  color: inherit;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.terminal-panel-list-item .terminal-panel-list-custom-icon::before {
+  content: var(--bkyd-terminal-icon-content);
+  font-family: var(--bkyd-terminal-icon-font);
+}
+
+.terminal-panel-list-row:hover,
+.terminal-panel-list-row.active {
+  background: var(--bkyd-toolbar-hover-background);
+  color: var(--bkyd-text-primary);
+}
+
+.terminal-panel-list-scroll button:focus-visible {
+  outline: 1px solid var(--bkyd-focus-border);
+  outline-offset: -1px;
+}
+
+.terminal-panel-list-action {
+  display: flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.terminal-panel-list-row:hover .terminal-panel-list-action,
+.terminal-panel-list-row:focus-within .terminal-panel-list-action { opacity: 1; }
+.terminal-panel-list-action:hover { background: var(--bkyd-toolbar-hover-background); }
+.terminal-panel-list-action:disabled { opacity: 0; cursor: default; }
+.terminal-panel-list-row:hover .terminal-panel-list-action:disabled,
+.terminal-panel-list-row:focus-within .terminal-panel-list-action:disabled { opacity: 0.4; }
+
+.terminal-panel-list-copy {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.terminal-panel-list-status {
+  flex: 0 0 auto;
+  margin-left: auto;
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
+}
+
+.terminal-panel-list-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+  font-size: inherit;
+  font-weight: normal;
+}
+
+@container terminal-list (width < 100px) {
+  .terminal-panel-list-copy,
+  .terminal-panel-list-action { display: none; }
+}
+
+.terminal-panel-empty-list {
+  padding: 18px 12px;
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  text-align: center;
+}
+
+.terminal-panel-viewer {
+  position: relative;
+  display: flex;
+  flex: 1 1 120px;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.terminal-panel-frame-slot {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.terminal-panel-frame {
+  display: block;
+  /* 与内嵌页面的 color-scheme 一致，避免浏览器给透明 iframe 补上实色画布。 */
+  color-scheme: var(--bkyd-color-scheme, light dark);
+  pointer-events: var(--bkyd-terminal-frame-pointer-events, auto);
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+
+/* iframe 长时间不就绪时的兜底层：叠在终端区域之上，给出明确说明与重试入口。 */
+.terminal-panel-frame-host {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+}
+
+.terminal-panel-frame-fallback {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
+  overflow: auto;
+  background: var(--bkyd-error-background);
+  color: var(--bkyd-error-foreground);
+  font-size: var(--bkyd-font-size-small);
+  text-align: center;
+}
+
+.terminal-panel-frame-fallback strong {
+  font-size: var(--bkyd-font-size);
+}
+
+.terminal-panel-viewer-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  padding: 24px;
+  color: var(--bkyd-text-muted);
+  font-size: var(--bkyd-font-size-small);
+  text-align: center;
+}
+
+.terminal-panel-viewer-empty strong {
+  color: var(--bkyd-text-primary);
+  font-size: var(--bkyd-font-size);
+}
+
+@media (max-width: 720px) {
+  .terminal-panel-list {
+    min-width: 0;
+  }
+
+  .terminal-panel-list-scroll button {
+    grid-template-columns: 17px minmax(0, 1fr);
+  }
+
+}

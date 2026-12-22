@@ -68,7 +68,7 @@ from tests.support.workspaces import prepare_test_workspace
 
 CUSTOM_TOOL_WORKSPACE_TEMPLATE_ITEMS = (
     "AGENTS.md",
-    ".boxteam/skills",
+    ".bkyd/skills",
 )
 BROWSER_CONTROL_SKILL_NAME = "browser-control"
 
@@ -135,7 +135,7 @@ def _browser_test_data_url() -> str:
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
-    <title>BoxTeam Browser Tool Test</title>
+    <title>Backyard Browser Tool Test</title>
     <style>
       body { font-family: sans-serif; padding: 24px; }
       #drag-source, #drop-target {
@@ -152,7 +152,7 @@ def _browser_test_data_url() -> str:
     </style>
   </head>
   <body>
-    <h1>BoxTeam Browser Tool Test</h1>
+    <h1>Backyard Browser Tool Test</h1>
     <input id="name" aria-label="name input" value="" />
     <button id="apply">Apply</button>
     <button id="alert-button">Alert</button>
@@ -166,13 +166,13 @@ def _browser_test_data_url() -> str:
           "Hello " + document.querySelector("#name").value;
       });
       document.querySelector("#alert-button").addEventListener("click", () => {
-        alert("BOXTEAM_DIALOG_CLICK");
+        alert("BACKYARD_DIALOG_CLICK");
       });
       document.querySelector("#hover-area").addEventListener("mouseenter", () => {
         document.body.dataset.hovered = "yes";
       });
       document.querySelector("#drag-source").addEventListener("dragstart", (event) => {
-        event.dataTransfer.setData("text/plain", "BOXTEAM_DRAG_OK");
+        event.dataTransfer.setData("text/plain", "BACKYARD_DRAG_OK");
       });
       document.querySelector("#drop-target").addEventListener("dragover", (event) => {
         event.preventDefault();
@@ -219,7 +219,7 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     )
     copytree(
         project_root / "plugins" / "developer-tools" / "skills" / BROWSER_CONTROL_SKILL_NAME,
-        workspace_root / ".boxteam" / "skills" / BROWSER_CONTROL_SKILL_NAME,
+        workspace_root / ".bkyd" / "skills" / BROWSER_CONTROL_SKILL_NAME,
         dirs_exist_ok=True,
     )
     return str(workspace_root)
@@ -247,7 +247,7 @@ async def browser_plugin_gateway(
 ) -> AsyncIterator[DeveloperToolsGateway]:
     run = TestRunContext.from_test_file(Path(__file__))
     workspace = Path(integration_workspace_root_path).resolve()
-    home = run.boxteam_home_for_node(request.node.nodeid)
+    home = run.backyard_home_for_node(request.node.nodeid)
     if getattr(request, "param", None) == "low-memory":
         runtime = run.runtime_root_for_node(request.node.nodeid)
         runtime.mkdir(parents=True, exist_ok=True)
@@ -322,7 +322,7 @@ async def integration_client(
     container, _session, _context = browser_runtime
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=browser_application), base_url="http://workspace.test",
-        headers={"X-Local-Token": "local-dev-token", "X-BoxTeam-Workspace-Id": container.workspace_id},
+        headers={"X-Local-Token": "local-dev-token", "X-Backyard-Workspace-Id": container.workspace_id},
     ) as client:
         yield client
 
@@ -375,7 +375,7 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
         assert detached.status_code == 200, detached.text
         resource = detached.json()["data"]
     root = Path(container.workspace_root)
-    checkpoint = root / ".boxteam/browser-manager/checkpoints" / f"{browser_id}.json"
+    checkpoint = root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json"
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     # 只在原生文件边界制造失败；创建、真实 context 关闭和终态落盘仍执行产品代码。
     checkpoint.mkdir()
@@ -390,7 +390,7 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
         expected_status = "deleted" if action == "delete" else "closed"
         assert stopped["status"] == expected_status
         assert stopped["reconciliation_status"] == "unknown"
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         saved, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert saved["status"] == expected_status and saved["reconciliation_status"] == "unknown"
         owner = container.browser_resource_owner
@@ -417,7 +417,7 @@ async def test_stop_checkpoint_failure_keeps_unknown_until_explicit_retry_is_per
     assert reconciled.status_code == 200, reconciled.text
     for lease in retained:
         assert owner._leases.get_lease(lease.lease_id).status == "settled"
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     saved, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert saved["status"] == expected_status and saved["reconciliation_status"] == "verified"
     diagnostics = _browser_plugin_log(browser_plugin_gateway)
@@ -443,7 +443,7 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     resource = response.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    checkpoint = root / ".boxteam/browser-manager/checkpoints" / f"{browser_id}.json"
+    checkpoint = root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json"
     checkpoint.mkdir(parents=True)
     transport = _browser_client(container, browser_plugin_gateway)
     failures: list[BrowserRequestError] = []
@@ -467,7 +467,7 @@ async def test_checkpoint_failure_reports_stage_without_publishing_native_path(
     assert observed["reconciliation_status"] == "verified"
     assert observed["metadata"]["resource_transition_error"] == failures[0].payload["error"]
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["resource_transition_error"] == failures[0].payload["error"]
     assert str(root) not in json.dumps(record)
@@ -508,7 +508,7 @@ async def test_download_failure_publishes_stage_without_native_storage(
     assert created.status_code == 200, created.text
     browser_id = created.json()["data"]["resource_id"]
     root = Path(container.workspace_root)
-    destination = root / ".boxteam/browser-manager/downloads" / browser_id
+    destination = root / ".bkyd/browser-manager/downloads" / browser_id
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_bytes(b"existing-directory-conflict")
     transport = _browser_client(container, browser_plugin_gateway)
@@ -543,7 +543,7 @@ return 'download-started';
         assert observed.status_code == 200, observed.text
         assert observed.json()["data"]["metadata"]["download_error"] == failure
         assert observed.headers["X-Request-ID"] == observed.json()["request_id"]
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["download_error"] == failure
         assert str(root) not in json.dumps(record)
@@ -614,9 +614,9 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     assert "checkpoint" not in listed_page
 
     summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
-    assert "BoxTeam Browser Tool Test" in str(summary["summary"])
+    assert "Backyard Browser Tool Test" in str(summary["summary"])
     assert "Apply" in str(summary["summary"])
-    assert summary["title"] == "BoxTeam Browser Tool Test"
+    assert summary["title"] == "Backyard Browser Tool Test"
     assert "browser" not in summary
     assert "refs" not in summary
 
@@ -643,7 +643,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
         )
     )
     assert activated["activePageId"] == page_id
-    assert activated["title"] == "BoxTeam Browser Tool Test"
+    assert activated["title"] == "Backyard Browser Tool Test"
     assert "summary" not in activated
     closed_popup = _json_tool_result(
         await navigate_page.ainvoke(
@@ -715,26 +715,26 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
             }
         )
     )
-    assert dropped["result"] == "BOXTEAM_DRAG_OK"
+    assert dropped["result"] == "BACKYARD_DRAG_OK"
 
     click_dialog_state = _json_tool_result(
         await click_element.ainvoke({"pageId": page_id, "selector": "#alert-button"})
     )
     pending_dialog = click_dialog_state.get("pending_dialog")
     assert isinstance(pending_dialog, dict)
-    assert pending_dialog["message"] == "BOXTEAM_DIALOG_CLICK"
+    assert pending_dialog["message"] == "BACKYARD_DIALOG_CLICK"
     assert "browser" not in click_dialog_state
     assert "pages" not in click_dialog_state
     dialog_click_result = _json_tool_result(
         await handle_dialog.ainvoke({"pageId": page_id, "acceptModal": True})
     )
-    assert "BOXTEAM_DIALOG_CLICK" in str(dialog_click_result["summary"])
+    assert "BACKYARD_DIALOG_CLICK" in str(dialog_click_result["summary"])
     assert "state" not in dialog_click_result
 
     await run_playwright_code.ainvoke(
         {
             "pageId": page_id,
-            "code": "await page.evaluate(() => setTimeout(() => alert('BOXTEAM_DIALOG_OK'), 100)); return 'scheduled';",
+            "code": "await page.evaluate(() => setTimeout(() => alert('BACKYARD_DIALOG_OK'), 100)); return 'scheduled';",
             "timeoutMs": 5000,
         }
     )
@@ -742,7 +742,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     dialog_result = _json_tool_result(
         await handle_dialog.ainvoke({"pageId": page_id, "acceptModal": True})
     )
-    assert "BOXTEAM_DIALOG_OK" in str(dialog_result["summary"])
+    assert "BACKYARD_DIALOG_OK" in str(dialog_result["summary"])
 
     screenshot = _json_tool_result(
         await screenshot_page.ainvoke({"pageId": page_id, "selector": "#result"})
@@ -811,7 +811,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     summary_text = before_reload["summary"]
     assert "仅列出部分元素" in summary_text
     assert "正文已截断" in summary_text
-    assert "BoxTeam Browser Tool Test" in summary_text
+    assert "Backyard Browser Tool Test" in summary_text
     assert len(summary_text) < 7000
     apply_ref = re.search(r'\[ref=(r\d+_e\d+)\] <button[^>]*> "Apply"', summary_text)
     assert apply_ref is not None
@@ -859,7 +859,7 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
         detached = await _recv_ws_type(websocket, "detached")
         assert detached["browserId"] == page_id
 
-    skill_root = Path(integration_workspace_root_path) / ".boxteam" / "skills"
+    skill_root = Path(integration_workspace_root_path) / ".bkyd" / "skills"
     assert {entry.name for entry in skill_root.iterdir() if entry.is_dir()} == {
         BROWSER_CONTROL_SKILL_NAME,
         "large-test-output",
@@ -910,7 +910,7 @@ async def test_agent_lists_current_browser_website_through_documented_tool(
             {
                 "url": (
                     "data:text/html;charset=utf-8,"
-                    "%3Ctitle%3EBOXTEAM_BROWSER_DISCOVERY_E2E%3C/title%3E"
+                    "%3Ctitle%3EBACKYARD_BROWSER_DISCOVERY_E2E%3C/title%3E"
                     "%3Cmain%3Ehttps%3A%2F%2Fbrowser-discovery.example%2F%3C/main%3E"
                 ),
                 "forceNew": True,
@@ -962,7 +962,7 @@ async def test_agent_lists_current_browser_website_through_documented_tool(
     assert messages_response.status_code == 200
     answer = last_assistant_message(messages_response.json()["data"]["items"])
     assert (
-        "BOXTEAM_BROWSER_DISCOVERY_E2E" in answer
+        "BACKYARD_BROWSER_DISCOVERY_E2E" in answer
         or "browser-discovery.example" in answer
     )
 
@@ -1013,10 +1013,10 @@ async def test_playwright_timeout_recovery_allows_immediate_page_actions(
             }
         )
     )
-    assert keyboard_result["result"] == "BoxTeam Browser Tool Test"
+    assert keyboard_result["result"] == "Backyard Browser Tool Test"
 
     summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
-    assert "BoxTeam Browser Tool Test" in str(summary["summary"])
+    assert "Backyard Browser Tool Test" in str(summary["summary"])
 
     screenshot = _json_tool_result(
         await screenshot_page.ainvoke({"pageId": page_id})
@@ -1043,7 +1043,7 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    native_path = str(root / ".boxteam/browser-manager" / f"injected-profile-{mode}")
+    native_path = str(root / ".bkyd/browser-manager" / f"injected-profile-{mode}")
     reason = f"injected EACCES: {native_path}"
     # 只替换第三方 Playwright 的建页边界；超时、队列、HTTP和持久化均走产品链路。
     code = (
@@ -1079,7 +1079,7 @@ async def test_injected_page_recovery_failure_keeps_native_cause_in_diagnostics(
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
     assert observed["reconciliation_status"] == "verified"
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["last_operation"]["status"] == "failed"
     assert str(root) not in json.dumps(record)
@@ -1120,7 +1120,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/native-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/native-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 通过脚本入口仅替换第三方CDP连接创建；真实注册、事件、HTTP与落盘保持产品实现。
     installed = await transport.perform(browser_id, "run", {"code": (
@@ -1167,7 +1167,7 @@ async def test_injected_registration_failure_shares_safe_http_state_and_record(
     observed = (await integration_client.get(f"/api/v1/resources/{browser_id}")).json()["data"]
     assert observed["reconciliation_status"] == "verified"
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert "stage=register_page" in record["error_message"]
     assert record["last_operation"]["status"] == "failed"
@@ -1215,7 +1215,7 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
     prepared = await transport.perform(browser_id, "navigate", {"type": "new_tab", "url": "about:blank"}, actor="agent")
     page_id = prepared["created_page_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-page-control-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-page-control-profile'}"
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
     if stage == "create_page":
         code = "const original = context.newPage; context.newPage = async function (...args) { context.newPage = original; " + failure + " };"
@@ -1263,7 +1263,7 @@ async def test_page_control_failure_keeps_native_details_in_diagnostics(
         if stage == "Page.captureScreenshot":
             # 并发截图不立即落盘；通过原控制入口发布状态，不替换失败操作事实。
             await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"]["operation_id"] == state["last_operation"]["operation_id"]
         assert f"stage={stage}" in record["last_operation"]["error"]
@@ -1308,7 +1308,7 @@ async def test_artifact_stream_and_close_failures_keep_server_available(
     artifact_id = saved["screenshot_id"]
     route = str(saved["screenshot_url"])
     root = Path(container.workspace_root)
-    file = root / ".boxteam/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
+    file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
     expected = file.read_bytes()
     transport = _browser_client(container, browser_plugin_gateway)
     # 一次性注入文件句柄/流故障；HTTP、pipeline、响应销毁及真实句柄关闭均走产品链路。
@@ -1396,7 +1396,7 @@ async def test_browser_artifact_read_failure_reports_identity_and_allows_retry(
     if kind == "screenshot":
         saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"pageId": browser_id}))
         artifact_id = saved["screenshot_id"]
-        file = root / ".boxteam/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
+        file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
         route = saved["screenshot_url"]
         expected_type = "image/png"
     else:
@@ -1418,7 +1418,7 @@ await started;
             await asyncio.sleep(0.05)
         saved, = state["downloads"]
         artifact_id = saved["download_id"]
-        file = root / ".boxteam/browser-manager/downloads" / browser_id / f"{artifact_id}-{saved['filename']}"
+        file = root / ".bkyd/browser-manager/downloads" / browser_id / f"{artifact_id}-{saved['filename']}"
         route = f"/api/browsers/{browser_id}/downloads/{artifact_id}"
         expected_type = "application/octet-stream"
     expected = file.read_bytes()
@@ -1426,7 +1426,7 @@ await started;
         assert expected.startswith(b"\x89PNG")
     else:
         assert expected.decode() == "真实下载正文"
-    state_file = root / ".boxteam/browser-manager/browsers.json"
+    state_file = root / ".bkyd/browser-manager/browsers.json"
     state_before = state_file.read_bytes()
     receipts: list[dict[str, object]] = []
     for mode, status, code in [
@@ -1502,7 +1502,7 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"page.evaluate: EACCES {root / '.boxteam/browser-manager/private-summary'}"
+    reason = f"page.evaluate: EACCES {root / '.bkyd/browser-manager/private-summary'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 仅令真实页面的摘要采集失败；操作接纳、HTTP回执、owner投影和恢复写入均由产品完成。
     installed = await transport.perform(browser_id, "run", {"code": (
@@ -1544,7 +1544,7 @@ async def test_summary_failure_keeps_native_details_out_of_receipts_and_recovery
     assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
     # read为非可见操作；由既有策略写入入口保存当前恢复事实，不替产品手写记录。
     await transport.perform(browser_id, "resource-policy", {"policy": "keep_alive"}, actor="user:http")
-    saved = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    saved = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in saved["browsers"] if item["browser_id"] == browser_id]
     assert record["last_operation"]["status"] == "failed"
     assert record["last_operation"]["error"] == failure.payload["error"]
@@ -1584,7 +1584,7 @@ async def test_text_query_failure_keeps_native_details_in_diagnostics_and_allows
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-text-query'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-text-query'}"
     transport = _browser_client(container, browser_plugin_gateway)
     await transport.perform(browser_id, "run", {"code": """
 await page.setContent('<title>文本查询</title><input id="text" value="clipboard marker"><p>find marker</p>');
@@ -1616,7 +1616,7 @@ await page.locator('#text').evaluate((input) => input.select());
         assert str(root) not in json.dumps(state)
         # clipboard是非可见交互，使用原policy writer验证其失败记录的序列化界限。
         await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
-        saved = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        saved = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in saved["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
         assert str(root) not in json.dumps(record)
@@ -1659,7 +1659,7 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-debug-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-debug-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     grant = await _grant(integration_client, browser_id, browser_context)
     async with websockets.connect(_browser_websocket_url(browser_plugin_gateway)) as websocket:
@@ -1688,7 +1688,7 @@ async def test_debug_snapshot_failure_keeps_native_details_in_diagnostics_and_al
         assert str(root) not in json.dumps(state)
         # 非排队的原policy入口发布当前操作事实，不能用手工落盘替代产品writer。
         await transport.perform(browser_id, "resource-policy", {"policy": state["resource_policy"]}, actor="agent")
-        saved = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        saved = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in saved["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
         assert str(root) not in json.dumps(record)
@@ -1736,7 +1736,7 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-dialog-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-dialog-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 由真实页面生成对话框；仅第三方 accept/dismiss 方法一次失败，不替产品写 pending 状态。
     opened = await transport.perform(browser_id, "run", {"code": (
@@ -1771,7 +1771,7 @@ async def test_dialog_failure_keeps_native_details_in_diagnostics_and_allows_ret
     assert state["pending_dialog"] == opened["browser"]["pending_dialog"]
     assert state["last_operation"]["status"] == "failed"
     assert f"stage=dialog.{method}" in state["last_operation"]["error"]
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["last_operation"] == state["last_operation"]
     assert str(root) not in json.dumps(record)
@@ -1847,7 +1847,7 @@ async def test_file_selection_failure_keeps_native_path_in_diagnostics_and_allow
         state = await transport.get_resource(browser_id)
         assert state["pending_file_chooser"] is True
         assert state["last_operation"]["status"] == "failed"
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
         assert str(root) not in json.dumps(record)
@@ -1916,7 +1916,7 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     transport = _browser_client(container, browser_plugin_gateway)
-    private_path = str(root / ".boxteam/browser-manager/private-device-profile")
+    private_path = str(root / ".bkyd/browser-manager/private-device-profile")
     reason = f"injected EACCES: {private_path}"
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
     if stage in {"device_profile_goto", "multiple", "stream_restart"}:
@@ -1973,10 +1973,10 @@ async def test_device_switch_failure_preserves_primary_and_cleanup_details(
         if stage == "restore_device_page_url":
             # 页面已提交而replaceState失败，verified只证明运行时身份，不承诺撤销导航。
             assert state["url"].split("?")[0] == url
-            assert "__boxteam_device_profile=" in state["url"]
+            assert "__backyard_device_profile=" in state["url"]
         else:
             assert state["url"] == url
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == state["last_operation"]
         assert private_path not in json.dumps(record)
@@ -2055,7 +2055,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert seeded.status_code == 200, seeded.text
     seed_id = seeded.json()["data"]["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-startup-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-startup-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
     # 只在第三方边界注入一次故障；新资源接纳、启动、清理和失败落盘仍由产品入口完成。
@@ -2108,7 +2108,7 @@ async def test_browser_startup_failure_keeps_native_details_in_diagnostics(
     assert transport_response["data"]["error_message"] == state["error_message"]
     assert state["reconciliation_status"] == "verified"
     assert state["pages"] == []
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["error_message"] == state["error_message"]
     assert str(root) not in json.dumps(record)
@@ -2159,7 +2159,7 @@ async def test_navigation_failure_keeps_native_details_in_diagnostics(
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-navigation-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-navigation-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     # 一次性替换第三方导航边界；收据、状态更新和持久化仍由真实产品入口完成。
     await transport.perform(browser_id, "run", {"code": (
@@ -2189,7 +2189,7 @@ async def test_navigation_failure_keeps_native_details_in_diagnostics(
     state = await transport.get_resource(browser_id)
     assert state["navigation_error"]["message"] == state["last_operation"]["error"]
     assert f"stage=page.{method}" in state["navigation_error"]["message"]
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert str(root) not in json.dumps(record)
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
@@ -2229,7 +2229,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    reason = f"injected EACCES: {root / '.boxteam/browser-manager/private-runtime-profile'}"
+    reason = f"injected EACCES: {root / '.bkyd/browser-manager/private-runtime-profile'}"
     transport = _browser_client(container, browser_plugin_gateway)
     command = {"expected_revision": resource["owner_revision"], "thread": resource["source_thread"]}
     failure = f"throw Object.assign(new Error({json.dumps(reason)}), {{code: 'EACCES'}});"
@@ -2288,7 +2288,7 @@ async def test_runtime_lifecycle_failure_keeps_native_cause_out_of_receipts(
         assert not pending
     transport_response = await transport._json_request("GET", f"/api/browsers/{browser_id}", None)
     assert transport_response["data"]["resource_transition_error"] == (await transport.get_resource(browser_id))["resource_transition_error"]
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert str(root) not in json.dumps(record)
     assert record["resource_transition_error"] == observed["metadata"]["resource_transition_error"]
@@ -2357,7 +2357,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     assert edited.json()["data"]["result"] == "本机文件页面"
     frozen = await integration_client.post(f"/api/v1/resources/{browser_id}/browser-operation", json={**command, "action": "freeze"})
     assert frozen.status_code == 200, frozen.text
-    checkpoint = json.loads((root / ".boxteam/browser-manager/checkpoints" / f"{browser_id}.json").read_text())
+    checkpoint = json.loads((root / ".bkyd/browser-manager/checkpoints" / f"{browser_id}.json").read_text())
     page, = checkpoint["pages"]
     assert page["url"] == url
     assert page["requested_url"] == url
@@ -2391,7 +2391,7 @@ async def test_native_file_page_url_survives_checkpoint_and_timeout_recovery(
     assert caught.value.code == "browser_tool_timeout"
     recovered = await transport.perform(browser_id, "run", {"code": "return {url: page.url(), title: await page.title()};"}, actor="agent")
     assert recovered["result"] == {"url": url, "title": "本机文件页面"}
-    records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+    records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
     record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
     assert record["url"] == url
     # 只豁免完整页面URL，不能让同一记录中的其它字段携带产物或存储位置。
@@ -2442,7 +2442,7 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
             {"pageId": page_id, "code": "return await page.title();"}
         )
     )
-    assert title["result"] == "BoxTeam Browser Tool Test"
+    assert title["result"] == "Backyard Browser Tool Test"
 
     keyboard = _json_tool_result(
         await run_playwright_code.ainvoke(
@@ -2455,7 +2455,7 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     assert keyboard["result"] == "keyboard-ok"
 
     summary = _json_tool_result(await read_page.ainvoke({"pageId": page_id}))
-    assert "BoxTeam Browser Tool Test" in str(summary["summary"])
+    assert "Backyard Browser Tool Test" in str(summary["summary"])
 
     screenshot = _json_tool_result(
         await screenshot_page.ainvoke({"pageId": page_id})
@@ -2489,7 +2489,7 @@ async def test_new_browser_page_allows_minimal_actions_without_explicit_timeout(
     recovered_summary = _json_tool_result(
         await read_page.ainvoke({"pageId": page_id})
     )
-    assert "BoxTeam Browser Tool Test" in str(recovered_summary["summary"])
+    assert "Backyard Browser Tool Test" in str(recovered_summary["summary"])
     recovered_screenshot = _json_tool_result(
         await screenshot_page.ainvoke({"pageId": page_id})
     )
@@ -2508,7 +2508,7 @@ async def test_browser_open_failure_is_exposed_as_failed_resource(
 
     with pytest.raises(ToolException) as exc_info:
         await open_page.ainvoke(
-            {"url": "http://127.0.0.1:9/boxteam-browser-open-failure"}
+            {"url": "http://127.0.0.1:9/backyard-browser-open-failure"}
         )
 
     assert "page.goto" in str(exc_info.value)
@@ -2833,7 +2833,7 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
     assert created.status_code == 200, created.text
     browser_id = created.json()["data"]["resource_id"]
     root = Path(container.workspace_root)
-    destination = root / ".boxteam/browser-manager/screenshots"
+    destination = root / ".bkyd/browser-manager/screenshots"
     parked = destination.with_name(f"{destination.name}-{browser_id}-backup")
     if destination.exists():
         destination.rename(parked)
@@ -2863,7 +2863,7 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         assert observed.headers["X-Request-ID"] == observed.json()["request_id"]
         assert observed.json()["data"]["reconciliation_status"] == "verified"
         assert container.browser_resource_owner._leases.leases_for_resource(browser_id) == []
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert str(root) not in json.dumps(record)
         assert "screenshot_error" not in record
@@ -2923,7 +2923,7 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
             )[1]
             assert accepted.id == record.input.message_id
             assert accepted.content == "运行真实 工作区资源工具"
-            async with ThreadExecutionHolderGate(workspace / ".boxteam/sessions").lock_for(session_id, thread_id) as competing:
+            async with ThreadExecutionHolderGate(workspace / ".bkyd/sessions").lock_for(session_id, thread_id) as competing:
                 assert competing.acquired is False
             if previous is not None:
                 prior_session, prior_thread, prior_job = previous
@@ -2933,7 +2933,7 @@ async def test_tool_runtime_reentry_retains_cancelled_queue_and_releases_holder(
             facts.append({"session_id": session_id, "thread_id": thread_id, "job_id": admission.job_id,
                           "message_id": record.input.message_id, "claim_generation": record.claim_generation})
             previous = session_id, thread_id, admission.job_id
-        async with ThreadExecutionHolderGate(workspace / ".boxteam/sessions").lock_for(session_id, thread_id) as released:
+        async with ThreadExecutionHolderGate(workspace / ".bkyd/sessions").lock_for(session_id, thread_id) as released:
             assert released.acquired is True
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
     (artifacts / f"tool-runtime-reentry-{time.time_ns()}.json").write_text(
@@ -3006,7 +3006,7 @@ async def test_script_native_failure_keeps_paths_out_of_http_and_operation_recor
         assert observed["metadata"]["last_operation"]["status"] == "failed"
         assert observed["metadata"]["last_operation"]["error"] == receipts[0]["error"]
         assert str(root) not in json.dumps(observed)
-        records = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())
+        records = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())
         record, = [item for item in records["browsers"] if item["browser_id"] == browser_id]
         assert record["last_operation"] == observed["metadata"]["last_operation"]
         assert str(root) not in json.dumps(record)
@@ -3050,7 +3050,7 @@ async def test_state_publish_failure_reports_workspace_stage_and_allows_explicit
     resource = created.json()["data"]
     browser_id = resource["resource_id"]
     root = Path(container.workspace_root)
-    state_file = root / ".boxteam/browser-manager/browsers.json"
+    state_file = root / ".bkyd/browser-manager/browsers.json"
     published_bytes = state_file.read_bytes()
     backup = state_file.with_suffix(".published-test-backup")
     state_file.rename(backup)

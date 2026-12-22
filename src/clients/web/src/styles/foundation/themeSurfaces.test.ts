@@ -16,30 +16,30 @@ describe("顶层语义表面", () => {
     const css = await Bun.file(new URL("./themeSurfaces.css", import.meta.url)).text();
 
     for (const token of [
-      "--bt-canvas-background",
-      "--bt-chrome-surface",
-      "--bt-workspace-surface",
-      "--bt-panel-surface",
-      "--bt-floating-surface",
-      "--bt-critical-surface",
-      "--bt-surface-backdrop-filter",
-      "--bt-chrome-backdrop-filter",
-      "--bt-workspace-backdrop-filter",
+      "--bkyd-canvas-background",
+      "--bkyd-chrome-surface",
+      "--bkyd-workspace-surface",
+      "--bkyd-panel-surface",
+      "--bkyd-floating-surface",
+      "--bkyd-critical-surface",
+      "--bkyd-surface-backdrop-filter",
+      "--bkyd-chrome-backdrop-filter",
+      "--bkyd-workspace-backdrop-filter",
     ]) {
       expect(css).toContain(`var(${token})`);
     }
-    expect(css).not.toContain("--bt-page-background");
-    expect(css).not.toContain("--bt-panel-background");
+    expect(css).not.toContain("--bkyd-page-background");
+    expect(css).not.toContain("--bkyd-panel-background");
     expect(css).not.toContain("--vscode-");
   });
 
   test("布局宿主透明且大面积工作区不叠加内容面板", async () => {
     const css = await Bun.file(new URL("./themeSurfaces.css", import.meta.url)).text();
 
-    expect(css).toMatch(/\[data-bt-surface="layout"\][\s\S]*?background:\s*transparent/);
+    expect(css).toMatch(/\[data-bkyd-surface="layout"\][\s\S]*?background:\s*transparent/);
     // 新宿主实际应用完整产品样式且不影响外层的行为，由 react_surface.mjs 验证。
     expect(css).toMatch(
-      /\[data-bt-surface="workspace"\][\s\S]*?backdrop-filter:\s*var\(--bt-workspace-backdrop-filter\)/,
+      /\[data-bkyd-surface="workspace"\][\s\S]*?backdrop-filter:\s*var\(--bkyd-workspace-backdrop-filter\)/,
     );
   });
 
@@ -49,28 +49,28 @@ describe("顶层语义表面", () => {
       Bun.file(new URL("./workbenchLayout.css", import.meta.url)).text(),
     ]);
     const contractStart = surfaceCss.indexOf(
-      ".auxiliary-panel > .auxiliary-view-body",
+      ".thread-resource-panel > .thread-resource-view-body",
     );
     const contractEnd = surfaceCss.indexOf("}", contractStart);
     const contract = surfaceCss.slice(contractStart, contractEnd + 1);
 
     expect(contractStart).toBeGreaterThanOrEqual(0);
     for (const selector of [
-      ".auxiliary-panel > .auxiliary-view-body",
-      ".auxiliary-resources-body > .resource-panel",
-      ".auxiliary-resources-body .panel-list",
-      ".auxiliary-resources-body .resource-tree",
-      ".auxiliary-resources-body .empty-state",
+      ".thread-resource-panel > .thread-resource-view-body",
+      ".thread-resource-runtime-body > .resource-panel",
+      ".thread-resource-runtime-body .panel-list",
+      ".thread-resource-runtime-body .resource-tree",
+      ".thread-resource-runtime-body .empty-state",
     ]) {
       expect(contract).toContain(selector);
     }
     expect(contract).toMatch(/background:\s*transparent/);
-    // 所有五个真实资源标签的 surface 及计算背景色由 react_surface.mjs 逐项核对。
+    // 所有六个真实资源标签的 surface 及计算背景色由 react_surface.mjs 逐项核对。
     expect(layoutCss).not.toMatch(
-      /\.auxiliary-resources-body\s*\{[^}]*background:/,
+      /\.thread-resource-runtime-body\s*\{[^}]*background:/,
     );
     expect(layoutCss).not.toMatch(
-      /\.auxiliary-resources-body\s+\.(?:resource-panel|panel-list|empty-state)\s*\{[^}]*background:/,
+      /\.thread-resource-runtime-body\s+\.(?:resource-panel|panel-list|empty-state)\s*\{[^}]*background:/,
     );
   });
 
@@ -78,15 +78,15 @@ describe("顶层语义表面", () => {
     const themeCss = await Bun.file(new URL("./theme.css", import.meta.url)).text();
     const overlayOpacity = 0.44;
     const chromeVisibility =
-      (1 - overlayOpacity) * (1 - surfaceOpacity(themeCss, "--bt-chrome-surface"));
+      (1 - overlayOpacity) * (1 - surfaceOpacity(themeCss, "--bkyd-chrome-surface"));
     const workspaceVisibility =
-      (1 - overlayOpacity) * (1 - surfaceOpacity(themeCss, "--bt-workspace-surface"));
-    const panelOpacity = surfaceOpacity(themeCss, "--bt-panel-surface");
+      (1 - overlayOpacity) * (1 - surfaceOpacity(themeCss, "--bkyd-workspace-surface"));
+    const panelOpacity = surfaceOpacity(themeCss, "--bkyd-panel-surface");
 
     expect(chromeVisibility).toBeGreaterThanOrEqual(0.12);
     expect(workspaceVisibility).toBeGreaterThanOrEqual(0.18);
     expect(panelOpacity).toBeGreaterThanOrEqual(0.8);
-    expect(themeCss).toMatch(/--bt-workspace-backdrop-filter:\s*none/);
+    expect(themeCss).toMatch(/--bkyd-workspace-backdrop-filter:\s*none/);
   });
 
 });

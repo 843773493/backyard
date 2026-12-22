@@ -98,7 +98,7 @@ async def test_real_release_retains_completed_failure_when_peer_receipt_expires(
                 assert healthy is not None and healthy.status == "deleted"
                 assert not cold_ledger.leases_for_resource(ids[2])
                 assert not any(owner._resource_lock(rid).locked() for rid in ids)
-                persisted = json.loads((root / f".boxteam/{kind}-manager/{kind}s.json").read_text())
+                persisted = json.loads((root / f".bkyd/{kind}-manager/{kind}s.json").read_text())
                 assert {item[f"{kind}_id"] for item in persisted[f"{kind}s"]} == set(ids)
                 for item in persisted[f"{kind}s"]:
                     assert item["status"] == "deleted" and item["reconciliation_status"] == "verified"

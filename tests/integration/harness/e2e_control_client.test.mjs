@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { testControl } from "../../support/e2e_control/browser_client.mjs";
 
 async function withControlServer(respond, exercise) {
-  const previousAddress = process.env.BOXTEAM_E2E_TEST_CONTROL;
+  const previousAddress = process.env.BACKYARD_E2E_TEST_CONTROL;
   const requests = [];
   const sockets = new Set();
   const server = createServer((socket) => {
@@ -27,13 +27,13 @@ async function withControlServer(respond, exercise) {
       server.once("error", reject);
       server.listen(0, "127.0.0.1", resolve);
     });
-    process.env.BOXTEAM_E2E_TEST_CONTROL = JSON.stringify({
+    process.env.BACKYARD_E2E_TEST_CONTROL = JSON.stringify({
       host: "127.0.0.1", port: server.address().port, token: "isolated-control-token",
     });
     await exercise(requests);
   } finally {
-    if (previousAddress === undefined) delete process.env.BOXTEAM_E2E_TEST_CONTROL;
-    else process.env.BOXTEAM_E2E_TEST_CONTROL = previousAddress;
+    if (previousAddress === undefined) delete process.env.BACKYARD_E2E_TEST_CONTROL;
+    else process.env.BACKYARD_E2E_TEST_CONTROL = previousAddress;
     for (const socket of sockets) socket.destroy();
     await new Promise((resolve) => server.close(resolve));
   }
@@ -59,7 +59,7 @@ describe("测试控制客户端单行回执", () => {
       });
       try {
         await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-        process.env.BOXTEAM_E2E_TEST_CONTROL = JSON.stringify({
+        process.env.BACKYARD_E2E_TEST_CONTROL = JSON.stringify({
           host: "127.0.0.1", port: server.address().port, token: "parse-error-test",
         });
         let caught;

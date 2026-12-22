@@ -10,11 +10,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from bisect import bisect_left
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from contextlib import nullcontext
 
 from app.domain.itemized.execution_admission import ExecutionAdmission
-from app.domain.itemized.identity.detail_ref import DetailRef
 from app.domain.itemized.resource_activation import (
     ResourceActivationContractError,
     ResourceActivationPolicySnapshot,
@@ -31,19 +30,20 @@ from app.services.infrastructure.rollout_context.activation.common import (
     LINEAGE_BODY_UNAVAILABLE_CODE,
     SNAPSHOT_COLUMNS,
     SNAPSHOT_CONFLICT_CODE,
+    LineageIndex,
+    ReadIndexedLineage,
     ResourceActivationStoreError,
     _detail_ref_from_key,
     _detail_ref_key,
-    _lineage_by_resource,
-    _member_bindings_for_resource,
     _optional_detail_ref_from_key,
-    _source_lineage_ref_for_binding,
 )
 from app.services.infrastructure.rollout_context.activation.schema import (
     require_resource_activation_schema,
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
+    RESOURCE_BODY_OWNER,
     DetailUnavailableError,
+    resource_body_detail_id,
 )
 from app.services.infrastructure.rollout_context.storage.catalog.history_scope import (
     current_scope,
@@ -122,7 +122,8 @@ def binding_assembly_id(
     binding: ResourceProvenanceRef,
     *,
     storage_owner: tuple[str, str],
-    read_lineage_manifest: Callable[[DetailRef], tuple[Mapping[str, object], str]],
+    checkpoint_ns: str,
+    read_lineage: ReadIndexedLineage,
 ) -> str:
     """当前 catalog 验证历史正文归属；继承和重试不改写原 DetailRef。"""
     if not isinstance(snapshot, ResourceActivationSnapshotRef) or not isinstance(
@@ -148,8 +149,13 @@ def binding_assembly_id(
     ref = binding.detail_ref
     if ref is not None:
         ref.require_owner(root.owner_session_id, root.owner_thread_id)
+        if ref.assembly_id == RESOURCE_BODY_OWNER:
+            if binding.content_hash is None or ref.detail_id != resource_body_detail_id(checkpoint_ns, binding.content_hash):
+                raise ResourceActivationStoreError(HASH_MISMATCH_CODE, "共享资源正文 identity 与 binding 摘要不一致")
+            return RESOURCE_BODY_OWNER
     if ref is None or ref.assembly_id == root.activation_snapshot_id:
         return root.activation_snapshot_id
+    # TODO: 0.0.90 等已发行快照的正文归属原 execution。待支持来源不再包含该格式后移除旧 retry 校验。
     if root.turn_id is None or root.snapshot_kind != "execution":
         raise ResourceActivationStoreError(
             HASH_MISMATCH_CODE, "internal/model_call binding 不得借用其它冻结 snapshot 正文",
@@ -181,20 +187,16 @@ def binding_assembly_id(
         )
     lineage_ref = _detail_ref_from_key(row[-2], field="lineage_detail_ref")
     lineage_ref.require_owner(root.owner_session_id, root.owner_thread_id)
-    manifest, manifest_digest = read_lineage_manifest(lineage_ref)
+    lineages, manifest_digest = read_lineage(lineage_ref)
     if manifest_digest != row[-1]:
         raise ResourceActivationStoreError(
             HASH_MISMATCH_CODE, "retry 原冻结 lineage manifest digest 不一致",
         )
-    lineages = _lineage_by_resource(manifest)
-    lineage = _source_lineage_ref_for_binding(
-        lineages, resource_id=binding.resource_id,
-        expected_ordinal=binding.activation_ordinal,
-        expected_digest=binding.source_lineage_digest,
+    lineage = lineages.require_binding(
+        resource_id=binding.resource_id, ordinal=binding.activation_ordinal,
+        digest=binding.source_lineage_digest,
     )
-    if lineage != binding.source_lineage_ref or _member_bindings_for_resource(
-        lineages, resource_id=binding.resource_id,
-    ) != binding.members:
+    if lineage.source != binding.source_lineage_ref or lineage.members != binding.members:
         raise ResourceActivationStoreError(
             HASH_MISMATCH_CODE, "retry binding 的完整 protected 成员/lineage 事实不一致",
         )
@@ -228,7 +230,7 @@ class ResourceActivationReadMixin:
                 activation_snapshot_id=activation_snapshot_id,
             )
             return self._build_snapshot(
-                raw, read_lineage_manifest=lambda ref: self._lineage_body.read_lineage_manifest(
+                raw, read_lineage=lambda ref: self._lineage_body.read_indexed_lineage(
                     detail_ref=ref, checkpoint_ns=checkpoint_ns,
                     storage_owner=(session_id, thread_id), snapshot=snapshot,
                 ),
@@ -262,7 +264,7 @@ class ResourceActivationReadMixin:
                 activation_snapshot_id=strict_text(row[0], field="activation_snapshot_id"),
             )
             return self._build_snapshot(
-                raw, read_lineage_manifest=lambda ref: self._lineage_body.read_lineage_manifest(
+                raw, read_lineage=lambda ref: self._lineage_body.read_indexed_lineage(
                     detail_ref=ref, checkpoint_ns=checkpoint_ns,
                     storage_owner=(session_id, thread_id), snapshot=snapshot,
                 ),
@@ -321,7 +323,7 @@ class ResourceActivationReadMixin:
                 activation_snapshot_id=strict_text(row[0], field="activation_snapshot_id"),
             )
             return self._build_snapshot(
-                raw, read_lineage_manifest=lambda ref: self._lineage_body.read_lineage_manifest(
+                raw, read_lineage=lambda ref: self._lineage_body.read_indexed_lineage(
                     detail_ref=ref, checkpoint_ns=checkpoint_ns,
                     storage_owner=(admission.session_id, admission.thread_id), snapshot=snapshot,
                 ),
@@ -358,8 +360,7 @@ class ResourceActivationReadMixin:
     ) -> Mapping[str, object] | None:
         """只读查找 assembly activation 绑定；无 activation 事实时返回 None。
 
-        当前 schema 的无行表示该 assembly 未绑定；缺失/旧 marker、hash 冲突、
-        snapshot 缺失或正文被 retention 清理都显式失败。
+        退役请求的绑定已回收时报告正文不可用。无绑定的未退役请求返回 None。
         """
 
         thread_id = self._storage.storage.fork_paths.thread_identity(session_id, thread_id)
@@ -372,49 +373,45 @@ class ResourceActivationReadMixin:
             self._storage.storage._require_current_rollout_format(connection)
             self.require_schema(connection)
             row = connection.execute(
-                f"SELECT {','.join(ASSEMBLY_BINDING_COLUMNS)} "
-                "FROM resource_activation_assembly_bindings "
+                f"SELECT {','.join(ASSEMBLY_BINDING_COLUMNS)}, "
+                "execution_id,turn_id,plan_hash,request_hash,replay_retired_at FROM context_assemblies "
                 "WHERE assembly_id = ?",
                 (assembly_id,),
             ).fetchone()
             if row is None:
                 return None
-            record = dict(zip(ASSEMBLY_BINDING_COLUMNS, row, strict=True))
-            historical_owner = (
-                strict_text(record["session_id"], field="session_id"),
-                strict_text(record["thread_id"], field="thread_id"),
-            )
+            _, owner_session, owner_thread, activation_id, execution_id, turn_id, plan_hash, request_hash, retired_at = row
+            if activation_id is None and retired_at is None:
+                return None
+            historical_owner = (strict_text(owner_session, field="session_id"), strict_text(owner_thread, field="thread_id"))
             require_historical_scope(
                 connection, *historical_owner, current_owner=(session_id, thread_id),
             )
+            if activation_id is None:
+                raise ResourceActivationStoreError(
+                    LINEAGE_BODY_UNAVAILABLE_CODE, f"请求已退役，资源激活正文不可用: {assembly_id}",
+                )
             raw = self._read_raw_snapshot(
                 connection,
                 session_id=historical_owner[0],
                 thread_id=historical_owner[1],
-                activation_snapshot_id=strict_text(
-                    record["activation_snapshot_id"],
-                    field="activation_snapshot_id",
-                ),
+                activation_snapshot_id=strict_text(activation_id, field="activation_snapshot_id"),
             )
-            assembly_owner = connection.execute(
-                "SELECT session_id, thread_id, execution_id, turn_id, plan_hash, request_hash "
-                "FROM context_assemblies WHERE assembly_id = ?",
-                (assembly_id,),
-            ).fetchone()
             activation = self._build_snapshot(
-                raw, read_lineage_manifest=lambda ref: self._lineage_body.read_lineage_manifest(
+                raw, read_lineage=lambda ref: self._lineage_body.read_indexed_lineage(
                     detail_ref=ref, checkpoint_ns=checkpoint_ns,
                     storage_owner=(session_id, thread_id), snapshot=read_snapshot,
                 ),
             )
-        if assembly_owner is None or assembly_owner[:4] != (
+        if (*historical_owner, execution_id, turn_id) != (
             activation.owner_session_id, activation.owner_thread_id,
             activation.execution_id, activation.turn_id,
         ):
             raise ResourceActivationStoreError(
                 SNAPSHOT_CONFLICT_CODE, f"assembly 与 activation 真实 owner 不一致: {assembly_id}"
             )
-        return {**record, "plan_hash": assembly_owner[4], "request_hash": assembly_owner[5], "snapshot": activation}
+        record = dict(zip(ASSEMBLY_BINDING_COLUMNS, row[:4], strict=True))
+        return {**record, "plan_hash": plan_hash, "request_hash": request_hash, "snapshot": activation}
 
     def _read_raw_snapshot(
         self,
@@ -483,14 +480,14 @@ class ResourceActivationReadMixin:
 
     def _build_snapshot(
         self, raw: Mapping[str, object], *,
-        read_lineage_manifest: Callable[[DetailRef], tuple[Mapping[str, object], str]],
+        read_lineage: ReadIndexedLineage,
     ) -> ResourceActivationSnapshotRef:
         record = raw["record"]
         assert isinstance(record, dict)
         parent_raw = raw["parent"]
         parent = (
             self._build_snapshot(
-                parent_raw, read_lineage_manifest=read_lineage_manifest,
+                parent_raw, read_lineage=read_lineage,
             )
             if isinstance(parent_raw, dict)
             else None
@@ -505,7 +502,7 @@ class ResourceActivationReadMixin:
         thread_id = strict_text(record["thread_id"], field="thread_id")
         body_ref.require_owner(session_id, thread_id)
         try:
-            manifest, manifest_digest = read_lineage_manifest(body_ref)
+            lineages, manifest_digest = read_lineage(body_ref)
         except (KeyError, DetailUnavailableError) as error:
             # retention/权限/篡改导致正文不可用时必须显式 loss，绝不按同名新资源
             # 或空 manifest 重建 lineage。
@@ -519,13 +516,12 @@ class ResourceActivationReadMixin:
                 "受保护 lineage manifest digest 与 catalog 不一致: "
                 f"{activation_snapshot_id}",
             )
-        lineages = _lineage_by_resource(manifest)
         binding_rows = raw["binding_rows"]
         assert isinstance(binding_rows, tuple)
         bindings = tuple(
             self._binding_from_row(row, lineages=lineages) for row in binding_rows
         )
-        if set(lineages) != {binding.resource_id for binding in bindings}:
+        if lineages.entries.keys() != {binding.resource_id for binding in bindings}:
             raise ResourceActivationStoreError(
                 HASH_MISMATCH_CODE, "受保护 lineage manifest 与 binding 资源集合不一致",
             )
@@ -576,7 +572,7 @@ class ResourceActivationReadMixin:
 
     @staticmethod
     def _binding_from_row(
-        row: tuple[object, ...], *, lineages: Mapping[str, Mapping[str, object]]
+        row: tuple[object, ...], *, lineages: LineageIndex
     ) -> ResourceProvenanceRef:
         record = dict(zip(BINDING_COLUMNS, row, strict=True))
         resource_id = strict_text(record["resource_id"], field="resource_id")
@@ -586,12 +582,7 @@ class ResourceActivationReadMixin:
         expected_digest = strict_text(
             record["source_lineage_digest"], field="source_lineage_digest"
         )
-        lineage = _source_lineage_ref_for_binding(
-            lineages,
-            resource_id=resource_id,
-            expected_ordinal=ordinal,
-            expected_digest=expected_digest,
-        )
+        lineage = lineages.require_binding(resource_id=resource_id, ordinal=ordinal, digest=expected_digest)
         return ResourceProvenanceRef(
             resource_id=resource_id,
             display_uri=strict_optional_text(record["display_uri"], field="display_uri"),
@@ -606,7 +597,7 @@ class ResourceActivationReadMixin:
             content_hash=strict_optional_text(
                 record["content_hash"], field="content_hash"
             ),
-            source_lineage_ref=lineage,
+            source_lineage_ref=lineage.source,
             source_lineage_digest=expected_digest,
             activation_ordinal=ordinal,
             effective_boundary=strict_text(
@@ -622,7 +613,7 @@ class ResourceActivationReadMixin:
             detail_ref=_optional_detail_ref_from_key(
                 record["detail_ref"], field="detail_ref"
             ),
-            members=_member_bindings_for_resource(lineages, resource_id=resource_id),
+            members=lineage.members,
         )
 
 

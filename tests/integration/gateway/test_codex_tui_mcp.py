@@ -105,7 +105,7 @@ def codex_tui_mcp_parameters(monkeypatch: pytest.MonkeyPatch) -> dict[str, objec
     values: list[str] = []
 
     def private_reference(value: str) -> str:
-        name = f"BOXTEAM_CODEX_TUI_PARAMETER_{len(values)}"
+        name = f"BACKYARD_CODEX_TUI_PARAMETER_{len(values)}"
         values.append(value)
         monkeypatch.setenv(name, value)
         return "${" + name + "}"
@@ -167,7 +167,7 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
     service = {
         "gateway_id": case.gateway_id,
         "workspace_id": case.workspace_id,
-        "package_id": "boxteam.mcp-stdio",
+        "package_id": "backyard.mcp-stdio",
         "package_version": case.package_version,
         "plugin_id": "stdio",
         "service_id": "mcp",
@@ -175,10 +175,10 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
     await _publish(case, {
         "plugins": {
             "runtime": {"entries": [{
-                "package_id": "boxteam.mcp-stdio", "package_version": case.package_version,
+                "package_id": "backyard.mcp-stdio", "package_version": case.package_version,
                 "plugin_id": "stdio", "enabled": True,
             }]},
-            "configuration": {"values": {"boxteam.mcp-stdio": {
+            "configuration": {"values": {"backyard.mcp-stdio": {
                 "stdio": codex_tui_mcp_parameters,
             }}},
         },
@@ -285,7 +285,7 @@ async def test_agent_uses_codex_tui_mcp_through_gateway_plugin(
         and get_trace_payload(item).get("tool_name") == "invoke_extension_tool"
     ]
     assert [item["type"] for item in events] == ["tool_call_start", "tool_call_end"]
-    with RolloutCheckpointSaver(case.workspace_root / ".boxteam/sessions") as checkpoint:
+    with RolloutCheckpointSaver(case.workspace_root / ".bkyd/sessions") as checkpoint:
         items = checkpoint._storage.storage.read_items(session, thread)
         results = [
             item for item in items

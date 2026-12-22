@@ -46,7 +46,7 @@ const task = {task_id:'task-raw', application_type:'persistent_task', configurat
   trigger:{type_id:'builtin.interval',version:'1', interval_seconds:12345, timezone:'UTC'},
   condition:{type_id:'builtin.script',version:'1', script:{command:['/home/alice/程序.js'], timeout_seconds:30}},
   context:{type_id:'builtin.literal',version:'1',content:'用户提示 {0}'},
-  action:{type_id:'builtin.runtime_source',version:'1',target_uri:'boxteam://workspace/raw/resources/session/raw/threads/raw'},
+  action:{type_id:'builtin.runtime_source',version:'1',target_uri:'backyard://workspace/raw/resources/session/raw/threads/raw'},
   policies:{completion:'continuous',match_mode:'each_match',misfire:'skip'}}};
 const editor = renderToStaticMarkup(React.createElement(TaskEditor, {apiPort:0,
   target:{gateway_id:'gateway-raw',workspace_id:'workspace-raw'}, configuration:task.configuration, busy:false, onSave:noop, onCancel:noop}));
@@ -108,7 +108,7 @@ process.stdout.write(JSON.stringify({actions, model, invalid, tools, goal, usage
     expect(output.editor).toContain('用户任务');
     expect(output.editor).toContain('用户提示 {0}');
     expect(output.history).toContain(locale === 'en' ? 'Definition revision 12,345' : '定义版本 12,345');
-    expect(output.history).toContain(locale === 'en' ? 'Content saved; this does not mean the model has consumed it' : '内容已保存，尚不代表模型已消费');
+    expect(output.history).toContain(locale === 'en' ? 'Content saved. Inclusion in a model request is unconfirmed.' : '内容已保存，尚未确认进入模型请求');
     expect(output.history).toContain('原始判断原因 {0}');
     expect(output.schedule).toBe(locale === 'en' ? 'Check every 12,345 seconds' : '每 12,345 秒检查');
     expect(output.unknownTaskLabel).toBe('未识别的原始状态');
@@ -119,7 +119,7 @@ process.stdout.write(JSON.stringify({actions, model, invalid, tools, goal, usage
     expect(output.resourceStatus).toBe(locale === 'en' ? 'Disconnected (lost)' : '已断开 (lost)');
     expect(output.resourceGroup).toBe('attention');
     expect(output.unknownResourceStatus).toBe('原始未知状态');
-    expect(output.child).toContain(locale === 'en' ? 'Latest conversation' : '最新对话');
+    expect(output.child).toContain(locale === 'en' ? 'Refresh conversation' : '刷新对话');
     expect(output.child).toContain('"aria-busy":true');
     expect(output.child).toContain(locale === 'en' ? 'Send to child Thread' : '发送到子线程');
     expect(output.child).toContain('用户子线程 {0}');

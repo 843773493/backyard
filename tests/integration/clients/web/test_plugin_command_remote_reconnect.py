@@ -13,7 +13,7 @@ from pathlib import Path
 
 import commentjson
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
@@ -30,7 +30,7 @@ from tests.support.target_gateway_network import (
 def workbench_gateway_environment(
     monkeypatch: pytest.MonkeyPatch, web_workbench_assets: Path,
 ) -> None:
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(web_workbench_assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(web_workbench_assets))
 
 
 def test_remote_command_subscriber_recovers_after_explicit_reconnect(
@@ -79,12 +79,12 @@ def test_remote_command_subscriber_recovers_after_explicit_reconnect(
     }
     plugin_entry = '''
 import sys, os, asyncio, json
-sys.path.insert(0, os.environ['BOXTEAM_PROJECT_ROOT'])
+sys.path.insert(0, os.environ['BACKYARD_PROJECT_ROOT'])
 from fastapi import FastAPI
 import uvicorn
-from boxteam_plugin_sdk.logging import configure_application_logging
+from backyard_plugin_sdk.logging import configure_application_logging
 from app.core.trace_middleware import TraceMiddleware
-from boxteam_plugin_sdk.commands import plugin_command_router
+from backyard_plugin_sdk.commands import plugin_command_router
 configure_application_logging(service='remote-command-reconnect-proof')
 calls = 0
 async def execute(arguments, context):
@@ -99,7 +99,7 @@ async def shutdown(): server.should_exit = True
 app = FastAPI()
 app.add_middleware(TraceMiddleware)
 app.include_router(plugin_command_router({'execute': execute}, shutdown=shutdown))
-server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BOXTEAM_PLUGIN_PORT']), log_config=None))
+server = uvicorn.Server(uvicorn.Config(app, host='127.0.0.1', port=int(os.environ['BACKYARD_PLUGIN_PORT']), log_config=None))
 asyncio.run(server.serve())
 '''
     with zipfile.ZipFile(package_path, "w") as archive:
@@ -183,7 +183,7 @@ asyncio.run(server.serve())
     with chromium_temporary_environment(context.runtime_root_for_node("remote-command-browser") / "chromium-tmp") as temporary:
         completed = subprocess.run(command, cwd=context.project_root, timeout=195, check=False,
             capture_output=True, env={**os.environ, **temporary,
-                "BOXTEAM_REMOTE_PLUGIN_COMMAND_INPUT": json.dumps({
+                "BACKYARD_REMOTE_PLUGIN_COMMAND_INPUT": json.dumps({
                     "baseUrl": str(client_a.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
                     "workspaceId": network.workspace_id, "connectionId": connection_id,
                     "initialInstanceId": initial_instance["instance_id"],

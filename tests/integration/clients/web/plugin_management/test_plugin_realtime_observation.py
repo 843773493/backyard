@@ -9,7 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -34,8 +34,8 @@ def test_plugin_observation_shares_same_page_and_tracks_replacement(
     port = integration_ports_for_file(context.test_file).port("plugin-observation-gateway")
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path), default_backend_url=None, port=port,
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
-        extra_env={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir,
+        extra_env={"BACKYARD_WEB_ASSETS": str(web_workbench_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
     base_url = f"http://127.0.0.1:{port}"
     result = context.artifacts_dir / "plugin-observation-browser.json"
@@ -57,7 +57,7 @@ def test_plugin_observation_shares_same_page_and_tracks_replacement(
             completed = subprocess.run(command, cwd=context.project_root, text=True, capture_output=True,
                 timeout=timeout + 10, check=False, env={**os.environ, **temporary,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                    "BOXTEAM_PLUGIN_OBSERVATION_INPUT": json.dumps(inputs),
+                    "BACKYARD_PLUGIN_OBSERVATION_INPUT": json.dumps(inputs),
                 })
         (context.artifacts_dir / "browser-process.json").write_text(json.dumps({
             "command": command, "exit_code": completed.returncode, "stdout": completed.stdout,

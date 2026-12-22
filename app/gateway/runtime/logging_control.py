@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
-import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -13,7 +11,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
-from boxteam_plugin_sdk.logging import (
+from backyard_plugin_sdk.logging import (
     RuntimeLoggingApply,
     RuntimeLoggingConflictError,
     RuntimeLoggingHttpService,
@@ -22,6 +20,8 @@ from boxteam_plugin_sdk.logging import (
     apply_runtime_logging,
     runtime_logging_state,
 )
+
+from app.gateway.runtime.launcher_control import request_launcher_control
 
 if TYPE_CHECKING:
     from app.gateway.registry import GatewayWorkspaceRegistry
@@ -64,7 +64,7 @@ def runtime_logging_processes(
         return RuntimeLoggingStatus.model_validate(asdict(apply_runtime_logging(**request.model_dump())))
 
     processes = [RuntimeLoggingProcess("gateway", (), gateway_status, gateway_apply, lambda: True)]
-    launcher = os.environ.get("BOXTEAM_LAUNCHER_CONTROL")
+    launcher = os.environ.get("BACKYARD_LAUNCHER_CONTROL")
     if launcher is not None:
         endpoint = json.loads(launcher)
         if (not isinstance(endpoint, dict) or set(endpoint) != {"address", "pid"}
@@ -190,42 +190,6 @@ class RuntimeLoggingProcessControl:
     async def _launcher_request(
         self, address: str, payload: dict[str, object], timeout_seconds: float,
     ) -> object:
-        """地址由 Launcher 显式交付；不复制 home 到 socket／命名管道的规则。"""
-        async with asyncio.timeout(timeout_seconds):
-            reader, writer = await _open_launcher_control(address)
-            try:
-                message = {"operation": "runtime_logging", "token": self._token, **payload}
-                writer.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
-                await writer.drain()
-                line = await reader.readline()
-                if not line.endswith(b"\n"):
-                    raise RuntimeError("Launcher 日志控制连接在完整响应前结束")
-                response = json.loads(line)
-                if not isinstance(response, dict) or type(response.get("ok")) is not bool:
-                    raise ValueError("Launcher 日志控制响应缺少明确结果")
-                if not response["ok"]:
-                    raise RuntimeError(f"Launcher 日志控制拒绝: {response.get('error')}")
-                if "data" not in response:
-                    raise ValueError("Launcher 日志控制响应缺少状态")
-                return response["data"]
-            finally:
-                writer.close()
-                await writer.wait_closed()
-
-
-async def _open_launcher_control(address: str) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
-    if sys.platform == "win32":
-        from asyncio.windows_events import ProactorEventLoop
-
-        if not address.startswith("\\\\.\\pipe\\"):
-            raise ValueError("Launcher 日志控制要求本机命名管道")
-        loop = asyncio.get_running_loop()
-        if not isinstance(loop, ProactorEventLoop):
-            raise RuntimeError("Launcher 命名管道控制需要 Windows Proactor 事件循环")
-        reader = asyncio.StreamReader(limit=64 * 1024)
-        protocol = asyncio.StreamReaderProtocol(reader)
-        transport, _ = await loop.create_pipe_connection(lambda: protocol, address)
-        return reader, asyncio.StreamWriter(transport, protocol, reader, loop)
-    if not address.startswith("/"):
-        raise ValueError("Launcher 日志控制要求显式绝对 Unix socket 地址")
-    return await asyncio.open_unix_connection(address, limit=64 * 1024)
+        return await request_launcher_control(
+            address, {"operation": "runtime_logging", "token": self._token, **payload}, timeout_seconds=timeout_seconds,
+        )

@@ -4,7 +4,7 @@
 
 # 可修改内容
 
-仅由 bun run gen:protocol 从 proto/boxteam/ 及固定生成配置更新。
+仅由 bun run gen:protocol 从 proto/backyard/ 及固定生成配置更新。
 
 # 不可修改内容
 
@@ -12,4 +12,4 @@
 
 # 规范
 
-协议源码只有 proto/boxteam/ 一份；使用 bun run check:protocol 核对产物，包内不得建立平行协议。
+协议源码只有 proto/backyard/ 一份；使用 bun run check:protocol 核对产物，包内不得建立平行协议。

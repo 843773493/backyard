@@ -3,10 +3,10 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from boxteam.browser.v1 import browser_pb2
-from boxteam.gateway.v2 import proxy_pb2
-from boxteam.terminal.v1 import terminal_pb2
-from boxteam.workspace.v2 import (
+from backyard.browser.v1 import browser_pb2
+from backyard.gateway.v2 import proxy_pb2
+from backyard.terminal.v1 import terminal_pb2
+from backyard.workspace.v2 import (
     file_events_pb2,
     message_pb2,
     public_pb2,
@@ -43,7 +43,7 @@ BASELINE_PATH = Path(__file__).with_name("protocol_baseline.json")
 
 def test_workspace_comparison_preserves_missing_side_and_file_identity_through_wire() -> None:
     value = WorkspaceGitComparisonDTO(workspace_id="workspace", repository_id="a" * 64,
-        path="boxteam://workspace/workspace/resources/files/root/nested/%E4%B8%AD%20%25.txt",
+        path="backyard://workspace/workspace/resources/files/root/nested/%E4%B8%AD%20%25.txt",
         comparison="untracked", original=None, modified="after\n")
     encoded = ParseDict(value.model_dump(exclude_none=True), public_pb2.WorkspaceGitComparisonDTO()).SerializeToString()
     received = public_pb2.WorkspaceGitComparisonDTO.FromString(encoded)
@@ -63,10 +63,10 @@ def test_model_capacity_preserves_unknown_and_independent_limits_through_proto_w
 
 @pytest.mark.parametrize("has_directory", [True, False], ids=["directory", "legacy"])
 def test_attachment_and_turn_directory_reference_survive_proto_wire(has_directory: bool) -> None:
-    directory = "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef"
+    directory = "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef"
     payload = {
         "file_id": directory + "/original/content" if has_directory else
-            "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_0123456789abcdef0123456789abcdef",
+            "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_043a718774c572bd8a25adbeb1bfcd5c/attachments/att_0123456789abcdef0123456789abcdef",
         "directory_uri": directory if has_directory else None,
         "name": "report.pdf", "content_type": "application/pdf",
     }
@@ -81,7 +81,7 @@ def test_attachment_and_turn_directory_reference_survive_proto_wire(has_director
 
 
 def test_resource_read_request_and_media_result_survive_proto_wire() -> None:
-    request = ResourceNavigationRequest(uri="boxteam://gateway/gateway_test/resources/skills/demo/image.png",
+    request = ResourceNavigationRequest(uri="backyard://gateway/gateway_test/resources/skills/demo/image.png",
         operation="read", read_format="auto", line_offset=2, max_lines=10, max_bytes=2048)
     encoded = ParseDict(request.model_dump(exclude_none=True), public_pb2.ResourceNavigationRequest()).SerializeToString()
     received = public_pb2.ResourceNavigationRequest.FromString(encoded)
@@ -96,7 +96,7 @@ def test_resource_read_request_and_media_result_survive_proto_wire() -> None:
 
 
 def test_resource_search_options_and_codepoint_ranges_survive_proto_wire() -> None:
-    request = ResourceNavigationRequest(uri="boxteam://workspace/ws_test/resources/files/root",
+    request = ResourceNavigationRequest(uri="backyard://workspace/ws_test/resources/files/root",
         operation="search", search_mode="content", query=r"needle\r?\nsecond", search_options={
             "case_mode": "smart", "is_regex": True, "whole_word": True, "word_separators": "._",
             "is_multiline": True, "all_matches": True, "include_globs": ["**/*.txt"],
@@ -152,7 +152,7 @@ def test_representative_boundaries_round_trip_through_protobuf_wire() -> None:
 @pytest.mark.parametrize("kind,resource_id", [("files", "root"), ("attachments", "att_0123456789abcdef0123456789abcdef")])
 def test_workspace_file_list_directory_identity_survives_proto_wire(kind: str, resource_id: str) -> None:
     workspace = "019d1b4a-1111-7000-8000-000000000001"
-    root = f"boxteam://workspace/{workspace}/resources/{kind}/{resource_id}"
+    root = f"backyard://workspace/{workspace}/resources/{kind}/{resource_id}"
     path = root + "/derived"
     key = WorkspaceDirectoryKeyDTO(workspace_id=workspace, scope="workspace", root=root, path=path)
     value = WorkspaceFileListDTO(root_path=root, path=path,
@@ -164,7 +164,7 @@ def test_workspace_file_list_directory_identity_survives_proto_wire(kind: str, r
 
 
 def test_attachment_text_mutation_keeps_exact_target_through_proto_wire() -> None:
-    uri = "boxteam://gateway_0123456789abcdef0123456789abcdef/workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef/derived/output.txt"
+    uri = "backyard://gateway_0123456789abcdef0123456789abcdef/workspace/019d1b4a-1111-7000-8000-000000000001/resources/attachments/att_0123456789abcdef0123456789abcdef/derived/output.txt"
     value = TextMutationRequest.from_command(CreateText(target=uri, content="处理结果 Ω\n"))
     encoded = ParseDict(value.model_dump(exclude_none=True), public_pb2.TextMutationRequest()).SerializeToString()
     decoded = public_pb2.TextMutationRequest.FromString(encoded)
@@ -174,7 +174,7 @@ def test_attachment_text_mutation_keeps_exact_target_through_proto_wire() -> Non
 @pytest.fixture
 def workspace_file_batch() -> dict[str, object]:
     workspace = "019d1b4a-1111-7000-8000-000000000001"
-    root = f"boxteam://workspace/{workspace}/resources/files/root"
+    root = f"backyard://workspace/{workspace}/resources/files/root"
     directory = root + "/derived"
     key = {"workspace_id": workspace, "scope": "workspace", "root": root, "path": directory}
     return {
@@ -220,7 +220,7 @@ def test_workspace_file_changes_reject_native_paths_at_both_boundaries(path: str
 
 @pytest.mark.parametrize("boundary", ["encode", "decode"])
 def test_workspace_file_changes_keep_business_validation(boundary: str) -> None:
-    root = "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/files/root"
+    root = "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/files/root"
     value = {"changes": [{"kind": "rename", "path": root + "/a.txt"}], "overflow": False}
     with pytest.raises(ValueError, match="kind"):
         if boundary == "encode":

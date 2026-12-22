@@ -21,6 +21,9 @@ from app.services.infrastructure.rollout_context.checkpoint.durable.message_writ
     PendingMessageReferences,
     original_write_fingerprint,
 )
+from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
+    collect_unreferenced_checkpoint_state_values,
+)
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
 )
@@ -197,8 +200,8 @@ JOIN context_views previous_messages ON previous_messages.view_id=previous_chann
     AND previous_messages.block_set_sequence IS messages.block_set_sequence
 WHERE checkpoint.checkpoint_kind='normal' AND checkpoint.status='active'
 AND checkpoint.control_sequence<cut.control_sequence
-AND json_extract(checkpoint.metadata_json,'$.boxteam_execution_binding') IS
-    json_extract(parent.metadata_json,'$.boxteam_execution_binding')
+AND json_extract(checkpoint.metadata_json,'$.backyard_execution_binding') IS
+    json_extract(parent.metadata_json,'$.backyard_execution_binding')
 AND NOT EXISTS (SELECT 1 FROM executions WHERE outcome='unknown')
 AND NOT EXISTS (SELECT 1 FROM execution_queue_pause)
 AND NOT EXISTS (SELECT 1 FROM context_epoch_transitions WHERE status='pending')
@@ -227,12 +230,19 @@ ORDER BY checkpoint.control_sequence
 """
 
 
-def _retire_redundant_checkpoints(connection: sqlite3.Connection) -> int:
+def _retire_redundant_checkpoints(connection: sqlite3.Connection, released_values: set[int]) -> int:
     """删除压缩前没有独立历史边界的运行图节点，保留冻结历史视图。"""
     retired = [row[0] for row in connection.execute(_REDUNDANT_CHECKPOINTS + "LIMIT 256")]
     if not retired:
         return 0
     selected = canonical_json_text(retired)
+    released_values.update(value_id for (value_id,) in connection.execute(
+        "SELECT binding.value_id FROM json_each(?) id "
+        "CROSS JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=id.value "
+        "CROSS JOIN checkpoint_channel_bindings binding ON binding.checkpoint_sequence=checkpoint.control_sequence "
+        "WHERE binding.value_id IS NOT NULL",
+        (selected,),
+    ))
     # 一次连接所有保留子节点，连续删除时直接接到最早保留的祖先。
     connection.execute(
         "WITH RECURSIVE removed AS MATERIALIZED ("
@@ -274,6 +284,7 @@ class RolloutWriteMixin:
         with self._storage.write_connection(session_id, thread_id) as connection:
             # 复核与回收在同一事务，新的 admission 不能夹在两者之间。
             connection.execute("BEGIN IMMEDIATE")
+            released_values: set[int] = set()
             retired = [row[0] for row in connection.execute(_SETTLED_CHECKPOINT_RUNTIME + "LIMIT 256")]
             if retired:
                 selected = canonical_json_text(retired)
@@ -292,22 +303,19 @@ class RolloutWriteMixin:
                     "AND channel NOT IN (SELECT value FROM json_each(?))",
                     (selected, delta),
                 )
-                connection.execute(
+                released_values.update(value_id for (value_id,) in connection.execute(
                     "DELETE FROM checkpoint_channel_bindings WHERE channel_name<>'messages' "
                     "AND checkpoint_sequence IN (SELECT checkpoint.control_sequence FROM json_each(?) id "
                     "CROSS JOIN checkpoints checkpoint ON checkpoint.checkpoint_id=id.value) "
-                    "AND channel_name NOT IN (SELECT value FROM json_each(?))",
+                    "AND channel_name NOT IN (SELECT value FROM json_each(?)) RETURNING value_id",
                     (selected, delta),
-                )
-                connection.execute(
-                    "DELETE FROM checkpoint_state_values WHERE NOT EXISTS ("
-                    "SELECT 1 FROM checkpoint_channels channel WHERE channel.value_id=checkpoint_state_values.value_id)",
-                )
+                ) if value_id is not None)
             applied = connection.execute(
                 "DELETE FROM pending_writes WHERE rowid IN (" + _APPLIED_MESSAGE_WRITES + "LIMIT 256)",
                 _MESSAGE_REFERENCE_PREFIX,
             ).rowcount
-            redundant = _retire_redundant_checkpoints(connection)
+            redundant = _retire_redundant_checkpoints(connection, released_values)
+            collect_unreferenced_checkpoint_state_values(connection, candidates=released_values)
             self._storage._commit_connection(connection)
             return len(retired) + applied + redundant
 

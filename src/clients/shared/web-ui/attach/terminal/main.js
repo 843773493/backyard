@@ -1,5 +1,5 @@
 import { attachServiceUrl } from "./serviceAddress.js";
-import { stripCommandMarkerLines } from "@boxteam/plugin-sdk/terminal-command-markers";
+import { stripCommandMarkerLines } from "@backyard/plugin-sdk/terminal-command-markers";
 import { installTerminalUserActions } from "./terminalUserActions.js";
 import { TerminalConnection } from "./terminalConnection.js";
 import { replayTerminalSnapshot } from "./terminalSnapshot.js";
@@ -107,9 +107,9 @@ async function initializeGatewayAuth() {
   if (typeof token !== "string" || !token) throw new Error("Gateway 本地凭据响应缺少 token");
   gatewayToken = token;
   backendRequestHeaders = {
-    "X-Local-Token": token, "X-BoxTeam-Workspace-Id": workspaceId,
-    "X-BoxTeam-Target-Gateway-Id": targetGatewayId,
-    ...(gatewayConnectionId ? { "X-BoxTeam-Gateway-Connection-Id": gatewayConnectionId } : {}),
+    "X-Local-Token": token, "X-Backyard-Workspace-Id": workspaceId,
+    "X-Backyard-Target-Gateway-Id": targetGatewayId,
+    ...(gatewayConnectionId ? { "X-Backyard-Gateway-Connection-Id": gatewayConnectionId } : {}),
   };
 }
 
@@ -383,7 +383,7 @@ function observeHostResources(controller) {
     const send = type => window.parent.postMessage({ type, terminalId, subscriptionId }, window.location.origin);
     const receive = event => {
       if (event.origin !== window.location.origin || event.source !== window.parent
-        || event.data?.type !== "boxteam.terminal.resources" || event.data.terminalId !== terminalId
+        || event.data?.type !== "backyard.terminal.resources" || event.data.terminalId !== terminalId
         || event.data.subscriptionId !== subscriptionId) return;
       if (typeof event.data.error === "string") setStatus(event.data.error, true);
       else void requestStatusSync().catch(error => setStatus(error.message, true));
@@ -391,10 +391,10 @@ function observeHostResources(controller) {
     window.addEventListener("message", receive);
     controller.signal.addEventListener("abort", () => {
       window.removeEventListener("message", receive);
-      send("boxteam.terminal.unobserve");
+      send("backyard.terminal.unobserve");
       resolve();
     }, { once: true });
-    send("boxteam.terminal.observe");
+    send("backyard.terminal.observe");
   });
 }
 
@@ -412,8 +412,8 @@ async function startStatusObservation() {
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       const response = await openRealtimeSubscription(url.href, gatewayToken, {
         path: '/api/v1/resources/events', headers: {
-          'X-BoxTeam-Workspace-ID': workspaceId, 'X-BoxTeam-Target-Gateway-ID': targetGatewayId,
-          ...(gatewayConnectionId ? { 'X-BoxTeam-Gateway-Connection-Id': gatewayConnectionId } : {}),
+          'X-Backyard-Workspace-ID': workspaceId, 'X-Backyard-Target-Gateway-ID': targetGatewayId,
+          ...(gatewayConnectionId ? { 'X-Backyard-Gateway-Connection-Id': gatewayConnectionId } : {}),
         },
       }, controller.signal);
       if (!response.ok) {
@@ -608,7 +608,7 @@ platformDark.addEventListener("change", () => {
 window.addEventListener("message", event => {
   if (!embedded || event.source !== window.parent || event.origin !== window.location.origin
     || event.data?.terminalId !== terminalId) return;
-  if (event.data.type !== "boxteam.terminal.action") return;
+  if (event.data.type !== "backyard.terminal.action") return;
   switch (event.data.action) {
     case "connect": void connection.attach(); break;
     case "disconnect": connection.detach(); break;

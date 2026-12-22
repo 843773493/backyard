@@ -5,14 +5,14 @@ import { WorkspaceMcpCatalog, type McpWorkspaceRequestTarget } from '../../src/m
 import { WorkspaceMcpServer } from '../../src/mcp/server.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
 import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspaceIdentity.js';
-import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { McpServerListResponseDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import * as gatewayApi from '../../../web/src/gatewayApi.js';
 import * as browserSettings from '../../../web/src/hooks/settings/browserUiSettings.js';
 import { createDefaultWebUiSettings } from '../../../web/src/state/uiSettings/preferences.js';
 import type { GatewayWorkspaceList } from '../../../web/src/types/backend.js';
 import { workspaceContext } from '../../src/workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../../web/src/api/workspaceIdentity.js';
-import { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import { PluginRuntimeStatusDTO } from '../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { McpConnectionState } from '../../upstream/src/vs/workbench/contrib/mcp/common/mcpTypes.js';
 import { CancellationError } from '../../upstream/src/vs/base/common/errors.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
@@ -119,6 +119,29 @@ test('相同Gateway与工作区经不同Backend或连接读取的旧对象保留
   expect(mocks.submit.mock.calls[0]![1]).toEqual({ ...target, backend_id: 'original-backend', gateway_connection_id: 'original-connection' });
 });
 
+test('筛选等待活动订阅的完整基线，后续筛选复用镜像', async () => {
+  let listeners!: Parameters<typeof api.watchMcpCatalog>[3];
+  const watch = spyOn(api, 'watchMcpCatalog').mockImplementation((_port, _owner, signal, handlers) => {
+    listeners = handlers;
+    return new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+  });
+  try {
+    const catalog = create();
+    catalog.observe(true);
+    const first = catalog.readForSearch();
+    expect(catalog.readForSearch()).toBe(first);
+    listeners.servers?.(envelope());
+    listeners.operations({ code: 0, request_id: 'baseline', message: 'ok', data: [operation], protocol_version: 1, target: envelope().target });
+    await first;
+    await catalog.readForSearch();
+    expect(catalog.operation(server.server_id)).toEqual(operation);
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.operations).not.toHaveBeenCalled();
+    await catalog.refresh({ refresh: true });
+    expect(mocks.read).toHaveBeenCalledTimes(1);
+  } finally { watch.mockRestore(); }
+});
+
 test('被动读取在途时显式刷新随后真实执行，多次主动刷新仍归并到同一请求', async () => {
   const catalog = create();
   const passive = Promise.withResolvers<McpServerListResponseDTO>(), active = Promise.withResolvers<McpServerListResponseDTO>();
@@ -191,7 +214,7 @@ test('操作收尾保留已排队主动刷新的句柄，旧读取不能清除�
   expect(catalog.isBusy).toBe(false);
 });
 
-test('提交前的迟到目录不能越过操作代次覆盖，收尾重新读取原 owner', async () => {
+test('提交前的迟到目录不能覆盖成功回执，收尾无需再次读取', async () => {
   const published: McpServerListResponseDTO[] = [];
   const catalog = create(target, () => { if (catalog.snapshot.catalog) published.push(catalog.snapshot.catalog); });
   await catalog.refresh();
@@ -203,17 +226,16 @@ test('提交前的迟到目录不能越过操作代次覆盖，收尾重新读�
   const action = catalog.act('secure', 'connect');
   await submitted.promise;
   await Promise.resolve();
-  mocks.read.mockResolvedValueOnce(envelope(target, [server], 2));
-  mocks.operations.mockResolvedValueOnce([operation]);
   late.resolve(envelope(target, [{ ...server, status: 'ready' }], 99));
   await Promise.all([read, action]);
   expect(published.some(catalog => catalog.catalog_generation === 99)).toBe(false);
-  expect(catalog.snapshot.catalog?.catalog_generation).toBe(2);
+  expect(catalog.snapshot.catalog?.catalog_generation).toBe(1);
   expect(catalog.snapshot.operations).toEqual([operation]);
   expect(mocks.submit).toHaveBeenCalledTimes(1);
+  expect(mocks.read).toHaveBeenCalledTimes(2);
 });
 
-test('操作期间显式同代刷新失败，仍重读 owner、释放 busy 并允许下次操作', async () => {
+test('成功回执结算后忽略旧读取的失败，释放 busy 并允许下次操作', async () => {
   const catalog = create();
   await catalog.refresh();
   const submitted = Promise.withResolvers<api.McpConnectionOperationDTO>();
@@ -226,12 +248,12 @@ test('操作期间显式同代刷新失败，仍重读 owner、释放 busy 并�
   submitted.resolve(operation);
   await Promise.resolve();
   await Promise.resolve();
-  const failure = new Error('same-generation read failed');
+  const failure = new Error('superseded read failed');
   late.reject(failure);
-  expect(await readError).toBe(failure);
-  await expect(action).rejects.toBe(failure);
+  expect(await readError).toBeUndefined();
+  await action;
   expect(catalog.isBusy).toBe(false);
-  expect(mocks.read).toHaveBeenCalledTimes(3);
+  expect(mocks.read).toHaveBeenCalledTimes(2);
   await catalog.act('secure', 'connect');
   expect(mocks.submit).toHaveBeenCalledTimes(2);
 });
@@ -400,6 +422,7 @@ test('MCP 与外部视图并发刷新共用原 workspaceContext 请求，等待�
     fixture.list.mockImplementationOnce(() => response.promise);
     const a = workspaceContext.refresh(), b = workspaceContext.refresh();
     expect(a).toBe(b);
+    await Promise.resolve();
     expect(fixture.list).toHaveBeenCalledTimes(1);
     expect(workspaceContext.getSnapshot().loading).toBe(true);
     response.resolve(workspaceList());
@@ -408,21 +431,21 @@ test('MCP 与外部视图并发刷新共用原 workspaceContext 请求，等待�
   } finally { fixture.restore(); }
 });
 
-test('导航的 loading 发布淘汰旧刷新时，原请求不提前当无目标完成，下一读取取得当前 owner', async () => {
+test('旧目标在读取期间切换，下一次显式读取取得当前 owner', async () => {
   const fixture = setupContext();
   try {
     const first = Promise.withResolvers<GatewayWorkspaceList>(), latest = Promise.withResolvers<GatewayWorkspaceList>();
-    const retried = Promise.withResolvers<void>();
-    fixture.list.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => { retried.resolve(); return latest.promise; });
-    let settled = false;
-    const read = workspaceContext.refresh().then(() => { settled = true; });
-    workspaceContext.publish({ ...workspaceContext.getSnapshot(), loading: true });
+    fixture.list.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => latest.promise);
+    const read = workspaceContext.refresh();
+    await Promise.resolve();
+    workspaceContext.publish({ ...workspaceContext.getSnapshot(), gatewayId: other.gateway_id });
     first.resolve(workspaceList());
-    await retried.promise;
-    expect(settled).toBe(false);
-    expect(workspaceContext.getSnapshot().loading).toBe(true);
-    latest.resolve(workspaceList(other));
     await read;
+    expect(workspaceContext.getSnapshot().loading).toBe(true);
+    expect(workspaceContext.getSnapshot().workspaces).toEqual([]);
+    const retry = workspaceContext.refresh();
+    latest.resolve(workspaceList(other));
+    await retry;
     expect(workspaceContext.getSnapshot()).toMatchObject({ loading: false, error: null, activeId: gatewayWorkspaceKey(other) });
     expect(fixture.list).toHaveBeenCalledTimes(2);
   } finally { fixture.restore(); }
@@ -434,6 +457,7 @@ test.each(['success', 'error', 'loading-error'] as const)('已发布的导航 %s
     const stale = Promise.withResolvers<GatewayWorkspaceList>();
     fixture.list.mockImplementationOnce(() => stale.promise);
     const read = workspaceContext.refresh();
+    await Promise.resolve();
     const next = { gatewayId: other.gateway_id, workspaces: workspaceList(other).items, activeId: gatewayWorkspaceKey(other),
       settings: createDefaultWebUiSettings(), loading: outcome === 'loading-error', error: outcome === 'success' ? null : '真实导航失败' };
     workspaceContext.publish(next);

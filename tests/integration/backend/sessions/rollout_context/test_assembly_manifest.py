@@ -107,6 +107,7 @@ from tests.support.rollout.context_registry import (
     mutate_seal_projection,
     restore_v42_plan_storage,
 )
+from tests.support.rollout.detail_payloads import register_detail
 from tests.support.rollout.view_mutations import mutate_view_members
 
 
@@ -195,7 +196,7 @@ def assembly_case(
     session_bundle_factory: Callable[[Path, str], Path],
 ) -> Iterator[AssemblyCase]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    sessions = context.workspace_root / ".boxteam" / "sessions"
+    sessions = context.workspace_root / ".bkyd" / "sessions"
     session_id = f"ses_{create_uuid_hex()}"
     session_bundle_factory(sessions, session_id)
     saver = RolloutCheckpointSaver(sessions)
@@ -249,7 +250,7 @@ def _candidate(
                 "prompt",
                 {"instructions": f"{plan_id}/{name} 的独立正文"},
             ),
-            extensions={"boxteam.test.annotation": {"extension_version": "1", "protection": "public", "value": {'owner': plan_id}}} , source_binding=SourceBinding(source_ref=name),
+            extensions={"backyard.test.annotation": {"extension_version": "1", "protection": "public", "value": {'owner': plan_id}}} , source_binding=SourceBinding(source_ref=name),
             source_ordinal=ordinal,
         )
         for ordinal, name in enumerate(
@@ -317,7 +318,7 @@ def _candidate(
     omitted_ref_identities.append(selection_ref_identity(plan.tool_set_refs[1]))
     registered = case.saver.create_context_plan(case.session_id, plan)
     assembly_id = f"assembly-{plan_id}"
-    detail = ContextPlanDetailStore(case.sessions).write(
+    detail = register_detail(ContextPlanDetailStore(case.sessions),
         session_id=case.session_id,
         thread_id=case.thread_id,
         assembly_id=assembly_id,
@@ -327,7 +328,6 @@ def _candidate(
         detail=contributions[0].body,
         source_revision=contributions[0].source_revision,
     )
-    case.saver._storage.assemblies.register_context_plan_details((detail,))
     return ContextPlanComposer().assembly(
         plan=registered.draft,
         assembly_id=assembly_id,
@@ -636,7 +636,7 @@ def test_captured_ref_uses_local_frozen_body_without_live_sibling_fallback(assem
     # live sibling 仍完整可读；冷恢复必须暴露冻结正文冲突，不能在线回源掩盖。
     case.connection.execute("BEGIN")
     bind_captured_namespace(case.connection, HistoricalNamespaceBinding(
-        sibling.session_id, sibling.thread_id, "boxteam://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_0123456789ab7def8123456789abcdef/threads/thr_0123456789ab7def8123456789abcdef",
+        sibling.session_id, sibling.thread_id, "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_0123456789ab7def8123456789abcdef/threads/thr_0123456789ab7def8123456789abcdef",
         "captured-rollout", "f" * 64,
     ))
     case.connection.commit()

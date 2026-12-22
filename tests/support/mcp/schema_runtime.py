@@ -79,7 +79,7 @@ async def schema_server_case(request: pytest.FixtureRequest, bridge_endpoint_fac
     async with bridge_endpoint_factory() as (endpoint, token):
         root = endpoint.context.workspace_root
         owner = McpCatalogOwner(
-            leases=ExternalResourceLeaseLedger(state_path=root / ".boxteam/resources.sqlite"),
+            leases=ExternalResourceLeaseLedger(state_path=root / ".bkyd/resources.sqlite"),
             raw_config={"supervision": {"sealed_call_timeout_seconds": getattr(request, "param", 1800)}, "servers": {"schema": {
                 "enabled": True, "transport": "streamable_http", "url": endpoint.url,
                 "headers": {"X-Local-Token": token},

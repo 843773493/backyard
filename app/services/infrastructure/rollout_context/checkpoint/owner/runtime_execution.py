@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from contextlib import closing
+from contextlib import AbstractContextManager, closing
 from dataclasses import asdict
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -102,14 +102,17 @@ from app.services.mapping.itemized.thread_seed import (
 )
 
 if TYPE_CHECKING:
+    from threading import RLock
+
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 
 class RuntimeExecutionOwnerMixin:
     def bind_background_result_guard(
-        self, guard: Callable[[str, str, str, str, str], bool],
+        self, guard: Callable[[str, str, str, str, str], bool | None], *, publication_lock: RLock,
     ) -> None:
         self._storage.executions.background_result_guard = guard
+        self._storage.executions.background_result_publication_lock = publication_lock
 
     def enqueue_background_result(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
@@ -318,6 +321,13 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
         return self._storage.executions.execution_queue_activity(session_id, thread_id, limit=limit)
 
+    def execution_queue_source_page(
+        self, session_id: str, thread_id: str, source_owner: str, *, after: int, limit: int,
+    ) -> tuple[tuple[int, ExecutionQueueRecord | ComposerPendingRecord], ...]:
+        return self._storage.executions.execution_queue_source_page(
+            session_id, thread_id, source_owner, after=after, limit=limit,
+        )
+
     def execution_queue_phase(self, session_id: str, thread_id: str, job_id: str) -> str:
         return self._storage.executions.execution_queue_phase(session_id, thread_id, job_id)
 
@@ -344,6 +354,11 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, job_id=job_id, claim_owner=claim_owner,
             previous_generation=previous_generation, completed_execution_id=completed_execution_id,
         )
+
+    def bind_queue_claim_admission(
+        self, admission: Callable[[ExecutionQueueRecord], AbstractContextManager[bool]],
+    ) -> None:
+        self._storage.executions.queue_claim_admission = admission
 
     def reorder_execution_queue(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_revision: int) -> ExecutionQueueSnapshot:
         return self._storage.executions.reorder_execution_queue(session_id, thread_id, message_ids=message_ids, expected_revision=expected_revision)
@@ -637,7 +652,7 @@ class RuntimeExecutionOwnerMixin:
             raise ValueError("runtime source wakeup 必须绑定真实 notice")
         queue_input = ExecutionQueueInput(
             execution_binding=intent, message_id=intent.message_id, agent_id=wakeup.agent_id,
-            model_plan_id=message.response_metadata["boxteam_model_plan_id"],
+            model_plan_id=message.response_metadata["backyard_model_plan_id"],
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
             background=background, interrupt_dependency=interrupt_dependency,
@@ -707,7 +722,7 @@ class RuntimeExecutionOwnerMixin:
             decision_kind="observe_pending", revision=sha256_jcs(message.content), pending_only=True,
             content=message.content, item_id=f"item-{message_id}",
             execution_id=admission.execution_id, turn_scope="ambient",
-            extensions={"boxteam.checkpoint.annotations": {
+            extensions={"backyard.checkpoint.annotations": {
                 "extension_version": "1", "protection": "public", "value": dict(message.metadata),
             }},
         )
@@ -813,6 +828,9 @@ class RuntimeExecutionOwnerMixin:
 
     def runtime_wakeup_dispatch_settled(self, wakeup: RuntimeExecutionWakeup) -> bool:
         return self._storage.executions.runtime_wakeup_dispatch_settled(wakeup)
+
+    def runtime_wakeup_dispatch_receipt(self, wakeup: RuntimeExecutionWakeup) -> str | None:
+        return self._storage.executions.runtime_wakeup_dispatch_receipt(wakeup)
 
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,

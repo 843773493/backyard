@@ -26,7 +26,7 @@ def message_stream_api() -> tuple[FastAPI, MessageStreamStore, str, str]:
     workspace_root = output_root / "workspace"
     if workspace_root.exists():
         shutil.rmtree(workspace_root)
-    sessions_root = workspace_root / ".boxteam" / "sessions"
+    sessions_root = workspace_root / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     # API 路径参数强制 canonical session_id（OpenSpec 2.1）。

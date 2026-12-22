@@ -37,12 +37,12 @@ def build_session_catalog_components(
 
     workspace_id 取自 ``app/core/workspace_identity.py`` 的
     ``load_or_create_workspace_id``（与 container 装配使用同一份
-    ``.boxteam/workspace-identity.json``，保证同一工作区后端 UUID 一致）。
+    ``.bkyd/workspace-identity.json``，保证同一工作区后端 UUID 一致）。
     返回的组件必须由显式 owner 持有并关闭；路径 helper 只委派 owner。
     """
     sessions_root = sessions_root.expanduser().resolve()
     if sessions_root.name == "sessions":
-        if sessions_root.parent.name == ".boxteam":
+        if sessions_root.parent.name == ".bkyd":
             workspace_root = sessions_root.parent.parent
         else:
             # 非标准布局（如测试把 sessions 根直接放在临时目录下）：

@@ -27,7 +27,7 @@ async function fixture(callback) {
   const registration = files.registerProvider('vscode-userdata', provider);
   const home = m.URI.parse('vscode-userdata:/Backups/workbench'), services = [];
   const open = () => { const service = new m.WorkingCopyBackupService(home, files, log); services.push(service); return service; };
-  const identifier = gateway => ({ resource: m.URI.parse(`boxteam-file://${gateway}/workspace/root/same.txt`), typeId: '' });
+  const identifier = gateway => ({ resource: m.URI.parse(`backyard-file://${gateway}/workspace/root/same.txt`), typeId: '' });
   const a = identifier('gateway-a'), b = identifier('gateway-b');
   const content = value => m.bufferToReadable(m.VSBuffer.fromString(value));
   try { await callback({ files, home, open, a, b, content, log }); }
@@ -36,7 +36,7 @@ async function fixture(callback) {
 
 test('原备份跨服务重建保留正文、metadata及同路径owner，未创建备份仍为正常缺失', async () => {
   await fixture(async f => {
-    const service = f.open(), meta = { mtime: 12, boxteamFileRevision: 'revision-a' };
+    const service = f.open(), meta = { mtime: 12, backyardFileRevision: 'revision-a' };
     expect(await service.resolve(f.a)).toBeUndefined();
     await service.backup(f.a, f.content('A尚未保存'), 1, meta);
     await service.backup(f.b, f.content('B尚未保存'), 2, { mtime: 23 });
@@ -56,7 +56,7 @@ for (const metadata of ['{"typeId":', 'null', '[]', '{"typeId":42}']) {
   test(`损坏metadata ${metadata} 明确拒绝枚举和恢复，原件及另一owner保留`, async () => {
     await fixture(async f => {
       const service = f.open();
-      await service.backup(f.a, f.content('不可丢失的正文'), 1, { boxteamFileRevision: 'revision-a' });
+      await service.backup(f.a, f.content('不可丢失的正文'), 1, { backyardFileRevision: 'revision-a' });
       await service.backup(f.b, f.content('另一owner'), 1);
       const resource = service.toBackupResource(f.a), original = (await f.files.readFile(resource)).value;
       const broken = `${f.a.resource.toString()} ${metadata}\n不可丢失的正文`;
@@ -79,7 +79,7 @@ for (const metadata of ['{"typeId":', 'null', '[]', '{"typeId":42}']) {
       // 故障修正后沿同一个服务重新读取，不靠清空profile、重建索引或额外恢复账本。
       await f.files.writeFile(resource, original);
       const recovered = await restored.resolve(f.a);
-      expect(recovered.meta.boxteamFileRevision).toBe('revision-a');
+      expect(recovered.meta.backyardFileRevision).toBe('revision-a');
       expect((await m.streamToBuffer(recovered.value)).toString()).toBe('不可丢失的正文');
       receipt.checks.push(`metadata ${metadata} 拒绝／原件保持／另一owner可恢复／显式修正后原链重试`);
     });

@@ -27,7 +27,7 @@ async def test_provider_rejection_keeps_native_diagnostics_out_of_history_and_tr
 ) -> None:
     case = source_case
     session_id, thread_id, _ = await _target(case)
-    config = commentjson.loads((case.workspace / ".boxteam/workspace.jsonc").read_text(encoding="utf-8"))
+    config = commentjson.loads((case.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     locations = ("/private/provider-request.sqlite", r"C:\private\provider-request.sqlite", r"\\target\private\provider-request.sqlite")
     cassette = build_cassette(
@@ -70,7 +70,7 @@ async def test_provider_rejection_keeps_native_diagnostics_out_of_history_and_tr
     logs_response = await case.client.get(f"/api/v1/sessions/{session_id}/llm-request-logs")
     assert logs_response.status_code == 200, logs_response.text
     assert logs_response.headers["X-Request-ID"] == logs_response.json()["request_id"]
-    summary, = logs_response.json()["data"]
+    summary, = logs_response.json()["data"]["items"]
     logs_response = await case.client.get(f"/api/v1/sessions/{session_id}/llm-request-logs/{summary['file_name']}")
     assert logs_response.status_code == 200, logs_response.text
     log = logs_response.json()["data"]

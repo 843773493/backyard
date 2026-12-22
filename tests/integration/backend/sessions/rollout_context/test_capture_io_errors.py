@@ -80,7 +80,7 @@ async def test_public_fork_capture_io_failure_keeps_original_and_can_retry(
     app.include_router(sessions.router, prefix="/api/v1")
     app.dependency_overrides[sessions.verify_local_token] = lambda: "test-local-token"
     app.dependency_overrides[sessions.get_session_context_fork_service] = lambda: container.session_context_fork_service
-    headers = {"X-BoxTeam-Gateway-Id": get_current_gateway_id()}
+    headers = {"X-Backyard-Gateway-Id": get_current_gateway_id()}
     endpoint = f"/api/v1/sessions/{source.session_id}/fork-context"
     body = request.model_dump(mode="json")
     key = container.session_context_fork_service._creation_key(request.idempotency_key)

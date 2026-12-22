@@ -9,7 +9,7 @@ from typing import Any, NoReturn
 from unittest.mock import AsyncMock
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_core.runnables.config import ensure_config, var_child_runnable_config
 from langchain_core.tools import BaseTool, tool
@@ -247,13 +247,13 @@ class LifecycleEventsBeforeModelAgent:
         await asyncio.sleep(0.02)
         yield {
             "event": "on_chat_model_start",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {},
             "metadata": metadata,
         }
         yield {
             "event": "on_chat_model_stream",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content=[
@@ -270,7 +270,7 @@ class LifecycleEventsBeforeModelAgent:
         }
         yield {
             "event": "on_chat_model_end",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {},
             "metadata": metadata,
         }
@@ -312,7 +312,7 @@ class SlowlyStreamingModelAgent:
         if not isinstance(config_metadata, dict):
             raise TypeError("测试 Agent 必须收到 dict 类型 metadata")
         event_base = {
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "metadata": config_metadata,
         }
         yield {"event": "on_chat_model_start", "data": {}, **event_base}
@@ -420,7 +420,7 @@ async def test_model_first_response_wait_is_independent_of_agent_startup(
             if not isinstance(metadata, dict):
                 raise TypeError("测试 Agent 必须收到 dict 类型 metadata")
             event_base = {
-                "name": "BoxteamOpenAIResponsesModel",
+                "name": "BackyardOpenAIResponsesModel",
                 "metadata": metadata,
             }
             yield {"event": "on_chat_model_start", "data": {}, **event_base}
@@ -482,7 +482,7 @@ async def test_active_model_stream_is_not_cancelled_by_fixed_model_scope_deadlin
             if not isinstance(metadata, dict):
                 raise TypeError("测试 Agent 必须收到 dict 类型 metadata")
             event_base = {
-                "name": "BoxteamOpenAIResponsesModel",
+                "name": "BackyardOpenAIResponsesModel",
                 "metadata": metadata,
             }
             yield {"event": "on_chat_model_start", "data": {}, **event_base}
@@ -745,7 +745,7 @@ async def test_tool_message_without_real_start_remains_pending_until_dispatch_ti
 @pytest.mark.parametrize("dispatch_watchdog_case", [0], indirect=True)
 async def test_default_model_wait_does_not_arm_dispatch_for_streaming_tool_arguments(dispatch_watchdog_case):
     case = dispatch_watchdog_case
-    model_base = {"name": "BoxteamOpenAIResponsesModel", "run_id": "model_streaming_args", "metadata": {}}
+    model_base = {"name": "BackyardOpenAIResponsesModel", "run_id": "model_streaming_args", "metadata": {}}
     fragments = [
         AIMessageChunk(content="", tool_call_chunks=[
             {"index": 0, "id": "call_streaming_args", "name": "read_file", "args": '{"path":'},
@@ -1135,7 +1135,7 @@ async def test_custom_tool_execution_keeps_provider_tool_call_identity(
         {
             "event": "on_chat_model_end",
             "run_id": "model_unknown_tool",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {"output": AIMessage(content="")},
             "metadata": {},
         },
@@ -1288,13 +1288,13 @@ async def test_model_failed_custom_event_is_published_to_trace(workspace_root: P
     events = [
         {
             "event": "on_chat_model_start",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {},
             "metadata": {},
         },
         {
             "event": "on_custom_event",
-            "name": "boxteam_model_failed",
+            "name": "backyard_model_failed",
             "data": {
                 "provider_id": "primary",
                 "model": "big-pickle",
@@ -1420,9 +1420,9 @@ def failing_event_source(request: pytest.FixtureRequest):
             if failure_stage == "iterator":
                 raise primary_error
             return {
-                "event": "on_chat_model_start", "name": "BoxteamLiteLLMChatModel",
+                "event": "on_chat_model_start", "name": "BackyardLiteLLMChatModel",
                 "run_id": "cleanup-model", "data": {}, "metadata": {
-                    "boxteam_session_id": "ses_cleanup", "boxteam_job_id": "job_cleanup",
+                    "backyard_session_id": "ses_cleanup", "backyard_job_id": "job_cleanup",
                 },
             }
 
@@ -1496,8 +1496,8 @@ async def test_agent_stream_starts_with_isolated_callbacks_and_business_identity
         stream_config["callbacks"][1],
         AgentRunLifecycleCallbackHandler,
     )
-    assert stream_config["metadata"]["boxteam_session_id"] == "ses_isolated"
-    assert stream_config["metadata"]["boxteam_job_id"] == "job_isolated"
+    assert stream_config["metadata"]["backyard_session_id"] == "ses_isolated"
+    assert stream_config["metadata"]["backyard_job_id"] == "job_isolated"
 
 
 @pytest.mark.asyncio
@@ -1546,12 +1546,12 @@ async def test_agent_stream_rejects_model_event_from_another_job(
             {
                 "event": "on_chat_model_start",
                 "run_id": "model_run_other_job",
-                "name": "BoxteamLiteLLMChatModel",
+                "name": "BackyardLiteLLMChatModel",
                 "data": {},
                 "metadata": {
                     "ls_model_name": "primary",
-                    "boxteam_session_id": "ses_target",
-                    "boxteam_job_id": "job_target",
+                    "backyard_session_id": "ses_target",
+                    "backyard_job_id": "job_target",
                 },
             }
         ]
@@ -1687,7 +1687,7 @@ async def test_failed_tool_message_publishes_failed_tool_call_end(
                     "tool_name": "read_context",
                     "arguments": {
                         "resource_identity": "11111111-1111-5111-8111-111111111111",
-                        "uri": "boxteam://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_target",
+                        "uri": "backyard://workspace/11111111-1111-4111-8111-111111111111/resources/session/ses_target",
                         "scope": "workspace",
                     },
                 }
@@ -2136,14 +2136,14 @@ async def test_model_end_output_recovers_text_missing_from_stream_callback(
         {
             "event": "on_chat_model_start",
             "run_id": "model_end_only",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {},
             "metadata": {},
         },
         {
             "event": "on_chat_model_end",
             "run_id": "model_end_only",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {
                 "output": AIMessage(content="工具前的说明文字"),
             },
@@ -2263,7 +2263,7 @@ async def test_model_end_does_not_replay_text_already_committed_by_provider_hook
             yield {
                 "event": "on_chat_model_start",
                 "run_id": "model_end_dedup",
-                "name": "BoxteamLiteLLMChatModel",
+                "name": "BackyardLiteLLMChatModel",
                 "data": {},
                 "metadata": event_metadata,
             }
@@ -2283,7 +2283,7 @@ async def test_model_end_does_not_replay_text_already_committed_by_provider_hook
             yield {
                 "event": "on_chat_model_end",
                 "run_id": "model_end_dedup",
-                "name": "BoxteamLiteLLMChatModel",
+                "name": "BackyardLiteLLMChatModel",
                 "data": {
                     "output": AIMessage(content="已经提交的正文"),
                 },
@@ -2346,7 +2346,7 @@ async def test_model_media_survives_stream_and_end_without_duplicate_items(
         ):
             assert durability == "sync"
             metadata = config["metadata"]
-            base = {"run_id": "model-media", "name": "BoxteamLiteLLMChatModel", "metadata": metadata}
+            base = {"run_id": "model-media", "name": "BackyardLiteLLMChatModel", "metadata": metadata}
             yield {**base, "event": "on_chat_model_start", "data": {}}
             chunks = (
                 [text] if delivery == "text_then_media"
@@ -2430,13 +2430,13 @@ async def test_resumed_authoritative_text_part_keeps_all_text_without_legacy_rea
     events = [
         {
             "event": "on_chat_model_stream",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {"chunk": text_chunk("前半", part_id="part_shared", index=0)},
             "metadata": {},
         },
         {
             "event": "on_chat_model_stream",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content=[
@@ -2453,7 +2453,7 @@ async def test_resumed_authoritative_text_part_keeps_all_text_without_legacy_rea
         },
         {
             "event": "on_chat_model_stream",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {"chunk": text_chunk("后半", part_id="part_shared", index=0)},
             "metadata": {},
         },
@@ -2493,14 +2493,14 @@ async def test_model_stream_usage_keeps_only_last_call(
         {
             "event": "on_chat_model_start",
             "run_id": "model_run_1",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {},
             "metadata": {"ls_model_name": "primary"},
         },
         {
             "event": "on_chat_model_stream",
             "run_id": "model_run_1",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content="",
@@ -2517,14 +2517,14 @@ async def test_model_stream_usage_keeps_only_last_call(
         {
             "event": "on_chat_model_start",
             "run_id": "model_run_2",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {},
             "metadata": {"ls_model_name": "primary"},
         },
         {
             "event": "on_chat_model_stream",
             "run_id": "model_run_2",
-            "name": "BoxteamLiteLLMChatModel",
+            "name": "BackyardLiteLLMChatModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content=[
@@ -2583,7 +2583,7 @@ async def test_empty_reasoning_done_preserves_encrypted_response_item(
     events = [
         {
             "event": "on_chat_model_stream",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content=[
@@ -2601,7 +2601,7 @@ async def test_empty_reasoning_done_preserves_encrypted_response_item(
         },
         {
             "event": "on_chat_model_stream",
-            "name": "BoxteamOpenAIResponsesModel",
+            "name": "BackyardOpenAIResponsesModel",
             "data": {
                 "chunk": AIMessageChunk(
                     content=[
@@ -2655,7 +2655,7 @@ async def test_native_thinking_deltas_preserve_signature_and_provider_fields(
         {"type": "text", "id": "part_answer", "index": 2, "text": "完成"},
     ]
     events = [
-        {"event": "on_chat_model_stream", "name": "BoxteamLiteLLMChatModel",
+        {"event": "on_chat_model_stream", "name": "BackyardLiteLLMChatModel",
          "data": {"chunk": AIMessageChunk(content=[block])}, "metadata": {}}
         for block in blocks
     ]

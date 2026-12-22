@@ -34,6 +34,35 @@ from tests.unit.services.infrastructure.resource_platform.sources.test_resource_
 )
 
 
+@pytest.mark.parametrize("ignore_mode", ["default", "respect", "none"])
+async def test_workspace_root_content_search_prunes_runtime_data_before_scan_budget(navigation_case, ignore_mode):
+    owner, workspace, uri = navigation_case
+    session = workspace / ".bkyd/sessions/session-test"
+    session.mkdir(parents=True)
+    (session / "session-control.sqlite-wal").write_text("needle", encoding="utf-8")
+    skill = workspace / ".bkyd/skills/example/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("needle", encoding="utf-8")
+    (workspace / "README.md").write_text("needle", encoding="utf-8")
+    nested = workspace / "src/.bkyd"
+    nested.mkdir(parents=True)
+    (nested / "notes.txt").write_text("needle", encoding="utf-8")
+
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search", search_mode="content", query="needle", scan_limit=2,
+        search_options=ResourceNavigationSearchOptions(ignore_mode=ignore_mode, include_globs=("*.md", "*.txt", "*-wal")),
+    )
+    page = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [uri + "/README.md", uri + "/src/.bkyd/notes.txt"]
+    assert page.coverage == "complete" and page.next_cursor is None
+
+    explicit = query.model_copy(update={"uri": uri + "/.bkyd/skills"})
+    page = await owner.navigate(explicit, local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [uri + "/.bkyd/skills/example/SKILL.md"]
+    listed = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)
+    assert uri + "/.bkyd" in {entry.uri for entry in listed.entries}
+
+
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_content_cursor_skips_completed_file_bodies(navigation_case, monkeypatch, request, synchronous):
     owner, workspace, uri = navigation_case
@@ -248,9 +277,9 @@ async def test_independent_subtree_is_pruned_before_rules_bodies_and_pagination(
 
 @pytest.mark.parametrize("field", ["excluded_resource_uris", "excluded_subtree_uris"])
 @pytest.mark.parametrize("foreign", [
-    "boxteam://workspace/another/resources/files/root/a.txt",
-    "boxteam://another-gateway/workspace/{workspace}/resources/files/root/a.txt",
-    "boxteam://workspace/{workspace}/resources/files/root/outside.txt",
+    "backyard://workspace/another/resources/files/root/a.txt",
+    "backyard://another-gateway/workspace/{workspace}/resources/files/root/a.txt",
+    "backyard://workspace/{workspace}/resources/files/root/outside.txt",
 ])
 async def test_coverage_rejects_foreign_owner_or_root_before_body_read(navigation_case, monkeypatch, foreign, field):
     owner, workspace, uri = navigation_case
@@ -389,11 +418,11 @@ async def test_coverage_cannot_reach_query_root_through_another_entry(navigation
 
 
 def test_coverage_is_a_canonical_uri_set_only_for_content_queries():
-    uri = "boxteam://workspace/ws/resources/files/root/a.txt"
+    uri = "backyard://workspace/ws/resources/files/root/a.txt"
     request = ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle",
         search_options={"excluded_resource_uris": [uri, uri]})
     assert request.search_options.excluded_resource_uris == (uri,)
-    for options in ({"excluded_resource_uris": ["/tmp/native.txt"]}, {"excluded_resource_uris": ["boxteam://invalid"]}):
+    for options in ({"excluded_resource_uris": ["/tmp/native.txt"]}, {"excluded_resource_uris": ["backyard://invalid"]}):
         with pytest.raises(ValidationError):
             ResourceNavigationRequest(uri=uri, operation="search", search_mode="content", query="needle", search_options=options)
     with pytest.raises(ValidationError, match="文本匹配选项"):

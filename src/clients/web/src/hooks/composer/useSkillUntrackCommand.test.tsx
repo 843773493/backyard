@@ -61,8 +61,8 @@ test("默认主线程从后端取得，等待期间路由冻结，切换会话�
   installSessionApiFetchMock(async ({ path, method, init }) => {
     calls.push(path);
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(target.workspace_id);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(target.gateway_id);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(target.workspace_id);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(target.gateway_id);
     if (path === `/api/v1/sessions/${sessionId}/main-thread`) {
       mainRequested();
       await barrier;

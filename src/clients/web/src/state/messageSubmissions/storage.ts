@@ -1,6 +1,8 @@
-import type { MessageRunRequest } from "../../types/backend";
+import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backend";
 import { workspaceOwnerFromKey } from "../../api/workspaceIdentity";
-import { browserViewKey, readBrowserView, updateBrowserView } from "../browserViewStore";
+import { browserViewKey, readBrowserView, updateBrowserView, updateBrowserViews } from "../browserViewStore";
+import { acceptComposerInput, changeComposerSubmissionState, composerInputsKey, replaceRejectedComposerSubmission,
+  type ComposerInputList } from "../composerDrafts/storage";
 
 export interface MessageSubmissionOwner {
   workspaceKey: string;
@@ -11,6 +13,7 @@ export interface MessageSubmissionOwner {
 export interface FrozenMessageSubmission {
   owner: MessageSubmissionOwner;
   createdAt: string;
+  composerScope?: string;
   state: "unconfirmed" | "rejected";
   error?: string;
   failureAcknowledged?: true;
@@ -29,9 +32,9 @@ export async function loadMessageSubmissions(owner: MessageSubmissionOwner): Pro
 }
 
 /** 正文和内联附件一次冻结；列表只含未交接操作，不能当作消息历史缓存淘汰。 */
-export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest): Promise<FrozenMessageSubmission> {
+export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest, composerScope?: string): Promise<FrozenMessageSubmission> {
   const frozen: FrozenMessageSubmission = {
-    owner: { ...owner }, request: structuredClone(request),
+    owner: { ...owner }, request: structuredClone(request), composerScope,
     createdAt: new Date().toISOString(), state: "unconfirmed",
   };
   for (const attachment of frozen.request.message.attachments ?? []) {
@@ -39,19 +42,31 @@ export async function freezeMessageSubmission(owner: MessageSubmissionOwner, req
       throw new Error("消息附件尚未保存为可恢复输入，不能发送临时页面 URL");
     }
   }
-  await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(owner), current => {
+  await updateSubmissionViews(frozen, current => {
     if (current?.some(item => item.request.operation_id === request.operation_id)) {
       throw new Error("消息操作身份已冻结，重试必须使用原输入");
     }
     return [...current ?? [], frozen];
-  });
+  }, list => changeComposerSubmissionState(list, request.operation_id, "submitting"));
   return frozen;
 }
 
+async function updateSubmissionViews(record: FrozenMessageSubmission,
+  update: (current?: FrozenMessageSubmission[]) => FrozenMessageSubmission[] | undefined,
+  updateComposer: (list: ComposerInputList | undefined) => ComposerInputList | undefined): Promise<void> {
+  const key = messageSubmissionKey(record.owner);
+  if (record.composerScope) {
+    await updateBrowserViews([key, composerInputsKey(record.composerScope)], ([submissions, composer]) => [
+      update(submissions as FrozenMessageSubmission[] | undefined),
+      updateComposer(composer as ComposerInputList | undefined),
+    ]);
+  } else await updateBrowserView(key, update);
+}
+
 export async function rejectMessageSubmission(record: FrozenMessageSubmission, error: string): Promise<void> {
-  await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => current?.map(item =>
+  await updateSubmissionViews(record, current => current?.map(item =>
     item.request.operation_id === record.request.operation_id ? { ...item, state: "rejected", error } : item,
-  ));
+  ), list => changeComposerSubmissionState(list, record.request.operation_id, "editing"));
 }
 
 export async function acknowledgeMessageSubmissionFailure(record: FrozenMessageSubmission): Promise<void> {
@@ -62,10 +77,17 @@ export async function acknowledgeMessageSubmissionFailure(record: FrozenMessageS
 }
 
 export async function releaseMessageSubmission(record: FrozenMessageSubmission): Promise<void> {
-  await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
+  await updateSubmissionViews(record, current => {
     const remaining = current?.filter(item => item.request.operation_id !== record.request.operation_id);
     return remaining?.length ? remaining : undefined;
-  });
+  }, list => changeComposerSubmissionState(list, record.request.operation_id, "editing"));
+}
+
+export async function acceptMessageSubmission(record: FrozenMessageSubmission,
+  receipt: Pick<ComposerInputAccepted, "message_id" | "disposition">): Promise<void> {
+  if (record.composerScope) await acceptComposerInput(record.composerScope, record.request.operation_id,
+    receipt.message_id, receipt.disposition === "queued");
+  await releaseMessageSubmission(record);
 }
 
 /** 失败输入直接交给用户明确的新操作；新冻结和旧记录释放在同一事务完成。 */
@@ -78,11 +100,11 @@ export async function resubmitRejectedMessage(record: FrozenMessageSubmission, c
       operation_id: `op_${crypto.randomUUID().replaceAll("-", "")}`,
       message: { ...record.request.message, content } } };
   if (omitSkills) delete next.request.message.skill_selection;
-  await updateBrowserView<FrozenMessageSubmission[]>(messageSubmissionKey(record.owner), current => {
+  await updateSubmissionViews(record, current => {
     if (!current?.some(item => item.request.operation_id === record.request.operation_id && item.state === "rejected")) {
       throw new Error("原失败输入已由另一窗口处理，请刷新");
     }
     return current.map(item => item.request.operation_id === record.request.operation_id ? next : item);
-  });
+  }, list => replaceRejectedComposerSubmission(list, record.request.operation_id, next.request, next.createdAt));
   return next;
 }

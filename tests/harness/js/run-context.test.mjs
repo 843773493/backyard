@@ -19,23 +19,23 @@ describe("TestRunContext", () => {
     expect(context.runRoot).toMatch(path.join(context.outputRoot, "runs", "run-"));
     expect(context.artifactsDir).toBe(path.join(context.runRoot, "artifacts"));
     expect(context.runtimeDir).toBe(path.join(context.outputRoot, "runtime", path.basename(context.runRoot)));
-    expect(context.boxteamHome).toBe(path.join(context.outputRoot, "boxteam-home"));
+    expect(context.backyardHome).toBe(path.join(context.outputRoot, "backyard-home"));
   });
 
   test("不同测试运行使用独立产物目录", async () => {
     const projectRoot = process.cwd();
     const testFile = path.join(projectRoot, "tests", "harness", "js", "run-context.test.mjs");
-    const previousRunId = process.env.BOXTEAM_TEST_RUN_ID;
+    const previousRunId = process.env.BACKYARD_TEST_RUN_ID;
     const previousWorkerId = process.env.PYTEST_XDIST_WORKER;
     try {
-      process.env.BOXTEAM_TEST_RUN_ID = "first-run";
+      process.env.BACKYARD_TEST_RUN_ID = "first-run";
       process.env.PYTEST_XDIST_WORKER = "gw0";
       const first = TestRunContext.fromTestFile(testFile, projectRoot);
       const sameRun = TestRunContext.fromTestFile(testFile, projectRoot);
       process.env.PYTEST_XDIST_WORKER = "gw1";
       const parallelWorker = TestRunContext.fromTestFile(testFile, projectRoot);
       process.env.PYTEST_XDIST_WORKER = "gw0";
-      process.env.BOXTEAM_TEST_RUN_ID = "second-run";
+      process.env.BACKYARD_TEST_RUN_ID = "second-run";
       const second = TestRunContext.fromTestFile(testFile, projectRoot);
 
       expect(first.runRoot).toBe(sameRun.runRoot);
@@ -46,7 +46,7 @@ describe("TestRunContext", () => {
       expect(first.artifactsDir).not.toBe(second.artifactsDir);
       expect(first.runtimeDir).not.toBe(second.runtimeDir);
       expect(first.runtimeDir).not.toBe(parallelWorker.runtimeDir);
-      expect(first.boxteamHome).toBe(second.boxteamHome);
+      expect(first.backyardHome).toBe(second.backyardHome);
       expect(first.workspaceRoot).toBe(second.workspaceRoot);
       await first.writeResult("passed", { run: "first" });
       await second.writeResult("passed", { run: "second" });
@@ -59,8 +59,8 @@ describe("TestRunContext", () => {
       expect(firstResult.details).toEqual({ run: "first" });
       expect(secondResult.details).toEqual({ run: "second" });
     } finally {
-      if (previousRunId === undefined) delete process.env.BOXTEAM_TEST_RUN_ID;
-      else process.env.BOXTEAM_TEST_RUN_ID = previousRunId;
+      if (previousRunId === undefined) delete process.env.BACKYARD_TEST_RUN_ID;
+      else process.env.BACKYARD_TEST_RUN_ID = previousRunId;
       if (previousWorkerId === undefined) delete process.env.PYTEST_XDIST_WORKER;
       else process.env.PYTEST_XDIST_WORKER = previousWorkerId;
     }
@@ -69,11 +69,11 @@ describe("TestRunContext", () => {
   test("继承 pytest 用例身份时按用例隔离产物", async () => {
     const projectRoot = process.cwd();
     const testFile = path.join(projectRoot, "tests", "harness", "js", "run-context.test.mjs");
-    const previousRunId = process.env.BOXTEAM_TEST_RUN_ID;
+    const previousRunId = process.env.BACKYARD_TEST_RUN_ID;
     const previousWorkerId = process.env.PYTEST_XDIST_WORKER;
     const previousCurrentTest = process.env.PYTEST_CURRENT_TEST;
     try {
-      process.env.BOXTEAM_TEST_RUN_ID = "shared-run";
+      process.env.BACKYARD_TEST_RUN_ID = "shared-run";
       process.env.PYTEST_XDIST_WORKER = "gw0";
       process.env.PYTEST_CURRENT_TEST = "tests/sample.py::first (call)";
       const first = TestRunContext.fromTestFile(testFile, projectRoot);
@@ -100,8 +100,8 @@ describe("TestRunContext", () => {
       expect(secondResult.nodeId).toBe("tests/sample.py::second");
       expect(secondResult.runId).toBe(path.basename(second.runRoot));
     } finally {
-      if (previousRunId === undefined) delete process.env.BOXTEAM_TEST_RUN_ID;
-      else process.env.BOXTEAM_TEST_RUN_ID = previousRunId;
+      if (previousRunId === undefined) delete process.env.BACKYARD_TEST_RUN_ID;
+      else process.env.BACKYARD_TEST_RUN_ID = previousRunId;
       if (previousWorkerId === undefined) delete process.env.PYTEST_XDIST_WORKER;
       else process.env.PYTEST_XDIST_WORKER = previousWorkerId;
       if (previousCurrentTest === undefined) delete process.env.PYTEST_CURRENT_TEST;

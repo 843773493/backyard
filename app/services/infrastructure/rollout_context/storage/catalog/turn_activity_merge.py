@@ -29,7 +29,7 @@ def _merge_activity_items(
     """每个工具 Item 只投影自身调用，坐标沿精确 ModelCall／调用身份取得。"""
     manifests: dict[tuple[str, str], ItemProjectionManifest] = {}
     tools_by_item: dict[tuple[str, str, str], dict[str, object]] = {}
-    tools_by_call: dict[tuple[str, str, str], dict[str, object]] = {}
+    tools_by_call: dict[tuple[str, str, str], tuple[str, dict[str, object]]] = {}
     for (
         turn_id, anchor_item_id, call_id, name, _status, result_sequence,
         assistant_sequence, call_index, projection_manifest_json,
@@ -58,7 +58,9 @@ def _merge_activity_items(
         if identity is not None and identity.model_call_id is not None:
             # 同一声明的 stream／checkpoint carrier 可以共享调用来源，
             # 但只规范化真实 ID，不能用另一个声明的相同 index 建立别名。
-            tools_by_call.setdefault((turn_id, identity.model_call_id, raw_call_id), tool)
+            key = (turn_id, identity.model_call_id, raw_call_id)
+            if call_id != raw_call_id or key not in tools_by_call:
+                tools_by_call[key] = (call_id, tool)
 
     for (
         turn_id, item_sequence, item_id, semantic_kind, payload_kind, item_status,
@@ -109,8 +111,13 @@ def _merge_activity_items(
             call_id = strict_text(indexed_tool_call_id, field=f"item_catalog.tool_call_id:{item_id}")
             raw_call_id = provider_tool_call_id(identity, call_id)
             tool = tools_by_item.get((turn_id, item_id, raw_call_id))
-            if tool is None and model_call_id is not None:
-                tool = tools_by_call.get((turn_id, model_call_id, raw_call_id))
+            if model_call_id is not None:
+                matched = tools_by_call.get((turn_id, model_call_id, raw_call_id))
+                if matched is not None:
+                    if matched[0] != raw_call_id:
+                        call_id, tool = matched
+                    elif tool is None:
+                        tool = matched[1]
             # 没有声明来源时保留独立回执；不能用 block ID、工具名或本页
             # 唯一候选补配。参数／结果详情仍由原 locator 读取。
             activity_item.update({

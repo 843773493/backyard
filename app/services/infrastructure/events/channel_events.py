@@ -74,7 +74,7 @@ def _validate_identity(value: str, *, field_name: str) -> None:
     拒绝 ``/``、``\\``、``..`` 与 ``~`` 前缀：这些是宿主机/相对路径的形状
     特征，合法的 typed id（如 ``skill:demo``、``node_debug``）不会包含它们。
     虚拟 URI 不经过本合同——``resource.observe/*`` 的 uri 字段有自己的
-    ``boxteam://`` 校验。
+    ``backyard://`` 校验。
     """
     if not isinstance(value, str) or not value:
         raise ValueError(f"{field_name} 必须是非空字符串")

@@ -248,7 +248,7 @@ try {
   expect(httpFailures).toEqual([]);
   expect(staticAssetFailures).toEqual([]);
   expect(consoleMessages.filter(message => message.type === "error")).toEqual([]);
-  expect(sockets).toContain(`/api/gateway/service-plugins/boxteam.developer-tools/terminal/instances/${instanceId}/services/socket/terminal`);
+  expect(sockets).toContain(`/api/gateway/service-plugins/backyard.developer-tools/terminal/instances/${instanceId}/services/socket/terminal`);
   expect(responses.some(response => response.path.endsWith("/transport-grant") && response.status === 200 && response.requestId)).toBe(true);
   await page.screenshot({ path: path.join(artifactsDir, "terminal.png") });
   const screen = await page.locator(".xterm-rows").innerText();

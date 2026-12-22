@@ -23,13 +23,16 @@ from app.api import (
 )
 from app.api.deps import (
     get_job_service,
+    get_llm_request_log_reader,
     get_message_stream_store,
+    get_rollout_checkpoint_saver,
     get_session_catalog_service,
     get_session_orchestrator,
     get_session_service,
     get_session_turn_history_service,
     get_thread_deletion,
     get_thread_notice_service,
+    get_thread_residency_tracker,
 )
 from app.container import AppContainer
 from app.core.identifier import create_prefixed_id
@@ -74,17 +77,20 @@ async def navigation_api(
     app.dependency_overrides[get_thread_deletion] = lambda: container.thread_deletion
     app.dependency_overrides[get_session_orchestrator] = lambda: container.session_orchestrator
     app.dependency_overrides[get_job_service] = lambda: container.job_service
+    app.dependency_overrides[get_llm_request_log_reader] = lambda: container.llm_request_log_reader
     app.dependency_overrides[get_message_stream_store] = lambda: container.message_stream_store
     app.dependency_overrides[get_session_turn_history_service] = lambda: container.session_turn_history_service
     app.dependency_overrides[get_thread_notice_service] = lambda: container.thread_notice_service
+    app.dependency_overrides[get_rollout_checkpoint_saver] = lambda: container.checkpointer
+    app.dependency_overrides[get_thread_residency_tracker] = lambda: container.thread_residency_tracker
     await catalog.operations.start()
     try:
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://navigation.test",
             headers={
                 "X-Local-Token": "local-dev-token",
-                "X-BoxTeam-Gateway-Id": _GATEWAY,
-                "X-BoxTeam-Navigation-Actor": "user:test-user",
+                "X-Backyard-Gateway-Id": _GATEWAY,
+                "X-Backyard-Navigation-Actor": "user:test-user",
             },
         ) as client:
             operation_id = create_prefixed_id("op")

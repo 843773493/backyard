@@ -56,7 +56,7 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         source, target, other = (nodes[name] for name in ("a", "b", "c"))
         local = target.client
         via = source.client
-        destination = {"X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": target.workspace_id}
+        destination = {"X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id}
         via.headers.update(destination)
         other.client.headers.update(destination)
         session = await create_session(local, "SSH 附件验收")
@@ -68,7 +68,7 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         claim = {"client_id": uuid4().hex, "files": [file]}
         intent = {"operation_id": operation_id, "client_id": claim["client_id"], "file": file,
                   "session_id": session, "thread_id": thread, "result_key": uuid4().hex, "content_type": "text/plain"}
-        private = {"X-BoxTeam-Attachment-Result-Key": intent["result_key"]}
+        private = {"X-Backyard-Attachment-Result-Key": intent["result_key"]}
 
         async def post(path: str, **kwargs):
             reply = await via.post(path, **kwargs)
@@ -101,38 +101,38 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
                     await asyncio.sleep(0.02)
 
         assert (await post(TRANSFER + "/attachments", json=intent))["state"] == "receiving"
-        initial = {"X-BoxTeam-Upload-Sender": (await post(task + "/claim", json=claim))["sender"]}
+        initial = {"X-Backyard-Upload-Sender": (await post(task + "/claim", json=claim))["sender"]}
         parts = task + "/parts/0/"
         assert (await post(parts + "handshake", headers=initial))["missing"] == hashes
-        await post(parts + "chunk", content=CHUNKS[0], headers={**initial, "X-BoxTeam-Upload-Hash": hashes[0]})
+        await post(parts + "chunk", content=CHUNKS[0], headers={**initial, "X-Backyard-Upload-Hash": hashes[0]})
         assert (await other.client.get(task, headers=private)).status_code == 404
         assert operation_id not in (await other.client.get(TRANSFER)).raise_for_status().text
 
         await edit_policy("file_write")
         assert (await via.post(task + "/claim", json=claim)).status_code == 403
         assert (await via.post(parts + "chunk", content=CHUNKS[1],
-                               headers={**initial, "X-BoxTeam-Upload-Hash": hashes[1]})).status_code == 403
+                               headers={**initial, "X-Backyard-Upload-Hash": hashes[1]})).status_code == 403
         assert (await via.get(task, headers=private)).status_code == 403
         await edit_policy()
         await restart_receiver()
-        changed = {"X-BoxTeam-Upload-Sender": (await post(task + "/claim", json={**claim, "client_id": uuid4().hex}))["sender"]}
+        changed = {"X-Backyard-Upload-Sender": (await post(task + "/claim", json={**claim, "client_id": uuid4().hex}))["sender"]}
         assert changed != initial
         remaining = (await post(parts + "handshake", headers=changed))["missing"]
         assert remaining[-2:] == hashes[-2:]
         assert (await via.post(parts + "handshake", headers=initial)).status_code == 409
         for content, digest in zip(CHUNKS, hashes, strict=True):
             if digest in remaining:
-                await post(parts + "chunk", content=content, headers={**changed, "X-BoxTeam-Upload-Hash": digest})
+                await post(parts + "chunk", content=content, headers={**changed, "X-Backyard-Upload-Hash": digest})
         await edit_policy("file_write")
         assert (await via.post(task + "/complete", headers=changed)).status_code == 403
         await edit_policy()
         assert (await post(task + "/complete", headers=changed))["state"] == "committed"
         assert (await other.client.get(task, headers=private)).status_code == 404
-        assert (await via.get(task, headers={"X-BoxTeam-Attachment-Result-Key": uuid4().hex})).status_code == 403
+        assert (await via.get(task, headers={"X-Backyard-Attachment-Result-Key": uuid4().hex})).status_code == 403
         reference = (await via.get(task, headers=private)).raise_for_status().json()["data"]["result"]["file_id"]
         for relay in (source, other):
-            assert not (relay.workspace / ".boxteam/navigation/workspace-up2k" / operation_id).exists()
-        assert not (target.workspace / ".boxteam/navigation/workspace-up2k" / operation_id).exists()
+            assert not (relay.workspace / ".bkyd/navigation/workspace-up2k" / operation_id).exists()
+        assert not (target.workspace / ".bkyd/navigation/workspace-up2k" / operation_id).exists()
         bind = "/api/gateway/files/download-binding"
         query = {"session_id": session, "thread_id": thread, "path": reference}
         first = (await via.get(bind, params=query)).raise_for_status().json()["data"]["url"]
@@ -154,8 +154,8 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         server_file = source.workspace / "source-to-remote.bin"
         server_bytes = b"".join(CHUNKS)
         server_file.write_bytes(server_bytes)
-        source_headers = {"X-BoxTeam-Target-Gateway-Id": source.gateway_id,
-                          "X-BoxTeam-Workspace-Id": source.workspace_id}
+        source_headers = {"X-Backyard-Target-Gateway-Id": source.gateway_id,
+                          "X-Backyard-Workspace-Id": source.workspace_id}
         target_listing = (await local.get("/api/v1/workspace/files")).raise_for_status().json()["data"]
         server_operation = "op_" + uuid4().hex
         server_receipt = await post(TRANSFER + "/server", headers=source_headers, json={
@@ -223,7 +223,7 @@ def local_gateway(unused_tcp_port: int) -> Iterator[tuple[TestRunContext, Gatewa
         workspace_root=context.workspace_root,
         default_backend_url=None,
         port=unused_tcp_port,
-        boxteam_home=context.boxteam_home,
+        backyard_home=context.backyard_home,
         artifacts_dir=context.artifacts_dir,
         extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"},
     )
@@ -242,8 +242,8 @@ def test_up2k_restart_and_exclusive_publication(
     with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                       timeout=20, trust_env=False) as client:
         target = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"][0]
-        client.headers.update({"X-BoxTeam-Workspace-Id": target["workspace_id"],
-                               "X-BoxTeam-Target-Gateway-Id": target["gateway_id"],
+        client.headers.update({"X-Backyard-Workspace-Id": target["workspace_id"],
+                               "X-Backyard-Target-Gateway-Id": target["gateway_id"],
                                "X-Request-ID": "workspace-upload-integrity"})
 
         def post(path, **kwargs):
@@ -276,9 +276,9 @@ def test_up2k_restart_and_exclusive_publication(
                       "directory_key": listing["directory_key"],
                       "expected_directory_revision": listing["directory_revision"]}
             assert post(TRANSFER, params={"path": folder.name}, json={**upload, "intent": intent})["state"] == "receiving"
-            sender = {"X-BoxTeam-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
+            sender = {"X-Backyard-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
             assert post(part_url + "handshake", headers=sender)["missing"] == hashes
-            post(part_url + "chunk", headers={**sender, "X-BoxTeam-Upload-Hash": hashes[0]}, content=CHUNKS[0])
+            post(part_url + "chunk", headers={**sender, "X-Backyard-Upload-Hash": hashes[0]}, content=CHUNKS[0])
             assert not target_path.exists()
             receiver = upload_receiver(gateway)
             assert "--no-fpool" in receiver.cmdline()
@@ -287,7 +287,7 @@ def test_up2k_restart_and_exclusive_publication(
             while receiver.is_running() and receiver.status() != psutil.STATUS_ZOMBIE:
                 assert time.monotonic() < stop_deadline, "copyparty 未完成进程退出"
                 time.sleep(0.02)
-            new_sender = {"X-BoxTeam-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
+            new_sender = {"X-Backyard-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
             recovered = post(part_url + "handshake", headers=new_sender)["missing"]
             assert recovered[-2:] == hashes[-2:]
             assert set(recovered) <= set(hashes)
@@ -297,8 +297,8 @@ def test_up2k_restart_and_exclusive_publication(
             # 缺失快照可以要求重发首片。已经完整接收的分片仍由目标内容校验。
             for content, key in zip(CHUNKS, hashes, strict=True):
                 if key in recovered:
-                    post(part_url + "chunk", headers={**new_sender, "X-BoxTeam-Upload-Hash": key}, content=content)
-            staging = context.workspace_root / ".boxteam/navigation/workspace-up2k" / operation / "parts"
+                    post(part_url + "chunk", headers={**new_sender, "X-Backyard-Upload-Hash": key}, content=content)
+            staging = context.workspace_root / ".bkyd/navigation/workspace-up2k" / operation / "parts"
             stage, = staging.glob("*/payload")
             before = stage.stat()
             assert hashlib.sha256(stage.read_bytes()).digest() == hashlib.sha256(b"".join(CHUNKS)).digest()
@@ -326,19 +326,19 @@ def test_up2k_restart_and_exclusive_publication(
         intent = {"client_operation_id": operation, "client_sequence": 1, "directory_key": listing["directory_key"],
                   "expected_directory_revision": listing["directory_revision"]}
         post(TRANSFER, json={**upload, "intent": intent})
-        sender = {"X-BoxTeam-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
+        sender = {"X-Backyard-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
         assert post(part_url + "handshake", headers=sender)["missing"] == [expected]
-        post(part_url + "chunk", headers={**sender, "X-BoxTeam-Upload-Hash": expected}, content=raw)
-        staging = context.workspace_root / ".boxteam/navigation/workspace-up2k" / operation / "parts"
+        post(part_url + "chunk", headers={**sender, "X-Backyard-Upload-Hash": expected}, content=raw)
+        staging = context.workspace_root / ".bkyd/navigation/workspace-up2k" / operation / "parts"
         staged, = staging.glob("*/payload")
         staged.write_bytes(b"!" + raw[1:])
         rejected = client.post(operation_url + "/complete", headers=sender)
         assert rejected.status_code == 409
         assert not (context.workspace_root / "corruption.bin").exists()
         assert client.get(operation_url).raise_for_status().json()["data"]["state"] == "paused"
-        sender = {"X-BoxTeam-Upload-Sender": post(operation_url + "/claim", json={**upload, "resume": True})["sender"]}
+        sender = {"X-Backyard-Upload-Sender": post(operation_url + "/claim", json={**upload, "resume": True})["sender"]}
         assert post(part_url + "handshake", headers=sender)["missing"] == [expected]
-        post(part_url + "chunk", headers={**sender, "X-BoxTeam-Upload-Hash": expected}, content=raw)
+        post(part_url + "chunk", headers={**sender, "X-Backyard-Upload-Hash": expected}, content=raw)
         assert post(operation_url + "/complete", headers=sender)["state"] == "queued"
         recovered = terminal(operation_url)
         assert recovered["state"] == "committed" and (context.workspace_root / "corruption.bin").read_bytes() == raw
@@ -357,10 +357,10 @@ def test_up2k_restart_and_exclusive_publication(
                   "directory_key": listing["directory_key"],
                   "expected_directory_revision": listing["directory_revision"]}
         post(TRANSFER, json={**upload, "intent": intent})
-        sender = {"X-BoxTeam-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
+        sender = {"X-Backyard-Upload-Sender": post(operation_url + "/claim", json=upload)["sender"]}
         post(part_url + "handshake", headers=sender)
-        post(part_url + "chunk", headers={**sender, "X-BoxTeam-Upload-Hash": hashes[0]}, content=CHUNKS[0])
-        stage_root = context.workspace_root / ".boxteam/navigation/workspace-up2k" / operation
+        post(part_url + "chunk", headers={**sender, "X-Backyard-Upload-Hash": hashes[0]}, content=CHUNKS[0])
+        stage_root = context.workspace_root / ".bkyd/navigation/workspace-up2k" / operation
         assert list(stage_root.glob("parts/*/.payload.PARTIAL"))
         outside = context.workspace_root / "cancel.bin"
         outside.write_bytes(b"external owner")
@@ -384,19 +384,19 @@ def test_up2k_restart_and_exclusive_publication(
         intent = {"client_operation_id": operation, "client_sequence": 1, "directory_key": listing["directory_key"],
                   "expected_directory_revision": listing["directory_revision"]}
         post(TRANSFER, params={"path": folder.name}, json={**upload, "intent": intent})
-        sender = {"X-BoxTeam-Upload-Sender": post(url + "/claim", json=upload)["sender"]}
+        sender = {"X-Backyard-Upload-Sender": post(url + "/claim", json=upload)["sender"]}
         assert post(url + "/pause")["state"] == "receiving"
         assert client.get(url + "/details").raise_for_status().json()["data"]["pause_requested"] is True
         assert client.post(url + "/claim", json={**upload, "resume": True}).status_code == 409
         assert client.post(url + "/parts/0/handshake", headers=sender).status_code == 409
         assert post(url + "/source-stopped", headers=sender)["state"] == "paused"
-        sender = {"X-BoxTeam-Upload-Sender": post(url + "/claim", json={**upload, "resume": True})["sender"]}
+        sender = {"X-Backyard-Upload-Sender": post(url + "/claim", json={**upload, "resume": True})["sender"]}
 
         def send_part(index, descriptor, contents, owner):
             part = f"{url}/parts/{index}/"
             pending = post(part + "handshake", headers=owner)["missing"]
             assert pending == descriptor["hashes"]
-            post(part + "chunk", headers={**owner, "X-BoxTeam-Upload-Hash": pending[0]}, content=contents)
+            post(part + "chunk", headers={**owner, "X-Backyard-Upload-Hash": pending[0]}, content=contents)
 
         for index, (descriptor, contents) in enumerate(zip(files, originals, strict=True)):
             send_part(index, descriptor, contents, sender)
@@ -407,7 +407,7 @@ def test_up2k_restart_and_exclusive_publication(
         assert rejected["state"] == "rejected" and rejected["effect"] == "none"
         assert obstruction.read_bytes() == b"external owner"
         obstruction.unlink()
-        stage_root = context.workspace_root / ".boxteam/navigation/workspace-up2k" / operation
+        stage_root = context.workspace_root / ".bkyd/navigation/workspace-up2k" / operation
 
         for index, (descriptor, contents) in enumerate(zip(files, originals, strict=True)):
             limit = time.monotonic() + 5
@@ -416,7 +416,7 @@ def test_up2k_restart_and_exclusive_publication(
                 time.sleep(0.02)
             path = rejected["items"][index]["path"]
             raw_claim = {**upload, "resume": True, "files": [descriptor], "retry_path": path}
-            sender = {"X-BoxTeam-Upload-Sender": post(url + "/claim", json=raw_claim)["sender"]}
+            sender = {"X-Backyard-Upload-Sender": post(url + "/claim", json=raw_claim)["sender"]}
             send_part(0, descriptor, contents, sender)
             post(url + "/complete", headers=sender)
             settled = terminal(url)
@@ -444,8 +444,8 @@ def test_attachment_transfers_preserve_drafts_and_read_latency(
     with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                       timeout=20, trust_env=False) as client:
         target = client.get("/api/gateway/workspaces").raise_for_status().json()["data"]["items"][0]
-        client.headers.update({"X-BoxTeam-Workspace-Id": target["workspace_id"],
-                               "X-BoxTeam-Target-Gateway-Id": target["gateway_id"]})
+        client.headers.update({"X-Backyard-Workspace-Id": target["workspace_id"],
+                               "X-Backyard-Target-Gateway-Id": target["gateway_id"]})
         session = client.post("/api/v1/sessions", json={"title": "共用传输验收"}).raise_for_status().json()["data"]["session_id"]
         thread = client.get(f"/api/v1/sessions/{session}/main-thread").raise_for_status().json()["data"]["thread_id"]
         client_id = uuid4().hex
@@ -473,23 +473,23 @@ def test_attachment_transfers_preserve_drafts_and_read_latency(
                 assert client.post(task + "/claim", json={"client_id": client_id, "files": [file]}).status_code == 409
                 continue
             sender = request(task + "/claim", method="POST", json={"client_id": client_id, "files": [file]})["sender"]
-            headers = {"X-BoxTeam-Upload-Sender": sender}
+            headers = {"X-Backyard-Upload-Sender": sender}
             assert request(task + "/parts/0/handshake", method="POST", headers=headers)["missing"] == [upload_hash]
             request(task + "/parts/0/chunk", method="POST",
-                    headers={**headers, "X-BoxTeam-Upload-Hash": upload_hash}, content=content)
+                    headers={**headers, "X-Backyard-Upload-Hash": upload_hash}, content=content)
             completed = request(task + "/complete", method="POST", headers=headers)
             assert completed["state"] == "committed" and completed["result"] is None
             assert request(task + "/complete", method="POST", headers=headers) == completed
             assert request(task)["result"] is None
-            assert client.get(task, headers={"X-BoxTeam-Attachment-Result-Key": uuid4().hex}).status_code == 403
-            key = {"X-BoxTeam-Attachment-Result-Key": intent["result_key"]}
+            assert client.get(task, headers={"X-Backyard-Attachment-Result-Key": uuid4().hex}).status_code == 403
+            key = {"X-Backyard-Attachment-Result-Key": intent["result_key"]}
             attachment = request(task, headers=key)["result"]
             assert request(task, headers=key)["result"] == attachment
             evidence = request(task + "/details")
             assert evidence["receipt"]["queue_seq"] == completed["queue_seq"]
             assert evidence["session_id"] == session and evidence["thread_id"] == thread
             assert "result" not in evidence["receipt"]
-            assert not (context.workspace_root / ".boxteam/navigation/workspace-up2k" / intent["operation_id"]).exists()
+            assert not (context.workspace_root / ".bkyd/navigation/workspace-up2k" / intent["operation_id"]).exists()
             references.append(attachment)
         assert references[0]["file_id"] != references[1]["file_id"]
         draft_api = f"/api/v1/sessions/{session}/threads/{thread}/attachments"
@@ -518,7 +518,7 @@ def test_attachment_transfers_preserve_drafts_and_read_latency(
         assert receipt["state"] == "committed" and receipt["result"] is None
         source.unlink()
         assert request(TRANSFER + "/attachments/from-file", method="POST", json=native) == receipt
-        references.append(request(task, headers={"X-BoxTeam-Attachment-Result-Key": native["result_key"]})["result"])
+        references.append(request(task, headers={"X-Backyard-Attachment-Result-Key": native["result_key"]})["result"])
 
         warmups = {}
         source.write_bytes(raw)

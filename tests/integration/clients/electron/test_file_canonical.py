@@ -8,7 +8,7 @@ import shutil
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.support.paths import chromium_temporary_environment
@@ -46,7 +46,7 @@ async def test_packaged_electron_canonical_dirty_backup_and_conflict(
     assert node is not None, "Playwright 原生 Electron inspector 驱动需要 Node"
     gateway = await asyncio.to_thread(start_gateway_process,
         workspace_root=workspaces[0], default_backend_url=None, port=electron_service_ports.port(20),
-        boxteam_home=runtime / "server-home", artifacts_dir=artifacts / "gateway",
+        backyard_home=runtime / "server-home", artifacts_dir=artifacts / "gateway",
         extra_env={"LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "300", "--",
                "xvfb-run", "-a", node, "tests/integration/clients/electron/file_canonical.mjs"]
@@ -54,12 +54,12 @@ async def test_packaged_electron_canonical_dirty_backup_and_conflict(
         with chromium_temporary_environment(runtime / "native-tmp") as temporary:
             exit_code = await asyncio.to_thread(run_electron_process, command, cwd=context.project_root,
                 log=artifacts / "driver.log", timeout=315, environment={**os.environ, **temporary,
-                    "BOXTEAM_ELECTRON_EXECUTABLE": str(packaged_electron),
-                    "BOXTEAM_ELECTRON_GATEWAY": f"http://127.0.0.1:{gateway.port}",
-                    "BOXTEAM_ELECTRON_RUNTIME": str(runtime), "BOXTEAM_ELECTRON_ARTIFACTS": str(artifacts),
-                    "BOXTEAM_BROWSER_RESULT_PATH": str(result_path),
-                    "BOXTEAM_BROWSER_SCREENSHOT_PATH": str(artifacts / "file-canonical-failure.png"),
-                    "BOXTEAM_CANONICAL_WORKSPACE": str(workspaces[0]), "BOXTEAM_CANONICAL_OTHER": str(workspaces[1])})
+                    "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
+                    "BACKYARD_ELECTRON_GATEWAY": f"http://127.0.0.1:{gateway.port}",
+                    "BACKYARD_ELECTRON_RUNTIME": str(runtime), "BACKYARD_ELECTRON_ARTIFACTS": str(artifacts),
+                    "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
+                    "BACKYARD_BROWSER_SCREENSHOT_PATH": str(artifacts / "file-canonical-failure.png"),
+                    "BACKYARD_CANONICAL_WORKSPACE": str(workspaces[0]), "BACKYARD_CANONICAL_OTHER": str(workspaces[1])})
         assert exit_code == 0, f"Electron 规范文件身份验收失败：{artifacts}"
         result = assert_canonical_result(result_path, workspaces)
         native = result["native"]

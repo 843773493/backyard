@@ -8,7 +8,7 @@ import logging
 from collections.abc import AsyncIterator
 from urllib.parse import urlencode
 
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed, WebSocketException
 
@@ -68,9 +68,9 @@ class NodeDebugPluginRuntime:
         request_id = request_id or get_current_request_id()
         headers = {
             "X-Local-Token": get_gateway_local_token(),
-            "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Target-Gateway-Id": binding.gateway_id,
-            "X-BoxTeam-Gateway-Id": binding.gateway_id,
+            "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Target-Gateway-Id": binding.gateway_id,
+            "X-Backyard-Gateway-Id": binding.gateway_id,
         }
         if request_id is not None:
             headers["X-Request-ID"] = request_id

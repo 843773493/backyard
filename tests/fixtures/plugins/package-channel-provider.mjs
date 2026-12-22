@@ -37,7 +37,7 @@ export const CHANNEL_PROVIDER_FIXTURES = Object.freeze({
     fileName: "channel-provider-alt.zip",
   }),
   historical: Object.freeze({
-    packageId: "boxteam.gateway-channels",
+    packageId: "backyard.gateway-channels",
     pluginId: "channels",
     providerId: "channels.qq",
     fileName: "channel-provider-historical.zip",
@@ -125,11 +125,11 @@ export async function packChannelProviderFixture({
     mkdirSync(path.dirname(path.join(packageRoot, sdkPath)), { recursive: true });
     cpSync(sdk.archive, path.join(packageRoot, sdkPath));
     writeFileSync(path.join(packageRoot, "package.json"), JSON.stringify({
-      name: `boxteam-${identity.packageId}`,
+      name: `backyard-${identity.packageId}`,
       version: "1.0.0",
       private: true,
       type: "module",
-      dependencies: { "@boxteam/plugin-sdk": `file:${sdkPath}` },
+      dependencies: { "@backyard/plugin-sdk": `file:${sdkPath}` },
     }, null, 2) + "\n");
     const home = path.join(stage, "home");
     mkdirSync(home);

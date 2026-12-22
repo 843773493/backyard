@@ -8,8 +8,9 @@ import threading
 from pathlib import Path
 
 import pytest
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
+from app.core.filesystem import native_io_path
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.workspace_resources.records import ResourceRecordStore
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
@@ -50,7 +51,7 @@ async def test_native_record_write_preserves_real_identity_and_original_request_
             rid, peer = (item["resource_id"] for item in resources)
             identity = "os_pid" if kind == "terminal" else "active_page_id"
             external = [await owner._transport.get_resource(item["resource_id"]) for item in resources]
-            pending = owner._store.path.with_suffix(".tmp")
+            record_path = native_io_path(owner._store.path)
             entered, release = asyncio.Event(), threading.Event()
             loop, event_thread = asyncio.get_running_loop(), threading.get_ident()
             writers: list[int] = []
@@ -59,7 +60,7 @@ async def test_native_record_write_preserves_real_identity_and_original_request_
 
             def publishing(path: Path, target: Path) -> Path:
                 # worker 继承正式请求上下文，后台观察不能冒充本次管理写入。
-                if path == pending and get_current_request_id() == request_id:
+                if target == record_path and get_current_request_id() == request_id:
                     writers.append(threading.get_ident())
                     if len(writers) == 1:
                         loop.call_soon_threadsafe(entered.set)
@@ -85,7 +86,7 @@ async def test_native_record_write_preserves_real_identity_and_original_request_
                     assert refused.headers["X-Request-ID"] == refused.json()["request_id"]
                     assert owner._store.path.read_bytes() == original
                     lease, = owner._leases.leases_for_resource(rid)
-                    assert lease.status == "active"
+                    assert lease.status == "dispatching"
                     for index, item in enumerate(resources):
                         current = await owner._transport.get_resource(item["resource_id"])
                         assert current[identity] == external[index][identity]
@@ -149,7 +150,7 @@ async def test_cancelled_initial_intent_is_closed_without_dispatching_a_real_res
             assert created.status_code == 200, created.text
             peer = created.json()["data"]["resource_id"]
             external = await owner._transport.get_resource(peer)
-            pending = owner._store.path.with_suffix(".tmp")
+            record_path = native_io_path(owner._store.path)
             entered, release = asyncio.Event(), threading.Event()
             loop = asyncio.get_running_loop()
             replace = Path.replace
@@ -158,7 +159,7 @@ async def test_cancelled_initial_intent_is_closed_without_dispatching_a_real_res
 
             def publishing(path: Path, target: Path) -> Path:
                 nonlocal writes
-                if path == pending and get_current_request_id() == request_id:
+                if target == record_path and get_current_request_id() == request_id:
                     writes += 1
                     if writes == 1:
                         loop.call_soon_threadsafe(entered.set)

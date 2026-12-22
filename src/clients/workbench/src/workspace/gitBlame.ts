@@ -14,7 +14,7 @@ import { ISCMService } from '../../upstream/src/vs/workbench/contrib/scm/common/
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 import { IStatusbarService, StatusbarAlignment, type IStatusbarEntryAccessor } from '../../upstream/src/vs/workbench/services/statusbar/browser/statusbar.js';
 import { gitBlameText } from '../../upstream/extensions/git/src/blame.js';
-import type { WorkspaceGitBlameDTO, WorkspaceGitBlameRange } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { WorkspaceGitBlameDTO, WorkspaceGitBlameRange } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { gitComparisonScheme, gitComparisonSource } from '../resources/gitComparisonDocuments.js';
 import { gitProviderForUri } from './gitLocalActions.js';
 import { openGitCommit } from './gitTimeline.js';
@@ -33,7 +33,7 @@ interface BlameSource {
 }
 
 function blameSource(model: ITextModel): BlameSource | undefined {
-  if (model.uri.scheme === 'boxteam-file') return { path: workspaceFileSource(model.uri).path };
+  if (model.uri.scheme === 'backyard-file') return { path: workspaceFileSource(model.uri).path };
   if (model.uri.scheme !== gitComparisonScheme) return;
   const source = gitComparisonSource(model.uri);
   if (source.group !== 'history') return { path: source.path };
@@ -82,7 +82,7 @@ export class WorkspaceGitBlame extends Disposable {
     this._register(CommandsRegistry.registerCommand('git.viewCommit', async (accessor, resource: URI, revision: string, reveal?: URI) => {
       const provider = gitProviderForUri(resource, this.providers());
       if (!provider) return;
-      const source = reveal?.scheme === 'boxteam-file' ? workspaceFileSource(reveal) : undefined;
+      const source = reveal?.scheme === 'backyard-file' ? workspaceFileSource(reveal) : undefined;
       await openGitCommit(accessor.get(ICommandService), provider, revision, source?.path, resource);
     }));
     this.rebind.schedule();
@@ -167,7 +167,7 @@ export class WorkspaceGitBlame extends Disposable {
         const end = model.getLineMaxColumn(line);
         decorations.push({ range: { startLineNumber: line, endLineNumber: line, startColumn: end, endColumn: end },
           options: { description: 'git-blame', showIfCollapsed: true, after: {
-            content: '    ' + format(editorTemplate, row), inlineClassName: 'boxteam-git-blame',
+            content: '    ' + format(editorTemplate, row), inlineClassName: 'backyard-git-blame',
             cursorStops: InjectedTextCursorStops.None,
           }, hoverMessage: showHover && typeof row !== 'string' ? hover(row) : undefined } });
       }

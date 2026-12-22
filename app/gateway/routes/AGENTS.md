@@ -12,7 +12,7 @@
 
 - 不得改变任何路由的 path、HTTP method、`response_model`，否则会漂移 openapi 契约。
 - 不得改变路由注册顺序；顺序契约由 `app/gateway/route_registry.py` 的 `ROUTE_MODULES` 与文件内定义顺序共同决定。
-- 不得在路由模块中实现 Agent 业务逻辑或读写被代理工作区的 `.boxteam` 数据。
+- 不得在路由模块中实现 Agent 业务逻辑或读写被代理工作区的 `.bkyd` 数据。
 
 # 规范
 

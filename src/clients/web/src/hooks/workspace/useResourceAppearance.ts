@@ -10,7 +10,7 @@ interface TerminalResourceAppearance {
 }
 
 const palette = new WeakMap<Document, TerminalResourceAppearance>();
-const appearanceEvent = 'boxteam.resource.appearance';
+const appearanceEvent = 'backyard.resource.appearance';
 
 /** 工作台把现有 xterm 配色随主题变更发布到当前文档。 */
 export function publishResourceAppearance(document: Document, appearance: TerminalResourceAppearance): void {
@@ -49,19 +49,19 @@ export function bindResourceAppearance(
   const send = () => {
     if (!documentId) return;
     const style = host.getComputedStyle(node);
-    const colors = Object.fromEntries(resourceAppearanceColors.map(role => [role, style.getPropertyValue(`--bt-${role}`).trim()]));
+    const colors = Object.fromEntries(resourceAppearanceColors.map(role => [role, style.getPropertyValue(`--bkyd-${role}`).trim()]));
     const appearance = { colors, scheme: style.colorScheme,
       ...(kind === 'terminal' ? palette.get(document) : {}) };
     const signature = JSON.stringify(appearance);
     if (signature === sentAppearance) return;
-    node.contentWindow?.postMessage({ type: `boxteam.${kind}.theme`, resourceId, documentId, ...appearance }, target.origin);
+    node.contentWindow?.postMessage({ type: `backyard.${kind}.theme`, resourceId, documentId, ...appearance }, target.origin);
     sentAppearance = signature;
   };
   const receive = (event: MessageEvent<unknown>) => {
     if (event.source !== node.contentWindow || event.origin !== target.origin
       || !event.data || typeof event.data !== 'object') return;
     const message = event.data as { type?: string; resourceId?: string; documentId?: string; url?: string; requestId?: string };
-    if (message.type !== `boxteam.${kind}.ready` || message.resourceId !== resourceId
+    if (message.type !== `backyard.${kind}.ready` || message.resourceId !== resourceId
       || message.url !== target.href || message.requestId !== requestId
       || typeof message.documentId !== 'string' || !message.documentId) return;
     if (documentId === message.documentId) return;
@@ -73,7 +73,7 @@ export function bindResourceAppearance(
     documentId = undefined;
     sentAppearance = undefined;
     requestId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-    node.contentWindow?.postMessage({ type: `boxteam.${kind}.appearance.request`, url: target.href, requestId }, target.origin);
+    node.contentWindow?.postMessage({ type: `backyard.${kind}.appearance.request`, url: target.href, requestId }, target.origin);
   };
   host.addEventListener('message', receive);
   document.addEventListener(appearanceEvent, send);

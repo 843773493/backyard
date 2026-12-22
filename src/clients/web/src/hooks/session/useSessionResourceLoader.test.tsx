@@ -29,8 +29,8 @@ function installGatewayFetch(...[handler, options]: Parameters<typeof installGat
   installGatewayFetchMock((request) => {
     expect(/^\/api\/v1\/sessions\/[^/]+\/resources(?:\/.*)?$/.test(request.path)).toBe(true);
     const headers = new Headers(request.init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER_A.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER_A.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER_A.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER_A.workspaceId);
     businessRequests.push(request.path);
     return handler(request);
   }, options);

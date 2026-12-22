@@ -1,18 +1,19 @@
 {
-  "name": "vscode-graph-agent",
-  "displayName": "BoxTeam",
+  "name": "backyard",
+  "displayName": "Backyard",
   "license": "MIT",
   "description": "A local workspace-aware AI coding assistant with a FastAPI backend and Web client.",
   "bugs": {
-    "url": "https://github.com/843773493/vscode-graph-agent-opencode/issues/new"
+    "url": "https://github.com/843773493/backyard/issues/new"
   },
-  "version": "0.0.83",
+  "version": "1.0.5",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",
     "workspace": "bun scripts/launch/workspace.mjs",
     "release:policy": "bun scripts/release/policy.mjs",
     "release:components": "bun scripts/release/publish-components.mjs",
+    "release:insiders": "bun scripts/release/publish-insiders.mjs",
     "release:mirror": "bun scripts/release/serve-update-mirror.mjs",
     "dev:backend": "bun run scripts/launch/dev.mjs --service=backend",
     "dev:gateway": "bun run scripts/launch/dev.mjs --service=gateway",
@@ -28,7 +29,7 @@
     "dev:status": "bun run scripts/launch/workspace.mjs dev status",
     "dev:web": "bun run scripts/launch/dev.mjs --service=web",
     "build:web": "bun run --cwd=src/clients/workbench build",
-    "install:config": "uv run python -m configs.boxteam --project-root .",
+    "install:config": "uv run python -m configs.backyard --project-root .",
     "check:protocol": "bun run ./scripts/generate_protocol.mjs --check",
     "check:protocol:breaking": "bun run ./scripts/generate_protocol.mjs --check --breaking-against",
     "gen:protocol": "bun run ./scripts/generate_protocol.mjs",
@@ -51,6 +52,7 @@
     "@bufbuild/protoc-gen-es": "^2.14.0",
     "@electron-internal/extract-zip": "1.0.8",
     "@electron/get": "^5.1.0",
+    "@electron/asar": "4.3.1",
     "@electron/packager": "^20.3.0",
     "@lickle/lock": "0.0.1",
     "@novnc/novnc": "1.7.0",
@@ -75,8 +77,8 @@
     "yazl": "3.3.1"
   },
   "dependencies": {
-    "@boxteam/plugin-sdk": "workspace:*",
-    "@boxteam/ui": "workspace:*"
+    "@backyard/plugin-sdk": "workspace:*",
+    "@backyard/ui": "workspace:*"
   },
   "workspaces": [
     "sdk/node",

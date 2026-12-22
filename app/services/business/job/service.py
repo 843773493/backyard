@@ -15,8 +15,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Literal, Protocol, TypeVar
 
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.abstractions.execution_queue import (
     ExecutionQueueClaimProtocol,
@@ -199,6 +199,7 @@ class JobService:
         publish_interrupt_terminal: Callable[[TurnTerminalStatusWriter, ExecutionAdmission], Awaitable[None]] | None = None,
         input_owner: JobInputOwnerProtocol | None = None,
         dispatch_guard: Callable[[PendingJob, ExecutionQueueRecord], Awaitable[str | None]] | None = None,
+        dispatch_waiting_reason: Callable[[ExecutionQueueRecord | ComposerPendingRecord], str | None] | None = None,
         model_retry_delay: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[float | None]] | None = None,
     ):
         if (
@@ -263,6 +264,8 @@ class JobService:
         self._publish_interrupt_terminal = publish_interrupt_terminal
         self._input_owner = input_owner
         self._dispatch_guard = dispatch_guard
+        self._dispatch_waiting_reason = dispatch_waiting_reason
+        self._deferred_dispatches: set[tuple[str, str]] = set()
         self._model_retry_delay = model_retry_delay
         self._thread_settlements: dict[tuple[str, str], tuple[str, bool]] = {}
         self._wake_continuations: Callable[[], bool] | None = None
@@ -417,24 +420,33 @@ class JobService:
         """为 Turn-less internal Job 预分配可由业务账本持久化的 Job ID。"""
         return create_prefixed_id("job")
 
-    async def drain_blockers(self) -> list[JobDrainBlocker]:
-        async with self._dispatch_lock:
-            jobs = tuple(self._jobs.values())
+    async def drain_blockers(self, *, preserve_paused_queue: bool = False) -> list[JobDrainBlocker]:
         blockers: list[JobDrainBlocker] = []
-        for job in jobs:
-            if job.internal_reservation or self._is_terminal_status(job.status):
-                continue
-            interrupt_state = SessionInterruptState.get(job.session_id, thread_id=job.thread_id)
-            blockers.append(
-                JobDrainBlocker(
-                    job_id=job.job_id,
-                    session_id=job.session_id,
-                    thread_id=job.thread_id,
-                    status=job.status,
-                    phase=interrupt_state.phase,
-                    tool_names=interrupt_state.active_tool_names,
+        async with self._dispatch_lock:
+            for job in self._jobs.values():
+                if job.internal_reservation or self._is_terminal_status(job.status):
+                    continue
+                # 已持久化的暂停队列可以留给下一代，活动执行和已有领取仍需排空。
+                if (
+                    preserve_paused_queue
+                    and job.status == JobStatus.queued
+                    and job.queue_record is not None and job.queue_record.phase == "queued"
+                    and job.queue_record.claim_owner is None
+                    and job.queue_claim is None
+                    and self.advancement_paused(job.session_id, job.thread_id)
+                ):
+                    continue
+                interrupt_state = SessionInterruptState.get(job.session_id, thread_id=job.thread_id)
+                blockers.append(
+                    JobDrainBlocker(
+                        job_id=job.job_id,
+                        session_id=job.session_id,
+                        thread_id=job.thread_id,
+                        status=job.status,
+                        phase=interrupt_state.phase,
+                        tool_names=interrupt_state.active_tool_names,
+                    )
                 )
-            )
         return blockers
 
     async def force_interrupt_active(self, *, reason: str, preserve_pending: bool = False) -> int:
@@ -913,6 +925,10 @@ class JobService:
         await self._refresh_pending(session_id)
         await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
 
+    async def resume_deferred_dispatches(self) -> None:
+        for session_id, thread_id in tuple(self._deferred_dispatches):
+            await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
+
     async def list_pending(
         self, session_id: str, *, thread_id: str | None = None,
     ) -> PendingRequestListDTO:
@@ -957,7 +973,8 @@ class JobService:
         return await self.run_session_preparation(session_id, update_prepared, thread_id=thread_id)
 
     async def withdraw_collaboration_job(
-        self, record: ExecutionQueueRecord, *, reason: str = "withdrawn", authorize: Callable[[], None] | None = None,
+        self, record: ExecutionQueueRecord, *, reason: str = "withdrawn",
+        message: str | None = None, authorize: Callable[[], None] | None = None,
     ) -> bool:
         """与原 FIFO 领取锁竞争；不依赖前端队列镜像，也不取消已领取执行。"""
         admission = record.cursor.admission
@@ -977,7 +994,7 @@ class JobService:
                 raise RuntimeError("撤回通信缺少原执行终态 owner")
             applied = await run_sync_shielded(
                 writer.mark_job_terminal_status, session_id=session_id, thread_id=thread_id, job_id=job_id,
-                status="cancelled", failure={"code": reason, "message": "协作输入在领取前结束"},
+                status="cancelled", failure={"code": reason, "message": message or "协作输入在领取前结束"},
             )
             if not applied:
                 raise RuntimeError(f"撤回队列项未得到持久终态: {job_id}")
@@ -985,7 +1002,7 @@ class JobService:
                 self._pending_queue.remove(session_id, job_id)
             job = self._jobs.get(job_id)
             if job is not None and not self._is_terminal_status(job.status):
-                transition_job_status(job, JobStatus.cancelled, error_message=(
+                transition_job_status(job, JobStatus.cancelled, error_message=message or (
                     "原发送 Thread 已撤回协作消息" if reason == "withdrawn" else "原执行不再满足打断后的发送条件"
                 ))
             self._control_service.notify_changed(session_id, thread_id)
@@ -1009,12 +1026,12 @@ class JobService:
         return await self.run_session_preparation(session_id, remove_prepared)
 
     async def withdraw_pending(
-        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], for_edit: bool = False,
     ) -> PendingRequestWithdrawalDTO:
         async def withdraw_prepared() -> PendingRequestWithdrawalDTO:
             loaded = await self._refresh_pending(session_id)
             async with self._queue_write_admission(session_id, thread_id=thread_id):
-                outcomes = await self._pending_requests.withdraw(session_id, thread_id, message_ids)
+                outcomes = await self._pending_requests.withdraw(session_id, thread_id, message_ids, for_edit=for_edit)
                 self._cancel_queue_retries(session_id, thread_id, empty_only=True)
             await self._dispatch_loaded_pending(session_id, loaded, thread_id=thread_id)
             snapshot = await self._pending_requests.list(session_id, thread_id=thread_id)
@@ -1277,14 +1294,14 @@ class JobService:
                     self._input_owner.accept_job_input, job,
                     queue_input=ExecutionQueueInput(
                         execution_binding=execution_binding, message_id=message_id, agent_id=agent_id,
-                        model_plan_id=job.message_metadata["boxteam_model_plan_id"],
+                        model_plan_id=job.message_metadata["backyard_model_plan_id"],
                         queue_dispatch_policy=queue_dispatch_policy, gateway_id=job.gateway_id,
                         request_id=job.request_id, created_at=message_created_at,
                     ),
                 )
                 frozen = job.queue_record.input
                 job.agent_id, job.gateway_id, job.request_id = frozen.agent_id, frozen.gateway_id, frozen.request_id
-                job.message_metadata["boxteam_model_plan_id"] = frozen.model_plan_id
+                job.message_metadata["backyard_model_plan_id"] = frozen.model_plan_id
                 job.queue_dispatch_policy = job.queue_record.queue_dispatch_policy
                 self._jobs[resolved_job_id] = job
                 if job.queue_record.phase == "terminal":
@@ -2243,6 +2260,7 @@ class JobService:
     ) -> bool:
         key = (session_id, thread_id)
         async with self._pending_dispatch_locks.lock_for(f"{session_id}/{thread_id}"):
+            self._deferred_dispatches.discard(key)
             if retry_handle := self._queue_retry_handles.pop(key, None):
                 retry_handle.cancel()
             while True:
@@ -2281,6 +2299,9 @@ class JobService:
                         next_job = current_job
                         break
                     if composer_head is not None:
+                        if self._dispatch_waiting_reason is not None and self._dispatch_waiting_reason(composer_head):
+                            self._deferred_dispatches.add(key)
+                            return False
                         if retry_delay is not None:
                             self._schedule_model_queue_retry(key, retry_delay)
                             return False
@@ -2312,6 +2333,14 @@ class JobService:
                     candidate = self._jobs[head.job_id]
                     if candidate.queue_record is None:
                         raise RuntimeError("FIFO 队首缺少 durable queue record")
+                    reason = (self._dispatch_waiting_reason(candidate.queue_record)
+                              if self._dispatch_waiting_reason is not None else None)
+                    if reason is not None:
+                        self._deferred_dispatches.add(key)
+                        if head.waiting_reason != reason:
+                            head.waiting_reason = reason
+                            self._control_service.notify_changed(session_id, thread_id)
+                        return False
                     # 冷却读取期间可能删除队首。领取前重新检查当前消息。
                     if self._model_retry_delay is not None and head.job_id != checked_job_id:
                         continue

@@ -265,7 +265,7 @@ class WorkspaceFileResourceRegistry:
     ) -> WorkspaceSkillDirectorySnapshot:
         """登记固定一层边界；后续发现仅由共享 watcher 的 dirty 事件触发。"""
         expected_roots = (
-            {"workspace": self._workspace_root / ".boxteam" / "skills", "inline": self._bundled_skills_root}
+            {"workspace": self._workspace_root / ".bkyd" / "skills", "inline": self._bundled_skills_root}
             if self._workspace_root is not None
             else {"gateway": self._gateway_skills_root}
         )
@@ -482,7 +482,7 @@ class WorkspaceFileResourceRegistry:
         """候选订阅 ready 后才交付；失败只回收候选，不改变当前快照与任务。"""
         observation = FileSourceObservation(policy, asyncio.get_running_loop())
         self._observations.add(observation)
-        task = asyncio.create_task(self._watch_loop(observation), name="boxteam-workspace-file-resources")
+        task = asyncio.create_task(self._watch_loop(observation), name="backyard-workspace-file-resources")
         observation.task = task
         task.add_done_callback(lambda _task: observation.ready.set())
         try:
@@ -665,7 +665,7 @@ class WorkspaceFileResourceRegistry:
                     task.result()
                 task = asyncio.create_task(
                     self._pump_watch_root(root, observation),
-                    name=f"boxteam-resource-watch:{root}",
+                    name=f"backyard-resource-watch:{root}",
                 )
                 observation.subscriptions[root] = task
                 added.append(root)

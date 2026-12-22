@@ -15,6 +15,9 @@ from app.services.infrastructure.config_service import ConfigService
 from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
 from configs import WORKSPACE_CONFIG_VERSION
 
+PRIMARY_KEY = "TEST_HEALTH_PROOF_PRIMARY_KEY"
+BACKUP_KEY = "TEST_HEALTH_PROOF_BACKUP_KEY"
+
 
 @pytest.fixture
 def workspace_root(tmp_path: Path) -> Path:
@@ -25,7 +28,23 @@ def workspace_root(tmp_path: Path) -> Path:
 def workspace_config(workspace_root: Path) -> tuple[Path, dict]:
     path = get_workspace_config_path(workspace_root)
     path.parent.mkdir(parents=True)
-    document = {"config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace", "settings": {"workspace": {}}}
+    keys = {"primary": PRIMARY_KEY, "backup_1": BACKUP_KEY}
+    document = {
+        "config_version": WORKSPACE_CONFIG_VERSION, "extends": "builtin:workspace",
+        "settings": {"workspace": {"llm": {"providers": {
+            provider_id: {"config_ref": f"#/profiles/{provider_id}", "models": {
+                "default": {"model": "health-proof-fixture", "config_ref": f"context:provider/{provider_id}"},
+            }}
+            for provider_id in keys
+        }}}},
+        "profiles": {
+            provider_id: {"extends": "context:workspace", "settings": {"model_options": {
+                "endpoint": "https://health-proof.invalid/v1", "api_key": "${" + key + "}",
+                "custom_llm_provider": "openai", "api_mode": {"protocol": "chat_completions"},
+            }}}
+            for provider_id, key in keys.items()
+        },
+    }
     path.write_text(json.dumps(document), encoding="utf-8")
     return path, document
 
@@ -35,8 +54,8 @@ async def test_active_health_proof_does_not_resolve_unused_model_credentials(
     monkeypatch: pytest.MonkeyPatch,
     workspace_config,
 ) -> None:
-    monkeypatch.setenv("OPENCODE_ZEN_API_KEY", "selected-provider-secret")
-    monkeypatch.delenv("KILO_API_KEY", raising=False)
+    monkeypatch.setenv(PRIMARY_KEY, "selected-provider-secret")
+    monkeypatch.delenv(BACKUP_KEY, raising=False)
     config_dir = Path.cwd() / "configs"
 
     with WorkspaceStateStore(workspace_root=workspace_root) as store:
@@ -60,10 +79,10 @@ async def test_active_health_proof_does_not_resolve_unused_model_credentials(
         assert proof["secret_binding_digest"]
         primary = ModelReferenceDTO(provider_id="primary", model_id="default")
         backup = ModelReferenceDTO(provider_id="backup_1", model_id="default")
-        assert service.get_llm_model(primary)["api_key"] == "${OPENCODE_ZEN_API_KEY}"
-        assert service.get_llm_model(backup)["api_key"] == "${KILO_API_KEY}"
+        assert service.get_llm_model(primary)["api_key"] == "${" + PRIMARY_KEY + "}"
+        assert service.get_llm_model(backup)["api_key"] == "${" + BACKUP_KEY + "}"
         assert (await service.resolve_llm_model(primary))["api_key"] == "selected-provider-secret"
-        with pytest.raises(ValueError, match="KILO_API_KEY 未设置"):
+        with pytest.raises(ValueError, match=f"{BACKUP_KEY} 未设置"):
             await service.resolve_llm_model(backup)
 
 
@@ -73,13 +92,7 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
     monkeypatch: pytest.MonkeyPatch,
     workspace_config,
 ) -> None:
-    secret_names = (
-        "OPENCODE_ZEN_API_KEY",
-        "KILO_API_KEY",
-        "OPENROUTER_API_KEY",
-        "CCTQ_API_KEY",
-        "DEEPSEEK_V41_FLASH_API_KEY",
-    )
+    secret_names = (PRIMARY_KEY, BACKUP_KEY)
     for secret_name in secret_names:
         monkeypatch.setenv(secret_name, f"test-value-{secret_name}")
 
@@ -148,5 +161,5 @@ async def test_pending_restart_and_health_proof_do_not_resolve_model_credentials
         assert proof == contract.expected_proof.model_dump()
         assert proof["generation_id"] == generation
         primary = ModelReferenceDTO(provider_id="primary", model_id="default")
-        with pytest.raises(ValueError, match="OPENCODE_ZEN_API_KEY 未设置"):
+        with pytest.raises(ValueError, match=f"{PRIMARY_KEY} 未设置"):
             await restored.resolve_llm_model(primary)

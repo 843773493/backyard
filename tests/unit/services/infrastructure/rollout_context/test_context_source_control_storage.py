@@ -41,7 +41,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
@@ -74,7 +76,7 @@ def _descriptor() -> ContextSourceDescriptor:
         source_kind="skill",
         name="debugging",
         description="调试工作流",
-        internal_locator="/.boxteam/skills/debugging/SKILL.md",
+        internal_locator="/.bkyd/skills/debugging/SKILL.md",
     )
 
 
@@ -108,8 +110,8 @@ def _install_debugging_snapshot(
                     name="debugging",
                     resource_id="skill-entry:test:debugging:activation",
                     entry_identity="skill-entry:test:debugging",
-                    display_uri="boxteam://workspace/test/resources/skills/debugging/SKILL.md",
-                    activation_revision=_revision(content),
+                    display_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
+                    activation_revision=source_content_hash(content),
                     body=content,
                 )
             },
@@ -124,7 +126,7 @@ def sessions_root(tmp_path: Path) -> Path:
     R18 catalog 模式适配：节点构造经 path_utils 工厂走 SQLite catalog
     链，直连非 catalog 构造会被 fail closed，后续 RolloutContextStore 解析即被拒。
     """
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     _create_session_node(root, SESSION_ID)
     _create_session_node(root, CHILD_SESSION_ID, parent_node_id=SESSION_ID)
@@ -221,7 +223,7 @@ def test_restart_recovery_does_not_reinject_tracked_source(
     # 重启后的新 CSM 只依赖 owner 端口恢复，不看进程内 cache。
     rebuilt = _new_manager(owner, control_state_port)
 
-    assert rebuilt.observe("skill:debugging", "v1\n").status == "baseline_restored"
+    assert rebuilt.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n")).status == "baseline_restored"
     assert rebuilt.prepare_pending() is None
     assert rebuilt.metadata() == ({"name": "debugging", "description": "调试工作流"},)
     # 新 storage 实例读回同一事实，证明状态在 SQLite 而不是内存。
@@ -302,7 +304,7 @@ def test_restart_recovery_keeps_untrack_state(
 
     assert stored.tracking_status == "untracked"
     assert rebuilt.load_skill("debugging").tracked is False
-    assert rebuilt.observe("skill:debugging", "v2\n").status == "not_tracked"
+    assert rebuilt.observe("skill:debugging", "v2\n", revision=source_content_hash("v2\n")).status == "not_tracked"
     assert rebuilt.prepare_pending() is None
 
 
@@ -338,8 +340,8 @@ def test_restart_recovery_keeps_threads_isolated(
     )
     assert main_state.tracking_status == child_state.tracking_status == "tracked"
     rebuilt_child = _new_manager(child_owner, control_state_port)
-    assert rebuilt_child.observe("skill:debugging", "child\n").status == "baseline_restored"
-    assert rebuilt_child.observe("skill:debugging", "v1\n").status == "accepted"
+    assert rebuilt_child.observe("skill:debugging", "child\n", revision=source_content_hash("child\n")).status == "baseline_restored"
+    assert rebuilt_child.observe("skill:debugging", "v1\n", revision=source_content_hash("v1\n")).status == "accepted"
 
 
 def test_owner_rejects_bare_session_id_as_thread(

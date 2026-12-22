@@ -31,14 +31,14 @@ def _target(
         private_key=tmp_path / "id_ed25519",
         known_hosts_path=tmp_path / "known_hosts",
         repository_path=(
-            "C:\\boxteam-dev\\repository"
+            "C:\\backyard-dev\\repository"
             if platform == "windows"
-            else "/opt/boxteam-dev/repository"
+            else "/opt/backyard-dev/repository"
         ),
         python_environment=(
-            "C:\\boxteam-dev\\repository\\.venv"
+            "C:\\backyard-dev\\repository\\.venv"
             if platform == "windows"
-            else "/opt/boxteam-dev/repository/.venv"
+            else "/opt/backyard-dev/repository/.venv"
         ),
     )
 
@@ -49,8 +49,8 @@ def test_posix_target_pair_command_uses_target_repository(
     platform: Literal["linux", "macos"],
 ) -> None:
     command = build_remote_pair_command(_target(tmp_path, platform))
-    assert "cd /opt/boxteam-dev/repository" in command
-    assert "/opt/boxteam-dev/repository/.venv/bin/python" in command
+    assert "cd /opt/backyard-dev/repository" in command
+    assert "/opt/backyard-dev/repository/.venv/bin/python" in command
 
 
 def test_windows_target_pair_command_uses_powershell_and_scripts_python(
@@ -77,13 +77,13 @@ def test_windows_target_pair_command_uses_powershell_and_scripts_python(
 def test_windows_target_pair_command_escapes_literal_paths(tmp_path: Path) -> None:
     target = replace(
         _target(tmp_path, "windows"),
-        repository_path=r"C:\boxteam dev\O'Neil\repository",
-        python_environment=r"C:\boxteam dev\O'Neil\repository\.venv",
+        repository_path=r"C:\backyard dev\O'Neil\repository",
+        python_environment=r"C:\backyard dev\O'Neil\repository\.venv",
     )
 
     command = build_remote_pair_command(target)
 
-    assert "Set-Location -LiteralPath 'C:\\boxteam dev\\O''Neil\\repository'" in command
+    assert "Set-Location -LiteralPath 'C:\\backyard dev\\O''Neil\\repository'" in command
     assert "Scripts\\python.exe" in command
 
 
@@ -124,7 +124,7 @@ def test_posix_gateway_start_uses_platform_runtime_paths(
         target=target,
         remote_workspace_path="/tmp/gateway-workspace",
         remote_gateway_port=24814,
-        remote_boxteam_home="/tmp/gateway-home",
+        remote_backyard_home="/tmp/gateway-home",
     )
 
     assert process_id == "24680"
@@ -135,20 +135,20 @@ def test_posix_gateway_start_uses_platform_runtime_paths(
         "target": target,
         "remote_gateway_port": 24814,
         "process_id": "24680",
-        "remote_boxteam_home": "/tmp/gateway-home",
+        "remote_backyard_home": "/tmp/gateway-home",
     }
     command = str(captured["command"])
     assert "nohup" in command
     assert "-m app.runtime.http_server app.gateway.main:app" in command
-    assert "BOXTEAM_GATEWAY_ROOT=/tmp/gateway-home/state/gateway" in command
+    assert "BACKYARD_GATEWAY_ROOT=/tmp/gateway-home/state/gateway" in command
     assert "/dev/null" in command
     assert "-EncodedCommand" not in command
     if platform == "linux":
-        assert "BOXTEAM_NODE_BIN=/usr/local/bin/node" in command
+        assert "BACKYARD_NODE_BIN=/usr/local/bin/node" in command
         assert "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH=/usr/bin/chromium" in command
     else:
         assert "node_executable=$(command -v node)" in command
-        assert 'BOXTEAM_NODE_BIN="$node_executable"' in command
+        assert 'BACKYARD_NODE_BIN="$node_executable"' in command
         assert "/usr/local/bin/node" not in command
         assert "/usr/bin/chromium" not in command
 
@@ -164,23 +164,23 @@ def test_windows_gateway_start_uses_windows_paths_and_literal_safe_encoding(
 ) -> None:
     target = replace(
         _target(tmp_path, "windows"),
-        repository_path=r"C:\boxteam dev\O'Neil\repository",
-        python_environment=r"C:\boxteam dev\O'Neil\repository\.venv",
+        repository_path=r"C:\backyard dev\O'Neil\repository",
+        python_environment=r"C:\backyard dev\O'Neil\repository\.venv",
     )
     command = gateway_ssh._windows_gateway_start_command(
         target,
         remote_workspace_path=r"C:\test output\workspace\gateway",
         remote_gateway_port=24814,
-        remote_boxteam_home=r"C:\test output\O'Neil\.boxteam-home",
+        remote_backyard_home=r"C:\test output\O'Neil\.backyard-home",
     )
 
     assert command.startswith(
         "powershell.exe -NoLogo -NoProfile -NonInteractive -OutputFormat Text"
     )
     script = _decode_powershell_command(command)
-    assert "$RepositoryRoot = 'C:\\boxteam dev\\O''Neil\\repository'" in script
+    assert "$RepositoryRoot = 'C:\\backyard dev\\O''Neil\\repository'" in script
     assert (
-        "$Python = 'C:\\boxteam dev\\O''Neil\\repository\\.venv\\Scripts\\python.exe'"
+        "$Python = 'C:\\backyard dev\\O''Neil\\repository\\.venv\\Scripts\\python.exe'"
         in script
     )
     assert "$GatewayArguments = @('-m', 'app.runtime.http_server', 'app.gateway.main:app'" in script
@@ -271,7 +271,7 @@ def test_windows_gateway_start_entrypoint_waits_for_the_started_pid(
         target=target,
         remote_workspace_path=r"C:\test output\workspace",
         remote_gateway_port=24814,
-        remote_boxteam_home=r"C:\test output\boxteam-home",
+        remote_backyard_home=r"C:\test output\backyard-home",
     )
 
     assert process_id == "24680"
@@ -280,7 +280,7 @@ def test_windows_gateway_start_entrypoint_waits_for_the_started_pid(
         "target": target,
         "remote_gateway_port": 24814,
         "process_id": "24680",
-        "remote_boxteam_home": r"C:\test output\boxteam-home",
+        "remote_backyard_home": r"C:\test output\backyard-home",
     }
     assert "Start-Process" in _decode_powershell_command(str(captured["command"]))
 
@@ -306,7 +306,7 @@ def test_windows_gateway_readiness_probes_owned_pid_and_health_route(
         target=target,
         remote_gateway_port=24814,
         process_id="24680",
-        remote_boxteam_home=r"C:\test output\boxteam-home",
+        remote_backyard_home=r"C:\test output\backyard-home",
     )
 
     script = _decode_powershell_command(str(captured["command"]))

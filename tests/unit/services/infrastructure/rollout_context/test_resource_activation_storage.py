@@ -39,13 +39,13 @@ from app.services.infrastructure.rollout_context.checkpoint.message_codec import
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.rollout_context.runtime.detail_files import DetailFiles
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from tests.harness.python.run_context import TestRunContext
 from tests.support.catalog_session_bundle import seed_catalog_session_bundle
+from tests.support.rollout.detail_payloads import DetailPayload
 
 POLICY = ResourceActivationPolicySnapshot.from_dict({"default_boundary": "turn", "overrides": {"mcp_tool_catalog": "model_call"}})
 
@@ -63,7 +63,7 @@ def _binding(
 ) -> ResourceProvenanceRef:
     return ResourceProvenanceRef(
         resource_id=resource_id,
-        display_uri=None if boundary == "model_call" else f"boxteam://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
+        display_uri=None if boundary == "model_call" else f"backyard://workspace/test/resources/skills/{resource_id.replace(':', '-')}/SKILL.md",
         resource_kind="mcp_tool_catalog" if boundary == "model_call" else "skills",
         owner_scope="workspace",
         facet="activation",
@@ -145,7 +145,7 @@ def _model_call_snapshot(
 
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SESSION_ID)
     return root
@@ -166,7 +166,6 @@ def activation_store(
     return ResourceActivationStore(
         storage, ActivationLineageBodyStore(storage, detail_store)
     )
-
 
 
 def test_model_call_lookup_recovers_original_identity_after_store_restart(
@@ -222,7 +221,7 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
         connect = backend._connect
         open_snapshot = backend.open_read_snapshot
         open_threads = SessionCatalogPathResolver._open_published_threads
-        read_detail = DetailFiles.read
+        read_detail = ContextPlanDetailStore._read_payload
 
         def observe_connect(*args, **kwargs):
             connection = connect(*args, **kwargs)
@@ -257,7 +256,7 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
             observe.setattr(backend, "_connect", observe_connect)
             observe.setattr(backend, "open_read_snapshot", observe_snapshot)
             observe.setattr(SessionCatalogPathResolver, "_open_published_threads", observe_open_threads)
-            observe.setattr(DetailFiles, "read", observe_detail)
+            observe.setattr(ContextPlanDetailStore, "_read_payload", observe_detail)
             for _ in range(2):
                 connections.clear()
                 snapshots.clear()
@@ -280,19 +279,19 @@ def test_cold_activation_read_shares_snapshot_with_parent_lineage(
                     connections[0].execute("SELECT 1")
 
             # 同一 Saver 的下一次读取必须重新验证父级正文，不能跨调用复用成功结果。
-            target = cold._detail_store._files.path(parent_ref)
-            raw = target.read_bytes()
+            target = DetailPayload.for_owner(cold._detail_store, parent_ref)
+            raw = target.read()
             damaged = raw.replace(b"derivation:v1", b"derivation:v2", 1)
             assert damaged != raw
             try:
-                target.write_bytes(damaged)
+                target.replace(damaged)
                 with pytest.raises(ResourceActivationStoreError) as error:
                     load()
                 assert error.value.code == "resource-activation-lineage-unavailable"
-                assert target.read_bytes() == damaged
+                assert target.read() == damaged
                 assert snapshots[-1].closed
             finally:
-                target.write_bytes(raw)
+                target.replace(raw)
 
 
 def test_save_and_read_round_trip_preserves_identity(

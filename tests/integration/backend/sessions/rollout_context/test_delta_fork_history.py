@@ -130,7 +130,9 @@ async def test_fork_keeps_generic_delta_parent_writes_and_excludes_seed_pending(
             assert cold_source.get_delta_channel_history(config=frozen.config, channels=["events"]) == history
     # 关键 pending 状态由消息准入生成，fork 只复制历史，不接管来源待执行任务。
     messages = production_fork_container.message_service
-    pending = await messages.create(source.session_id, MessageCreateRequest(content="只属于来源的排队任务"), thread_id=thread)
+    pending = await messages.prepare_user_input(
+        source.session_id, MessageCreateRequest(content="只属于来源的排队任务"), thread_id=thread,
+    )
     identity = production_fork_container.job_service.reserve_user_execution_identity()
     messages.accept_user_message(pending, execution_identity=identity, queue_input=ExecutionQueueInput(
         execution_binding=identity, message_id=pending.message_id, agent_id="default", model_plan_id="default",

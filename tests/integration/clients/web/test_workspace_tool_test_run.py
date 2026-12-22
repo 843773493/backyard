@@ -42,7 +42,7 @@ from tests.support.workspaces import (
 def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[str, str]]:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     root = context.project_root
-    prepared = os.getenv("BOXTEAM_TOOLS_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_TOOLS_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
     runtime = context.runtime_root_for_node(request.node.nodeid)
     ports = integration_ports_for_file(Path(request.node.path))
@@ -64,11 +64,13 @@ def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[s
     }}
     payload["profiles"]["provider.tool-test-replay"] = {
         "extends": "context:workspace",
-        "settings": {"model_options": {"endpoint": endpoint, "api_key": "${BOXTEAM_TEST_MODEL_API_KEY}",
+        "settings": {"model_options": {"endpoint": endpoint, "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",
             "custom_llm_provider": "openai", "api_mode": {"protocol": "chat_completions",
                 "supports_reasoning": {"reasoning_content": False}, "model_info": {"supports_function_calling": True}}}},
     }
-    workspace_settings["llm"]["model_plans"]["default"].update({"primary": model_ref, "fallbacks": []})
+    workspace_settings["llm"]["model_plans"] = {"default": {
+        "name": "Tool test plan", "primary": model_ref,
+    }}
     configuration.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     fixture_root = runtime / "model-stream-fixture"
     (fixture_root / "scenarios").mkdir(parents=True, exist_ok=True)
@@ -90,10 +92,10 @@ def tool_test_run_environment(request: pytest.FixtureRequest) -> Iterator[dict[s
     replay["model_stream"]["transport"]["fixture_root"] = str(fixture_root)
     stream_config.write_text(json.dumps(replay) + "\n")
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=ports.port(21),
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_DEFAULT_BACKEND_PORT": str(ports.port(20)), "BOXTEAM_WEB_ASSETS": str(assets),
-            "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(stream_config), "LITELLM_LOCAL_MODEL_COST_MAP": "true",
-            "BOXTEAM_TEST_MODEL_API_KEY": "tool-test-unused-key"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(20)), "BACKYARD_WEB_ASSETS": str(assets),
+            "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(stream_config), "LITELLM_LOCAL_MODEL_COST_MAP": "true",
+            "BACKYARD_TEST_MODEL_API_KEY": "tool-test-unused-key"})
     try:
         with httpx.Client(base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
                 timeout=90, trust_env=False) as client:
@@ -116,7 +118,7 @@ def test_workspace_tool_model_run_restores_original_run_after_reload(tool_test_r
     with chromium_temporary_environment(Path(fixture["runtime"]) / "chromium-tmp") as temporary:
         run = subprocess.run(command, cwd=Path.cwd(), capture_output=True, text=True, check=False, timeout=150,
             env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                "BOXTEAM_TOOL_TEST_FIXTURE": json.dumps(fixture)})
+                "BACKYARD_TOOL_TEST_FIXTURE": json.dumps(fixture)})
     (artifacts / "browser.stdout.raw").write_text(run.stdout)
     (artifacts / "browser.stderr.raw").write_text(run.stderr)
     (artifacts / "browser-process.json").write_text(json.dumps({"command": command, "exit_code": run.returncode,
@@ -128,7 +130,7 @@ def test_workspace_tool_model_run_restores_original_run_after_reload(tool_test_r
     run_id = result["run"]["run_id"]
     samples = []
     with httpx.Client(base_url=fixture["baseUrl"], headers={**LOCAL_TOKEN_HEADERS,
-            "X-BoxTeam-Target-Gateway-Id": fixture["gatewayId"], "X-BoxTeam-Workspace-Id": fixture["workspaceId"]},
+            "X-Backyard-Target-Gateway-Id": fixture["gatewayId"], "X-Backyard-Workspace-Id": fixture["workspaceId"]},
             timeout=8, trust_env=False) as client:
         for _ in range(21):
             started = perf_counter()
@@ -144,7 +146,7 @@ def test_workspace_tool_model_run_restores_original_run_after_reload(tool_test_r
         "first": samples[0], "samples": samples[1:], **timings,
     }, indent=2) + "\n", encoding="utf-8")
     assert timings["p95_ms"] <= 500 and timings["max_ms"] <= 1500, timings
-    tool_dir = Path(fixture["workspace"]) / ".boxteam/tool_tests/edit_file"
+    tool_dir = Path(fixture["workspace"]) / ".bkyd/tool_tests/edit_file"
     saved = json.loads((tool_dir / "run.json").read_text())
     assert saved["run_id"] == result["run"]["run_id"] and saved["attempts"] == result["run"]["attempts"]
     for attempt in saved["attempts"]:

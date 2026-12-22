@@ -117,7 +117,7 @@ class RuntimeWakeupStorageMixin:
     ) -> RuntimeExecutionWakeup | None:
         """按准入键读取首次冻结的 wakeup，不从当前配置补造执行参数。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot) as connection:
+            with self._storage.read_connection(session_id, thread_id, snapshot=snapshot, stable_metadata=True) as connection:
                 row = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND admission_idempotency_key=?",
@@ -132,7 +132,7 @@ class RuntimeWakeupStorageMixin:
     ) -> tuple[RuntimeExecutionWakeup, ...]:
         """恢复未写派发回执的原准入，以及还需恢复的活动执行。"""
         try:
-            with self._storage.read_connection(session_id, thread_id, "") as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 rows = connection.execute(
                     f"SELECT {','.join(_COLUMNS)} FROM runtime_execution_wakeups "
                     "WHERE session_id=? AND thread_id=? AND (state='pending' OR execution_id IN "
@@ -299,7 +299,7 @@ class RuntimeWakeupStorageMixin:
     ) -> tuple[datetime | None, tuple[str, str | None] | None]:
         """用原 Turn 索引定位本地准入。Fork 继承的 acceptance 保留来源 owner。"""
         try:
-            with self._storage.read_connection(session_id, thread_id) as connection:
+            with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
                 row = connection.execute(
                     "SELECT acceptance.created_at FROM turn_records turn "
                     "JOIN turn_acceptances acceptance USING(session_id,thread_id,turn_id) "
@@ -326,7 +326,7 @@ class RuntimeWakeupStorageMixin:
     @staticmethod
     def execution_tokens(connection: Connection, execution_id: str) -> int:
         """按原 canonical ModelCall 累计，同一调用的多条投影只计一次。"""
-        usage_path = '$.extensions."boxteam.checkpoint.annotations".value.model_token_usage'
+        usage_path = '$.extensions."backyard.checkpoint.annotations".value.model_token_usage'
         rows = connection.execute(
             "SELECT json_extract(projection_manifest_json,'$.projection_identity.model_call_id'),"
             "json_extract(projection_manifest_json,?),json_type(projection_manifest_json,?) "
@@ -364,6 +364,15 @@ class RuntimeWakeupStorageMixin:
                 "AND wakeup.state = 'dispatched' AND wakeup.dispatch_receipt_json IS NOT NULL AND queue.phase = 'terminal'",
                 (wakeup.session_id, wakeup.thread_id, wakeup.admission_idempotency_key),
             ).fetchone() is not None
+
+    def runtime_wakeup_dispatch_receipt(self, wakeup: RuntimeExecutionWakeup) -> str | None:
+        with self._storage.read_connection(wakeup.session_id, wakeup.thread_id) as connection:
+            row = connection.execute(
+                "SELECT dispatch_receipt_json FROM runtime_execution_wakeups "
+                "WHERE admission_idempotency_key=? AND execution_id=? AND job_id=?",
+                (wakeup.admission_idempotency_key, wakeup.execution_id, wakeup.job_id),
+            ).fetchone()
+            return row[0] if row is not None else None
 
     def finish_runtime_wakeup(
         self, wakeup: RuntimeExecutionWakeup, *, dispatch_generation: int,

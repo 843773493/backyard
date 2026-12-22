@@ -15,7 +15,7 @@ def _is_file_url(value: str) -> bool:
 def is_native_relative_path(value: object) -> bool:
     """运行态 cwd 只保存原生相对路径，不把 URI 或盘符相对路径当目录。"""
     return isinstance(value, str) and not (
-        PureWindowsPath(value).anchor or _is_file_url(value) or value.startswith("boxteam://")
+        PureWindowsPath(value).anchor or _is_file_url(value) or value.startswith("backyard://")
     )
 
 

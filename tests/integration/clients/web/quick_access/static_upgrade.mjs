@@ -4,9 +4,9 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
 
-const baseUrl = process.env.BOXTEAM_BROWSER_BASE_URL, resultPath = process.env.BOXTEAM_BROWSER_RESULT_PATH;
-const assets = process.env.BOXTEAM_STATIC_UPGRADE_ASSETS;
-const runtime = process.env.BOXTEAM_BROWSER_RUNTIME_PATH;
+const baseUrl = process.env.BACKYARD_BROWSER_BASE_URL, resultPath = process.env.BACKYARD_BROWSER_RESULT_PATH;
+const assets = process.env.BACKYARD_STATIC_UPGRADE_ASSETS;
+const runtime = process.env.BACKYARD_BROWSER_RUNTIME_PATH;
 if (!baseUrl || !resultPath || !assets || !runtime) throw new Error('静态升级验收缺少隔离参数');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/quick_access/test_static_upgrade.py');
 const main = '/out/main.js', worker = '/out/vs/editor/common/services/editorWebWorkerMain.js';
@@ -51,14 +51,14 @@ try {
   await cdp.send('Network.enable');
   const ready = async version => {
     await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
-    expect(await page.evaluate(() => globalThis.__boxteamStaticUpgrade)).toBe(version);
+    expect(await page.evaluate(() => globalThis.__backyardStaticUpgrade)).toBe(version);
     expect(await page.evaluate(path => new Promise((resolve, reject) => {
-      const instance = new Worker(path, { type: 'module', name: 'boxteam-static-upgrade' });
+      const instance = new Worker(path, { type: 'module', name: 'backyard-static-upgrade' });
       const timer = setTimeout(() => { instance.terminate(); reject(new Error('原 Worker 未发布版本')); }, 5000);
       const close = () => { clearTimeout(timer); instance.terminate(); };
       instance.onmessage = event => {
-        if (!event.data?.boxteamStaticUpgrade) return;
-        close(); resolve(event.data.boxteamStaticUpgrade);
+        if (!event.data?.backyardStaticUpgrade) return;
+        close(); resolve(event.data.backyardStaticUpgrade);
       };
       instance.onerror = event => { event.preventDefault(); close(); reject(new Error(event.message)); };
     }), worker)).toBe(version);
@@ -98,7 +98,7 @@ try {
   for (const path of [main, worker]) {
     const file = join(assets, path.slice(1));
     const old = await readFile(file, 'utf8');
-    const marker = path === main ? '__boxteamStaticUpgrade="version-1"' : 'boxteamStaticUpgrade:"version-1"';
+    const marker = path === main ? '__backyardStaticUpgrade="version-1"' : 'backyardStaticUpgrade:"version-1"';
     expect(old).toContain(marker);
     await writeFile(file, old.replace(marker, marker.replace('version-1', 'version-two')));
   }
@@ -111,10 +111,10 @@ try {
   result.phase = 'missing-worker';
   await unlink(join(assets, worker.slice(1)));
   const workerFailure = await page.evaluate(path => new Promise((resolve, reject) => {
-    const instance = new Worker(path, { type: 'module', name: 'boxteam-static-upgrade' });
+    const instance = new Worker(path, { type: 'module', name: 'backyard-static-upgrade' });
     const timer = setTimeout(() => { instance.terminate(); reject(new Error('缺失 Worker 没有失败')); }, 5000);
     instance.onmessage = event => {
-      if (!event.data?.boxteamStaticUpgrade) return;
+      if (!event.data?.backyardStaticUpgrade) return;
       clearTimeout(timer); instance.terminate(); reject(new Error('已删除 Worker 仍执行旧正文'));
     };
     instance.onerror = event => { event.preventDefault(); clearTimeout(timer); instance.terminate(); resolve(true); };

@@ -141,7 +141,7 @@ async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
             assert envelope["source_call_id"] == second_operation
             assert envelope["page_identity"] == pending.page_identity
             assert envelope["query"]["read"]["cursor"] != first_result["next_cursor"]
-        database = get_session_path_resolver(source.workspace / ".boxteam/sessions").resolve_thread_node(
+        database = get_session_path_resolver(source.workspace / ".bkyd/sessions").resolve_thread_node(
             source_session, thread,
         ) / "rollout/index.sqlite"
         assert _canonical_results(database, second_call) == []

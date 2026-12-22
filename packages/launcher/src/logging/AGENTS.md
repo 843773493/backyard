@@ -5,7 +5,7 @@
 ```text
 日志文件
 └── service-log.mjs
-    ├── resolveServiceLogPath       选择显式日志路径或BOXTEAM_HOME默认位置
+    ├── resolveServiceLogPath       选择显式日志路径或BACKYARD_HOME默认位置
     ├── rotateServiceLog            启动及集中写入期间按既有大小与份数轮转
     ├── openServiceLogFile          异步锁定、轮转、打开与发布当前文件身份
     │   ├── openServiceLog          有背压的串行tee，关闭时排空并释放描述符
@@ -30,7 +30,7 @@
 - 前台与detached统一 await 日志打开入口，集中 writer 关闭须 await 队列排空，原始描述符交付方负责关闭父端；交付前失败仍释放本次句柄。
 - `.owner.lock` 保持稳定 inode；Unix 对实际日志描述符持有 flock，后代继承输出时继续占有锁。Windows 在临界区使用原生独占共享探测核验实际句柄，不锁定日志正文妨碍写入。
 - `.owner.json` 原子发布文件身份与 owner；外部替换或无法核实的活动写入者明确拒绝。捕获标记必须同时核对冻结证明、真实 stdout/stderr、当前文件及 owner，不单凭环境标记跳过打开。
-- 共享合同加载和记录编码由 `@boxteam/plugin-sdk/logging` 单点提供，文件 IO 显式接收所选 runtime 的合同。
+- 共享合同加载和记录编码由 `@backyard/plugin-sdk/logging` 单点提供，文件 IO 显式接收所选 runtime 的合同。
 - 默认布局与轮转参数只在 `resources/logging/runtime-contract.json` 维护并构建到 SDK 包资源；发行 Launcher 从选定 runtime 的 application root 解析 SDK，合同读取不依赖 cwd。
 - Launcher 与 Gateway 各自落盘；detached 捕获 Launcher 后，Gateway 不再向该捕获流 tee。Gateway handoff 共用原 sink，不在 generation 切换时重新打开或轮转文件。
 - 初始化、归属发布或所有权锁释放失败要释放未交付的日志句柄；多项失败按发生顺序保留原异常，cause 指向首个错误。归属正文未成功关闭不得发布，临时文件清理失败不能覆盖写入原因。

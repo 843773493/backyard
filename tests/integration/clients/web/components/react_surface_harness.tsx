@@ -26,7 +26,7 @@ function Content({ name }: { name: string }): ReactNode {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
-  const [tabs, setTabs] = useState<SessionResourceTab[]>(["files", "goal", "resources", "threads", "debug"]);
+  const [tabs, setTabs] = useState<SessionResourceTab[]>(["files", "tasks", "connections", "threads", "teams", "debug"]);
   const overlay = useContext(OverlayRootContext);
   if (!overlay) throw new Error("真实 ReactSurface 未提供浮层宿主");
   useEffect(() => {
@@ -56,18 +56,18 @@ function Content({ name }: { name: string }): ReactNode {
         <div role="listbox" aria-label="选择示例"><button role="option" type="button" aria-selected="false">一个选项</button></div>
       </AnchoredOverlay>
     </WarmActionDialog>
-    <div data-bt-surface="layout">内部布局</div>
-    <div data-bt-surface="panel">内部面板</div>
-    <div data-testid="expected-panel" style={{ background: "var(--bt-panel-surface)" }}>面板颜色基准</div>
+    <div data-bkyd-surface="layout">内部布局</div>
+    <div data-bkyd-surface="panel">内部面板</div>
+    <div data-testid="expected-panel" style={{ background: "var(--bkyd-panel-surface)" }}>面板颜色基准</div>
     <select aria-label={`${name} 资源标签`} value={tab} onChange={event => setTab(event.target.value as SessionResourceTab)}>
-      {["files", "goal", "resources", "threads", "debug"].map(value => <option key={value}>{value}</option>)}
+      {["files", "tasks", "connections", "threads", "teams", "debug"].map(value => <option key={value}>{value}</option>)}
     </select>
     <SessionResourcePanel visible flexRatio={1} tab={tab} apiPort={0} workspaceId={null}
       workspaceFileTreeReady={false} workspaceName="组件装具" sessionId={name}
       activeFilePath={null}
       searchOpen={false} collapseVersion={0} expandedFileTreePaths={[]}
       onExpandedFileTreePathsChange={() => {}} resourcePanel={null} attachmentPreview={null}
-      runtimePreview={null} debugPanel={null} taskPanel={null} threadPanel={null}
+      runtimePreview={null} debugPanel={null} taskPanel={null} threadPanel={null} teamPanel={null}
       onToggleSearch={() => {}} onCollapseAll={() => {}}
       onOpenFile={() => {}} onStatusChange={() => {}} />
     {overlayVisible ? createPortal(<p role="note">{name} 的浮层</p>, overlay) : null}

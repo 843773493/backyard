@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PluginRuntimeIdentity } from "./runtime.js";
-import type { PluginCommandDescriptor } from "./generated-json/boxteam/gateway/v2/service_plugin.js";
-import type { PluginCommandCancelRequest } from "./generated-json/boxteam/gateway/v2/plugin_commands.js";
+import type { PluginCommandDescriptor } from "./generated-json/backyard/gateway/v2/service_plugin.js";
+import type { PluginCommandCancelRequest } from "./generated-json/backyard/gateway/v2/plugin_commands.js";
 import type { DescMessage, JsonValue } from "@bufbuild/protobuf";
-import type { PluginCommandCallRequest } from "./generated-json/boxteam/gateway/v2/plugin_commands.js";
+import type { PluginCommandCallRequest } from "./generated-json/backyard/gateway/v2/plugin_commands.js";
 /** 具名命令复用插件 HTTP listener；实际 handler 和取消由所属实例持有。 */
 import { failureMessage, formatFailureDiagnostic } from "./failures.js";
 import { randomUUID } from "node:crypto";
@@ -11,8 +11,8 @@ import { Ajv2020 as Ajv } from "ajv/dist/2020.js";
 import { fromJson, toJson } from "@bufbuild/protobuf";
 import {
   PluginCommandCallRequestSchema, PluginCommandCancelRequestSchema, PluginCommandEventDTOSchema,
-} from "./generated/boxteam/gateway/v2/plugin_commands_pb.js";
-import { PluginCommandDescriptorSchema } from "./generated/boxteam/gateway/v2/service_plugin_pb.js";
+} from "./generated/backyard/gateway/v2/plugin_commands_pb.js";
+import { PluginCommandDescriptorSchema } from "./generated/backyard/gateway/v2/service_plugin_pb.js";
 
 function protocol(schema: DescMessage, value: unknown) {
   return toJson(schema, fromJson(schema, value as JsonValue), { useProtoFieldName: true });
@@ -38,8 +38,8 @@ export function createPluginCommands(
   parameters: Readonly<Record<string, unknown>> = {},
 ) {
   const handlers = Object.freeze({ ...providedHandlers });
-  const raw = JSON.parse(process.env.BOXTEAM_PLUGIN_COMMANDS ?? "[]");
-  if (!Array.isArray(raw)) throw new TypeError("BOXTEAM_PLUGIN_COMMANDS 必须是数组");
+  const raw = JSON.parse(process.env.BACKYARD_PLUGIN_COMMANDS ?? "[]");
+  if (!Array.isArray(raw)) throw new TypeError("BACKYARD_PLUGIN_COMMANDS 必须是数组");
   const declarations = raw.map(value => toJson(PluginCommandDescriptorSchema,
     fromJson(PluginCommandDescriptorSchema, value, { ignoreUnknownFields: true }),
     { useProtoFieldName: true }) as unknown as PluginCommandDescriptor);

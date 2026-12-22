@@ -6,9 +6,9 @@ import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
 
-const fixture = JSON.parse(process.env.BOXTEAM_BROWSER_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_BROWSER_FIXTURE);
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_attachment_directory.py");
-const screenshotDir = dirname(process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH);
+const screenshotDir = dirname(process.env.BACKYARD_BROWSER_SCREENSHOT_PATH);
 const result = { pageErrors: [], stage: "opening", restored: false, removed: false, replayed: false };
 const bytes = Buffer.from("浏览器直接上传原始字节 Ω\n");
 const image = (await readFile(new URL("../../../fixtures/workspaces/default_test_workspace/assets/test.jpg", import.meta.url))).toString("base64");
@@ -45,11 +45,11 @@ try {
     if (url.pathname === endpoint && request.method() === "DELETE") deletions.push(url.searchParams.get("file_id"));
     assert.ok(url.pathname !== endpoint || request.method() !== "POST", "Composer 绕过了共享传输入口");
   });
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
   const workbench = page.locator("#workbench .monaco-workbench");
   await expect(workbench).toBeVisible({ timeout: 20_000 });
   await page.locator(`button[data-session-id="${fixture.sessionId}"]`).dblclick();
-  const thread = page.locator(`section.boxteam-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
+  const thread = page.locator(`section.backyard-thread[data-workspace-id="${fixture.workspaceId}"][data-session-id="${fixture.sessionId}"][data-thread-id="${fixture.threadId}"]`);
   const composer = thread.locator("footer.composer");
   const expectAttachmentBelowText = async editor => {
     const attachment = await editor.locator(".composer-attachment").boundingBox();
@@ -62,11 +62,11 @@ try {
   const uploadResponse = () => page.waitForResponse(response =>
     new URL(response.url()).pathname.startsWith(transferRoot + "/op_")
     && response.request().method() === "GET"
-    && response.request().headers()["x-boxteam-attachment-result-key"]);
+    && response.request().headers()["x-backyard-attachment-result-key"]);
   let ownerHeaders;
   const readAttachment = fileId => context.request.get(
     new URL(`/api/v1/sessions/${fixture.sessionId}/attachments/content?${new URLSearchParams({ file_id: fileId })}`,
-      process.env.BOXTEAM_BROWSER_BASE_URL).href, { headers: ownerHeaders });
+      process.env.BACKYARD_BROWSER_BASE_URL).href, { headers: ownerHeaders });
   const selectFile = async (name = "source.txt", buffer = bytes, { mimeType = "text/plain" } = {}) => {
     const uploaded = uploadResponse();
     await composer.locator("input.composer-file-input").setInputFiles({ name, mimeType, buffer });
@@ -78,7 +78,7 @@ try {
     assert.equal(body.data.state, "committed");
     assert.equal(body.data.result.content_type, mimeType);
     ownerHeaders = Object.fromEntries(Object.entries(headers)
-      .filter(([key]) => key === "x-boxteam-target-gateway-id" || key === "x-boxteam-workspace-id" || key === "x-local-token"));
+      .filter(([key]) => key === "x-backyard-target-gateway-id" || key === "x-backyard-workspace-id" || key === "x-local-token"));
     const observed = await context.request.get(response.url(), { headers: ownerHeaders });
     assert.equal((await observed.json()).data.result, null);
     const content = await readAttachment(body.data.result.file_id);
@@ -90,15 +90,15 @@ try {
   };
   const openTransfers = async (targetPage, all = false) => {
     await targetPage.waitForFunction(() => typeof globalThis.workbench?.commands?.executeCommand === "function");
-    await targetPage.evaluate(() => globalThis.workbench.commands.executeCommand("boxteam.transfers.focus"));
-    const panel = targetPage.locator(".boxteam-file-transfers");
+    await targetPage.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.transfers.focus"));
+    const panel = targetPage.locator(".backyard-file-transfers");
     await expect(panel).toBeVisible();
     if (all) {
       const selector = targetPage.getByRole("toolbar", { name: "文件传输操作" }).locator('[data-scope-command$=".product.transferScope"]');
       await selector.click();
-      await targetPage.locator(".boxteam-search-dropdown .search-dropdown-fixed")
-        .getByRole("option", { name: "全部可访问工作区", exact: true }).click();
-      await expect(selector).toHaveText("全部可访问工作区");
+      await targetPage.locator(".backyard-search-dropdown .search-dropdown-fixed")
+        .getByRole("option", { name: "所有在线工作区", exact: true }).click();
+      await expect(selector).toHaveText("所有在线工作区");
     }
     return panel;
   };
@@ -111,7 +111,7 @@ try {
     observerSockets.push(connection);
     connection.connectToServer();
   });
-  await observerPage.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
+  await observerPage.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
   await expect(observerPage.locator("#workbench .monaco-workbench")).toBeVisible({ timeout: 20_000 });
   const observer = await openTransfers(observerPage, true);
   const panel = await openTransfers(page);
@@ -186,9 +186,10 @@ try {
   assert.equal(pdfDeleted.status(), 200, await pdfDeleted.text());
   // 上传不应触发模型执行；关闭页面不删除草稿，刷新后直接使用后端引用。
   result.stage = "reload";
-  await page.evaluate(() => globalThis.boxteamWorkbenchLifecycle.prepareToClose());
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(thread.locator(".composer-attachment-name")).toHaveText(longName);
+  await expect(workbench).toBeVisible({ timeout: 20_000 });
+  await expect(thread.locator(".composer-attachment-name")).toHaveText(longName, { timeout: 30_000 });
   assert.equal(uploads.length, 2);
   result.restored = true;
   result.stage = "remove";
@@ -232,7 +233,7 @@ try {
   await expect(thread.getByText("第二轮附件已收到。", { exact: true })).toBeVisible({ timeout: 30_000 });
   // 正文可早于 Job 结算。菜单打开时会冻结这一刻的可用状态。
   await expect.poll(async () => {
-    const response = await context.request.get(new URL(`/api/v1/jobs/${secondJob}`, process.env.BOXTEAM_BROWSER_BASE_URL).href,
+    const response = await context.request.get(new URL(`/api/v1/jobs/${secondJob}`, process.env.BACKYARD_BROWSER_BASE_URL).href,
       { headers: ownerHeaders });
     assert.equal(response.status(), 200);
     return (await response.json()).data.status;
@@ -268,7 +269,7 @@ try {
     assert.equal(response.status(), 200, await response.text());
     const thumbnail = form.locator("img.composer-attachment-thumb");
     await expect(thumbnail).toBeVisible();
-    await expect.poll(() => thumbnail.evaluate(node => node.naturalWidth)).toBe(640);
+    await expect.poll(() => thumbnail.evaluate(node => node.naturalWidth)).toBe(512);
     await expect(form.getByRole("progressbar")).toHaveCount(0);
     const imageBounds = await form.locator(".composer-attachment").boundingBox();
     assert.equal(imageBounds.width, fileBounds.width);
@@ -312,7 +313,7 @@ try {
   await expect(thread.locator("footer.composer .composer-agent-label")).toHaveText("Code Reviewer");
   const planChange = selectionResponse();
   await form.locator(".composer-model-pill").click();
-  await page.locator(".boxteam-search-dropdown").getByRole("option").filter({
+  await page.locator(".backyard-search-dropdown").getByRole("option").filter({
     has: page.getByText("历史审查方案", { exact: true }),
   }).click();
   const planResponse = await planChange;
@@ -351,7 +352,7 @@ try {
   result.stage = "cross-client-control";
   const controllerPage = await controlledContext.newPage();
   trackBusinessRequests(controllerPage, "controller");
-  await controllerPage.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
+  await controllerPage.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: "domcontentloaded" });
   const controllerPanel = await openTransfers(controllerPage, true);
   const senderPanel = await openTransfers(page);
   const controlledFile = { name: "另一端控制上传.txt", mimeType: "text/plain", buffer: Buffer.concat(Array(140000).fill(bytes)) };
@@ -367,9 +368,9 @@ try {
   await expect(senderRow.getByRole("button", { name: "选择源文件继续", exact: true })).toBeVisible();
   const openThread = (sessionId, threadId) => page.evaluate(resource =>
     globalThis.workbench.commands.executeCommand("_workbench.open", resource),
-    `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${sessionId}/threads/${threadId}`);
+    `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${sessionId}/threads/${threadId}`);
   await openThread(fixture.otherSessionId, fixture.otherThreadId);
-  const otherComposer = page.locator(`section.boxteam-thread[data-thread-id="${fixture.otherThreadId}"] footer.composer`);
+  const otherComposer = page.locator(`section.backyard-thread[data-thread-id="${fixture.otherThreadId}"] footer.composer`);
   await expect(otherComposer).toBeVisible();
   const resumed = controllerPage.waitForEvent("filechooser");
   await controlRow.getByRole("button", { name: "选择源文件继续", exact: true }).click();
@@ -411,19 +412,19 @@ try {
   await expect(ordinaryObserver).toContainText("已发布", { timeout: 30_000 });
   await expect(ordinarySender).toContainText("已发布");
   const raw = await context.request.get(new URL(`/api/v1/workspace/files/raw?${new URLSearchParams({ path: ordinaryName })}`,
-    process.env.BOXTEAM_BROWSER_BASE_URL).href, { headers: ownerHeaders });
+    process.env.BACKYARD_BROWSER_BASE_URL).href, { headers: ownerHeaders });
   assert.equal(raw.status(), 200, await raw.text());
   assert.equal(await raw.text(), ordinaryText);
   result.workspaceFile = { bytes: (await raw.body()).length, requestId: raw.headers()["x-request-id"] };
   await throttle.detach();
   result.stage = "external-file-change";
   await controllerPage.evaluate(resource => globalThis.workbench.commands.executeCommand("_workbench.open", resource),
-    `boxteam://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`);
-  const secondTree = await openFileTree(controllerPage.locator(`section.boxteam-thread[data-thread-id="${fixture.threadId}"]`));
+    `backyard://${fixture.gatewayId}/workspace/${fixture.workspaceId}/resources/session/${fixture.sessionId}/threads/${fixture.threadId}`);
+  const secondTree = await openFileTree(controllerPage.locator(`section.backyard-thread[data-thread-id="${fixture.threadId}"]`));
   await expect(tree.getByText(ordinaryName, { exact: true })).toBeVisible();
   await expect(secondTree.getByText(ordinaryName, { exact: true })).toBeVisible();
   const externalName = "外部直接写入.txt";
-  await writeFile(join(process.env.BOXTEAM_BROWSER_WORKSPACE, externalName), "由目标机器直接写入\n", { flag: "wx" });
+  await writeFile(join(process.env.BACKYARD_BROWSER_WORKSPACE, externalName), "由目标机器直接写入\n", { flag: "wx" });
   for (const fileTree of [tree, secondTree]) await expect(fileTree.getByText(externalName, { exact: true })).toBeVisible();
 
   // 等外部变化和打开第二个目录触发的补读结束后，测量稳定空闲。
@@ -438,14 +439,14 @@ try {
   result.replayed = true;
   assert.deepEqual(result.pageErrors, []);
   result.stage = "completed";
-  await page.screenshot({ path: process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH });
+  await page.screenshot({ path: process.env.BACKYARD_BROWSER_SCREENSHOT_PATH });
 } catch (error) {
   failure = error;
 } finally {
   const errors = failure ? [failure] : [];
   try {
-    if (page) await page.screenshot({ path: process.env.BOXTEAM_BROWSER_SCREENSHOT_PATH });
-    await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
+    if (page) await page.screenshot({ path: process.env.BACKYARD_BROWSER_SCREENSHOT_PATH });
+    await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   } catch (error) { errors.push(error); }
   try { await scope.close(); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, "附件预上传 Web 验收失败");

@@ -25,8 +25,8 @@ function ProgressiveUserMessage({
       {internalLabel ? (
         <span className="chat-internal-message-label">{internalLabel}</span>
       ) : null}
-      {visibleContent.includes("boxteam://") ? visibleContent.split(/(boxteam:\/\/[^\s<>"`]+)(?=$|[\s<>"`])/u)
-        .map((part, index) => part.startsWith("boxteam://") && resourceFileRootUri(part) ? (
+      {visibleContent.includes("backyard://") ? visibleContent.split(/(backyard:\/\/[^\s<>"`]+)(?=$|[\s<>"`])/u)
+        .map((part, index) => part.startsWith("backyard://") && resourceFileRootUri(part) ? (
           <WorkspaceFileReferenceLink key={index} target={part} explicitLink exact>{part}</WorkspaceFileReferenceLink>
         ) : part) : visibleContent}
       {truncated ? (

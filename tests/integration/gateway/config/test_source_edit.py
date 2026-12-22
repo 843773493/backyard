@@ -87,7 +87,7 @@ def source_gateway(request: pytest.FixtureRequest, integration_workspace_root_pa
             base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS,
             timeout=10, trust_env=False,
         ))
-        yield SourceGateway(client, workspace.parent / "boxteam-home/config", context.artifacts_dir)
+        yield SourceGateway(client, workspace.parent / "backyard-home/config", context.artifacts_dir)
 
 
 def test_source_writer_and_watcher_share_active_events_and_native_files(source_gateway: SourceGateway) -> None:
@@ -185,7 +185,7 @@ def test_auxiliary_windows_projection_uses_active_config_and_replace_inheritance
             "gateway_id": gateway_id, "source": "manual", "library_id": "b" * 64, "project_id": "d-scene",
         }},
         "theme_scene": {"name": "主题场景", "background_scene": {
-            "gateway_id": gateway_id, "package_id": "boxteam.demo", "plugin_id": "theme", "theme_id": "scene",
+            "gateway_id": gateway_id, "package_id": "backyard.demo", "plugin_id": "theme", "theme_id": "scene",
         }},
     }
     source = commentjson.loads(user_document["jsonc"])
@@ -207,7 +207,7 @@ def installed_gateway_app():
     from app.gateway.config import loader
     from app.gateway.main import app
 
-    manifest = json.loads(Path(os.environ["BOXTEAM_RUNTIME_MANIFEST"]).read_text(encoding="utf-8"))
+    manifest = json.loads(Path(os.environ["BACKYARD_RUNTIME_MANIFEST"]).read_text(encoding="utf-8"))
     loader.resolve_config_resource_source = lambda name: Path(manifest["config_resources"][Path(name).stem])
     return app
 
@@ -239,7 +239,7 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
                 workspace_root=workspace, default_backend_url=None, port=port,
                 artifacts_dir=context.artifacts_dir,
                 asgi_app="tests.integration.gateway.config.test_source_edit:installed_gateway_app",
-                extra_env={"BOXTEAM_DISTRIBUTION": "standalone", "BOXTEAM_RUNTIME_MANIFEST": str(manifest_path)},
+                extra_env={"BACKYARD_DISTRIBUTION": "standalone", "BACKYARD_RUNTIME_MANIFEST": str(manifest_path)},
             )
             resources.callback(close_gateway_process, gateway)
             wait_for_gateway_json(
@@ -249,7 +249,7 @@ def test_installed_upgrade_publishes_saved_window_only_with_builtin_restart_chan
             client = resources.enter_context(httpx.Client(
                 base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS, timeout=10, trust_env=False,
             ))
-            yield SourceGateway(client, workspace.parent / "boxteam-home/config", context.artifacts_dir), gateway
+            yield SourceGateway(client, workspace.parent / "backyard-home/config", context.artifacts_dir), gateway
 
     inline_path.write_text(json.dumps(old_inline), encoding="utf-8")
     with start("0.0.71") as (case, gateway):

@@ -40,7 +40,7 @@ class ModelState:
 
     @property
     def environment(self) -> dict[str, str]:
-        return {**self.control.environment, "BOXTEAM_TEST_MODEL_STREAM_CONFIG": str(self.config_path)}
+        return {**self.control.environment, "BACKYARD_TEST_MODEL_STREAM_CONFIG": str(self.config_path)}
 
     def plan(self, session_id: str, thread_id: str, *replies: tuple[dict, str]) -> list[str]:
         interactions = [build_cassette(

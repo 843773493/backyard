@@ -16,7 +16,7 @@ session_control_store 约定：KeyError 目标行缺失、RuntimeError 库被外
 语义冲突、ValueError 输入形态非法、TypeError 输入类型错误。
 
 注意：会话位置与父子组织的唯一权威来源是工作区级
-.boxteam/navigation/session-catalog.sqlite（session_catalog_store），本模块只保存
+.bkyd/navigation/session-catalog.sqlite（session_catalog_store），本模块只保存
 与其匹配的 per-session main thread 指针，不维护第二套会话层级。
 """
 
@@ -585,6 +585,15 @@ class ThreadCatalogMixin:
         if not rows or (rows[0][0], rows[0][1]) != (main_thread_id, "main"):
             raise RuntimeError(f"队列成员与工作区 catalog 冻结的主 Thread 不一致: {main_thread_id}")
         return rows[0][2], tuple(row[0] for row in rows)
+
+    def maintenance_thread_range(self, *, after: str, limit: int) -> tuple[tuple[str, bool], ...]:
+        """已有历史补登记按主键推进，包含归档 Thread。"""
+        self._ensure_open()
+        return tuple((row[0], bool(row[1])) for row in self._connection.execute(
+            "SELECT thread_id, deletion_revision IS NULL FROM thread_catalog "
+            "WHERE thread_id>? ORDER BY thread_id LIMIT ?",
+            (after, limit),
+        ))
 
     def thread_archive_state(self, thread_id: str) -> sqlite3.Row:
         self._ensure_open()

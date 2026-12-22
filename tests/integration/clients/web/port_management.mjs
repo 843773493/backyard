@@ -4,8 +4,8 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
 
-const fixture = JSON.parse(process.env.BOXTEAM_PORT_MANAGEMENT_FIXTURE);
-const artifacts = process.env.BOXTEAM_PORT_MANAGEMENT_ARTIFACTS;
+const fixture = JSON.parse(process.env.BACKYARD_PORT_MANAGEMENT_FIXTURE);
+const artifacts = process.env.BACKYARD_PORT_MANAGEMENT_ARTIFACTS;
 assert(artifacts, '必须显式指定 Ports 验收产物目录');
 const run = TestRunContext.fromTestFile('tests/integration/clients/web/test_gateway_connection_management.py');
 const result = { phase: 'initialization', pageErrors: [], receipts: [] };
@@ -31,7 +31,7 @@ try {
   const owner = (await api('/api/gateway/health')).gateway_id;
   await api('/api/gateway/workspaces?check_health=false');
   // 从实际工作台菜单进入，不先激活远端工作区或会话。
-  await page.evaluate(() => globalThis.workbench.commands.executeCommand('boxteam.ports.focus'));
+  await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.ports.focus'));
   const panel = page.locator('.host-ports-view');
   await expect(panel).toBeVisible();
   await expect(page.getByRole('button', { name: /^选择面板目标/ })).toHaveCount(0);
@@ -45,7 +45,7 @@ try {
     ]);
     const body = await response.json();
     assert.equal(response.status(), 200); assert.equal(body.request_id, response.headers()['x-request-id']);
-    assert(!('x-boxteam-workspace-id' in response.request().headers()));
+    assert(!('x-backyard-workspace-id' in response.request().headers()));
     result.receipts.push({ method, path: endpoint + suffix, requestId: body.request_id, data: body.data });
     return body.data;
   };
@@ -86,7 +86,7 @@ try {
   await expect(editor.getByRole('group', { name: '目标 · 服务在哪里' })).toBeVisible();
   await expect(field('入口主机')).toBeFocused();
   await page.keyboard.press('Enter');
-  const initialHostMenu = editor.locator('.boxteam-search-dropdown');
+  const initialHostMenu = editor.locator('.backyard-search-dropdown');
   await expect(hosts.items.length > 8 ? initialHostMenu.getByRole('combobox')
     : initialHostMenu.getByRole('listbox', { name: '入口主机' })).toBeFocused();
   await page.keyboard.press('Escape');
@@ -109,7 +109,7 @@ try {
   await field('入口端口').fill('1e3');
   await field('目标端口').fill(String(fixture.remotePort));
   await field('目标主机').click();
-  const remoteChoice = editor.locator('.boxteam-search-dropdown').getByRole('option')
+  const remoteChoice = editor.locator('.backyard-search-dropdown').getByRole('option')
     .filter({ has: page.getByText(remoteHost.label, { exact: true }) });
   await expect(remoteChoice).toContainText(remoteHost.description);
   await remoteChoice.click();
@@ -163,7 +163,7 @@ try {
   const forwarded = `http://127.0.0.1:${fixture.localPort}`;
   assert((await (await page.request.get(forwarded)).text()).includes(fixture.marker));
   result.openedThroughSsh = true;
-  await page.evaluate(owner => globalThis.workbench.commands.executeCommand('boxteam.workspace.activate', owner),
+  await page.evaluate(owner => globalThis.workbench.commands.executeCommand('backyard.workspace.activate', owner),
     { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId });
   await expect(cell(forward.forward_id, 'label')).toContainText('Host 间 SSH 转发');
   await page.screenshot({ path: artifacts + '/ports-normal.png' });

@@ -29,7 +29,7 @@ from app.services.business.message_display import project_message_for_display
 
 def queue_input(job) -> ExecutionQueueInput:
     return ExecutionQueueInput(execution_binding=job.execution_binding, message_id=job.message_id,
-        agent_id=job.agent_id, model_plan_id=job.message_metadata.get("boxteam_model_plan_id", "default"),
+        agent_id=job.agent_id, model_plan_id=job.message_metadata.get("backyard_model_plan_id", "default"),
         queue_dispatch_policy=job.queue_dispatch_policy or "after_execution", gateway_id=job.gateway_id,
         request_id=job.request_id, created_at=job.message_created_at)
 

@@ -469,17 +469,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "team": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "enabled": {
-              "type": "boolean",
-              "default": true,
-              "description": "启用当前 Workspace 的内置团队贡献。修改后重启该 Workspace 生效。"
-            }
-          }
-        },
         "browser": {
           "type": "object",
           "additionalProperties": false,
@@ -1172,8 +1161,7 @@
       "additionalProperties": false,
       "required": [
         "name",
-        "instructions",
-        "model_plan_id"
+        "instructions"
       ],
       "properties": {
         "name": {
@@ -1712,13 +1700,18 @@
             "type",
             "method"
           ],
-          "description": "Provider 专属认证。ChatGPT OAuth 凭据由 LiteLLM 在 BOXTEAM_HOME/auth/chatgpt 下独立维护。",
+          "description": "Provider 专属认证。ChatGPT OAuth 凭据副本由 Workspace 后端维护。",
           "properties": {
             "type": {
               "const": "oauth"
             },
             "method": {
               "const": "chatgpt"
+            },
+            "codex_home": {
+              "type": "string",
+              "minLength": 1,
+              "description": "Workspace 后端所在机器的 Codex Home，支持本机绝对路径或 ~/ 路径。从该目录导入 auth.json，并按来源隔离副本。省略时使用 CODEX_HOME 或 ~/.codex。"
             }
           }
         },
@@ -2035,6 +2028,26 @@
         ]
       }
     },
+    "llmRequestLogLimits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_records": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "title": "保留记录数",
+          "description": "每个 Thread 内单种用途保留的模型调用记录数。降低额度后由该组的下一次日志写入触发清理。"
+        },
+        "max_bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991,
+          "title": "保留字节数",
+          "description": "每个 Thread 内单种用途保留的 JSON 文件总字节数。降低额度后由该组的下一次日志写入触发清理。"
+        }
+      }
+    },
     "workspaceSettings": {
       "type": "object",
       "additionalProperties": false,
@@ -2045,6 +2058,39 @@
         "session_history"
       ],
       "properties": {
+        "logging": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "llm_requests": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "retention": {
+                  "type": "object",
+                  "description": "每个 Thread 按用途独立留存。降低额度后，由该组的下一次日志写入触发清理。",
+                  "additionalProperties": false,
+                  "properties": {
+                    "max_records": { "$ref": "#/$defs/llmRequestLogLimits/properties/max_records" },
+                    "max_bytes": { "$ref": "#/$defs/llmRequestLogLimits/properties/max_bytes" },
+                    "by_task_type": {
+                      "type": "object",
+                      "description": "为单个派生用途覆盖额度，省略的字段沿用该工作区的基础额度。",
+                      "additionalProperties": false,
+                      "properties": {
+                        "session_naming": { "$ref": "#/$defs/llmRequestLogLimits", "title": "会话命名" },
+                        "persistent_task_check": { "$ref": "#/$defs/llmRequestLogLimits", "title": "持久任务检查" },
+                        "persistent_task_history_batch": { "$ref": "#/$defs/llmRequestLogLimits", "title": "持久任务历史批处理" },
+                        "memory_extraction": { "$ref": "#/$defs/llmRequestLogLimits", "title": "记忆提取" },
+                        "generic_derived": { "$ref": "#/$defs/llmRequestLogLimits", "title": "通用派生" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
         "llm": {
           "type": "object",
           "description": "LLM Provider 配置。支持热重载，从下一轮 Job 开始生效；运行中的 Job 保持原配置快照。",
@@ -2065,7 +2111,6 @@
             },
             "model_plans": {
               "type": "object",
-              "minProperties": 1,
               "propertyNames": {
                 "$ref": "#/$defs/modelPlanId"
               },
@@ -2075,7 +2120,6 @@
             },
             "providers": {
               "type": "object",
-              "minProperties": 1,
               "propertyNames": {
                 "pattern": "^[a-zA-Z0-9._-]{2,64}$"
               },
@@ -2522,6 +2566,9 @@
         "network": {
           "$ref": "#/$defs/networkSettings"
         },
+        "logging": {
+          "$ref": "#/$defs/workspaceSettings/properties/logging"
+        },
         "llm": {
           "$ref": "#/$defs/workspaceSettings/properties/llm"
         },
@@ -2586,10 +2633,10 @@
       }
     }
   },
-  "$id": "https://boxteam.dev/schemas/workspace-config-v7.json",
-  "title": "BoxTeam Workspace Config Schema",
-  "x-boxteam-config-domain": "workspace",
-  "x-boxteam-policy-manifest": [
+  "$id": "https://backyard.dev/schemas/workspace-config-v7.json",
+  "title": "Backyard Workspace Config Schema",
+  "x-backyard-config-domain": "workspace",
+  "x-backyard-policy-manifest": [
     {
       "pattern": "/network",
       "policy": "next_job",
@@ -2600,6 +2647,12 @@
       "pattern": "/network/**",
       "policy": "next_job",
       "activation_scope": "next_job",
+      "identity_key": null
+    },
+    {
+      "pattern": "/logging/llm_requests/retention/**",
+      "policy": "immediate_read",
+      "activation_scope": "current",
       "identity_key": null
     },
     {
@@ -2618,12 +2671,6 @@
       "pattern": "/runtime/session_stop/**",
       "policy": "immediate_read",
       "activation_scope": "current",
-      "identity_key": null
-    },
-    {
-      "pattern": "/runtime/team/**",
-      "policy": "restart_workspace",
-      "activation_scope": "restart_workspace",
       "identity_key": null
     },
     {

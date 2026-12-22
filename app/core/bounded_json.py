@@ -23,7 +23,7 @@ def _truncated_text(value: str, max_bytes: int) -> str:
     encoded_value = value.encode("utf-8")
     original_bytes = len(encoded_value)
     digest = hashlib.sha256(encoded_value).hexdigest()
-    marker = f"...[BoxTeam 已截断，原始字节数={original_bytes}，sha256={digest}]"
+    marker = f"...[Backyard 已截断，原始字节数={original_bytes}，sha256={digest}]"
     text_budget = max_bytes - 2
     encoded_marker = marker.encode("utf-8")
     marker_bytes = len(encoded_marker)
@@ -42,14 +42,14 @@ def _truncation_fallback(serialized_source: bytes, max_bytes: int) -> object:
     source_byte_count = len(serialized_source)
     source_sha256 = hashlib.sha256(serialized_source).hexdigest()
     marker = {
-        "__boxteam_truncated__": True,
-        "__boxteam_original_bytes__": source_byte_count,
-        "__boxteam_sha256__": source_sha256,
+        "__backyard_truncated__": True,
+        "__backyard_original_bytes__": source_byte_count,
+        "__backyard_sha256__": source_sha256,
     }
     if len(_encoded(marker)) <= max_bytes:
         return marker
     return _truncated_text(
-        "...[BoxTeam JSON payload 已截断，原始字节数="
+        "...[Backyard JSON payload 已截断，原始字节数="
         f"{source_byte_count}，sha256={source_sha256}]",
         max_bytes,
     )
@@ -77,7 +77,7 @@ def _compact(
     serialized_source: bytes | None = None,
 ) -> tuple[object, int]:
     if max_bytes < 64:
-        compacted = "...[BoxTeam JSON payload 已截断]"
+        compacted = "...[Backyard JSON payload 已截断]"
         return compacted, len(_encoded(compacted))
     if isinstance(value, str) and len(value) + 2 > max_bytes:
         return _compact_text(value, max_bytes, serialized_source=serialized_source)
@@ -104,7 +104,7 @@ def _compact(
             result[result_key] = compacted_child
             result_json_bytes += member_bytes
         if len(result) < source_item_count:
-            result["__boxteam_truncated__"] = True
+            result["__backyard_truncated__"] = True
             result_json_bytes = len(_encoded(result))
         if result_json_bytes <= max_bytes:
             return result, result_json_bytes
@@ -128,7 +128,7 @@ def _compact(
                     result_json_bytes -= 1
                 break
         if len(result) < source_item_count:
-            marker = "...[BoxTeam list items 已截断]"
+            marker = "...[Backyard list items 已截断]"
             if result:
                 result_json_bytes += 1
             result.append(marker)
@@ -142,6 +142,21 @@ def _compact(
 
 def bound_json_value(value: Any, *, max_bytes: int) -> object:
     """返回带明确截断标记、且序列化后不超过上限的 JSON 值。"""
+    return _bound_json_value(value, max_bytes=max_bytes)
+
+
+def encode_bounded_json_value(value: Any, *, max_bytes: int) -> bytes:
+    """直接写入紧凑 JSON 时，复用字节预算检查已经生成的编码。"""
+    serialized_value = (
+        None if isinstance(value, str) and len(value) + 2 > max_bytes else _encoded(value)
+    )
+    bounded = _bound_json_value(value, max_bytes=max_bytes, serialized_value=serialized_value)
+    if serialized_value is not None and len(serialized_value) <= max_bytes:
+        return serialized_value
+    return _encoded(bounded)
+
+
+def _bound_json_value(value: Any, *, max_bytes: int, serialized_value: bytes | None = None) -> object:
     if max_bytes < 128:
         raise ValueError("JSON payload 上限至少需要 128 字节")
     if isinstance(value, str) and len(value) + 2 > max_bytes:
@@ -149,7 +164,8 @@ def bound_json_value(value: Any, *, max_bytes: int) -> object:
         if compacted_byte_count <= max_bytes:
             return compacted
         return _truncation_fallback(_encoded(value), max_bytes)
-    serialized_value = _encoded(value)
+    if serialized_value is None:
+        serialized_value = _encoded(value)
     if len(serialized_value) <= max_bytes:
         return value
     compacted, compacted_byte_count = _compact(

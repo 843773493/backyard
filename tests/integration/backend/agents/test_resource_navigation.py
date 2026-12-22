@@ -71,8 +71,8 @@ def navigation_files(
     )
     artifacts = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir
     artifacts.mkdir(parents=True, exist_ok=True)
-    home = workspace.parent / "boxteam-home"
-    for root in (workspace / ".boxteam/skills/demo", home / "skills/demo"):
+    home = workspace.parent / "backyard-home"
+    for root in (workspace / ".bkyd/skills/demo", home / "skills/demo"):
         (root / "references/deep").mkdir(parents=True, exist_ok=True)
         (root / "scripts").mkdir()
         (root / "SKILL.md").write_text("---\nname: demo\ndescription: 导航验证\n---\n正文\n")
@@ -105,7 +105,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
     port = integration_ports_for_file(Path(request.node.path)).port(11)
     gateway = start_gateway_process(
         workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=artifacts / "gateway",
+        backyard_home=home, artifacts_dir=artifacts / "gateway",
     )
     receipts: list[dict[str, object]] = []
     try:
@@ -117,11 +117,11 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             gateway_id = health.json()["data"]["gateway_id"]
             workspace_info = await client.get("/api/v1/workspace")
             assert workspace_info.status_code == 200, workspace_info.text
-            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             path = f"/api/v1/workspaces/{workspace_id}/resources/navigation"
             raw_path = f"/api/gateway/skill-sources/{gateway_id}/workspaces/{workspace_id}"
             gateway_path = raw_path + "/navigation"
-            before = _tracking_counts(workspace / ".boxteam")
+            before = _tracking_counts(workspace / ".bkyd")
             publication = (await client.get(raw_path)).json()["data"]
             for headers in ({}, {"X-Local-Token": "wrong"}):
                 denied = await client.post(gateway_path, headers={"X-Local-Token": headers.get("X-Local-Token", "")}, json={
@@ -180,7 +180,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert (match["utf16_column"], match["utf16_end_column"], match["snippet_start_utf16_column"]) == (9, 9, 7)
             assert match["text"] == "t NEEDLE" and match["snippet_start_column"] == 6
             tree = await navigate(files_root, "list")
-            assert any(node["uri"] == files_root + "/.boxteam" for node in tree["entries"])
+            assert any(node["uri"] == files_root + "/.bkyd" for node in tree["entries"])
             dot = next(node["uri"] for node in tree["entries"] if node["uri"].endswith("/.github"))
             dot_children = await navigate(dot, "list")
             assert (await navigate(dot_children["entries"][0]["uri"], "read"))["content"] == "点号目录可读\n"
@@ -283,7 +283,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 assert (await navigate(explicit, "read"))["node"]["uri"] == entry["uri"]
 
             for authority, status in (("gateway_other", 400), ("gateway_" + "f" * 32, 404)):
-                uri = files_root.replace("boxteam://", f"boxteam://{authority}/")
+                uri = files_root.replace("backyard://", f"backyard://{authority}/")
                 request_id = f"navigation-authority-{status}"
                 response = await client.post(path, json={"uri": uri, "operation": "list"},
                                              headers={"X-Request-ID": request_id})
@@ -335,10 +335,10 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             # 激活另一个真实工作区后，原canonical Workspace路由仍命中原根。
             second = workspace / "navigation-second-workspace"
             prepare_default_test_workspace(workspace_root=second, template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace")
-            (second / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+            (second / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
             registered = await client.post("/api/gateway/workspaces/local", json={"root_path": str(second), "name": "导航第二工作区"})
             assert registered.status_code == 200, registered.text
-            second_id = json.loads((second / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            second_id = json.loads((second / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             target = next(item for item in registered.json()["data"]["items"] if item["workspace_id"] == second_id)
             activated = await client.post(f"/api/gateway/workspaces/{target['workspace_id']}/activate")
             assert activated.status_code == 200, activated.text
@@ -353,7 +353,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             assert unknown.status_code == 404, unknown.text
             for base, uri in (
                 (workspace / "src", files_root + "/src/escape"),
-                (workspace / ".boxteam/skills/demo/references", resource_display_uri(scope="workspace", scope_id=workspace_id, kind="skills", tail_segments=("demo", "references", "escape"))),
+                (workspace / ".bkyd/skills/demo/references", resource_display_uri(scope="workspace", scope_id=workspace_id, kind="skills", tail_segments=("demo", "references", "escape"))),
                 (home / "skills/demo/references", resource_display_uri(scope="gateway", scope_id=gateway_id, kind="skills", tail_segments=("demo", "references", "escape"))),
             ):
                 link = base / "escape"
@@ -364,14 +364,14 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 assert str(outside) not in response.text
                 link.unlink()
             private_alias = workspace / "private-alias"
-            private_alias.symlink_to(workspace / ".boxteam", target_is_directory=True)
+            private_alias.symlink_to(workspace / ".bkyd", target_is_directory=True)
             response = await client.post(path, json={"uri": files_root + "/private-alias", "operation": "list"})
             assert response.status_code == 200, response.text
             assert any(node["uri"].endswith("/skills") for node in response.json()["data"]["entries"])
             private_alias.unlink()
             for base, uri in (
                 (workspace / "src", files_root + "/src/loop"),
-                (workspace / ".boxteam/skills/demo/references", resource_display_uri(scope="workspace", scope_id=workspace_id, kind="skills", tail_segments=("demo", "references", "loop"))),
+                (workspace / ".bkyd/skills/demo/references", resource_display_uri(scope="workspace", scope_id=workspace_id, kind="skills", tail_segments=("demo", "references", "loop"))),
                 (home / "skills/demo/references", resource_display_uri(scope="gateway", scope_id=gateway_id, kind="skills", tail_segments=("demo", "references", "loop"))),
             ):
                 link = base / "loop"
@@ -384,7 +384,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 for real_path in (str(workspace), str(home), str(link)):
                     assert real_path not in response.text and real_path not in str(response.headers)
                 link.unlink()
-            after = _tracking_counts(workspace / ".boxteam")
+            after = _tracking_counts(workspace / ".bkyd")
             assert after == before
             assert (await client.get(raw_path)).json()["data"] == publication
             # 真实 Session 与产物 owner 的回执由相同 Gateway 导航读取；缺失保持 404。
@@ -425,7 +425,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             session_node = store._path_resolver.resolve_session_node(session_id)
             control_path = session_node / CONTROL_DATABASE_NAME
             original_inode = control_path.stat().st_ino
-            isolated = workspace / ".boxteam/sessions/.deleting" / operation_id / session_id
+            isolated = workspace / ".bkyd/sessions/.deleting" / operation_id / session_id
             isolated.mkdir(parents=True)
             decoy = isolated / "preserved.txt"
             decoy_bytes = b"unrelated isolation target\r\n"
@@ -452,7 +452,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
                 assert control_path.stat().st_ino == original_inode
                 assert decoy.read_bytes() == decoy_bytes
                 assert output_path.read_bytes() == original
-                with closing(sqlite3.connect(workspace / ".boxteam/navigation/session-catalog.sqlite")) as connection:
+                with closing(sqlite3.connect(workspace / ".bkyd/navigation/session-catalog.sqlite")) as connection:
                     row = connection.execute(
                         "SELECT error_detail FROM navigation_mutation_records WHERE operation_id = ?", (operation_id,),
                     ).fetchone()
@@ -465,7 +465,7 @@ async def test_real_workspace_gateway_navigation_is_fixed_lightweight_and_contai
             close_gateway_process(gateway)
             gateway = start_gateway_process(
                 workspace_root=workspace, default_backend_url=None, port=port,
-                boxteam_home=home, artifacts_dir=artifacts / "gateway-recovery",
+                backyard_home=home, artifacts_dir=artifacts / "gateway-recovery",
             )
             async with httpx.AsyncClient(
                 base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
@@ -497,7 +497,7 @@ async def test_real_gateway_navigation_grammar_errors_do_not_echo_native_input(
     original = outside.read_bytes()
     port = integration_ports_for_file(Path(request.node.path)).port(12)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=artifacts / "grammar-errors-gateway")
+        backyard_home=home, artifacts_dir=artifacts / "grammar-errors-gateway")
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", headers=LOCAL_TOKEN_HEADERS,
                                      timeout=60, trust_env=False) as client:
@@ -512,8 +512,8 @@ async def test_real_gateway_navigation_grammar_errors_do_not_echo_native_input(
                 (r"C:\native-uri-marker\secret", "backslash_rejected"),
                 (r"\\native-uri-marker\share\secret", "backslash_rejected"),
                 ("file:///private/native-uri-marker/secret", "unknown_scheme"),
-                ("boxteam://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
-                ("boxteam://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
+                ("backyard://workspace/root/resources/files/root/x?path=/native-uri-marker", "query_rejected"),
+                ("backyard://workspace/root/resources/files/root/native-uri-marker%2Fsecret", "invalid_character"),
             ]
             receipts = []
             for uri, code in cases:
@@ -567,14 +567,14 @@ async def test_native_search_budgeted_pages_and_latency(
                 os.fsync(stream.fileno())
     port = integration_ports_for_file(Path(request.node.path)).port(12)
     gateway = start_gateway_process(workspace_root=workspace, default_backend_url=None, port=port,
-        boxteam_home=home, artifacts_dir=artifacts / "performance-gateway")
+        backyard_home=home, artifacts_dir=artifacts / "performance-gateway")
     measurements = {}
     try:
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway.port}",
             headers=LOCAL_TOKEN_HEADERS, trust_env=False, timeout=20) as client:
             info = await client.get("/api/v1/workspace")
             assert info.status_code == 200, info.text
-            workspace_id = json.loads((workspace / ".boxteam/workspace-identity.json").read_text())["workspace_id"]
+            workspace_id = json.loads((workspace / ".bkyd/workspace-identity.json").read_text())["workspace_id"]
             base = resource_display_uri(scope="workspace", scope_id=workspace_id, kind="files", tail_segments=("root",))
             path = f"/api/v1/workspaces/{workspace_id}/resources/navigation"
             cases = {

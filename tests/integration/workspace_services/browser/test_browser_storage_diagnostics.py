@@ -47,7 +47,7 @@ import path from "node:path";
 
 // 只在原Node日志writer制造真实ENOTDIR；不替换截图、fs存储或资源状态。
 if (path.basename(process.argv[1] || "") === "entry.js") {
-  const control = process.env.BOXTEAM_TEST_BROWSER_STORAGE_CONTROL;
+  const control = process.env.BACKYARD_TEST_BROWSER_STORAGE_CONTROL;
   if (!control) throw new Error("Browser存储诊断测试缺少显式control");
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = (chunk, ...args) => {
@@ -62,9 +62,9 @@ if (path.basename(process.argv[1] || "") === "entry.js") {
 }
 """, encoding="utf-8")
         monkeypatch.setenv("NODE_OPTIONS", f"{os.environ.get('NODE_OPTIONS', '')} --import={preload.as_uri()}".strip())
-        monkeypatch.setenv("BOXTEAM_TEST_BROWSER_STORAGE_CONTROL", str(control))
-        home = run.boxteam_home_for_node(request.node.nodeid)
-        monkeypatch.setenv("BOXTEAM_HOME", str(home))
+        monkeypatch.setenv("BACKYARD_TEST_BROWSER_STORAGE_CONTROL", str(control))
+        home = run.backyard_home_for_node(request.node.nodeid)
+        monkeypatch.setenv("BACKYARD_HOME", str(home))
         async with developer_tools_gateway_for_workspace(
             root, run.artifacts_dir, unused_tcp_port, home,
             plugin_id="browser", prepared_package_root=prepared_developer_tools_package,
@@ -85,7 +85,7 @@ async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
     async with AsyncExitStack() as cleanup:
         created = await client.create_browser(browser_id=browser_id, owner_revision=1, title="存储诊断", url=page.as_uri())
         cleanup.push_async_callback(client.delete_resource, browser_id)
-        state_dir = root / ".boxteam/browser-manager"
+        state_dir = root / ".bkyd/browser-manager"
         screenshots = state_dir / "screenshots"
         screenshots.write_text("截图目录位置的原始字节", encoding="utf-8")
         (control / "log-parent").write_text("原生日志次错", encoding="utf-8")
@@ -123,7 +123,7 @@ async def test_real_screenshot_storage_failure_keeps_operation_and_retry(
             (control / "fail-sink").unlink()
         route = f"/api/gateway/service-plugins/{gateway.binding.package_id}/{gateway.binding.plugin_id}/instances/{gateway.instance['instance_id']}/services/http"
         params = {"package_version": gateway.binding.package_version, "workspace_id": gateway.workspace_id}
-        headers = {"X-BoxTeam-Workspace-Id": gateway.workspace_id, "X-BoxTeam-Resource-Owner": "workspace-browser"}
+        headers = {"X-Backyard-Workspace-Id": gateway.workspace_id, "X-Backyard-Resource-Owner": "workspace-browser"}
         retried = await gateway.client.post(f"{route}/api/browsers/{browser_id}/screenshot", params=params,
             headers=headers, json={})
         assert retried.status_code == 200, retried.text

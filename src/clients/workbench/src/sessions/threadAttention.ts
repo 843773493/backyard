@@ -1,4 +1,4 @@
-import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { observeThreadExecution } from '../../../web/src/api/jobs.js';
 import { observeTranscript } from '../../../web/src/hooks/session/useSessionMessageStream.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
@@ -6,20 +6,22 @@ import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js'
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
+import { ThreadCatalog } from './threadCatalog.js';
 
 // 未读是当前工作台中已打开的 Thread 的阅读态，不写会话、磁盘或后端。
 const unread = new Map<string, string>();
 const running = new Map<string, string>();
-const pending = new Set<string>();
-const changed = new Emitter<string>();
+const changed = new Emitter<void>();
 const activityChanged = new Emitter<void>();
+const sessionBecameUnread = new Emitter<string>();
+const catalogs = new Map<string, ThreadCatalog>();
 let activity: { unread: ReadonlySet<string>; running: ReadonlySet<string> } = {
   unread: new Set(), running: new Set(),
 };
 
-function publish(key: string) {
+function publishUnread() {
   activity = { ...activity, unread: new Set(unread.values()) };
-  changed.fire(key);
+  changed.fire();
   activityChanged.fire();
 }
 
@@ -31,22 +33,63 @@ function setRunning(key: string, sessionKey: string | null) {
     running.set(key, sessionKey);
   }
   activity = { ...activity, running: new Set(running.values()) };
+  changed.fire();
   activityChanged.fire();
 }
 
-const tabKeyPrefix = 'boxteam-thread-key-';
+const tabKeyPrefix = 'backyard-thread-key-';
 
 export const threadAttention = {
   onDidChange: changed.event,
+  onDidSessionBecomeUnread: sessionBecameUnread.event,
   subscribe(listener: () => void): () => void {
     const registration = activityChanged.event(listener);
     return () => registration.dispose();
   },
   activity: () => activity,
-  has: (key: string) => unread.has(key),
+  setCatalogTargets(owners: readonly ThreadOwner[], onError: (route: string, error: unknown) => void): void {
+    const targets = new Map<string, Set<string>>();
+    for (const owner of owners) {
+      const route = workspaceRequestKey(owner);
+      const ids = targets.get(route) ?? new Set<string>();
+      ids.add(owner.sessionId);
+      targets.set(route, ids);
+    }
+    let removed = false;
+    for (const [route, catalog] of catalogs) {
+      if (targets.has(route)) continue;
+      catalog.dispose();
+      catalogs.delete(route);
+      removed = true;
+    }
+    for (const [route, ids] of targets) {
+      let catalog = catalogs.get(route);
+      if (!catalog) {
+        catalog = new ThreadCatalog(workspaceRequestTargetFromKey(route), () => changed.fire(), error => onError(route, error));
+        catalogs.set(route, catalog);
+      }
+      catalog.setSessions(ids);
+    }
+    if (removed) changed.fire();
+  },
+  labelState(key: string, owner: ThreadOwner) {
+    const workspace = gatewayWorkspaceKey(owner);
+    const paths = catalogs.get(workspaceRequestKey(owner))?.paths;
+    const hasChildren = paths?.get(owner.sessionId)?.at(-1)?.has_children ?? false;
+    let descendantUnread = false;
+    let descendantRunning = false;
+    if (hasChildren && paths) {
+      for (const [id, path] of paths) {
+        if (id === owner.sessionId || !path?.some(node => node.node_id === owner.sessionId)) continue;
+        const scope = sessionScopeKey(workspace, id);
+        descendantUnread ||= activity.unread.has(scope);
+        descendantRunning ||= activity.running.has(scope);
+      }
+    }
+    return { hasChildren, unread: unread.has(key), running: running.has(key), descendantUnread, descendantRunning };
+  },
   acknowledge(key: string): void {
-    pending.delete(key);
-    if (unread.delete(key)) publish(key);
+    if (unread.delete(key)) publishUnread();
   },
   tabKeyClass: (key: string) => tabKeyPrefix + encodeURIComponent(key),
   acknowledgeTab(event: MouseEvent | KeyboardEvent): void {
@@ -63,6 +106,7 @@ export const threadAttention = {
     const workspaceKey = gatewayWorkspaceKey(owner);
     const sessionKey = sessionScopeKey(workspaceKey, owner.sessionId);
     const requestKey = workspaceRequestKey(owner);
+    let hasNewOutput = false;
     let stop: (() => void) | undefined;
     const sync = () => {
       if (readWorkspaceObservationState(workspaceKey).paused) {
@@ -74,12 +118,16 @@ export const threadAttention = {
         workspaceRequestKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
       }, {
         newOutput: () => {
-          if (!isFocused() && !unread.has(key)) pending.add(key);
+          hasNewOutput = true;
         },
         settled: () => {
-          if (!pending.delete(key)) return;
+          const producedOutput = hasNewOutput;
+          hasNewOutput = false;
+          if (!producedOutput || isFocused() || unread.has(key)) return;
+          const firstUnread = !activity.unread.has(sessionKey);
           unread.set(key, sessionKey);
-          publish(key);
+          publishUnread();
+          if (firstUnread) sessionBecameUnread.fire(key);
         },
         failure: onError,
       });

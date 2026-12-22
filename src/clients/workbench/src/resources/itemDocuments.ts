@@ -4,7 +4,7 @@ import { workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIde
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
-import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ContextContentReferenceDTO, ThreadItemContentDTO, ThreadItemInspectionDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
 import { VSBuffer } from '../../upstream/src/vs/base/common/buffer.js';
 import type { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
@@ -16,7 +16,7 @@ import { IFileService, FileSystemProviderCapabilities, FileType, FilePermission,
 import { registerWorkbenchContribution2, WorkbenchPhase } from '../../upstream/src/vs/workbench/common/contributions.js';
 import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/common/editorService.js';
 
-const scheme = 'boxteam-item-content';
+const scheme = 'backyard-item-content';
 const mediaSuffixes: Record<string, string> = {
   'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif',
   'image/webp': 'webp', 'image/svg+xml': 'svg', 'image/bmp': 'bmp', 'image/avif': 'avif', 'image/x-icon': 'ico',
@@ -139,4 +139,4 @@ export class ItemDocuments extends Disposable implements IFileSystemProviderWith
   rename(): never { return this.deny(); }
   readdir(): never { return this.deny(); }
 }
-registerWorkbenchContribution2('boxteam.itemDocuments', ItemDocuments, WorkbenchPhase.BlockRestore);
+registerWorkbenchContribution2('backyard.itemDocuments', ItemDocuments, WorkbenchPhase.BlockRestore);

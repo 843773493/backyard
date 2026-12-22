@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import httpx
-from boxteam_plugin_sdk.http import get_request_id, verify_local_control_request
+from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.core.failures import bounded_failure_text
 from app.core.gateway_credentials import get_gateway_local_token
@@ -21,6 +23,7 @@ from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.registry.core import WorkspaceTarget
 from app.gateway.routes._shared import get_registry, get_workspace_runtime_controller
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
+from app.gateway.runtime.launcher_control import request_launcher_control
 from app.gateway.server.maintenance_coordinator import MaintenanceCoordinator
 from app.gateway.server.workspace_proxy import _http_client
 from app.schemas.internal_v2.common import APIResponse
@@ -54,6 +57,44 @@ async def stop_when_idle(
     accepted = await controller.stop_when_idle(request_shutdown, request_id=request_id)
     return APIResponse(data=accepted, request_id=request_id)
 
+
+class WorkbenchUpdateStatus(BaseModel):
+    status: Literal["unsupported", "idle", "running", "current", "updated", "blocked", "failed"]
+    operation: str | None = None
+    version: str | None = None
+
+
+async def _workbench_update(action: Literal["status", "start"], token: str) -> WorkbenchUpdateStatus:
+    endpoint = os.environ.get("BACKYARD_LAUNCHER_CONTROL")
+    if endpoint is None or os.environ.get("BACKYARD_LINUX_NPM_UPDATE") != "1":
+        if action == "start":
+            raise HTTPException(409, "当前 Gateway 不是支持在线更新的 Linux npm 安装")
+        return WorkbenchUpdateStatus(status="unsupported")
+    try:
+        result = await request_launcher_control(json.loads(endpoint)["address"], {
+            "operation": "npm_update", "action": action, "token": token,
+        })
+        return WorkbenchUpdateStatus.model_validate(result)
+    except (OSError, RuntimeError, TimeoutError, ValueError) as error:
+        raise HTTPException(503, bounded_failure_text(str(error), max_bytes=512)) from error
+
+
+@router.get("/api/gateway/maintenance/installation-update", include_in_schema=False)
+async def workbench_update_status(
+    token: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[WorkbenchUpdateStatus]:
+    return APIResponse(data=await _workbench_update("status", token), request_id=request_id)
+
+
+@router.post("/api/gateway/maintenance/installation-update", include_in_schema=False)
+async def start_workbench_update(
+    token: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+) -> APIResponse[WorkbenchUpdateStatus]:
+    return APIResponse(data=await _workbench_update("start", token), request_id=request_id)
+
+
 # 状态读取只是本机回环的只读探测；超时或不可达都要显式投影，不能拖慢面板。
 _WORKSPACE_STATUS_TIMEOUT_SECONDS = 1.5
 _WORKSPACE_STATUS_CONCURRENCY = 4
@@ -72,7 +113,7 @@ async def _workspace_units(
                 headers={
                     "X-Local-Token": get_gateway_local_token(),
                     "X-Request-ID": request_id,
-                    "X-BoxTeam-Workspace-Id": workspace_id,
+                    "X-Backyard-Workspace-Id": workspace_id,
                 },
             )
         if any(lease.invalidated.is_set() for lease in route.leases):

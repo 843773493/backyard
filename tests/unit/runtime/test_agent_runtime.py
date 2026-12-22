@@ -2,7 +2,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.runtime.agent_runtime import assemble_agent, prepare_agent_model
@@ -39,6 +39,7 @@ def test_assemble_agent_injects_job_service() -> None:
             background_mailbox=MagicMock(),
             job_event_bus=MagicMock(),
             dependency_provider=dependency_provider,
+            contribution_tool_specs=(),
             graph_binding=DEEP_AGENT_GRAPH_BINDING,
             model_visibility_overrides=visibility_overrides,
             resource_registry=resource_registry,

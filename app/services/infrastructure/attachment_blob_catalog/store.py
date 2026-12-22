@@ -18,7 +18,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote_to_bytes
 
 import portalocker
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.exceptions import ForbiddenError
@@ -119,8 +119,8 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
         self._leases = leases
         self._file_operations: WorkspaceFileOperations | None = None
         self._message_reader: AttachmentMessageReader | None = None
-        self._sessions_root = self._workspace_root / ".boxteam/sessions"
-        self._attachments_root = self._workspace_root / ".boxteam/attachments"
+        self._sessions_root = self._workspace_root / ".bkyd/sessions"
+        self._attachments_root = self._workspace_root / ".bkyd/attachments"
         self._catalog = AttachmentBlobCatalog(self._attachments_root / CATALOG_DATABASE_NAME, workspace_id=self.workspace_id)
         self._path_resolver = path_resolver or get_session_path_resolver(self._sessions_root)
         self._gate = SessionLifecycleGate(self._sessions_root)
@@ -245,7 +245,7 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
 
     async def _pin_reference(self, session_id: str, thread_id: str, message_id: str, ordinal: int, attachment: AttachmentRef) -> None:
         """既有 URI 输入也先取得原消息 pin，覆盖读正文到 canonical 接受的窗口。"""
-        if not attachment.file_id.startswith("boxteam://"):
+        if not attachment.file_id.startswith("backyard://"):
             return
         parsed = parse_resource_uri(attachment.file_id, local_gateway_id=get_current_gateway_id())
         if parsed.kind != "attachments" and parsed.session_artifact_kind != "attachments":
@@ -471,9 +471,11 @@ class AttachmentBlobStore(AttachmentUploadsMixin, WorkingCopiesMixin, ForkAttach
     def describe_reference(self, attachment: AttachmentRef, *, session_id: str | None) -> AttachmentRef:
         attachment_id, children = self._resource_id(attachment.file_id, session_id=session_id)
         with self.access_files(attachment_id):
-            self._ensure_held_directory(attachment_id)
+            directory = self._ensure_held_directory(attachment_id)
             if not children:
                 raise IsADirectoryError("附件输入必须明确指向目录内的文件")
+            if not resolve_attachment_file(directory, children).is_file():
+                raise FileNotFoundError(f"附件文件不存在：{attachment.file_id}")
             directory_uri = self.directory_uri(attachment_id)
             if attachment.directory_uri is not None and parse_resource_uri(attachment.directory_uri, local_gateway_id=get_current_gateway_id()).display_uri != parse_resource_uri(directory_uri, local_gateway_id=get_current_gateway_id()).display_uri:
                 raise ValueError("附件 directory_uri 与原件身份不一致")

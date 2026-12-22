@@ -88,7 +88,7 @@ def creation_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr("app.gateway.runtime.group_actions.validate_managed_backend_bindings", validate)
     monkeypatch.setattr("app.gateway.runtime.group_actions.start_managed_backend_runtime", start)
     monkeypatch.setattr(GatewayWorkspaceRuntimeController, "start_managed_backend", record_request)
-    monkeypatch.setenv("BOXTEAM_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("BACKYARD_HOME", str(tmp_path / "home"))
     return boundary
 
 
@@ -680,7 +680,7 @@ async def test_remote_management_request_forwards_federation_and_request_ids(
     request = requests[0]
     assert request.method == "POST"
     assert str(request.url) == "http://127.0.0.1:41000/api/gateway/federation/managed-workspaces"
-    assert request.headers["X-BoxTeam-Federation-Token"] == credential.token
+    assert request.headers["X-Backyard-Federation-Token"] == credential.token
     assert request.headers["X-Request-ID"] == "request-test"
     assert request.content == b'{"root_path":"/srv/project"}'
     assert request.extensions["timeout"] == {"connect": 45, "read": 45, "write": 45, "pool": 45}

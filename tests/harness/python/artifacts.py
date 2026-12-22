@@ -168,7 +168,7 @@ class ArtifactSession:
             "reports": node.reports, "state": "not_saved", "runtime": "retained",
             "artifacts": str((node.directory / "artifacts").relative_to(context.output_root)),
             "performance": str(context.performance_dir_for_node(item.nodeid).relative_to(context.output_root)),
-            "suite_receipt": str(Path(os.environ["BOXTEAM_TEST_PERF_DIR"]) / "run.json") if os.getenv("BOXTEAM_TEST_PERF_DIR") else None,
+            "suite_receipt": str(Path(os.environ["BACKYARD_TEST_PERF_DIR"]) / "run.json") if os.getenv("BACKYARD_TEST_PERF_DIR") else None,
             "preserve_state": item.get_closest_marker("preserve_test_state") is not None,
         }
         self.current = node
@@ -270,10 +270,10 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     state = ArtifactSession(Path.cwd().resolve())
     session.config.stash[_session_key] = state
     # 直接 pytest 也向子进程传递同一身份和 UTC 日期，避免 Python/JS 各建一轮产物。
-    state.environment.setenv("BOXTEAM_TEST_RUN_ID", (
-        os.getenv("BOXTEAM_TEST_RUN_ID") or os.getenv("PYTEST_XDIST_TESTRUNUID") or _PROCESS_RUN_ID
+    state.environment.setenv("BACKYARD_TEST_RUN_ID", (
+        os.getenv("BACKYARD_TEST_RUN_ID") or os.getenv("PYTEST_XDIST_TESTRUNUID") or _PROCESS_RUN_ID
     ))
-    state.environment.setenv("BOXTEAM_TEST_RUN_STARTED_AT", os.getenv("BOXTEAM_TEST_RUN_STARTED_AT") or _PROCESS_STARTED_AT)
+    state.environment.setenv("BACKYARD_TEST_RUN_STARTED_AT", os.getenv("BACKYARD_TEST_RUN_STARTED_AT") or _PROCESS_STARTED_AT)
     state.observer_token = test_path_observer.set(state.observe)
 
 

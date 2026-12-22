@@ -1,9 +1,9 @@
 {
-  "name": "boxteam",
-  "description": "BoxTeam 本地服务启动与控制命令",
+  "name": "backyard-ai",
+  "description": "Backyard 本地服务启动与控制命令",
   "type": "module",
   "bin": {
-    "boxteam": "./bin/boxteam.mjs"
+    "bkyd": "./bin/bkyd.mjs"
   },
   "files": [
     "bin/",

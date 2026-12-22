@@ -12,7 +12,7 @@ from unittest.mock import MagicMock
 from urllib.parse import urlsplit
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.agents.tools.web import create_fetch_webpage_tool, create_web_search_tool
 from app.core.workspace_identity import read_workspace_id
@@ -83,7 +83,7 @@ class WorkspaceHTTP:
         settings: dict[str, object] = {"network": {"proxy": proxy}}
         if source is not None:
             settings["workspace"] = {"resources": {"skill_sources": {"sources": [source]}}}
-        (self.workspace / ".boxteam/workspace.jsonc").write_text(json.dumps({
+        (self.workspace / ".bkyd/workspace.jsonc").write_text(json.dumps({
             "config_version": 7, "extends": "user:workspace_local", "settings": settings,
         }), encoding="utf-8")
         await self.service.reload()
@@ -97,7 +97,7 @@ async def workspace_http(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Works
     context = TestRunContext.from_test_file(Path(__file__)).prepare()
     workspace = prepare_default_test_workspace(workspace_root=context.workspace_root,
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace")
-    config_root = context.boxteam_home / "config"
+    config_root = context.backyard_home / "config"
     install_user_configuration(config_root=config_root, profile="default", workspace_root=workspace)
     service = ConfigService(config_dir=config_root, config_path=config_root / "workspace.jsonc", workspace_root=workspace)
     service.validate_workspace_config()

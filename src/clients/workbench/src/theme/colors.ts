@@ -5,21 +5,22 @@ import { Color } from '../../upstream/src/vs/base/common/color.js';
 import type { IColorTheme } from '../../upstream/src/vs/platform/theme/common/themeService.js';
 
 // 产品表面从宿主角色继承，也可独立于 Monaco 和原生 Webview 覆盖。
-registerColor('boxteam.surface.background', 'editor.background', t('appearance.surfaceBackground'));
-registerColor('boxteam.surface.foreground', 'editor.foreground', t('appearance.surfaceForeground'));
-registerColor('boxteam.readingPage.background', 'editorWidget.background', t('appearance.readingPageBackground'));
-export const errorBackground = registerColor('boxteam.error.background', null, t('appearance.errorBackground'));
-export const errorForeground = registerColor('boxteam.error.foreground', null, t('appearance.errorForeground'));
-registerColor('boxteam.codeBackground', 'textCodeBlock.background', t('appearance.codeBackground'));
-registerColor('boxteam.linkForeground', 'textLink.foreground', t('appearance.linkForeground'));
-registerColor('boxteam.chat.background', 'editor.background', t('appearance.chatBackground'));
-registerColor('boxteam.chat.inputBackground', 'input.background', t('appearance.inputBackground'));
-registerColor('boxteam.chat.inputForeground', 'input.foreground', t('appearance.inputForeground'));
-registerColor('boxteam.chat.inputPlaceholderForeground', 'input.placeholderForeground', t('appearance.inputPlaceholderForeground'));
-export const formPlaceholderForeground = registerColor('boxteam.input.placeholderForeground', transparent('input.foreground', 0.82), t('appearance.formPlaceholderForeground'));
-registerColor('boxteam.chat.requestBackground', 'chat.requestBackground', t('appearance.requestBackground'));
-registerColor('boxteam.chat.requestForeground', 'editor.foreground', t('appearance.requestForeground'));
-registerColor('boxteam.chat.textShadow', Color.transparent, t('appearance.textShadow'));
+registerColor('backyard.surface.background', 'editor.background', t('appearance.surfaceBackground'));
+registerColor('backyard.surface.foreground', 'editor.foreground', t('appearance.surfaceForeground'));
+registerColor('backyard.readingPage.background', 'editorWidget.background', t('appearance.readingPageBackground'));
+export const errorBackground = registerColor('backyard.error.background', null, t('appearance.errorBackground'));
+export const errorForeground = registerColor('backyard.error.foreground', null, t('appearance.errorForeground'));
+registerColor('backyard.codeBackground', 'textCodeBlock.background', t('appearance.codeBackground'));
+registerColor('backyard.codeForeground', 'editor.foreground', t('appearance.codeForeground'));
+registerColor('backyard.linkForeground', 'textLink.foreground', t('appearance.linkForeground'));
+registerColor('backyard.chat.background', 'editor.background', t('appearance.chatBackground'));
+registerColor('backyard.chat.inputBackground', 'input.background', t('appearance.inputBackground'));
+registerColor('backyard.chat.inputForeground', 'input.foreground', t('appearance.inputForeground'));
+registerColor('backyard.chat.inputPlaceholderForeground', 'input.placeholderForeground', t('appearance.inputPlaceholderForeground'));
+export const formPlaceholderForeground = registerColor('backyard.input.placeholderForeground', transparent('input.foreground', 0.82), t('appearance.formPlaceholderForeground'));
+registerColor('backyard.chat.requestBackground', 'chat.requestBackground', t('appearance.requestBackground'));
+registerColor('backyard.chat.requestForeground', 'editor.foreground', t('appearance.requestForeground'));
+registerColor('backyard.chat.textShadow', Color.transparent, t('appearance.textShadow'));
 
 // 为 CSS 和 Color 在混合 8 位颜色时的取整差留出余量。
 export const panelTextContrast = 4.6;

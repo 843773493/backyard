@@ -22,9 +22,9 @@ export function readonlyDocumentProbe(reads, checks) {
     observe(page) {
       page.on('request', request => {
         const path = new URL(request.url()).pathname;
-        if (path.endsWith('/git/comparison')) reads.push({ phase, kind: 'change', path, gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+        if (path.endsWith('/git/comparison')) reads.push({ phase, kind: 'change', path, gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
         if (path === '/api/v1/resources/navigation' && request.postDataJSON()?.operation === 'read') {
-          reads.push({ phase, kind: 'source', uri: request.postDataJSON().uri, gatewayId: request.headers()['x-boxteam-target-gateway-id'], workspaceId: request.headers()['x-boxteam-workspace-id'] });
+          reads.push({ phase, kind: 'source', uri: request.postDataJSON().uri, gatewayId: request.headers()['x-backyard-target-gateway-id'], workspaceId: request.headers()['x-backyard-workspace-id'] });
         }
       });
     },
@@ -50,7 +50,7 @@ export function readonlyDocumentProbe(reads, checks) {
       checks.readonlyDiffShared = true;
       phase = 'open-source';
       await command(page, 'workbench.action.focusFirstEditorGroup');
-      await command(page, 'workbench.action.quickOpen', `boxteam://${gatewayId}/workspace/${owner.workspace_id}/resources/agent-spec/root/AGENTS.md`);
+      await command(page, 'workbench.action.quickOpen', `backyard://${gatewayId}/workspace/${owner.workspace_id}/resources/agent-spec/root/AGENTS.md`);
       await page.locator('.quick-input-widget').getByText('打开链接', { exact: true }).click();
       await showSource(page);
       await source(page).getByRole('textbox').focus(); await page.keyboard.insertText('NATIVE_UNEXPECTED_CHANGE');

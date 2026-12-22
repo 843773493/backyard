@@ -32,7 +32,7 @@ CLAIM_ID = "forkclaim0001"
 @pytest.fixture
 def sessions_root(tmp_path: Path) -> Path:
     """隔离 sessions 根，含 source 与 target 两个 catalog session 节点。"""
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SOURCE_SESSION_ID, title="pin 源会话")
     seed_catalog_session_bundle(
@@ -192,7 +192,7 @@ def test_source_generation_read_fails_closed_without_control_db(
     tmp_path: Path,
 ) -> None:
     """无 control 库时 claim 准入 fail closed，绝不用虚假 generation。"""
-    root = tmp_path / ".boxteam" / "sessions"
+    root = tmp_path / ".bkyd" / "sessions"
     root.mkdir(parents=True)
     seed_catalog_session_bundle(root, SOURCE_SESSION_ID, title="无 control")
     storage = RolloutContextStore(root)

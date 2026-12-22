@@ -1,4 +1,4 @@
-project = "BoxTeam"
+project = "Backyard"
 status = "draft"
 owner = "local-agent"
 mode = "local"

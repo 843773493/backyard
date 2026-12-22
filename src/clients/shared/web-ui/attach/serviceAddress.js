@@ -3,7 +3,7 @@ export function attachServiceUrl(service, { workspaceId, targetGatewayId, gatewa
   pluginId, serviceId, path, socketToken,
 }) {
   if (!service || service.workspace_id !== workspaceId || service.gateway_id !== targetGatewayId
-      || service.package_id !== "boxteam.developer-tools" || service.plugin_id !== pluginId
+      || service.package_id !== "backyard.developer-tools" || service.plugin_id !== pluginId
       || !service.package_version || !service.instance_id || service.service_id !== serviceId) {
     throw new Error("附加回执不兼容：缺少原目标的精确插件服务身份");
   }

@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 import httpx
-from boxteam_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import get_current_request_id
 
 from app.gateway.federation.skill_sources import GatewaySkillSourcePort
 from app.services.infrastructure.resource_platform.sources.gateway_skill_sources import (
@@ -18,9 +18,9 @@ from app.services.infrastructure.resource_platform.sources.gateway_skill_sources
 
 
 def _record(event: str, values: dict[str, object]) -> None:
-    directory = Path(os.environ["BOXTEAM_TEST_SKILL_OBSERVATION_DIR"])
+    directory = Path(os.environ["BACKYARD_TEST_SKILL_OBSERVATION_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
-    role = os.environ["BOXTEAM_TEST_SKILL_OBSERVATION_ROLE"]
+    role = os.environ["BACKYARD_TEST_SKILL_OBSERVATION_ROLE"]
     with (directory / f"skill-observations-{role}-{os.getpid()}.jsonl").open("a") as stream:
         stream.write(json.dumps({"event": event, "pid": os.getpid(), **values}, ensure_ascii=False) + "\n")
 
@@ -101,7 +101,7 @@ class ObservedGatewaySkillSourcePort(GatewaySkillSourcePort):
         return result
 
 
-role = os.environ["BOXTEAM_TEST_SKILL_OBSERVATION_ROLE"]
+role = os.environ["BACKYARD_TEST_SKILL_OBSERVATION_ROLE"]
 if role == "gateway":
     from app.gateway import lifespan
     from app.gateway.main import app

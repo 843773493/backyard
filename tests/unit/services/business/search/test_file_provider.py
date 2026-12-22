@@ -17,7 +17,7 @@ from app.services.infrastructure.resource_platform.sources.resource_navigation i
 )
 from app.services.infrastructure.workspace_files.paths import WorkspaceFilePaths
 
-ROOT = "boxteam://workspace/ws/resources/files/root"
+ROOT = "backyard://workspace/ws/resources/files/root"
 GATEWAY = "gateway_file_search_test"
 
 
@@ -52,9 +52,9 @@ async def test_default_root_and_explicit_options_call_original_owner(service) ->
 
 
 @pytest.mark.parametrize("uri", [
-    "boxteam://workspace/another/resources/files/root",
-    "boxteam://another-gateway/workspace/ws/resources/files/root",
-    "boxteam://workspace/ws/resources/skills/demo",
+    "backyard://workspace/another/resources/files/root",
+    "backyard://another-gateway/workspace/ws/resources/files/root",
+    "backyard://workspace/ws/resources/skills/demo",
 ])
 async def test_wrong_owner_or_kind_fails_before_original_read(service, uri: str) -> None:
     search, query = service

@@ -15,7 +15,7 @@ from tests.support.catalog_session_bundle import seed_catalog_session_bundle
 
 @pytest.fixture
 def rollout(tmp_path: Path) -> tuple[RolloutContextStore, str, str]:
-    sessions = tmp_path / ".boxteam/sessions"
+    sessions = tmp_path / ".bkyd/sessions"
     sessions.mkdir(parents=True)
     session_id = f"ses_{create_uuid_hex()}"
     seed_catalog_session_bundle(sessions, session_id, title="初始化连接")

@@ -34,7 +34,7 @@ for (const mode of ['attach', 'attach-closed', 'attach-not-ready', 'attach-ident
   expect(result.opened).toEqual([]); expect(result.copied).toEqual([]); expect(result.drafts[1]).toEqual([]);
   expect(result.recipientSelections).toBe(mode.startsWith('attach-select') ? 1 : 0);
   const writes = mode === 'attach' || mode === 'attach-select';
-  expect(result.drafts[0]).toEqual(writes ? [`boxteam://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`] : []);
+  expect(result.drafts[0]).toEqual(writes ? [`backyard://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`] : []);
   expect(result.errors.length).toBe(['attach-closed', 'attach-not-ready', 'attach-identity'].includes(mode) ? 1 : 0);
   const parsed = result.requests.filter(item => item.path.endsWith('/resource-addresses/parse'));
   expect(parsed.length).toBe(['attach-closed', 'attach-not-ready', 'attach-select-cancel'].includes(mode) ? 0 : 1);
@@ -65,7 +65,7 @@ for (const mode of ['denied', 'wrong-owner', 'unavailable']) test(`${mode}附件
 test('附件候选直接复制原URI，保持来源Gateway而不打开媒体或读取原件', async () => {
   const result = await exercise('copy');
   expect(result.errors).toEqual([]); expect(result.opened).toEqual([]); expect(result.groupsAdded).toBe(0);
-  expect(result.copied).toEqual([`boxteam://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`]);
+  expect(result.copied).toEqual([`backyard://${result.owner.gatewayId}/workspace/${result.owner.workspaceId}/resources/attachments/att_${'a'.repeat(32)}/original/content`]);
   expect(result.requests.filter(item => item.method !== 'GET')).toEqual([{
     path: '/api/gateway/resource-addresses/parse', method: 'POST', gatewayId: null, workspaceId: null,
     body: { uri: result.attachment.file_id, local_gateway_id: `gateway_${'a'.repeat(32)}`, resource_gateway_id: result.owner.gatewayId },

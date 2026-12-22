@@ -4,12 +4,13 @@ import { applyEdits, modify, parse } from "jsonc-parser";
 import { packDeveloperTools } from "../../scripts/plugins/pack-developer-tools.mjs";
 import { packMcpStdio } from "../../scripts/plugins/pack-mcp-stdio.mjs";
 import { packAlpineLake } from "../../scripts/plugins/pack-alpine-lake.mjs";
+import { packTeam } from "../../plugins/team/assemble.mjs";
 
 export async function stageBundledPlugins(applicationRoot, options) {
   const bundled = [];
   mkdirSync(path.join(applicationRoot, "resources/plugins"), { recursive: true });
   for (const [name, pack] of [
-    ["developer-tools", packDeveloperTools], ["mcp-stdio", packMcpStdio], ["alpine-lake", packAlpineLake],
+    ["developer-tools", packDeveloperTools], ["mcp-stdio", packMcpStdio], ["alpine-lake", packAlpineLake], ["team", packTeam],
   ]) {
     const directory = `resources/plugins/${name}`;
     const archive = `application/${directory}.zip`;
@@ -22,7 +23,7 @@ export async function stageBundledPlugins(applicationRoot, options) {
   const entries = parse(config).settings.gateway.plugins.workspace_defaults.entries;
   for (const [index, entry] of entries.entries()) {
     const plugin = bundled.find((item) => item.package_id === entry.package_id);
-    if (plugin) config = applyEdits(config, modify(config, [...prefix, index, "package_version"], plugin.package_version, {}));
+    if (plugin && entry.package_version !== "@bundled") config = applyEdits(config, modify(config, [...prefix, index, "package_version"], plugin.package_version, {}));
   }
   writeFileSync(configPath, config);
   return bundled;

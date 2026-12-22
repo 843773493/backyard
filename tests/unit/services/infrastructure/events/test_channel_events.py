@@ -154,7 +154,7 @@ def test_config_lifecycle_event_contract() -> None:
     with pytest.raises(ValueError, match="kind"):
         ConfigLifecycleEvent(domain="workspace", kind="teleported")
     with pytest.raises(RuntimeError, match="宿主机路径"):
-        ConfigLifecycleEvent(domain="/etc/boxteam", kind="published")
+        ConfigLifecycleEvent(domain="/etc/backyard", kind="published")
 
 
 def test_context_source_event_contract() -> None:

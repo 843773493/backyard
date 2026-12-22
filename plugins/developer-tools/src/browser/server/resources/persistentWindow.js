@@ -60,7 +60,7 @@ export async function launchPersistentWindow(profile) {
   await mkdir(profile, { recursive: true, mode: 0o700 });
   if (!(await lstat(profile)).isDirectory()) throw new Error("持久 Chromium 资料不是实际目录");
   // Unix socket 长度与业务工作区路径无关；X11 和 RFB 均不开放 TCP 监听。
-  const directory = await mkdtemp(path.join(os.tmpdir(), "bt-browser-"));
+  const directory = await mkdtemp(path.join(os.tmpdir(), "bkyd-browser-"));
   const authority = path.join(directory, "authority");
   const socket = path.join(directory, "rfb.sock");
   let display;

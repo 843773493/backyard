@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -66,7 +66,7 @@ async def mutation_case(request, mutation_model):
     artifacts.mkdir(parents=True, exist_ok=True)
     async with open_communication_triad(context, prepare_communication_workspace,
         backend_asgi_app="tests.integration.backend.agents.resource_text_mutation_fault_backend:app",
-        backend_environment={**mutation_model.environment, "BOXTEAM_TEST_MUTATION_ARTIFACTS": str(artifacts)}) as nodes:
+        backend_environment={**mutation_model.environment, "BACKYARD_TEST_MUTATION_ARTIFACTS": str(artifacts)}) as nodes:
         source, target = nodes["b"], nodes["c"]
         gateway = GatewayTextMutation(workspace_id=source.workspace_id,
             connection=GatewayTransportConnection(gateway_url=str(source.client.base_url).rstrip("/")),

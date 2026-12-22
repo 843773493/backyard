@@ -40,7 +40,7 @@ function fixture() {
   const token = spyOn(http, 'getGatewayToken').mockResolvedValue('private-token');
   const invalidation = spyOn(http, 'onGatewayTokenInvalidated').mockReturnValue(() => {});
   release.push(() => request.mockRestore(), () => token.mockRestore(), () => invalidation.mockRestore());
-  const thread = { stoppedDetails: { boxteamPauseGeneration: 4 }, stopped: true };
+  const thread = { stoppedDetails: { backyardPauseGeneration: 4 }, stopped: true };
   const session = { configuration: { request: 'attach', pluginDebuggerRegistration: binding.registration_id,
     pluginDebug: { owner, debugger: binding, runId: 'run-A', rootUris: [] } },
     getThread: id => id === 1 ? thread : undefined };
@@ -91,11 +91,11 @@ test('已到达 WebSocket 的下一次暂停不能重定向原生控件发出的
   socket.open();
   await connected;
   socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify({
-    type: 'event', seq: 1, event: 'stopped', body: { boxteamPauseGeneration: 5, threadId: 1 },
+    type: 'event', seq: 1, event: 'stopped', body: { backyardPauseGeneration: 5, threadId: 1 },
   }) }));
   f.adapter.sendMessage({ type: 'request', seq: 2, command: 'next', arguments: { threadId: 1 } });
-  expect(socket.sent[0].arguments.boxteamPauseGeneration).toBe(4);
-  f.thread.stoppedDetails = { boxteamPauseGeneration: 5 };
+  expect(socket.sent[0].arguments.backyardPauseGeneration).toBe(4);
+  f.thread.stoppedDetails = { backyardPauseGeneration: 5 };
   f.adapter.sendMessage({ type: 'request', seq: 3, command: 'next', arguments: { threadId: 1 } });
-  expect(socket.sent[1].arguments.boxteamPauseGeneration).toBe(5);
+  expect(socket.sent[1].arguments.backyardPauseGeneration).toBe(5);
 });

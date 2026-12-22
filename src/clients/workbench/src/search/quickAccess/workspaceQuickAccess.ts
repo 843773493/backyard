@@ -172,7 +172,7 @@ export class WorkspaceControlQuickAccess extends PickerQuickAccessProvider<Works
       token => this.quickInput.pick(choices, { title: t('quickAccess.workspace.actionsTitle', name), placeHolder: `${owner.gatewayId} · ${owner.workspaceId}` }, token), async selected => {
       if (!selected) { this.restore(run, value, gatewayWorkspaceKey(owner)); return; }
       if (selected.action === 'search') this.search(run, [owner]);
-      else if (selected.action === 'connections') await this.commands.executeCommand('boxteam.gateway.connections');
+      else if (selected.action === 'connections') await this.commands.executeCommand('backyard.gateway.connections');
       else await this.commands.executeCommand(workspaceActionCommands[selected.action], owner);
     });
   }
@@ -183,9 +183,9 @@ export class WorkspaceControlQuickAccess extends PickerQuickAccessProvider<Works
 Registry.as<IQuickAccessRegistry>(Extensions.Quickaccess).registerQuickAccessProvider({
   ctor: WorkspaceControlQuickAccess, prefix: WorkspaceControlQuickAccess.PREFIX,
   placeholder: t('quickAccess.workspace.registeredPlaceholder'),
-  helpEntries: [{ description: t('quickAccess.workspace.actionTitle'), commandId: 'boxteam.quickAccess.workspaces', commandCenterOrder: 44 }],
+  helpEntries: [{ description: t('quickAccess.workspace.actionTitle'), commandId: 'backyard.quickAccess.workspaces', commandCenterOrder: 44 }],
 });
 registerAction2(class extends Action2 {
-  constructor() { super({ id: 'boxteam.quickAccess.workspaces', title: { value: t('quickAccess.workspace.actionTitle'), original: actionTitles['quickAccess.workspace.actionTitle'] }, f1: true }); }
+  constructor() { super({ id: 'backyard.quickAccess.workspaces', title: { value: t('quickAccess.workspace.actionTitle'), original: actionTitles['quickAccess.workspace.actionTitle'] }, f1: true }); }
   run(accessor: ServicesAccessor): void { accessor.get(IQuickInputService).quickAccess.show(WorkspaceControlQuickAccess.PREFIX); }
 });

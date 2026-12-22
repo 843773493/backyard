@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Awaitable
 from typing import Annotated
 
-from boxteam_plugin_sdk.http import get_request_id
+from backyard_plugin_sdk.http import get_request_id
 from fastapi import (
     APIRouter,
     Depends,
@@ -209,11 +209,16 @@ async def withdraw_pending_requests(
     request_id: Annotated[str, Depends(get_request_id)],
     job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
+    for_edit: Annotated[bool, Query(description="取回编辑前校验原附件引用")] = False,
 ):
+    if for_edit and len(payload.message_ids) != 1:
+        raise HTTPException(status_code=422, detail="取回编辑必须指定一条排队消息")
     try:
         async with session_service.session_read_admission(session_id):
             await session_service.resolve_thread(session_id, thread_id)
-        result = await job_service.withdraw_pending(session_id, thread_id, message_ids=tuple(payload.message_ids))
+        result = await job_service.withdraw_pending(
+            session_id, thread_id, message_ids=tuple(payload.message_ids), for_edit=for_edit,
+        )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except SessionDeletionPendingError as error:
@@ -388,7 +393,7 @@ async def get_execution_steer(
 )
 async def dispatch_inter_agent_message(
     session_id: CanonicalSessionId, payload: CommunicationAcceptanceRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -428,7 +433,7 @@ async def rotate_communication_cursor_key(
 @router.post("/{session_id}/communication-withdrawals")
 async def withdraw_communication(
     session_id: CanonicalSessionId, payload: TargetCommunicationWithdrawRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -446,7 +451,7 @@ async def withdraw_communication(
 @router.post("/{session_id}/thread-activity")
 async def inspect_thread_activity(
     session_id: CanonicalSessionId, payload: TargetThreadActivityRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):
@@ -464,7 +469,7 @@ async def inspect_thread_activity(
 @router.post("/{session_id}/communication-observations")
 async def observe_communication(
     session_id: CanonicalSessionId, payload: CommunicationObservationRequest,
-    origin: Annotated[str, Header(alias="X-BoxTeam-Communication-Origin")],
+    origin: Annotated[str, Header(alias="X-Backyard-Communication-Origin")],
     _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
     service: Annotated[SessionCommunicationService, Depends(get_session_communication_service)],
 ):

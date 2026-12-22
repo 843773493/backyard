@@ -1,9 +1,9 @@
 import { ReportedError } from "../utils/errorMessage";
 
 export const LOCAL_DATABASES = {
-  views: { name: "boxteam-browser-views", version: 2, label: "localData.views" },
-  catalog: { name: "boxteam-session-catalog-outbox", version: 3, label: "localData.catalog" },
-  files: { name: "boxteam-workspace-file-intents", version: 2, label: "localData.files" },
+  views: { name: "backyard-browser-views", version: 2, label: "localData.views" },
+  catalog: { name: "backyard-session-catalog-outbox", version: 3, label: "localData.catalog" },
+  files: { name: "backyard-workspace-file-intents", version: 2, label: "localData.files" },
 } as const;
 
 export class LocalDatabaseError extends Error {

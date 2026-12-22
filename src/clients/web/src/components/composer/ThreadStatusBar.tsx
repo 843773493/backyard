@@ -11,7 +11,7 @@ import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 import type { UserQuestionOwner } from "../../api/userQuestions";
 import ComposerTaskList, { composerTaskStatus, type ComposerTasks } from "./ComposerTaskList";
 import { ThreadSystemNotices, noticeTitle } from "./ThreadSystemNotices";
-import type { TeamBoardSummaryDTO } from "../../types/protocol_generated/boxteam/workspace/v2/public";
+import type { TeamBoardSummaryDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
 import PanelFeedback from "../feedback/PanelFeedback";
 import TooltipButton from "../overlays/TooltipButton";
@@ -31,7 +31,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   backendBlocked?: boolean;
   noticeReadBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onChangePolicy" | "onReorder"> & {
-    onWithdraw?: (targets: readonly PendingWithdrawalTarget[]) => Promise<Record<string, string>>;
+    onWithdraw?: (targets: readonly PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
     onRemove?: (messageId: string, operationId?: string) => Promise<void>;
   };
   queueEditAction?: React.ComponentProps<typeof PendingQueueDetails>["editAction"];

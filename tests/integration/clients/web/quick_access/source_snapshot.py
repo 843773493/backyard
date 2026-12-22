@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 from pathlib import Path
 
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 
 def snapshot_workbench_sources(project_root: Path, runtime: Path) -> tuple[Path, dict[str, object]]:

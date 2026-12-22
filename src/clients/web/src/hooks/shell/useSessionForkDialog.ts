@@ -9,7 +9,7 @@ import type {
   SessionForkResult,
   SessionForkSourcePoint,
 } from "../../types/backend";
-import type { QuickForkDestination } from "../../types/frontend";
+import type { SessionForkSourceSelection } from "../../types/frontend";
 import { errorMessage } from "../../utils/errorMessage";
 
 interface SafeForkAnchor {
@@ -51,12 +51,6 @@ export interface SessionForkDialogState {
 export type SessionForkDialogSelection = Pick<SessionForkDialogState, "mode" | "anchorMode" | "targetContainerUri"> & {
   useSafeAnchor?: true;
 };
-
-export interface SessionForkSourceSelection {
-  threadId?: string; turnId?: string; itemId?: string; upperBoundItemId?: string; groupItemIds?: readonly string[];
-  sourceViewId?: string; sourceViewRevision?: number;
-  quickDestination?: QuickForkDestination;
-}
 
 export interface SessionForkDialogInput {
   apiPort: number;

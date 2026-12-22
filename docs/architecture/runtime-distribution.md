@@ -1,33 +1,42 @@
-# BoxTeam 运行时与分发架构
+# Backyard 运行时与分发架构
 
 ## 发行来源与运行模式
 
-BoxTeam 区分“代码从哪里来”和“以什么方式运行”，不为每种安装方式维护独立的服务编排。
+Backyard 区分“代码从哪里来”和“以什么方式运行”，不为每种安装方式维护独立的服务编排。
 
 | 发行来源 | 运行模式 | 默认数据目录 | Web UI | Python |
 |---|---|---|---|---|
-| 源码 checkout | development | 后端 checkout 的 `out/development-runtime/boxteam-home/` | Vite/HMR | 后端 checkout 的 `.venv` |
-| 源码安装产物 | installed | `~/.boxteams/` | Gateway 静态资源 | 安装产物内置 |
-| npm 安装产物 | installed | `~/.boxteams/` | Gateway 静态资源 | 平台包内置 |
+| 源码 checkout | development | 后端 checkout 的 `out/development-runtime/backyard-home/` | Vite/HMR | 后端 checkout 的 `.venv` |
+| 源码安装产物 | installed | `~/.backyard/` | Gateway 静态资源 | 安装产物内置 |
+| npm 安装产物 | installed | `~/.backyard/` | Gateway 静态资源 | 平台包内置 |
 
-`BOXTEAM_HOME` 可以显式覆盖默认数据目录。源码安装和 npm 安装必须使用相同的 staging 布局、runtime manifest 和启动逻辑；二者只允许在产物来源和升级方式上不同。
+`BACKYARD_HOME` 可以显式覆盖默认数据目录。源码安装和 npm 安装必须使用相同的 staging 布局、runtime manifest 和启动逻辑；二者只允许在产物来源和升级方式上不同。
 
 共享根、固定 dev/release 与日期实验 worktree 通过 `bun run worktree` 管理，固定源码实例通过 `bun run workspace` 选择。职责、命令与迁移支持规则见 [worktree 与发布迁移约定](worktree-and-release-policy.md)。正式发布入口检查固定来源及提交，验收证据另外显式登记。
 
 ## 源码实例运行与验证
 
-1. 在 JS/TS 环境中使用 `bun`；使用 `bun install` 安装依赖，使用 `bun run dev` 启动本地开发环境。
+首次从根 checkout 构建 Web 或 Electron 工作台时，先初始化固定 Code OSS 子模块，再分别安装根目录、共享 React 客户端和 Workbench 的依赖。受管 checkout 由 [worktree 初始化](worktree-and-release-policy.md#worktree-脚本) 执行相应步骤。
+
+```sh
+git submodule update --init --recursive
+bun install
+bun install --cwd src/clients/web --frozen-lockfile
+bun install --cwd src/clients/workbench --frozen-lockfile
+```
+
+1. 用 `bun run dev` 启动本地开发环境。
 2. 默认开发入口以根 checkout 提供 Workbench/Vite，以固定 dev checkout 启动 Launcher、Gateway 和受管 Workspace。Terminal 与 Browser 的实例和服务端口由 Gateway 管理。dev/root/实验实例的 Home、源码选择和启停命令见 [Home 与服务实例](worktree-and-release-policy.md#home-与服务实例)。
-3. [源码实例基础端口](../../scripts/launch/development/environment.mjs)为后端 8010、Vite 8011、Gateway 8014、后端调试 8002。按管理器报告的偏移和实际监听地址访问。默认监听 `127.0.0.1`，跨机访问通过 `BOXTEAM_DEV_LISTEN_HOST` 显式配置。在需要验证整个 Web 产品时，通过原管理器重启同一实例的完整服务组。
+3. [源码实例基础端口](../../scripts/launch/development/environment.mjs)为后端 8010、Vite 8011、Gateway 8014、后端调试 8002。按管理器报告的偏移和实际监听地址访问。默认监听 `127.0.0.1`，跨机访问通过 `BACKYARD_DEV_LISTEN_HOST` 显式配置。在需要验证整个 Web 产品时，通过原管理器重启同一实例的完整服务组。
 4. `bun run dev` 在完整服务就绪后返回，`bun run dev:status` 查看状态，`bun run dev:stop` 停止并回收对应平台的服务组。只有需要前台调试整组进程时才使用 `bun run dev:foreground`；任一关键进程退出时仍会停止其余进程。
 5. 从实例实际报告的前端地址通过同源 API 请求 `/api/gateway/health`、`/api/gateway/workspaces` 和 `/api/v1/workspace`，核对页面初始化、所选工作区以及 `request_id` 透传。交互验收走真实浏览器。
-6. 在 Python 环境中使用 `uv`，使用 `uv sync` 安装依赖。单独启动 Uvicorn 调试 Backend 时，使用隔离 Home，并在 `BOXTEAM_MOUNTED_WORKSPACES` 提供完整的工作区挂载清单。普通挂载包含工作区 UUID、绝对路径和三个置为 `null` 的配置交接字段，沿用开发启动器的清单格式。[开发启动器](../../scripts/launch/development/services.mjs) · [Backend 挂载合同](../../app/core/mounted_workspaces.py)
+6. 在 Python 环境中使用 `uv`，使用 `uv sync` 安装依赖。单独启动 Uvicorn 调试 Backend 时，使用隔离 Home，并在 `BACKYARD_MOUNTED_WORKSPACES` 提供完整的工作区挂载清单。普通挂载包含工作区 UUID、绝对路径和三个置为 `null` 的配置交接字段，沿用开发启动器的清单格式。[开发启动器](../../scripts/launch/development/services.mjs) · [Backend 挂载合同](../../app/core/mounted_workspaces.py)
 7. 工作区后端和 Gateway 的 API 文档分别在各自监听地址的 `/api/v1/docs` 与 `/api/gateway/docs`。
 
 ## 进程所有权
 
 ```text
-BoxTeam Launcher
+Backyard Launcher
 └── Gateway
     ├── 受管 Backend：承载明确挂载的工作区
     ├── 其他本地受管 Backend
@@ -57,7 +66,7 @@ Linux 源码开发完整启动由 worktree 专属的 transient user-systemd unit
 
 入口 Gateway 从来源 Gateway 发现其直接管理的工作区，并委托业务请求、事件流、辅助服务请求和后端重启。来源 Gateway 只导出它直接管理的工作区。目标身份及连接选择见[跨端路由与资源归属](cross-end-routing.md)。
 
-Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BOXTEAM_HOME}/state/gateway/` 控制面目录，不进入工作区 `.boxteam/`、前端 DTO 或日志。
+Gateway-to-Gateway 凭据与浏览器本地凭据分离，只存放在 `${BACKYARD_HOME}/state/gateway/` 控制面目录，不进入工作区 `.bkyd/`、前端 DTO 或日志。
 
 ## 页面实时订阅
 
@@ -76,7 +85,7 @@ Gateway 只复用传输，不合并领域事件、不读写工作区业务数据
 
 - 客户端复用 `http.ts` 的凭据获取／失效机制，凭据放认证首帧，不放 URL。同一旧连接的并发认证失败只按原凭据身份发起一次刷新，不让迟到的旧 401 撤销新连接。认证完成后以 `subscribe`／`unsubscribe` 管理逻辑请求；`ack` 只确认已消费字节，不代表业务执行成功或推进领域游标。
 - 逻辑请求保留原路径、方法、请求体、目标身份和游标；Gateway 仅允许已登记的事件入口及路由／游标头，并使它重新经过原 HTTP 鉴权和 Trace。每条逻辑请求有自己的 `request_id`，响应头和错误仍属于原 owner；握手身份不替代逻辑请求身份。
-- 所有 WS 帧均为可读 JSON 文本：`ready`／`headers`／`event`／`heartbeat`／`end`／`error`；事件帧携带 `subscription_id`、`event`、`id`、结构化 `data`，不包裹 SSE 或 JSON 字符串。HTTP 拒绝在 headers 帧保留 status、原响应头及 error_body；订阅异常保留 request_id、path 与安全 detail。合同见 `proto/boxteam/gateway/v2/realtime.proto`，实现入口见 `app/gateway/server/realtime.py`。
+- 所有 WS 帧均为可读 JSON 文本：`ready`／`headers`／`event`／`heartbeat`／`end`／`error`；事件帧携带 `subscription_id`、`event`、`id`、结构化 `data`，不包裹 SSE 或 JSON 字符串。HTTP 拒绝在 headers 帧保留 status、原响应头及 error_body；订阅异常保留 request_id、path 与安全 detail。合同见 `proto/backyard/gateway/v2/realtime.proto`，实现入口见 `app/gateway/server/realtime.py`。
 - 每订阅有 1 MiB 未确认文本窗口，按完整 WS 文本帧的 UTF-8 字节计数。单条超过窗口的大事件可独占窗口，确认前不再发送下一条；不拆业务事件为字节碎片。慢订阅独立反压。响应头期限、空闲判断和取消也按逻辑订阅执行，其他订阅的心跳不能掩盖某个 source 停滞。
 - 每个物理连接的逻辑订阅计数上限为 128，超限的新订阅按 429 拒绝并在消息中给出上限值；内存边界仍由该连接的 48 MiB 发送预算和单条行字节上限承担，计数上限只用于挡住失控客户端。工作台每个打开的会话编辑器、面板和插件观察者各自持有一条常驻订阅，不要按较小的视图数量估算。
 - 断线与常驻源 EOF 由共享客户端有界重试，请求工厂重新取得各 owner 已消费的游标。最多退避重试六次；稳定观察至少两个默认心跳周期才重置预算，不能每收到一帧就清零。有限消息流显式允许 EOF；永久拒绝、游标失效和协议错误直接交付，游标恢复仍由对应业务按原快照处理。不借共享连接重放写操作，不在业务 Hook 再叠加传输重试。可归属某订阅的协议错误只取消该订阅；无法定位订阅的非法帧、认证失败或物理连接失败才影响整个连接。独立终端页面复用同一预算，停止重试后可由用户刷新重新观察。
@@ -89,7 +98,7 @@ Gateway 只复用传输，不合并领域事件、不读写工作区业务数据
 ## 数据目录
 
 ```text
-${BOXTEAM_HOME}/
+${BACKYARD_HOME}/
 ├── config/
 │   ├── .env
 │   ├── gateway.jsonc
@@ -109,35 +118,37 @@ ${BOXTEAM_HOME}/
 `user:workspace_local`；启动只跟随所选入口的单父链，不按文件名额外叠加。
 上图中的 `gateway.jsonc`、`workspace.jsonc` 是用户定义节点，`.env` 仍是环境变量来源。
 
+在用户级 `gateway.jsonc` 的 `settings.gateway.logging.runtime` 中设置诊断日志等级 `level` 和布尔值 `pretty`，默认分别为 `info` 和 `true`。默认日志目录为 `${BACKYARD_HOME}/state/logs/`，`BACKYARD_SERVICE_LOG_PATH` 可显式指定 Launcher 的日志文件。热更新与轮转见[产品诊断日志规范](../../openspec/specs/product-runtime-logging/spec.md)。
+
 运行时 manifest 通过 `skill_resources` 声明发行包中的 Skill 资源。默认组和插件来源见 [Agent Skill 资源布局](agent-skills.md)。
 
-工作区业务数据继续位于 `${workspace}/.boxteam/`。Launcher、Gateway 和安装器不得把会话、检查点或工具结果写入全局控制面目录。
+工作区业务数据继续位于 `${workspace}/.bkyd/`。Launcher、Gateway 和安装器不得把会话、检查点或工具结果写入全局控制面目录。
 
-同一个 `BOXTEAM_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。npm 与独立安装默认共用当前用户的 `~/.boxteams/`。开发模式使用上表所示的后端 checkout Home，或使用明确选择的隔离 Home。安装路径只决定程序资源的位置。
+同一个 `BACKYARD_HOME` 同一时间只允许一个 Launcher 监督的 Gateway。npm 与独立安装默认共用当前用户的 `~/.backyard/`。开发模式使用上表所示的后端 checkout Home，或使用明确选择的隔离 Home。安装路径只决定程序资源的位置。
 
 启动和显式配置初始化通过同一实例准入：短时原生文件锁串行检查并发布生命周期锁，只有取得所有权的入口执行配置初始化和启动。第二个兼容入口通过既有本地控制通道发送带 PID/token 的连接请求；后台尚未就绪时等待同一次启动，已就绪时直接返回实际地址，不重复启动或健康探测。当前兼容规则为软件版本完全一致，且开发与安装模式不能混用同一个 Home。版本不一致时报告现有版本、安装来源和请求版本，原实例保持运行；普通 start 不自动停旧服务，用户显式 restart 才进行切换。失效锁只在确认原进程不存在后替换，损坏或无法确认的记录保留并报错。
 
 Windows 完整桌面安装器提供自带后台的托盘入口。Electron 通过随包 Launcher 启动或连接同 Home 的服务，取得就绪后的 Gateway 地址，再显示工作台。关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面时，由 Electron 的单实例机制唤起窗口。启动方式见 [Electron 主进程](../../src/clients/electron/main/main.mjs)。
 
-Windows 安装器从 64 位系统安装记录读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
+Windows 安装器从当前用户的 64 位安装登记读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
 
-程序替换只处理固定程序资产，先改名备份到 `.boxteam-previous`，再从 `.boxteam-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Chromium 等组件。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包仍各自包含完整程序资产，可离线首次安装。
+程序替换只处理固定程序资产，先改名备份到 `.backyard-previous`，再从 `.backyard-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Browser Manager 的 Chromium 及 Electron 运行时。桌面应用的 `resources/app.asar` 独立计算摘要，普通应用更新可复用未变的 Electron 及其内嵌 Chromium。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包包含完整程序资产，可离线首次安装。
 
-普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BOXTEAM_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
+普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BACKYARD_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
 
-安装结束默认勾选“启动 BoxTeam”，通过交互桌面 Shell 启动，避免继承管理员身份；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\BoxTeam-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
+安装结束默认勾选“启动 Backyard”，通过交互桌面 Shell 启动；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\Backyard-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
 
-启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。缺少这些记录时，使用同版或新版完整 EXE 建立基线。按用户安装的默认及自定义位置都支持在线更新。机器级在线更新沿受保护的系统安装位置执行。用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
+启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。缺少这些记录时，使用同版或新版完整 EXE 建立基线。按用户安装的默认及自定义位置都支持在线更新。缺少按用户安装的 Home 登记时，桌面在检查签名渠道和下载前显示完整包安装提示。用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
 
 Windows 在线更新在停旧前只读预检，停旧后复核。受支持且无需取舍的数据迁移由候选 Launcher 在试启动期间调用原数据 owner，完成备份、迁移和校验后再确认工作台就绪。若试启动失败且数据可能已迁移，安装器保留两版程序、安装事务和已有的迁移备份，待原 owner 确认恢复方向。见[在线更新预检](../../packaging/installers/windows-apply-update.mjs)和[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
 ## 配置生命周期
 
-启动和 `boxteam config init` 沿同一实例准入执行适用的启动升级，然后创建缺失配置并刷新变更的 schema。正常启动与显式预检的关系见[启动升级与显式维护](worktree-and-release-policy.md#启动升级与显式维护)。
+启动和 `bkyd config init` 沿同一实例准入执行适用的启动升级，然后创建缺失配置并刷新变更的 schema。正常启动与显式预检的关系见[启动升级与显式维护](worktree-and-release-policy.md#启动升级与显式维护)。
 
-- `boxteam config init --force` 显式重建 Home 的双域用户配置及本机覆盖层。`config init` 在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
+- `bkyd config init --force` 显式重建 Home 的双域用户配置及本机覆盖层。`config init` 在同 Home 服务启动或运行期间拒绝修改，须先停止服务。
 - `bun run dev` 在启动进程前为 development Home 补齐源码 `.env` 和开发配置。已有文件沿原配置维护入口升级。
-- 各运行模式都从 `${BOXTEAM_HOME}/config/.env` 加载环境配置。Gateway 默认从用户级 `gateway_local.jsonc` 解析，Workspace 从挂载工作区的 `.boxteam/workspace.jsonc` 解析。两者沿所选入口的 `extends` 父链读取各自配置，只有有效配置变化才产生对应的 reload revision。
+- 各运行模式都从 `${BACKYARD_HOME}/config/.env` 加载环境配置。Gateway 默认从用户级 `gateway_local.jsonc` 解析，Workspace 从挂载工作区的 `.bkyd/workspace.jsonc` 解析。两者沿所选入口的 `extends` 父链读取各自配置，只有有效配置变化才产生对应的 reload revision。
 
 ## Runtime manifest
 
@@ -159,12 +170,12 @@ Windows 在线更新在停旧前只读预检，停旧后复核。受支持且无
   "skill_resources": "application/resources/skills",
   "bundled_plugins": [
     {
-      "package_id": "boxteam.developer-tools",
+      "package_id": "backyard.developer-tools",
       "package_version": "<插件清单版本>",
       "archive": "application/resources/plugins/developer-tools.zip"
     },
     {
-      "package_id": "boxteam.alpine-lake",
+      "package_id": "backyard.alpine-lake",
       "package_version": "<插件清单版本>",
       "archive": "application/resources/plugins/alpine-lake.zip"
     }
@@ -183,7 +194,8 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 ### 随运行时交付的插件
 
-- Developer Tools 和 Alpine Lake 登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- Developer Tools、Alpine Lake 和团队协作登记在 `bundled_plugins`，发行模式使用预装配的 ZIP，源码开发使用预装配目录。Launcher 初始化时按清单交给配置安装器发布到 Home，插件启用和主题选择由各自配置决定。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [开发装配](../../scripts/launch/development/bundled-plugins.mjs) · [安装入口](../../configs/installer.py)
+- 团队协作 `backyard.team` 随应用更新。Workspace 从当前发行选定且经安装 owner 核验的本地制品装配，团队贡献随 Workspace 代次释放。Gateway 读取原配置和运行状态供 Workbench 展示。团队停用经 Workspace 配置提交后，由原队列和会话账本结算，已领取执行与历史仍归原 owner。[装配入口](../../plugins/team/entrypoint.py) · [Workspace 生命周期](../../app/workspace_lifecycle.py)
 - MCP stdio 的 ZIP 随后台运行时交付，通过插件安装入口安装。Gateway Channels 使用独立的 `bun run plugin:pack:gateway-channels`，须传入 `--out`、`--target-json`、`--bun` 和 `--node`。[发行归档](../../packaging/runtime/bundled-plugins.mjs) · [通道插件打包](../../scripts/plugins/pack-gateway-channels.mjs)
 - Node 插件装配时由 Bun 按锁准备依赖，禁用安装脚本，Developer Tools 使用应用运行时按目标 OS 和架构交付的原生进程监督器创建 PTY。Python 插件由 uv 准备包内依赖。Gateway 安装验证完整制品，运行使用目标 Node 或 Python。[插件源码指引](../../plugins/AGENTS.md) · [Gateway 包安装指引](../../app/gateway/plugins/AGENTS.md)
 
@@ -218,42 +230,78 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 | 命令 | 产物和验收 |
 | --- | --- |
-| `bun run package:desktop` | 当前平台 Electron 桌面归档与 SHA-256。Windows 还生成包含 Gateway、后端和桌面的完整安装器。Linux/macOS 桌面连接已有 Gateway。 |
+| `bun run package:desktop` | Linux/macOS 生成连接已有 Gateway 的 Electron 桌面归档。Windows 默认生成包含 Gateway、后端和桌面的完整 EXE，以及在线更新组件和执行器。 |
 | `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
-| `bun run release:components` | 从固定候选打包结果以显式 Ed25519 私钥签署组件版本清单。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
+| `bun run release:components` | 从 `--component-source` 的固定候选组件目录读取待签名清单，以 Ed25519 私钥签署并写入 `--destination`。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
 | `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
-| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中使用已经构建的 npm 与便携版归档，独立检查安装、目录迁移、Gateway、Browser 和 Debug。 |
+| `bun run verify:runtime:windows --output-root <桌面产物目录>/runtime` | 在 Windows x64 中验证 `package:desktop --with-standalone-runtime-packages` 生成的 npm 与便携版归档，检查安装、目录迁移、Gateway、Browser 和 Debug。 |
 
 两个打包命令的 `--help` 在 Git 检查和创建产物之前显示完整用法。`--output-root` 控制本次所有构建与验收目录；默认 runtime 为 `out/packaging/<目标>/`，desktop 为 `out/packaging/electron/`，Windows desktop 的 runtime 位于其 `runtime/` 子目录。`--project-root` 显式选择源码 checkout；`--development` 只供根/实验源码验证，正式发布仍要求选定且干净的 release worktree。
+
+开发试装使用 `bun run package:runtime --development` 或 `bun run package:desktop --development`。制品和摘要就绪后命令返回。`[package:ready]` 输出就绪耗时及结果文件的位置。桌面便携试装包使用 gzip 级别 3，写入时同步生成完整包摘要。需验收同一份后台制品时，运行 `bun packaging/runtime/verification/verify-posix.mjs --output-root <后台产物目录>` 或已有 Windows 验收命令。正式构建保留原生验收。
+
+Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件、待签名清单和执行器。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
+
+Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与 Insiders 联合构建使用 `--skip-runtime-installer`，只交付验收使用的独立后台 npm 和便携 ZIP，仍生成完整桌面 EXE。Windows 后台单独打包也支持此选项。
+
+联合构建共享 Workbench 的入口依赖、Worker、扩展和静态资源。在同一文件系统，公共文件通过硬链接进入桌面 renderer 和 Gateway Web 目录。构建结束清理后台展开目录。Windows 一体桌面打包在同一输出目录保留一份渲染构建结果。Workbench 源码、提交和构建工具一致时，直接复用校验后的渲染文件与 Gateway Web 归档。仅打离线 EXE 时，`component-cache/` 保留可按锁定输入复用的组件，以及按实际内容复用的后台应用和 Electron 运行时归档。新归档替换上一轮缓存，其余封装中间件随构建清理。
+
+Workbench 的内置扩展由构建入口单独复用。固定上游、依赖锁、扩展转换和构建工具一致时，Web 与桌面从同一份缓存恢复扩展及内置清单，发行版本和输出目录不参与匹配。每个 checkout 在 `out/packaging/.workbench-extensions/` 按本机平台保留最近成功的一份。修改过的上游输入直接构建，不读取或更新共享缓存。隔离验证可用 `--extension-cache` 指定私有目录。
+
+Workbench 的主包、Worker 和压缩后的静态资源按构建输入跨发行复用。`out/packaging/.workbench-bundles/` 为每个平台和 Web、桌面或联合构建方式保留最近成功的一代。发行版本、提交与日期由构建入口写入 `version.json`，并投影到首页供关于、更新和问题报告使用。Web 与桌面共享这份身份，浏览器启动时从首页取得。隔离验证可用 `--bundle-cache` 指定私有目录。
+
+构建日志分别记录 Windows Python 解包、后台 ZIP、Electron 壳组装、独立 ASAR 写入和 NSIS 的耗时。
+
+内置 MCP stdio 在同一 checkout 中按目标 Python 归档摘要、SDK 和锁定输入复用已准备依赖。候选更换暂存目录时沿用同一制品，避免把生成的解释器路径差异传播到应用组件。
+
+正式打包优先复用当前输出目录的组件。换用新输出目录时，默认读取固定 release checkout 的 `out/packaging/.component-cache/`，按发行类别和目标平台保留上次成功构建所需的组件归档、npm 组件包和回执。Windows 桌面和独立后台分别使用 `windows-x64` 和 `windows-npm-x64` 清单。新一代构建缓存就绪后切换并回收旧代。缓存不保存完整 EXE、ZIP 或签名发行物，按版本输出的成品由原发布流程保留。组件签发复用已通过摘要检查的 npm 组件包，包含新签名的平台包重新生成。开发试装继续使用当前输出目录。需要指定旧构建时可用 `--reuse-components-from <component-release 目录>`。
+
+Python 解释器、锁定的 Python 依赖、Node 和 Chromium 优先按构建输入匹配旧归档，命中时校验归档本身。Windows 桌面的 Python 依赖和 Chromium 可直接交给安装包与在线发行，无须展开到构建暂存目录。Linux 对已有体积记录的 Python 依赖和 Chromium 也直接复用归档，SQLite 探针运行在验收实例。macOS Chromium 验签和 Windows 独立后台包仍需实际文件。POSIX 后台单独构建时，源码快照、提交身份和构建工具一致的 Workbench 可直接复用已记录体积的归档。联合构建还会生成桌面 renderer。其余已有组件按构建结果的实际内容判断复用。组件归档按字节摘要命名，同卷的构建、缓存和发布目录共享物理文件，跨卷复制。构建输入只写未签名清单，各候选的版本、提交和签名独立。
 
 Windows 安装和启动验收在实际交互用户下执行。从 `releases/` 取完整 EXE，核对 SHA-256，并从真实桌面入口检查和安装下一固定候选。记录 Gateway、工作区、会话和组件传输。后台验收可独立读取原归档。发布签名前，各平台先完成对应原生验收。
 
 命令不自动执行 npm publish 或登记用户验收基线。公开脚本位于 `scripts/release/`，共用阶段编排位于 `scripts/release/internal/package-product.mjs`。平台实现位于 `packaging/`，其中 `packaging/runtime/windows/` 负责 Windows 后台便携包与原生启动器。共用 ZIP 实现在 `packaging/archives/`，桌面与后台共用的 NSIS 模板在 `packaging/installers/windows.nsi`。
 
-发行文件统一使用小写产品、平台、架构和版本，区分 `boxteam-desktop-windows-x64-<版本>-setup.exe`、`boxteam-runtime-windows-x64-<版本>-setup.exe` 与 `boxteam-runtime-windows-x64-<版本>.zip`。桌面归档同样使用 `boxteam-desktop-<平台>-<架构>-<版本>.tar.gz`；npm 包名和 runtime manifest 字段保持原契约。
+发行文件统一使用小写产品、平台、架构和版本，区分 `backyard-desktop-windows-x64-<版本>-setup.exe`、`backyard-runtime-windows-x64-<版本>-setup.exe` 与 `backyard-runtime-windows-x64-<版本>.zip`。桌面归档同样使用 `backyard-desktop-<平台>-<架构>-<版本>.tar.gz`；npm 包名和 runtime manifest 字段保持原契约。
 
 ## npm 组件分发
 
 ```text
-boxteam
-├── @boxteam/runtime-linux-x64
-└── @boxteam/runtime-windows-x64
+backyard-ai
+├── @backyard/runtime-linux-x64
+└── @backyard/runtime-windows-x64
 ```
 
-Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单、公钥和精确组件依赖。npm 使用配置的 registry 和正常缓存。组件包版本绑定 SHA-256，超过 64 MiB 的组件归档按固定分段打包并在准备时按原签名清单校验完整归档。普通 `npm install -g boxteam`、`npm update -g boxteam` 和 `npm install -g boxteam@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `boxteam start` 或 `boxteam restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `boxteam restart --no-open` 显式启用。使用 `boxteam doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows npm 安装在首次启动准备后台运行时代。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
+Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单、公钥和精确组件依赖。npm 使用配置的 registry 和正常缓存。组件包版本绑定 SHA-256，超过 64 MiB 的组件归档按固定分段打包并在准备时按原签名清单校验完整归档。普通 `npm install -g backyard-ai`、`npm update -g backyard-ai` 和 `npm install -g backyard-ai@<version>` 只选择和准备该版本。禁用脚本或由其他用户布置共享包时，在首次 `bkyd start` 或 `bkyd restart` 准备。运行实例使用已发布的完整代，npm 更新后由 `bkyd restart --no-open` 显式启用。使用 `bkyd doctor --json` 核对选定、已准备及实际运行版本；不同 npm prefix 分别拥有自己的运行入口。Windows npm 安装在首次启动准备后台运行时代。macOS 两种架构保留本地组件化打包入口，公开发行等待对应原生验收。
 
-带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`boxteam update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `boxteam@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `boxteam start` 和 `boxteam restart` 均使用该代。npm 提供新的精确清单后，可用 `boxteam restart` 切到新清单对应的代。`boxteam doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
+本地后台热构建在同一输出根读取上次 `build-result.json`。组件包名及归档版本匹配且外层 tarball 的 SHA-256 与回执一致时，沿用 `tarballs/` 中已有文件，跳过切片和 `npm pack`。平台包和 Launcher 继续按本次候选生成；构建完成清理本次安装集合以外的旧 tarball。
 
-安装资源位于 `${BOXTEAM_HOME}/installations/`。卸载前先执行 `boxteam stop`，再执行 `boxteam installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/boxteam.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
+带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`bkyd update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `backyard-ai@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `bkyd start` 和 `bkyd restart` 均使用该代。npm 提供新的精确清单后，可用 `bkyd restart` 切到新清单对应的代。`bkyd doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 
-Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。公开 CI 核对标签位于 `main` 历史，先准备完整安装包、固定组件、清单和签名索引，再将 Draft 标为 Latest。签名继续使用 `boxteam-release` 环境中的原公私钥。允许在线升级的其它来源须经明确验收且无需转换持久数据。隔离验收仍可通过 `--isolated-channel` 使用独立测试渠道及公钥。
+Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同一个流程。用户确认后，由 Launcher 启动更新进程，页面在本次操作期间等待原进程的结果。更新成功且工作台已就绪后重新加载。运行任务、在途请求和专用长流仍阻止切换；常驻实时观察在确定工作区空闲后随旧 Gateway 关闭，页面向接替的 Gateway 恢复订阅。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
 
-已安装的 Windows 桌面从「设置 → 界面与编辑器 → 更新」修改或恢复下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
+本地 Insiders 发布随同一候选 Windows 安装包提供 Linux 更新使用的 npm 元数据和组件。镜像的 `/npm/` 仅服务当前 Insiders 发布和已保留的归档。可通过 Linux Launcher 的 `npm_config_registry` 把定时与手动在线更新指向该地址。公开 npm 的发布仍需显式选择。
 
-在 `out/worktrees/release` 的 `.env` 设置 `BOXTEAM_UPDATE_MIRROR_PORT` 和原 `BOXTEAM_COMPONENT_PUBLIC_KEY`（PEM），再从该目录运行 `bun run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
+安装资源位于 `${BACKYARD_HOME}/installations/`。卸载前先执行 `bkyd stop`，再执行 `bkyd installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/bkyd.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-本地发行可设置 `BOXTEAM_UPDATE_MIRROR_LOCAL_RELEASE` 为 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。
+正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
 
-首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。首次发布可留空在线来源，填写序号与有效期，签名索引仅允许本候选。后续在线发布填写已验收来源，发布前先核对其持久化格式与目标版本兼容。
+已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。恢复默认会回到 GitHub Latest Release，请求当前安装对应的渠道附件。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
-Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\BoxTeam`，目录页可改选本机可写位置，高级设置可单独选定 Home。已有机器级安装沿原位置及系统权限升级。桌面定时准备签名更新，按用户安装可在托盘正常退出且后台空闲时应用，机器级安装从「退出并安装」确认。设置 `BOXTEAM_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。
+在固定 release 的 `out/update-mirror/.env` 设置 `BACKYARD_UPDATE_MIRROR_PORT` 和原 `BACKYARD_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
+
+本地签发从固定 release 目录运行 `bun --env-file=../../../.env run release:components`。根 `.env` 的 `BACKYARD_COMPONENT_SIGNING_KEY_FILE` 指定 Ed25519 私钥文件的绝对路径。显式提供的 `--signing-key` 优先。
+
+将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向 `release:components` 的签名输出目录。先把对应版本的完整安装包及其 `.sha256` 放入该目录，再签发渠道索引。镜像使用同一公钥和渠道序号校验产物。镜像隔离验收产物时，在同一配置文件用 `BACKYARD_UPDATE_MIRROR_CHANNEL` 指定已签发的测试渠道。
+
+### 本地 Insiders 发行
+
+在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `bkyd-insiders` CLI 和 `@backyard/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\Backyard Insiders`。Home 默认是 `~/.backyard-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
+
+- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>`，入口使用根 `.env` 中的 `BACKYARD_COMPONENT_PUBLIC_KEY` 构建本机桌面包并验收后台包。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
+- 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源，`--publish-npm` 显式开启测试 npm 发布，安装入口为 `npm install -g backyard-ai-insiders`，命令为 `bkyd-insiders`。
+- 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存。使用本地签发的 Insiders 时，在「设置 → 软件更新」保存镜像目录地址。GitHub 的默认入口只有在发布对应的 `insiders` 签名附件后才能提供该渠道更新。
+
+首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
+
+Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\Backyard`。「安装位置」页可分别选择程序和 Home 的上级文件夹，按发行版补齐目录名并显示完整路径。选择已带对应目录名的文件夹时直接使用，也可恢复默认。升级和修复沿用已登记的两个目录。系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并通过「使用已有数据目录…」选回原 Home。桌面更新先下载、验签、解包并运行只读升级预检，成功后提醒「立即重启」或「稍后」。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。

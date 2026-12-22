@@ -7,8 +7,8 @@ import { ILifecycleService, LifecyclePhase } from '../upstream/src/vs/workbench/
 import { workspaceContext } from './workspace/workspaceContext.js';
 import { gatewayWorkspaceKey } from '../../web/src/api/workspaceIdentity.js';
 
-CommandsRegistry.registerCommand('boxteam.flushViewState', accessor => accessor.get(IStorageService).flush(WillSaveStateReason.SHUTDOWN));
-CommandsRegistry.registerCommand('boxteam.waitForWorkbench', async accessor => {
+CommandsRegistry.registerCommand('backyard.flushViewState', accessor => accessor.get(IStorageService).flush(WillSaveStateReason.SHUTDOWN));
+CommandsRegistry.registerCommand('backyard.waitForWorkbench', async accessor => {
   await accessor.get(ILifecycleService).when(LifecyclePhase.Restored);
   const ready = await workspaceContext.ensureReady();
   const active = ready.workspaces.find(workspace => gatewayWorkspaceKey(workspace) === ready.activeId);
@@ -16,11 +16,11 @@ CommandsRegistry.registerCommand('boxteam.waitForWorkbench', async accessor => {
   return active.workspace_id;
 });
 // Web 与桌面共用同一生命周期；原生宿主只等待既有前端存储提交。
-Object.defineProperty(globalThis, 'boxteamWorkbenchLifecycle', {
+Object.defineProperty(globalThis, 'backyardWorkbenchLifecycle', {
   value: Object.freeze({ prepareToClose: async () => {
     await threadHistoryCache.flushAll();
-    await commands.executeCommand('boxteam.flushViewState');
-  }, waitUntilReady: () => commands.executeCommand('boxteam.waitForWorkbench') }),
+    await commands.executeCommand('backyard.flushViewState');
+  }, waitUntilReady: () => commands.executeCommand('backyard.waitForWorkbench') }),
   writable: false,
 });
 

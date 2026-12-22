@@ -39,7 +39,7 @@ def terminal_service(
         assert node is not None
         with monkeypatch.context() as env:
             env.setenv("NODE_OPTIONS", f"--import={(Path.cwd() / 'tests/support/terminal_runtime/terminal_start_barrier.mjs').as_uri()}")
-            env.setenv("BOXTEAM_TEST_TERMINAL_CONTROL", str(control))
+            env.setenv("BACKYARD_TEST_TERMINAL_CONTROL", str(control))
             process = start_developer_tools_plugin(
                 plugin_id="terminal", backend_port=integration_service_ports.port(46), workspace_root=str(root), artifacts_dir=run.artifacts_dir,
                 prepared_package_root=prepared_developer_tools_package,
@@ -54,7 +54,7 @@ def terminal_service(
                 # Manager正常退出沿既有合同保留PTY；只回收本fixture记录的精确进程实例。
                 script = """
 import {readFile} from 'node:fs/promises';
-import {terminateProcessTree} from '@boxteam/plugin-sdk/process-lifecycle';
+import {terminateProcessTree} from '@backyard/plugin-sdk/process-lifecycle';
 let raw;
 try { raw = await readFile(process.argv[1], 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 for (const line of (raw ?? '').trim().split('\\n').filter(Boolean)) {

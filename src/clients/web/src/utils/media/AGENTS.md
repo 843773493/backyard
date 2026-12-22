@@ -1,18 +1,18 @@
 # 目录用途
 
-`src/clients/web/src/utils/media/` 存放浏览器前端的“媒体附件”纯工具：一类把上传/粘贴进来的 `File` 判定为图片/视频/通用文件并构造 composer 可用的 `SelectedAttachment`（含 data URL 归一与兜底文件名/类型）；另一类把后端 `AttachmentRef` 归一为消息渲染用的媒体项与媒体类型（image/audio/video/file）。
+`src/clients/web/src/utils/media/` 存放浏览器前端的媒体附件纯工具。上传和粘贴使用文件分类和元数据，消息展示使用现有 `AttachmentRef` 和媒体类型。
 
 ## 职责树
 
 ```text
 media/
-├── mediaAttachments.ts          上传或粘贴的 File → Composer SelectedAttachment
-├── mediaAttachments.test.ts     文件名、类型、data URL 和剪贴板输入合同
+├── mediaAttachments.ts          上传或粘贴的 File → 文件名、类型和媒体分类
+├── mediaAttachments.test.ts     文件类型和剪贴板输入合同
 ├── messageMedia.ts              后端 AttachmentRef → 消息展示用 MessageMediaItem
 └── messageMedia.test.ts         媒体分类与重复附件标识合同
 ```
 
-按数据生命周期选择实现：进入 Composer 前的本地 `File` 处理走 `mediaAttachments`；消息已经持久化后的 `AttachmentRef` 展示归一走 `messageMedia`。两者输入来源和输出用途不同，不互相调用，也不合并成第二套附件 DTO。
+本地 `File` 处理走 `mediaAttachments`，消息资源展示走 `messageMedia`。Composer 的卡片身份、回填及发送投影归 `state/composerDrafts/attachments.ts`。
 
 与相邻文件的边界：
 
@@ -24,7 +24,7 @@ media/
 # 可修改内容
 
 - 附件媒体类型判定（图片/视频/文件）与视频扩展名/内容类型白名单。
-- `File` 到 `SelectedAttachment` 的构造：data URL 内容类型归一、文件名与文件 id 兜底、剪贴板文件提取。
+- `File` 的媒体元数据、兜底文件名和剪贴板文件提取。
 - 后端 `AttachmentRef` 到 `MessageMediaItem` 的映射与媒体类型归一。
 - 本包内部的模块拆分与符号导出调整。
 

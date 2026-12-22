@@ -46,7 +46,7 @@ ALLOWED_NOTIFICATION_FIELDS: Final[frozenset[str]] = frozenset(
 class ResourceObservation:
     """一次「来源有新 revision」的内存通知，不含正文。"""
 
-    # 来源 owner 发布的 boxteam:// 逻辑资源 URI；消费者据此定位已登记来源，
+    # 来源 owner 发布的 backyard:// 逻辑资源 URI；消费者据此定位已登记来源，
     # 再从 owner 的权威快照读取内容。它不是物理路径，也不携带来源正文。
     uri: str | None
     revision: str | None
@@ -221,9 +221,9 @@ def assert_notification_is_lightweight(observation: ResourceObservation) -> None
     if observation.directory_id is not None:
         if observation.uri is not None or not re.fullmatch(r"skill-directory:[0-9a-f]{64}", observation.directory_id):
             raise RuntimeError("目录通知必须绑定已登记的 opaque Skill directory identity")
-    elif not isinstance(observation.uri, str) or not observation.uri.startswith("boxteam://"):
+    elif not isinstance(observation.uri, str) or not observation.uri.startswith("backyard://"):
         raise RuntimeError(
-            f"资源通知 uri 必须是 boxteam:// 资源 URI: {observation.uri!r}"
+            f"资源通知 uri 必须是 backyard:// 资源 URI: {observation.uri!r}"
         )
     # uri 是虚拟 URI（允许 '/'），但必须有界且不含相对路径形状：
     # 超长值只可能是把正文塞进 uri，'..' 是宿主机相对路径的特征。

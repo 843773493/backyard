@@ -7,6 +7,8 @@ import {
 } from "./component-manifest.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 
+export { DEFAULT_COMPONENT_ORIGIN };
+
 const uuid = /^\{[a-f\d-]{36}\}$/i;
 const sha = /^[a-f\d]{64}$/;
 
@@ -34,8 +36,8 @@ function installationRecord(bytes) {
 }
 
 export async function readWindowsComponentInstallation(root) {
-  const record = await optionalFile(path.join(root, "runtime", ".boxteam-components.ini"));
-  const trusted = await optionalFile(path.join(root, "runtime", ".boxteam-update-trust.json"));
+  const record = await optionalFile(path.join(root, "runtime", ".backyard-components.ini"));
+  const trusted = await optionalFile(path.join(root, "runtime", ".backyard-update-trust.json"));
   if (!record || !trusted) return null;
   const installed = installationRecord(record);
   if (installed.target !== "windows-x64" || installed.protocol !== String(COMPONENT_PROTOCOL) ||
@@ -43,13 +45,8 @@ export async function readWindowsComponentInstallation(root) {
   const trust = JSON.parse(trusted);
   if (trust.protocol !== COMPONENT_PROTOCOL || !/^[a-z][a-z0-9-]*$/.test(trust.channel) ||
       typeof trust.public_key !== "string") throw new Error("系统安装内的 Windows 更新信任记录无效");
-  const base = componentOrigin(trust.base_url);
-  const accepted = await optionalFile(path.join(root, ".boxteam-updates", "accepted.json"));
-  return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
-}
-
-export async function readWindowsDefaultUpdateSource(root) {
-  return (await readWindowsComponentInstallation(root))?.base.href ?? DEFAULT_COMPONENT_ORIGIN;
+  const accepted = await optionalFile(path.join(root, ".backyard-updates", "accepted.json"));
+  return { root, installed, trust, accepted: accepted && JSON.parse(accepted) };
 }
 
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
@@ -58,12 +55,11 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
   const comparison = compareReleaseVersions(index.version, installed.version);
   if (comparison < 0) throw new Error(`拒绝从 ${installed.version} 降级到 ${index.version}`);
   const { document } = readSignedObject(manifestBytes, trust.public_key, index.manifest_sha256);
-  const manifest = readComponentManifest(document, installed.target, index.version);
+  const manifest = readComponentManifest(document, installed.target, index.version, trust.edition ?? "stable");
   if (comparison === 0) {
     if (manifest.commit !== installed.commit) throw new Error("渠道与本机同版本指向不同候选，需离线维护");
     return { status: "current", installed, index };
   }
-  if (!index.sources.includes(installed.commit)) throw new Error(`候选 ${installed.commit} 需先用完整离线包维护`);
   if (!manifest.executor) throw new Error("目标未发布与当前安装协议匹配的增量执行器");
   const selected = new Map(installed.digests);
   for (const component of manifest.components) {
@@ -89,9 +85,12 @@ export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
   const { installed, trust, accepted } = installation;
-  const origin = source ?? installation.base;
+  const origin = source ?? componentOrigin(DEFAULT_COMPONENT_ORIGIN);
   const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
+  if (compareReleaseVersions(index.version, installed.version) < 0) {
+    return { status: "current", installed };
+  }
   const base = pinnedComponentOrigin(origin, index.version);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
   const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes);
@@ -131,11 +130,12 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
     } });
   }
   signal?.throwIfAborted();
-  const temporary = path.join(folder, `plan-${randomUUID()}.part`);
+  const id = randomUUID();
+  const temporary = path.join(folder, `plan-${id}.part`);
   await writeFile(temporary, JSON.stringify({
     generation: plan.installed.generation,
     index: plan.indexBytes.toString("base64"),
     manifest: plan.manifestBytes.toString("base64"),
   }), { flag: "wx", mode: 0o600 });
-  return { folder, descriptor: temporary, received };
+  return { id, folder, descriptor: temporary, received };
 }

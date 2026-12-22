@@ -1,23 +1,31 @@
 :host {
-  color: var(--bt-text-body);
-  background: var(--bt-canvas-background);
-  background-image: var(--bt-surface-background-images, var(--bt-background-overlay, none), var(--bt-background-image, none));
-  background-position: center, var(--bt-background-position, center);
-  background-size: cover, var(--bt-background-size, cover);
-  background-repeat: no-repeat, var(--bt-background-repeat, no-repeat);
-  --bt-radius-small: 3px;
-  --bt-radius-large: 6px;
+  color: var(--bkyd-text-body);
+  background: var(--bkyd-canvas-background);
+  background-image: var(--bkyd-surface-background-images, var(--bkyd-background-overlay, none), var(--bkyd-background-image, none));
+  background-position: center, var(--bkyd-background-position, center);
+  background-size: cover, var(--bkyd-background-size, cover);
+  background-repeat: no-repeat, var(--bkyd-background-repeat, no-repeat);
+  --bkyd-radius-small: 3px;
+  --bkyd-radius-large: 6px;
 }
 * { box-sizing: border-box; }
-small { font-size: var(--bt-font-size-small); }
+small { font-size: var(--bkyd-font-size-small); }
 .react-session-content { height: 100%; min-height: 0; }
 button, input, textarea, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .5; }
-button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--bt-focus-border); }
+button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline: 1px solid var(--bkyd-focus-border); }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .anchored-overlay-positioner { z-index: 2575; width: max-content; max-width: calc(100vw - 16px); outline: none; }
 .react-session-overlays .workspace-dialog { max-width: 100%; }
 .failure-summary { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .empty-state.failure-summary, .error-message.failure-summary, .node-debug-source-state.failure-summary { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
 .app-fatal-error-card > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+
+.panel-scroll-body { min-height: 0; overflow: auto; }
+.picker-footer { flex: none; color: var(--bkyd-text-muted); text-align: center; }
+
+.diagnostic-details { padding: 6px 10px; min-width: 0; overflow-wrap: anywhere; }
+.diagnostic-details summary { cursor: pointer; margin-top: 4px; }
+.diagnostic-details details > pre { max-height: min(28dvh, 240px); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diagnostic-details button { margin-inline-end: 6px; }

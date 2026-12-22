@@ -13,7 +13,7 @@ from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_backend as chat_backend,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
-    chat_backend_boxteam_home as chat_backend_boxteam_home,  # noqa: PLC0414
+    chat_backend_backyard_home as chat_backend_backyard_home,  # noqa: PLC0414
 )
 from tests.integration.clients.web.test_basic_chat_tool_loop import (
     chat_loop_web_assets as chat_loop_web_assets,  # noqa: PLC0414
@@ -26,7 +26,7 @@ from tests.support.processes.gateway import close_gateway_process, start_gateway
 
 async def test_thread_find_uses_exact_history_and_message_filters(
     request: pytest.FixtureRequest, chat_backend: tuple[str, Path, ModelStreamReplay],
-    chat_backend_boxteam_home: Path, chat_loop_web_assets: Path,
+    chat_backend_backyard_home: Path, chat_loop_web_assets: Path,
 ) -> None:
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "Thread 查找验收需要 Chromium"
@@ -35,9 +35,9 @@ async def test_thread_find_uses_exact_history_and_message_filters(
     context = TestRunContext.from_test_file(test_file).prepare()
     ports = integration_ports_for_file(test_file)
     gateway = start_gateway_process(
-        workspace_root=workspace, default_backend_url=backend_url, boxteam_home=chat_backend_boxteam_home,
+        workspace_root=workspace, default_backend_url=backend_url, backyard_home=chat_backend_backyard_home,
         port=ports.port(20), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(chat_loop_web_assets)},
+        extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)},
     )
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
@@ -45,9 +45,9 @@ async def test_thread_find_uses_exact_history_and_message_filters(
                 subprocess.run, ["bun", "tests/integration/clients/web/thread_find.mjs"], cwd=context.project_root,
                 env={**os.environ, **temporary, **replay.environment,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
-                     "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
-                     "BOXTEAM_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir)},
+                     "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_MODEL_ENDPOINT": f"http://127.0.0.1:{ports.port(10)}/v1/chat/completions",
+                     "BACKYARD_BROWSER_ARTIFACT_ROOT": str(context.artifacts_dir)},
                 capture_output=True, text=True, timeout=180, check=False,
             )
         (context.artifacts_dir / "browser.stdout.raw").write_text(completed.stdout, encoding="utf-8")

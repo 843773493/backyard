@@ -60,19 +60,19 @@ async def test_workspace_switch_keeps_task_actions_history_and_goal_with_their_o
 ):
     async with (
         oauth_endpoint_factory() as secure, http_schema_endpoint_factory("sibling") as sibling,
-        product_case(secure, sibling, web=True, gateway_environment={"BOXTEAM_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
+        product_case(secure, sibling, web=True, gateway_environment={"BACKYARD_WEB_ASSETS": str(web_workbench_assets)}) as (client, replay, case),
     ):
         listed = (await client.get("/api/gateway/workspaces")).json()["data"]
         primary = next(row for row in listed["items"] if row["workspace_id"] == case.mount.workspace_id)
-        client.headers["X-BoxTeam-Workspace-Id"] = primary["workspace_id"]
-        client.headers["X-BoxTeam-Target-Gateway-Id"] = primary["gateway_id"]
+        client.headers["X-Backyard-Workspace-Id"] = primary["workspace_id"]
+        client.headers["X-Backyard-Target-Gateway-Id"] = primary["gateway_id"]
         first = await _prepare_owner(client, case.mount.workspace_id, "A")
         secondary_root = await asyncio.to_thread(prepare_default_test_workspace,
             workspace_root=case.context.workspace_root / "secondary",
             template_root=case.context.project_root / "tests/fixtures/workspaces/default_test_workspace")
-        (secondary_root / ".boxteam/workspace-identity.json").unlink(missing_ok=True)
+        (secondary_root / ".bkyd/workspace-identity.json").unlink(missing_ok=True)
         install_test_workspace_config(workspace_root=secondary_root,
-            config_path=case.mount.workspace_root / ".boxteam/workspace.jsonc",
+            config_path=case.mount.workspace_root / ".bkyd/workspace.jsonc",
             schema_path=case.context.project_root / "configs/workspace_schema.jsonc")
         response = await client.post("/api/gateway/workspaces/local", json={
             "root_path": str(secondary_root), "name": "持久任务第二工作区",
@@ -81,14 +81,14 @@ async def test_workspace_switch_keeps_task_actions_history_and_goal_with_their_o
         secondary, = [row for row in response.json()["data"]["items"] if row["workspace_id"] != primary["workspace_id"]]
         assert secondary["gateway_id"] == primary["gateway_id"]
         headers = dict(client.headers)
-        headers["x-boxteam-workspace-id"] = secondary["workspace_id"]
-        headers["x-boxteam-target-gateway-id"] = secondary["gateway_id"]
+        headers["x-backyard-workspace-id"] = secondary["workspace_id"]
+        headers["x-backyard-target-gateway-id"] = secondary["gateway_id"]
         headers["x-workspace-id"] = secondary["workspace_id"]
         async with httpx.AsyncClient(base_url=client.base_url, headers=headers, cookies=client.cookies, timeout=30) as second_client:
             second = await _prepare_owner(second_client, secondary["workspace_id"], "B")
             result = await browser_runner(case, client, title="工作区 A 会话",
                 target_uri=first["targetUri"], other_target_uri=second["targetUri"], script="workspace_switch",
-                environment={"BOXTEAM_SECONDARY_WORKSPACE": json.dumps(second)})
+                environment={"BACKYARD_SECONDARY_WORKSPACE": json.dumps(second)})
             first_after = (await client.get(f"/api/v1/persistent-tasks/{first['task']['task_id']}")).json()["data"]
             second_after = (await second_client.get(f"/api/v1/persistent-tasks/{second['task']['task_id']}")).json()["data"]
             assert first_after["configuration"] == first["task"]["configuration"]

@@ -17,7 +17,7 @@ from app.agents.providers._format_check import (
     check_tool_call_arguments_complete,
     check_tool_call_chunks_have_required_fields,
 )
-from app.agents.providers.litellm_chat import BoxteamLiteLLMChatModel
+from app.agents.providers.litellm_chat import BackyardLiteLLMChatModel
 
 
 def _chunk(
@@ -36,8 +36,8 @@ def _chunk(
 
 
 @pytest.fixture
-def litellm_chat_provider() -> BoxteamLiteLLMChatModel:
-    return BoxteamLiteLLMChatModel(
+def litellm_chat_provider() -> BackyardLiteLLMChatModel:
+    return BackyardLiteLLMChatModel(
         model="openai/big-pickle",
         api_key="test-key",
         api_base="https://example.com/v1",
@@ -219,7 +219,7 @@ def test_check_chunks_runs_all_checks():
 
 
 def test_history_roundtrip_with_reasoning_blocks_passes(
-    litellm_chat_provider: BoxteamLiteLLMChatModel,
+    litellm_chat_provider: BackyardLiteLLMChatModel,
 ):
     messages = [
         AIMessage(
@@ -269,7 +269,7 @@ def test_history_roundtrip_rejects_unconverted_content_blocks():
 
 
 def test_litellm_self_check_passes(
-    litellm_chat_provider: BoxteamLiteLLMChatModel,
+    litellm_chat_provider: BackyardLiteLLMChatModel,
 ):
     result = litellm_chat_provider.self_check()
 
@@ -278,7 +278,7 @@ def test_litellm_self_check_passes(
 
 @pytest.mark.asyncio
 async def test_litellm_fixture_stream_uses_standard_blocks(
-    litellm_chat_provider: BoxteamLiteLLMChatModel,
+    litellm_chat_provider: BackyardLiteLLMChatModel,
 ):
     chunks = []
     async for chunk in litellm_chat_provider.build_stream("mixed_reasoning_text"):

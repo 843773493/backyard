@@ -10,11 +10,11 @@ import {
   shortWorkspaceLabel,
 } from "./workspaceFileTreePaths";
 
-const workspaceRoot = "boxteam://workspace/ws-1/resources/files/root";
+const workspaceRoot = "backyard://workspace/ws-1/resources/files/root";
 const workspaceSource = `${workspaceRoot}/src`;
 const gatewayId = "gateway_0123456789abcdef0123456789abcdef";
-const gatewayRoot = `boxteam://${gatewayId}/gateway/${gatewayId}/resources/files/0123456789ab7abc8abc012345678901`;
-const attachmentRoot = `boxteam://${gatewayId}/workspace/ws-1/resources/attachments/att_00000000000000000000000000000000`;
+const gatewayRoot = `backyard://${gatewayId}/gateway/${gatewayId}/resources/files/0123456789ab7abc8abc012345678901`;
+const attachmentRoot = `backyard://${gatewayId}/workspace/ws-1/resources/attachments/att_00000000000000000000000000000000`;
 
 describe("文件树 URI 路径语义", () => {
   test("主根折叠时只观察独立书签的展开分支", () => {
@@ -53,7 +53,7 @@ describe("文件树 URI 路径语义", () => {
     expect(isTreePathInside(`${attachmentRoot}1/derived/result.md`, attachmentRoot)).toBe(false);
     expect(isTreePathInside(`${attachmentRoot}/derived/result.md`, workspaceRoot)).toBe(false);
     expect(isTreePathInside(
-      "boxteam://workspace/ws-2/resources/files/root/src/a.ts",
+      "backyard://workspace/ws-2/resources/files/root/src/a.ts",
       workspaceSource,
     )).toBe(false);
   });

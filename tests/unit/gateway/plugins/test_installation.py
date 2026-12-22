@@ -70,7 +70,7 @@ def node_bin(monkeypatch: pytest.MonkeyPatch) -> None:
     node = shutil.which("node")
     if node is None:
         pytest.skip("测试主机没有 Node")
-    monkeypatch.setenv("BOXTEAM_NODE_BIN", str(Path(node).resolve(strict=True)))
+    monkeypatch.setenv("BACKYARD_NODE_BIN", str(Path(node).resolve(strict=True)))
 
 
 @pytest.mark.asyncio

@@ -15,7 +15,7 @@ transport/
 
 页面在 `browserSession.js` 产生帧，后端入口将连接接入本目录；同一发布帧的封包按对象身份共享，ACK 和待发帧状态则逐连接隔离。
 
-`parseClientMessage`复用`@boxteam/plugin-sdk/http`解析原始WebSocket JSON，保留本层字段校验和默认值后，把对象直接交给`@boxteam/plugin-sdk/browser-protocol`的schema规范化入口；不为了跨模块调用重复序列化、解析同一消息。解析失败只公开阶段与类别，未知枚举字段只公开明确拒绝说明；原解析异常与字段值进入原服务日志，日志次错保留为cause。`protocolErrors.test.js`覆盖三种原生路径输入与日志故障，不清洗合法页面URL或普通用户正文。JSON安全值规范化仍由协议owner负责，不能绕过它改变数值或未知字段的处理。
+`parseClientMessage`复用`@backyard/plugin-sdk/http`解析原始WebSocket JSON，保留本层字段校验和默认值后，把对象直接交给`@backyard/plugin-sdk/browser-protocol`的schema规范化入口；不为了跨模块调用重复序列化、解析同一消息。解析失败只公开阶段与类别，未知枚举字段只公开明确拒绝说明；原解析异常与字段值进入原服务日志，日志次错保留为cause。`protocolErrors.test.js`覆盖三种原生路径输入与日志故障，不清洗合法页面URL或普通用户正文。JSON安全值规范化仍由协议owner负责，不能绕过它改变数值或未知字段的处理。
 
 ## 可修改内容
 
@@ -25,7 +25,7 @@ transport/
 ## 不可修改内容
 
 - 不在此管理页面、Chromium 运行时、工作区资源或进程启停。
-- 不复制共享协议 schema；生成协议适配仍由 `@boxteam/plugin-sdk/browser-protocol` 负责。
+- 不复制共享协议 schema；生成协议适配仍由 `@backyard/plugin-sdk/browser-protocol` 负责。
 - 不保存共享页面的帧采样统计，或将某个连接的 ACK 状态放回页面。
 
 ## 规范

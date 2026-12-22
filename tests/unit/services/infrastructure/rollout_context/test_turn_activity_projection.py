@@ -56,7 +56,7 @@ def test_nonfinal_text_survives_cold_history_and_activity_reads(
 ):
     """普通中间正文和中断正文都是过程成员；首读、轮廓和点读保持同一身份。"""
     session_id = "ses_019c5123cafb789e8fdf8704f6464f74"
-    sessions = tmp_path / ".boxteam" / "sessions"
+    sessions = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions, session_id)
     text = "该正文属于过程，不能丢失，也不能提升为 final。"
     item = CanonicalItemRecord.create(
@@ -115,7 +115,7 @@ def test_nonfinal_text_survives_cold_history_and_activity_reads(
 @pytest.mark.parametrize("structured", [False, True])
 def test_stream_summary_survives_cold_item_history(tmp_path, session_bundle_factory, structured):
     """经过真实 accumulator 和 writer，摘要不能因 Item 映射丢失正文。"""
-    sessions = tmp_path / ".boxteam/sessions"
+    sessions = tmp_path / ".bkyd/sessions"
     session_id = "ses_019c5123cafb789e8fdf8704f6464f74"
     session_bundle_factory(sessions, session_id)
     accumulator = CanonicalBlockAccumulator(
@@ -284,7 +284,7 @@ def test_internal_tool_failure_survives_summary_and_detail_without_execution_tim
 def test_parallel_tool_history_keeps_committed_outcomes(tmp_path, session_bundle_factory):
     """并行调用和交错回执沿正式 writer 入库，轻轮廓不得把已确认成功显示为未知。"""
     session_id = "ses_019b7a50d46c7e7f86c9148c7069cf97"
-    sessions = tmp_path / ".boxteam" / "sessions"
+    sessions = tmp_path / ".bkyd" / "sessions"
     session_bundle_factory(sessions, session_id)
     _seed_case_0006(sessions)
     saver = RolloutCheckpointSaver(sessions)

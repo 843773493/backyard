@@ -6,8 +6,9 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { planChatCalls, testControl } from '../../../../support/e2e_control/browser_client.mjs';
+import { observeRealtime } from '../../../../support/workbench/realtime.mjs';
 
-const artifacts = process.env.BOXTEAM_BROWSER_ARTIFACT_ROOT;
+const artifacts = process.env.BACKYARD_BROWSER_ARTIFACT_ROOT;
 if (!artifacts) throw new Error('必须设置浏览器产物目录');
 const result = { phase: 'bootstrap', pageErrors: [], receipts: [], reads: [], opened: [], copied: [],
   timings: [], historyReads: [], streamFrames: [],
@@ -37,7 +38,7 @@ page.on('websocket', socket => {
 });
 const gates = new Map();
 try {
-  await page.goto(process.env.BOXTEAM_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+  await page.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
   await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   // 欢迎页取决于工作台设置；用原生命令统一清理初始编辑器。
@@ -56,15 +57,15 @@ try {
   const health = await api('/api/gateway/health'), workspaces = await api('/api/gateway/workspaces');
   const owner = workspaces.active_workspace;
   expect(owner.gateway_id).toBe(health.gateway_id);
-  const headers = { 'X-BoxTeam-Target-Gateway-Id': owner.gateway_id, 'X-BoxTeam-Workspace-Id': owner.workspace_id };
+  const headers = { 'X-Backyard-Target-Gateway-Id': owner.gateway_id, 'X-Backyard-Workspace-Id': owner.workspace_id };
   expect((await api('/api/v1/workspace', { headers })).workspace_id).toBe(owner.workspace_id);
   result.phase = 'create-session';
   const session = await api('/api/v1/sessions', { method: 'POST', headers, body: JSON.stringify({ title: '上下文标记' }) });
   expect(session.initial_thread_selection.agent_id).toBeTruthy();
   result.owner = { ...owner, session_id: session.session_id, thread_id: session.thread_id };
   const base = `/api/v1/sessions/${session.session_id}`, threadBase = `${base}/threads/${session.thread_id}`;
-  const uri = `boxteam://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${session.thread_id}`;
-  const surface = () => page.locator(`section.boxteam-thread[data-session-id="${session.session_id}"][data-thread-id="${session.thread_id}"]`);
+  const uri = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${session.thread_id}`;
+  const surface = () => page.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${session.thread_id}"]`);
   await command('_workbench.open', uri);
   await expect(surface()).toBeVisible({ timeout: 30_000 });
   const send = async text => {
@@ -190,7 +191,7 @@ try {
     { label: 'marker-tool', calls: [{ id: 'marker-read', name: 'read_file', arguments: { path: 'README.md' } }] },
     { label: 'marker-first', text: '首轮等待中断。' }, { label: 'marker-second', text: '续发已完成。' },
     { label: 'marker-task', text: '这条任务输出在派发后被打断。' },
-  ], 'browser-chat-tool-loop-stub', process.env.BOXTEAM_BROWSER_MODEL_ENDPOINT);
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
   const arm = async (id, phase = 'model.response_ready') => {
     gates.set(`${id}:${phase}`, { operation_id: id, phase });
     await testControl({ action: 'arm', operation_id: id, phase });
@@ -270,7 +271,7 @@ try {
   await arm(planned[2]);
   await arm(planned[2], 'model.before_dispatch');
   await page.setViewportSize({ width: 1440, height: 600 });
-  await appendFile(process.env.BOXTEAM_BROWSER_MARKER_AGENTS_PATH, '\nCONTEXT_MARKER_AGENTS_UPDATE：用户输入后的实际来源增量。\n');
+  await appendFile(process.env.BACKYARD_BROWSER_MARKER_AGENTS_PATH, '\nCONTEXT_MARKER_AGENTS_UPDATE：用户输入后的实际来源增量。\n');
   result.phase = 'second-dispatch';
   const second = await send('U2：继续并查看这次恢复提示');
   await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.before_dispatch' });
@@ -343,7 +344,32 @@ try {
   result.updated = updated;
   await page.screenshot({ path: join(artifacts, '02-second-running.png') });
   await viewSource(reminders[0], live);
-  await release(planned[2]);
+  const joiningPage = await context.newPage();
+  const joiningFrames = result.joiningFrames = [];
+  const joiningObservation = observeRealtime(joiningPage, { data: (subscription, frame) => {
+    if (new URL(subscription.url).pathname !== `${threadBase}/transcript/events` || frame.type !== 'event') return;
+    const { turn_id: turnId, event_seq: seq } = frame.data;
+    if (turnId === second.turn_id) joiningFrames.push({ event: frame.event, seq });
+  } });
+  try {
+    await joiningPage.goto(process.env.BACKYARD_BROWSER_BASE_URL, { waitUntil: 'domcontentloaded' });
+    await expect(joiningPage.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`))
+      .toBeVisible({ timeout: 30_000 });
+    await joiningPage.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri), uri);
+    await expect.poll(() => joiningFrames.find(frame => frame.event !== 'transcript.context_notices')?.event,
+      { timeout: 10_000 }).toBe('stream.snapshot');
+    const snapshot = joiningFrames.find(frame => frame.event === 'stream.snapshot');
+    expect(joiningFrames[0]).toEqual({ event: 'transcript.context_notices', seq: snapshot.seq });
+    await expect(joiningPage.locator(`[data-context-marker~="${updated.id}"]`)).toBeVisible();
+    await release(planned[2]);
+    await expect(joiningPage.getByText('续发已完成。', { exact: true })).toHaveCount(1);
+    await expect.poll(() => joiningFrames.some(frame => frame.event === 'stream.completed')).toBe(true);
+    const bodyFrames = joiningFrames.filter(frame => frame.event !== 'transcript.context_notices');
+    expect(bodyFrames.map(frame => frame.seq)).toEqual(bodyFrames.map((_, index) => snapshot.seq + index));
+  } finally {
+    joiningObservation.dispose();
+    await joiningPage.close();
+  }
   await expect.poll(async () => (await api(`/api/v1/jobs/${second.job_id}`, { headers })).status,
     { timeout: 30_000 }).toBe('completed');
   const frozen = markers(await history());
@@ -451,7 +477,7 @@ try {
     await expect(narrowSources).toBeVisible();
     const { stdout, stderr } = await promisify(execFile)('bun', [
       'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
-      '--selector', '.boxteam-react-surface >> .chat-context-source',
+      '--selector', '.backyard-react-surface >> .chat-context-source',
     ], { timeout: 25_000 });
     await writeFile(join(artifacts, `context-sources-contrast-${await dark() ? 'dark' : 'light'}.log`), stdout + stderr);
   };
@@ -580,7 +606,7 @@ try {
   throw error;
 } finally {
   for (const gate of gates.values()) await testControl({ action: 'release', ...gate });
-  await writeFile(process.env.BOXTEAM_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
+  await writeFile(process.env.BACKYARD_BROWSER_RESULT_PATH, JSON.stringify(result, null, 2));
   await context.tracing.stop({ path: join(artifacts, 'browser-trace.zip') });
   await context.close();
 }

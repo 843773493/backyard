@@ -35,7 +35,7 @@ from tests.support.resource_owners.terminal import (
 
 
 def _request_workspace_id(request: Request) -> str:
-    workspace_id = request.headers.get("X-BoxTeam-Workspace-Id")
+    workspace_id = request.headers.get("X-Backyard-Workspace-Id")
     if workspace_id != WORKSPACE_ID:
         raise RuntimeError("资源 API 测试请求缺少显式工作区身份")
     return workspace_id
@@ -59,7 +59,7 @@ async def browser_plugin_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
                         lambda: "local-dev-token")
     client = BrowserPluginClient(
         workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url="http://browser.test",
-        binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+        binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
             plugin_id="browser", enabled=True, workspace_id=WORKSPACE_ID),
     )
     try:
@@ -74,7 +74,7 @@ async def terminal_plugin_client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterat
                         lambda: "local-dev-token")
     client = TerminalPluginClient(
         workspace_id=WORKSPACE_ID, config_service=Mock(), gateway_url="http://terminal.test",
-        binding=PluginBinding(package_id="boxteam.developer-tools", package_version="0.1.0",
+        binding=PluginBinding(package_id="backyard.developer-tools", package_version="0.1.0",
             plugin_id="terminal", enabled=True, workspace_id=WORKSPACE_ID),
     )
     try:
@@ -123,7 +123,7 @@ def _resource_api_test_client(
         app.dependency_overrides[get_workspace_service] = lambda: workspace
     app.dependency_overrides[verify_local_token] = lambda: "authenticated-test"
     try:
-        with TestClient(app, headers={"X-BoxTeam-Workspace-Id": WORKSPACE_ID}) as client:
+        with TestClient(app, headers={"X-Backyard-Workspace-Id": WORKSPACE_ID}) as client:
             yield client
     finally:
         app.dependency_overrides.clear()

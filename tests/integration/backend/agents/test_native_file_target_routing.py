@@ -90,7 +90,7 @@ async def test_remote_file_api_resolves_native_and_uri_targets_on_target_machine
     assert {(node.gateway_id, node.workspace_id) for node in nodes.values()} <= owners
     selected = nodes["b"]
     switched = await source.client.post(f"/api/gateway/workspaces/{selected.workspace_id}/activate",
-        headers={"X-BoxTeam-Target-Gateway-Id": selected.gateway_id})
+        headers={"X-Backyard-Target-Gateway-Id": selected.gateway_id})
     assert switched.status_code == 200, switched.text
     selected_owner = {"gateway_id": selected.gateway_id, "workspace_id": selected.workspace_id}
     assert switched.json()["data"]["active_workspace"] == selected_owner
@@ -99,8 +99,8 @@ async def test_remote_file_api_resolves_native_and_uri_targets_on_target_machine
 
     async def request(method, path, *, status=200, body=None):
         response = await source.client.request(method, endpoint, params={"path": path}, json=body,
-            headers={"X-BoxTeam-Target-Gateway-Id": target.gateway_id,
-                     "X-BoxTeam-Workspace-Id": target.workspace_id})
+            headers={"X-Backyard-Target-Gateway-Id": target.gateway_id,
+                     "X-Backyard-Workspace-Id": target.workspace_id})
         assert response.status_code == status, response.text
         assert response.headers["X-Request-ID"] == response.json()["request_id"]
         for node in nodes.values():
@@ -110,7 +110,7 @@ async def test_remote_file_api_resolves_native_and_uri_targets_on_target_machine
         return response.json().get("data")
 
     conflict = await source.client.get(endpoint, params={"path": relative}, headers={
-        "X-BoxTeam-Target-Gateway-Id": target.gateway_id, "X-BoxTeam-Workspace-Id": selected.workspace_id,
+        "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": selected.workspace_id,
     })
     assert conflict.status_code == 400, conflict.text
     assert conflict.json()["detail"] == "路径与请求头的工作区 UUID 不一致"
@@ -171,7 +171,7 @@ async def test_native_file_uri_events(
     uri = resource_display_uri(scope="workspace", scope_id=case.backend.workspace_id, kind="files",
         tail_segments=("root", "src", file.name))
     records = []
-    gateway_database = case.workspace.parent / "boxteam-home/state/gateway/gateway.sqlite"
+    gateway_database = case.workspace.parent / "backyard-home/state/gateway/gateway.sqlite"
 
     def registry():
         with closing(sqlite3.connect(gateway_database.as_uri() + "?mode=ro", uri=True)) as connection:
@@ -255,7 +255,7 @@ async def test_native_file_uri_events(
             }), status=202)
             terminal = await wait_operation(receipt)
             assert (terminal["state"], terminal["effect"]) == ("committed", "complete")
-            assert (external / created_name).is_file() and not (external / ".boxteam").exists()
+            assert (external / created_name).is_file() and not (external / ".bkyd").exists()
             async for line in frames:
                 if line and (frame := json.loads(line)).get("event") == "changes" and frame["data"]["directories"]:
                     event = frame["data"]
@@ -287,27 +287,27 @@ async def test_native_file_uri_events(
     content = b"uploaded original bytes\n"
     chunk_hash = wire_chunk_hash(content)
     transfer = "/api/v1/workspace/files/transfers"
-    case.client.headers.update({"X-BoxTeam-Target-Gateway-Id": case.gateway_id,
-                                "X-BoxTeam-Workspace-Id": case.backend.workspace_id})
+    case.client.headers.update({"X-Backyard-Target-Gateway-Id": case.gateway_id,
+                                "X-Backyard-Workspace-Id": case.backend.workspace_id})
     claim = {"client_id": create_prefixed_id("op"), "files": [
-        {"path": ".boxteam/上传 Ω.txt", "size": len(content), "hashes": [chunk_hash]},
+        {"path": ".bkyd/上传 Ω.txt", "size": len(content), "hashes": [chunk_hash]},
     ]}
     uploaded = checked(await case.client.post(transfer, params={"path": external_uri},
         json={**claim, "intent": upload_intent}), status=202)
     operation = f"{transfer}/{uploaded['operation_id']}"
     sender = checked(await case.client.post(f"{operation}/claim", json=claim))["sender"]
-    data_headers = {"X-BoxTeam-Upload-Sender": sender}
+    data_headers = {"X-Backyard-Upload-Sender": sender}
     part = f"{operation}/parts/0"
     assert checked(await case.client.post(f"{part}/handshake", headers=data_headers))["missing"] == [chunk_hash]
     checked(await case.client.post(f"{part}/chunk", content=content,
-        headers={**data_headers, "X-BoxTeam-Upload-Hash": chunk_hash}))
+        headers={**data_headers, "X-Backyard-Upload-Hash": chunk_hash}))
     checked(await case.client.post(f"{operation}/complete", headers=data_headers))
     upload_terminal = await wait_operation(uploaded)
     assert (upload_terminal["state"], upload_terminal["effect"]) == ("committed", "complete")
-    assert (external / ".boxteam/上传 Ω.txt").read_bytes() == b"uploaded original bytes\n"
+    assert (external / ".bkyd/上传 Ω.txt").read_bytes() == b"uploaded original bytes\n"
     # terminal 先发布，暂存清理随后执行；有界等待真实清理，不把终态当作清理完成。
     async with asyncio.timeout(10):
-        while (case.workspace / ".boxteam/navigation/workspace-up2k" / uploaded["operation_id"]).exists():
+        while (case.workspace / ".bkyd/navigation/workspace-up2k" / uploaded["operation_id"]).exists():
             status = checked(await case.client.get("/api/v1/workspace/files/operations", params={
                 "operation_id": uploaded["operation_id"], "expected_workspace_id": case.backend.workspace_id,
             }))
@@ -317,7 +317,7 @@ async def test_native_file_uri_events(
     checked(await case.client.get("/api/v1/workspace/files", params={
         "path": uri.replace(case.backend.workspace_id, "different-workspace"),
     }), status=400)
-    database = case.workspace / ".boxteam/navigation/workspace-files.sqlite"
+    database = case.workspace / ".bkyd/navigation/workspace-files.sqlite"
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         dump = "\n".join(connection.iterdump())
     assert_no_native_paths(dump)
@@ -337,7 +337,7 @@ async def test_validation_rejection_preserves_owner_state_and_does_not_echo_nati
     response = await case.client.get("/api/v1/workspace/files/content", params={"path": str(target)})
     assert response.status_code == 200, response.text
     original = response.json()["data"]
-    database = case.workspace.parent / "boxteam-home/state/gateway/gateway.sqlite"
+    database = case.workspace.parent / "backyard-home/state/gateway/gateway.sqlite"
 
     def registry():
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:

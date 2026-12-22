@@ -38,7 +38,7 @@ from tests.unit.services.business.test_workspace_resource_locking import (
 
 @pytest.fixture
 def gates(bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytest.MonkeyPatch):
-    gate = SessionLifecycleGate(bundle.root / ".boxteam" / "sessions")
+    gate = SessionLifecycleGate(bundle.root / ".bkyd" / "sessions")
     original = bundle.sessions.session_write_admission
 
     @asynccontextmanager
@@ -53,7 +53,7 @@ def gates(bundle: TerminalOwnerFixture | BrowserOwnerFixture, monkeypatch: pytes
 @pytest.fixture
 def resource_holder(bundle: TerminalOwnerFixture | BrowserOwnerFixture) -> OperationHolderGate:
     # 独立打开原namespace的OS锁核验产品持有期，不由测试为owner补装holder。
-    return OperationHolderGate(bundle.root / ".boxteam" / "sessions", namespace="workspace_resources")
+    return OperationHolderGate(bundle.root / ".bkyd" / "sessions", namespace="workspace_resources")
 
 
 @pytest.fixture

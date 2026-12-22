@@ -8,16 +8,18 @@ import { parseArgs } from 'node:util';
 import { spawn } from 'node:child_process';
 import { sourceTransform } from './sourceTransform.mjs';
 import { createWorkbenchServer, gatewayProxyFailureHeaders } from './server.mjs';
-import { injectStartupFailure } from './startupFailure.mjs';
+import { injectReleaseIdentity, injectStartupFailure } from './startupFailure.mjs';
+import { brandingDirectory, brandingIcons } from '../../../../resources/branding/branding.mjs';
+import { productEdition } from '../../../../packages/launcher/src/configuration/product-edition.mjs';
 
 export default async function () {
   const root = resolve(import.meta.dirname, '..');
-  const brandingRoot = resolve(root, '../../../resources/branding');
+  const brandingRoot = brandingDirectory(resolve(root, '../../..'), productEdition(process.env.BACKYARD_PACKAGE_EDITION));
   const codiconsAssets = await realpath(join(root, 'node_modules/@vscode/codicons/dist'));
   const { values } = parseArgs({ options: {
-    port: { type: 'string', default: process.env.BOXTEAM_DEV_FRONTEND_PORT ?? '8411' },
-    host: { type: 'string', default: process.env.BOXTEAM_DEV_LISTEN_HOST ?? '127.0.0.1' },
-    gateway: { type: 'string', default: `http://127.0.0.1:${process.env.BOXTEAM_GATEWAY_PORT ?? '8014'}` },
+    port: { type: 'string', default: process.env.BACKYARD_DEV_FRONTEND_PORT ?? '8411' },
+    host: { type: 'string', default: process.env.BACKYARD_DEV_LISTEN_HOST ?? '127.0.0.1' },
+    gateway: { type: 'string', default: `http://127.0.0.1:${process.env.BACKYARD_GATEWAY_PORT ?? '8014'}` },
     outdir: { type: 'string', default: join(root, 'dist') },
     cache: { type: 'string' },
   } });
@@ -36,11 +38,12 @@ export default async function () {
   });
   const loadJSON = async path => JSON.parse(await readFile(path, 'utf8'));
   const version = await loadJSON(join(assetsStage, 'version.json'));
+  const { version: _version, commit: _commit, date: _date, ...branding } = version.product;
   const product = await loadJSON(join(root, 'upstream/product.json'));
   const extensions = await loadJSON(join(assetsStage, 'builtin-extensions.json'));
   const localizationAssets = await loadJSON(join(assetsStage, 'localization-assets.json'));
   const transformSource = sourceTransform(root, { ...product, ...version, quality: 'stable' }, extensions, new Map(), localizationAssets);
-  const dependencies = await buildWorkbenchDependencies(root, transformSource, join(assetsStage, 'out'), version.product);
+  const dependencies = await buildWorkbenchDependencies(root, transformSource, join(assetsStage, 'out'), branding, brandingRoot);
   const webPackages = ['react-markdown', 'react-virtuoso', 'rehype-sanitize', 'remark-gfm'];
   let assets;
   const { promise: ready, resolve: markReady, reject: markFailed } = Promise.withResolvers();
@@ -52,7 +55,7 @@ export default async function () {
     cacheDir: values.cache,
     plugins: [
       {
-        name: 'boxteam-workbench-source',
+        name: 'backyard-workbench-source',
         enforce: 'pre',
         async configResolved(config) {
           // 翻译输入和转换配置一样沿 Vite 原重启链生效，不能只更新 JSON 模块留下旧 NLS。
@@ -64,7 +67,7 @@ export default async function () {
             join(root, 'scripts/dependencies.mjs'),
             join(root, 'scripts/actionTitles.mjs'),
             join(root, '../../../package.json'),
-            ...['icon.png', 'favicon.png', 'icon.ico', 'icon.icns'].map(name => join(brandingRoot, name)),
+            ...brandingIcons.map(name => join(brandingRoot, name)),
             join(root, 'upstream/product.json'),
             join(root, '../shared/core/i18n/messages/en.json'),
             join(root, '../shared/core/i18n/messages/zh-cn.json'),
@@ -133,7 +136,8 @@ export default async function () {
         transformIndexHtml: {
           order: 'pre',
           async handler(html) {
-            return (await injectStartupFailure(root, html)).replace('<link rel="stylesheet" href="/out/main.css">', '')
+            return injectReleaseIdentity(await injectStartupFailure(root, html), version.product)
+              .replace('<link rel="stylesheet" href="/out/main.css">', '')
               .replace('src="/out/main.js"', 'src="/src/bootstrap.ts"');
           },
         },
@@ -175,7 +179,7 @@ export default async function () {
         { find: './codicon.ttf', replacement: join(root, 'node_modules/@vscode/codicons/dist/codicon.ttf') },
       ],
     },
-    define: { __BOXTEAM_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BOXTEAM_PRODUCT__: JSON.stringify(version.product) },
+    define: { __BACKYARD_NLS_MANIFEST__: JSON.stringify(version.localization.nlsManifest), __BACKYARD_PRODUCT__: JSON.stringify(branding) },
     // 业务源码直接依赖的 CommonJS 包由 Vite 转为浏览器可用的 ESM。
     optimizeDeps: {
       include: [

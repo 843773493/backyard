@@ -15,7 +15,7 @@ from pathlib import Path
 from sqlite3 import Error as SQLiteError
 from typing import Literal
 
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
     set_current_request_id,
@@ -330,7 +330,6 @@ class PersistentTaskRuntime:
         if work.recovering:
             assert work.goal is not None
             self._recovering.discard(work.goal.goal_id)
-            self.events.publish(PersistentTaskChanged(history_invalidated=False), {work.session_id})
 
     @asynccontextmanager
     async def action_admission(self) -> AsyncIterator[bool]:
@@ -491,6 +490,7 @@ class PersistentTaskRuntime:
             await self._job_events.register_durable_listener(self.on_event)
             self._accepting = True
             self.events.publish(PersistentTaskChanged())
+            recovering_count = len(self._recovering)
             initialized.set_result(None)
             # 初始化回执先交还工作区 owner，再推进任何逐任务恢复。
             await asyncio.sleep(0)
@@ -501,6 +501,10 @@ class PersistentTaskRuntime:
             completed: set[tuple[str, str]] = set()
             while True:
                 self._wake.clear()
+                # 恢复计数属于整个工作区。同轮完成的任务和 Goal 只刷新一次状态，不使历史分页失效。
+                if recovering_count != len(self._recovering):
+                    recovering_count = len(self._recovering)
+                    self.events.publish(PersistentTaskChanged(history_invalidated=False))
                 completed.update(self._collect_job_observations())
                 for task_id, running in tuple(self._inflight.items()):
                     if running.done():
@@ -630,7 +634,6 @@ class PersistentTaskRuntime:
                 return
         if task_id in self._recovering:
             self._recovering.remove(task_id)
-            self.notify(task_id)
 
     async def _collect_execution_completions(self, task_id: str) -> None:
         async with self.locks.lock_for(task_id):
@@ -682,7 +685,11 @@ class PersistentTaskRuntime:
         source_id = f"persistent-task:{run.task_id}"
         action = configuration.action
         if isinstance(action, HistoryMemoryActionDTO):
-            revision = await self._memory.history_publication_revision(run.run_id)
+            token = set_current_request_id(run.request_id)
+            try:
+                revision = await self._memory.history_publication_revision(run.run_id, target=action.memory_target)
+            finally:
+                reset_current_request_id(token)
             return TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision) if revision else None
         assert message is not None
         if action.delivery_mode == "context_and_run":
@@ -762,6 +769,9 @@ class PersistentTaskRuntime:
             except SessionDeletionPendingError:
                 self._waiting_actions.add(run.run_id)
                 return
+            except WorkspaceSessionContextAccessError as error:
+                self._wait_for_history_connection(run, error)
+                return
             except NotFoundError as error:
                 self.store.advance(run, phase="failed", now=self.clock(),
                     error=failure_detail(error, stage="delivery-reconcile",
@@ -785,7 +795,9 @@ class PersistentTaskRuntime:
                     self.notify(run.task_id, run.run_id)
                     return
                 model = configuration.condition.model
-                if model is not None and model.history is not None:
+                frozen_publication = (isinstance(action, HistoryMemoryActionDTO) and action.memory_target is not None
+                                      and await self._memory.delivery_target(run.run_id) is not None)
+                if model is not None and model.history is not None and not frozen_publication:
                     request_token = set_current_request_id(run.request_id)
                     try:
                         lost = await lost_history_sources(
@@ -809,6 +821,7 @@ class PersistentTaskRuntime:
                         entries = history_memory_entries(model.history, self.store.history_sources(run.run_id))
                         revision = await self._memory.publish_history(
                             session_id, thread_id, action_id=run.run_id, audience=action.memory_audience, entries=entries,
+                            target=action.memory_target,
                         )
                         delivery = TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision)
                     elif action.delivery_mode == "context_only":
@@ -839,6 +852,9 @@ class PersistentTaskRuntime:
                     return
                 except SessionDeletionPendingError:
                     self._waiting_actions.add(run.run_id)
+                    return
+                except WorkspaceSessionContextAccessError as error:
+                    self._wait_for_history_connection(run, error)
                     return
                 except (NotFoundError, PermissionError, TaskCheckError, ValueError) as error:
                     stage = (

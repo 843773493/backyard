@@ -247,7 +247,7 @@ def test_workspace_pending_candidate_persists_secret_binding_without_secret_valu
             config_domain="workspace",
             candidate_id="candidate-secret-binding",
             idempotency_key="reload:secret-binding",
-            payload={"config_version": 1, "api_key": "env:BOXTEAM_TEST_API_KEY"},
+            payload={"config_version": 1, "api_key": "env:BACKYARD_TEST_API_KEY"},
             source_baseline={},
             candidate_digest="candidate-secret-digest",
             effective_digest="candidate-secret-digest",
@@ -258,16 +258,16 @@ def test_workspace_pending_candidate_persists_secret_binding_without_secret_valu
         )
 
         binding = pending.secret_bindings["/api_key"]
-        assert binding["secret_ref"] == "env:BOXTEAM_TEST_API_KEY"
+        assert binding["secret_ref"] == "env:BACKYARD_TEST_API_KEY"
         assert binding["secret_version"]
         assert binding["binding_digest"]
         with store.connection() as connection:
             persisted = connection.execute(
                 "SELECT payload_json, secret_bindings_json FROM config_pending_candidate"
             ).fetchone()
-        assert "BOXTEAM_TEST_API_KEY" in persisted[0]
+        assert "BACKYARD_TEST_API_KEY" in persisted[0]
         assert "secret_bindings_json" not in str(persisted[0])
-        assert "BOXTEAM_TEST_API_KEY" in persisted[1]
+        assert "BACKYARD_TEST_API_KEY" in persisted[1]
     finally:
         store.close()
 

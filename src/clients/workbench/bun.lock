@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "@boxteam/workbench",
+      "name": "@backyard/workbench",
       "dependencies": {
         "@hpke/core": "^1.9.0",
         "@joaomoreno/unique-names-generator": "5.2.0",

@@ -9,11 +9,11 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { ITextFileService } from '../../upstream/src/vs/workbench/services/textfile/common/textfiles.js';
 import { t } from '../../../shared/core/i18n/index.js';
 
-const scheme = 'boxteam-git-commit';
+const scheme = 'backyard-git-commit';
 const scissors = '# ------------------------ >8 ------------------------';
 
 export class GitCommitEditor extends Disposable {
-  static readonly ID = 'boxteam.gitCommitEditor';
+  static readonly ID = 'backyard.gitCommitEditor';
   private readonly files = this._register(new InMemoryFileSystemProvider());
   private readonly editing = new Map<string, { uri: URI; discarded: boolean }>();
 

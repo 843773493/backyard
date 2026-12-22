@@ -62,7 +62,7 @@ Gateway SHALL 仅处理授权、路由及托管，不解释 Agent 工具策略�
 
 插件 SHALL 固定声明 gateway 或 workspace instance_scope。gateway 插件在原生 Gateway 绑定下单实例，workspace 插件按精确工作区独立运行；package_id／plugin_id／原生 Gateway／必要 workspace_id 组合 SHALL 只有一个生命周期槽位，确切包版本是该槽位属性及注册调用核验值，不得按版本并行创建第二槽位。每绑定持有确切包版本，service_id 仅为插件内协议路由，不另有启用开关。共享包或 Gateway 实例不共享业务权限／凭据。纯声明插件使用相同范围和开关但无进程实例。
 
-已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .boxteam 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实原实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动；Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled 或停止插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
+已启用 Gateway 插件 SHALL 随 Gateway 生命周期恢复，已启用 workspace 插件随所属工作区运行时恢复／完整停止；新启动所需的已提交非秘密绑定 SHALL 由 Workspace 配置 owner 重新认证交付，尚未交付则等待，不读 .bkyd 或从旧进程／库存推断 enabled。Backend 单独重启或 Gateway 正常换代时，已核实原实例沿原接管合同保留，不因暂待交接而停止、改绑或重复启动；Backend 单独重启、页面关闭、Tab／导航切换不得改变 enabled 或停止插件。普通工具、命令、Skill 访问及管理读取 MUST NOT 启动任何插件；新建工作区默认值不是第三种运行范围。
 
 #### Scenario: 工作区配置 owner 尚未交付恢复绑定
 - **WHEN** Gateway 完整重启，而目标 Workspace owner 尚未就绪，或只是 Backend 单独重启
@@ -77,6 +77,10 @@ Gateway SHALL 仅处理授权、路由及托管，不解释 Agent 工具策略�
 有运行代码的插件 SHALL 提供匹配实例身份的 ready、status、shutdown、诊断配置 apply／status 和所声明统计能力；ready／status 管理回执 SHALL 以插件实例为身份，报告 package_id、包版本、plugin_id、scope、instance_id、管理及扩展合同版本、能力和可为空的服务清单；仅有命令代码时不要求服务，service_id 只用于清单和具体业务路由，不作为插件管理单值身份。纯声明插件 SHALL 使用独立贡献状态，不伪造运行中进程或 ready。启动、接管、配置应用和停止 SHALL 复用现有进程 owner 与跨平台原语，不建立第二进程管理器、通用远程 shell 或插件业务数据库。
 
 进程状态 SHALL 为 stopped／starting／ready／stopping／failed，连接状态独立报告；进程已创建不等于 ready，断连不等于进程死亡。完整停止 SHALL 在一个总期限内停止新准入、处理在途工作、关闭实际子进程并核实退出；失败保留具体阶段和原错误，不伪报已停止。
+
+#### Scenario: Backend 先于终端插件开始观察资源
+- **WHEN** 工作区 Backend 对当前插件绑定建立终端或浏览器资源订阅，而 Gateway 仍在恢复该插件
+- **THEN** Gateway 在原订阅内有界等待原插件的生命周期状态，核实就绪后才打开原服务的事件流。订阅取消时释放等待，失败或等待超时返回实际原因。插件就绪等待限于该资源订阅，普通调用及已经冻结到具体实例的连接依原准入处理。
 
 #### Scenario: Python 与 Node 就绪及退出行为一致
 - **WHEN** 两种实现返回错误协议／实例回执，或停止 ACK 后子进程仍存活

@@ -9,7 +9,7 @@ import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { parse as parseJsonc } from 'jsonc-parser';
 
-const input = JSON.parse(process.env.BOXTEAM_PLUGIN_UI_FIXTURE);
+const input = JSON.parse(process.env.BACKYARD_PLUGIN_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], externalRequests: [], configOwners: [], configWrites: [],
   privateInputWrites: [], servicePluginRequests: [], installed: false, uninstalled: false, exitedPids: [], runtimeVersions: [] };
 result.activationTimings = [];
@@ -60,7 +60,7 @@ try {
     if (request.method() !== 'PUT' || !url.pathname.includes('/config/sources/')) return;
     const headers = await request.allHeaders();
     result.configWrites.push({ path: url.pathname, sourceKey: url.pathname.split('/').at(-1), status: response.status(),
-      gatewayId: headers['x-boxteam-target-gateway-id'] ?? null, workspaceId: headers['x-boxteam-workspace-id'] ?? null,
+      gatewayId: headers['x-backyard-target-gateway-id'] ?? null, workspaceId: headers['x-backyard-workspace-id'] ?? null,
       body: request.postData() });
   });
   page.on('request', request => {
@@ -586,7 +586,7 @@ try {
   ];
   const workspaceExcluded = 'gateway-preference（gateway）';
   const workspaceSourceForBatch = () => api('/api/v1/config/sources/workspace_root_mutable_override', { headers: {
-    'X-BoxTeam-Target-Gateway-Id': active.gateway_id, 'X-BoxTeam-Workspace-Id': active.workspace_id,
+    'X-Backyard-Target-Gateway-Id': active.gateway_id, 'X-Backyard-Workspace-Id': active.workspace_id,
   } });
   const workspaceSourceBindings = async () => (await workspaceSourceForBatch()).source_effective.plugins.runtime.entries
     .filter(item => item.package_id === 'ui.preference-probe');
@@ -861,8 +861,8 @@ try {
   const workspaceReady = await runtimeSlot('workspace-preference', active.workspace_id); await callRuntime(workspaceReady);
   enterPhase('workspace-pending-expectation');
   const workspaceSourcePath = '/api/v1/config/sources/workspace_root_mutable_override';
-  const workspaceHeaders = { 'X-BoxTeam-Target-Gateway-Id': active.gateway_id,
-    'X-BoxTeam-Workspace-Id': active.workspace_id };
+  const workspaceHeaders = { 'X-Backyard-Target-Gateway-Id': active.gateway_id,
+    'X-Backyard-Workspace-Id': active.workspace_id };
   const originalWorkspaceSource = await api(workspaceSourcePath, { headers: workspaceHeaders });
   const pendingSource = parseJsonc(originalWorkspaceSource.jsonc);
   const pendingWorkspace = pendingSource.settings.workspace;
@@ -1005,7 +1005,7 @@ try {
     'workspace-secret-sentinel', true);
   const gatewayDocument = await api('/api/gateway/config/sources/gateway_mutable_override');
   const workspaceDocument = await api(`/api/v1/workspaces/${active.workspace_id}/config/sources/workspace_root_mutable_override`,
-    { headers: { 'X-BoxTeam-Workspace-Id': active.workspace_id } });
+    { headers: { 'X-Backyard-Workspace-Id': active.workspace_id } });
   assert.equal(gatewayDocument.effective.plugins.configuration.values['ui.preference-probe']['gateway-preference'].label, 'Gateway 独立参数');
   assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].label, '工作区独立参数');
   assert.equal(workspaceDocument.effective.plugins.configuration.values['ui.preference-probe']['workspace-preference'].credential.kind, 'plugin_private_file');
@@ -1039,7 +1039,7 @@ try {
     return created;
   };
   const workspaceSource = workspaceId => api(`/api/v1/workspaces/${workspaceId}/config/sources/workspace_root_mutable_override`,
-    { headers: { 'X-BoxTeam-Workspace-Id': workspaceId } });
+    { headers: { 'X-Backyard-Workspace-Id': workspaceId } });
   const created = await createWorkspace(input.newWorkspacePath, 'Plugin Defaults Created');
   result.newWorkspace = { gateway_id: created.gateway_id, workspace_id: created.workspace_id };
   await expect.poll(async () => (await runtimeSlot('workspace-preference', created.workspace_id))?.state,
@@ -1090,7 +1090,7 @@ try {
   await leaveExtensions();
   const settingsRequestStart = pluginRequests.length;
   const openSettings = async () => {
-    await page.evaluate(() => { void globalThis.workbench.commands.executeCommand('boxteam.settings.pluginParameters'); });
+    await page.evaluate(() => { void globalThis.workbench.commands.executeCommand('backyard.settings.pluginParameters'); });
     await pick('Gateway 插件参数');
     await pick('Gateway 偏好');
   };

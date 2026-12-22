@@ -19,7 +19,7 @@ import { workspaceContext } from '../workspace/workspaceContext.js';
 import { PersistentTasksInput } from './input.js';
 import type { PersistentTaskEditorOptions } from './pane.js';
 
-export const taskActionCommand = (action: PersistentTaskAction) => `boxteam.persistentTasks.${action}`;
+export const taskActionCommand = (action: PersistentTaskAction) => `backyard.persistentTasks.${action}`;
 export function persistentTaskActions(task: PersistentTaskDTO): PersistentTaskAction[] {
   return availableTaskActions(task).filter(action => action !== 'edit' || Boolean(task.configuration && !configurationProblem(task.configuration)));
 }
@@ -53,7 +53,7 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
     if (!owner) {
       if (initial.loading || initial.error) throw new Error(initial.error ?? t('workbench.persistentTasks.workspacesNotLoaded'));
       const resource = EditorResourceAccessor.getCanonicalUri(editors.activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
-      if (resource?.scheme.startsWith('boxteam-') || initial.activeId !== null) owner = { ...captureSearchOwner(editors) };
+      if (resource?.scheme.startsWith('backyard-') || initial.activeId !== null) owner = { ...captureSearchOwner(editors) };
       else {
         const selected = await quick.pick(initial.workspaces.map(item => ({ label: item.name,
           description: `${item.gateway_id} · ${item.workspace_id}`, owner: gatewayWorkspaceOwner(item) })),

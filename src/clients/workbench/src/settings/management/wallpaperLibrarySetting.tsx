@@ -1,9 +1,10 @@
+import { SearchDropdownField } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import PanelFeedback from '../../../../web/src/components/feedback/PanelFeedback.js';
 import { BusyLabel, useDelayedBusy } from '../../../../web/src/components/feedback/ActionButton.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
 import { localWallpaperKeys, themeSelectionKeys, type SceneSelection } from '../../../../web/src/theme/appearance.js';
-import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/boxteam/gateway/v2/service_plugin.js';
+import type { PluginInventoryResultDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
 import { installedThemes } from '../../extensions/packages/pluginInventory.js';
 import { pluginThemeAssetUrl } from '../../extensions/packages/pluginThemes.js';
 import { browseWallpaperLibrary, configureWallpaperDirectory, wallpaperAssetUrl, type WallpaperCatalog } from '../../theme/wallpaperLibrary.js';
@@ -43,23 +44,24 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
     return () => controller.abort();
   }, [gatewayId, observeInstalled, open, source]);
   const [catalog, setCatalog] = useState<{ gatewayId: string; source: LibrarySource; result: WallpaperCatalog }>();
-  const [libraryError, setLibraryError] = useState<unknown>();
+  const [failure, setFailure] = useState<{ gatewayId: string; source: LibrarySource; directory?: string; cause: unknown }>();
+  const libraryError = failure?.gatewayId === gatewayId && failure.source === source ? failure : undefined;
   const [loading, setLoading] = useState(false);
   const request = useRef<AbortController | undefined>(undefined);
   const library = catalog?.gatewayId === gatewayId && catalog.source === source ? catalog.result : undefined;
   const loadLibrary = useCallback((directory?: string) => {
-    if (source === 'installed') return;
+    if (source === 'installed') { setLoading(false); return; }
     request.current?.abort();
     const controller = request.current = new AbortController();
     setLoading(true);
-    setLibraryError(undefined);
+    setFailure(undefined);
     const read = source === 'manual' && directory
       ? configureWallpaperDirectory(gatewayId, directory, controller.signal)
       : browseWallpaperLibrary(gatewayId, source, controller.signal);
     void read.then(result => {
       if (!controller.signal.aborted) setCatalog({ gatewayId, source, result });
     }).catch(cause => {
-      if (!controller.signal.aborted) setLibraryError(cause);
+      if (!controller.signal.aborted) setFailure({ gatewayId, source, directory, cause });
     }).finally(() => {
       if (!controller.signal.aborted) setLoading(false);
     });
@@ -81,17 +83,17 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
   });
 
   return <>
-    <div className="wallpaper-source"><label className="appearance-field">
+    <div className="wallpaper-source"><div className="appearance-field">
       <span>{t('appearance.wallpaperLibrarySource')}</span>
-      <select value={source} onChange={event => setSource(event.currentTarget.value as LibrarySource)}>
-        {Object.entries(sourceLabels).map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-      </select>
-    </label>
+      <SearchDropdownField label={t('appearance.wallpaperLibrarySource')} selected={source}
+        items={(Object.keys(sourceLabels) as LibrarySource[]).map(id => ({ id, label: t(sourceLabels[id]) }))}
+        onSelect={item => setSource(item.id)} />
+    </div>
     {source === 'installed' && (inventoryError ? <PanelFeedback message={errorSummary(inventoryError)} />
       : waitingForInventory && <span role="status" className="codicon codicon-loading codicon-modifier-spin" aria-label={t('appearance.loadingLibrary')} />)}
     </div>
     {source !== 'installed' && <p>{t('appearance.wallpaperGatewayHost')}</p>}
-    {source === 'manual' && <form className="appearance-background-url" onSubmit={event => {
+    {source === 'manual' && <form key={gatewayId} className="appearance-background-url" onSubmit={event => {
       event.preventDefault();
       const value = String(new FormData(event.currentTarget).get('directory')).trim();
       if (value) loadLibrary(value);
@@ -103,7 +105,7 @@ export function WallpaperLibrarySetting({ gatewayId, scene, inventory: sharedInv
     </form>}
     {source !== 'installed' && <div className="wallpaper-refresh"><button className="button-with-icon appearance-wallpaper-action" type="button" disabled={loading}
       onClick={() => loadLibrary()}><BusyLabel busy={loading} label={t('appearance.refreshWallpaperLibrary')} progress={t('appearance.loadingLibrary')} /></button>
-      {libraryError ? <PanelFeedback message={errorSummary(libraryError)} retry={() => loadLibrary()} retrying={loading} /> : null}
+      {libraryError ? <PanelFeedback message={errorSummary(libraryError.cause)} retry={() => loadLibrary(libraryError.directory)} retrying={loading} /> : null}
       {!!library?.skipped && <PanelFeedback kind="warning" message={t('appearance.wallpapersSkipped', library.skipped)} />}
     </div>}
     {candidates?.length ? <ul className="appearance-scenes">{candidates.map(item =>

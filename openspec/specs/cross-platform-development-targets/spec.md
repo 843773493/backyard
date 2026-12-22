@@ -67,30 +67,30 @@ TBD - created by archiving change add-cross-platform-development-targets. Update
 - **THEN** 初始化明确报告失效原因并重建该目标仓库自己的 `.venv`
 
 ### Requirement: 持久 Docker 开发目标
-Docker provisioner SHALL 在 `out/cross-platform-dev-targets/<target-id>/` 下为目标 Home、完整仓库、缓存、SSH 状态和产物使用明确命名的持久目录，并 SHALL 以不依赖宿主机当前仓库挂载的方式启动容器。容器重建后 SHALL 保留 Git 对象、源码、`.venv`、`.boxteams-dev`、`.boxteams`、默认工作区和 SSH 身份。
+Docker provisioner SHALL 在 `out/cross-platform-dev-targets/<target-id>/` 下为目标 Home、完整仓库、缓存、SSH 状态和产物使用明确命名的持久目录，并 SHALL 以不依赖宿主机当前仓库挂载的方式启动容器。容器重建后 SHALL 保留 Git 对象、源码、`.venv`、`.backyard-dev`、`.backyard`、默认工作区和 SSH 身份。
 
 #### Scenario: 重建 Docker 容器
 - **WHEN** 用户停止、删除并重新创建同一目标 ID 的容器
-- **THEN** 目标仓库提交、开发依赖、两套 BoxTeam Home 和默认工作区仍然存在
+- **THEN** 目标仓库提交、开发依赖、两套 Backyard Home 和默认工作区仍然存在
 
 #### Scenario: 宿主机与容器共同访问持久目录
 - **WHEN** 容器在 bind mount 中创建开发文件或测试产物
 - **THEN** provisioner 使用确定的 UID/GID 策略保证目标 SSH 用户和宿主机均可管理这些文件
 
 ### Requirement: 隔离开发与安装运行配置
-源码开发配置 SHALL 默认使用 `~/.boxteams-dev/` 及 `~/.boxteams-dev/boxteam_workspace`，纯净安装配置 SHALL 默认使用 `~/.boxteams/` 及 `~/.boxteams/boxteam_workspace`。两套配置的 Gateway 状态、工作区数据、日志和实例锁 MUST 保持隔离；目标管理工具 MUST 明确选择运行配置，并 MUST NOT 依赖 `.env` 中隐式选择 `BOXTEAM_HOME`。
+源码开发配置 SHALL 默认使用 `~/.backyard-dev/` 及 `~/.backyard-dev/backyard_workspace`，纯净安装配置 SHALL 默认使用 `~/.backyard/` 及 `~/.backyard/backyard_workspace`。两套配置的 Gateway 状态、工作区数据、日志和实例锁 MUST 保持隔离；目标管理工具 MUST 明确选择运行配置，并 MUST NOT 依赖 `.env` 中隐式选择 `BACKYARD_HOME`。
 
 #### Scenario: 启动源码开发配置
 - **WHEN** 用户以 development 配置启动目标源码服务且未提供显式覆盖
-- **THEN** 服务使用目标用户的 `.boxteams-dev` 和其中的默认工作区
+- **THEN** 服务使用目标用户的 `.backyard-dev` 和其中的默认工作区
 
 #### Scenario: 验证纯净安装
 - **WHEN** 用户以 installed 配置启动已安装发行版且未提供显式覆盖
-- **THEN** 服务使用目标用户的 `.boxteams`，且不读取 `.boxteams-dev` 的 Gateway 状态或工作区业务数据
+- **THEN** 服务使用目标用户的 `.backyard`，且不读取 `.backyard-dev` 的 Gateway 状态或工作区业务数据
 
 #### Scenario: 正式 E2E 需要隔离目录
-- **WHEN** 仓库正式测试 fixture 显式提供测试专用 `BOXTEAM_HOME` 和工作区
-- **THEN** 目标启动服从该显式隔离目录，同时不写入 installed 配置的 `.boxteams`
+- **WHEN** 仓库正式测试 fixture 显式提供测试专用 `BACKYARD_HOME` 和工作区
+- **THEN** 目标启动服从该显式隔离目录，同时不写入 installed 配置的 `.backyard`
 
 ### Requirement: 平台原生管理与可观察失败
 系统 SHALL 提供目标无关的 sync、bootstrap、start、stop、restart、status、shell、test 和 collect 操作，并 SHALL 分别通过 POSIX shell 与 PowerShell 适配 Linux 和 Windows 的路径、进程及文件操作。每个失败 MUST 返回非零状态并包含目标 ID、平台、失败阶段和底层命令错误，不得静默降级。
@@ -111,7 +111,7 @@ Docker provisioner SHALL 在 `out/cross-platform-dev-targets/<target-id>/` 下�
 - **THEN** 连接经过现有联邦认证、协议协商和远程工作区投影流程
 
 #### Scenario: Docker 目标重建后重新连接
-- **WHEN** Docker 容器重建但持久 SSH 状态和 BoxTeam Home 保留
+- **WHEN** Docker 容器重建但持久 SSH 状态和 Backyard Home 保留
 - **THEN** 目标仍可使用已声明 SSH 身份启动，连接错误和需要重新配对的情况被明确报告
 
 ### Requirement: 目标无关的 E2E 接入

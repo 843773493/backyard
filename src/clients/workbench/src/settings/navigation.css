@@ -1,32 +1,39 @@
-.settings-editor.boxteam-settings.no-results:not(.narrow-width) > .settings-body .settings-toc-container {
+.settings-editor.backyard-settings.no-results:not(.narrow-width) > .settings-body .settings-toc-container {
   display: block;
 }
 
-.settings-editor.boxteam-settings > .settings-body .settings-tree-container {
+.settings-editor.backyard-settings > .settings-body .settings-tree-container {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-.settings-editor.boxteam-settings .settings-tree-container > .no-results-message {
+/* 原生树的分组行固定为 42px，普通行与吸顶副本共用同一基线。 */
+.settings-editor.backyard-settings > .settings-body .settings-tree-container .settings-editor-tree .settings-group-title-label {
+  padding-block: 9px;
+  line-height: 24px;
+  font-size: 18px;
+}
+
+.settings-editor.backyard-settings .settings-tree-container > .no-results-message {
   display: none;
   padding: 12px 24px;
 }
 
-.settings-editor.boxteam-settings.no-results .settings-tree-container > .no-results-message {
+.settings-editor.backyard-settings.no-results .settings-tree-container > .no-results-message {
   display: block;
 }
 
 
 /* 搜索和左右分栏共享固定结构。 */
-.settings-editor.boxteam-settings > .settings-header > .settings-header-controls {
+.settings-editor.backyard-settings > .settings-header > .settings-header-controls {
   min-height: 28px;
   flex-wrap: nowrap;
   align-items: center;
   gap: 8px;
 }
 
-.settings-editor.boxteam-settings .settings-category-context {
+.settings-editor.backyard-settings .settings-category-context {
   flex: 1;
   display: flex;
   align-items: center;
@@ -69,8 +76,9 @@
 
 /* 只有显式打开项目后，编辑器设置才有多个原生作用域。 */
 .settings-editor .settings-target-container[hidden],
-.settings-editor.boxteam-business-settings .settings-target-container,
-.settings-editor.boxteam-settings-appearance:not(.boxteam-settings-show-search) .settings-target-container {
+.settings-editor.backyard-settings-software-update:not(.backyard-settings-show-search) :is(.settings-category-context, .settings-target-container),
+.settings-editor.backyard-business-settings .settings-target-container,
+.settings-editor.backyard-settings-appearance:not(.backyard-settings-show-search) .settings-target-container {
   display: none;
 }
 
@@ -88,37 +96,37 @@
 .settings-editor :is(.settings-workspace-prompt, .settings-section-prompt) {
   display: none;
   margin: 12px 24px;
-  color: var(--bt-reading-muted);
+  color: var(--bkyd-reading-muted);
 }
 
-.settings-editor.boxteam-settings-pick-scope .settings-workspace-prompt {
+.settings-editor.backyard-settings-pick-scope .settings-workspace-prompt {
   display: block;
 }
 
-.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-section-prompt {
+.settings-editor.backyard-settings-section-unavailable:not(.backyard-settings-pick-scope) .settings-section-prompt {
   display: block;
 }
 
-.settings-editor.boxteam-settings-section-unavailable:not(.boxteam-settings-pick-scope) .settings-tree-container > :not(.settings-section-prompt),
-.settings-editor.boxteam-settings-pick-scope .settings-tree-container > :not(.settings-workspace-prompt) {
+.settings-editor.backyard-settings-section-unavailable:not(.backyard-settings-pick-scope) .settings-tree-container > :not(.settings-section-prompt),
+.settings-editor.backyard-settings-pick-scope .settings-tree-container > :not(.settings-workspace-prompt) {
   display: none;
 }
 
 .settings-editor .settings-tree-container .settings-tabs-widget .action-label {
   padding: 4px 8px;
-  color: var(--bt-text-muted);
+  color: var(--bkyd-text-muted);
   border-bottom: 1px solid transparent;
 }
 
 .settings-editor .settings-tree-container .settings-tabs-widget .action-label:is(.checked, :hover) {
-  color: var(--bt-text-body);
+  color: var(--bkyd-text-body);
 }
 
 .settings-editor .settings-tree-container .settings-tabs-widget .action-label.checked {
   border-bottom-color: currentColor;
 }
 
-.settings-editor.boxteam-settings .settings-context-label summary {
+.settings-editor.backyard-settings .settings-context-label summary {
   width: fit-content;
   max-width: 100%;
 }
@@ -127,60 +135,60 @@
   padding-block: 4px;
 }
 
-.settings-editor.boxteam-settings-show-search .settings-management-view {
+.settings-editor.backyard-settings-show-search .settings-management-view {
   display: none;
 }
 
-.settings-editor.boxteam-settings { container: settings-pane / inline-size; }
-.settings-editor.boxteam-settings > .settings-header > .settings-header-controls {
-  margin-top: 2px; padding-block: 6px; gap: 14px; border-bottom: 1px solid var(--bt-settings-divider);
+.settings-editor.backyard-settings { container: settings-pane / inline-size; }
+.settings-editor.backyard-settings > .settings-header > .settings-header-controls {
+  margin-top: 2px; padding-block: 6px; gap: 14px; border-bottom: 1px solid var(--bkyd-settings-divider);
 }
-.settings-editor.boxteam-settings .settings-config-selection > span {
-  flex: none; color: var(--bt-text-muted); font-size: 12px;
+.settings-editor.backyard-settings .settings-config-selection > span {
+  flex: none; color: var(--bkyd-text-muted); font-size: 12px;
 }
-.settings-editor.boxteam-settings .settings-config-selection .monaco-select-box {
+.settings-editor.backyard-settings .settings-config-selection .monaco-select-box {
   flex: 1; height: 26px; border-radius: 3px;
 }
-.settings-editor.boxteam-settings .management-target-control .boxteam-search-trigger { flex: 1; }
-.settings-editor.boxteam-settings :is(.settings-section-jump, .settings-workspace-prompt button) {
-  padding: 4px 9px; min-height: 26px; color: var(--bt-button-secondary-foreground);
-  background: var(--bt-button-secondary-background); border: 1px solid var(--bt-button-secondary-border);
+.settings-editor.backyard-settings .management-target-control .backyard-search-trigger { flex: 1; }
+.settings-editor.backyard-settings :is(.settings-section-jump, .settings-workspace-prompt button) {
+  padding: 4px 9px; min-height: 26px; color: var(--bkyd-button-secondary-foreground);
+  background: var(--bkyd-button-secondary-background); border: 1px solid var(--bkyd-button-secondary-border);
   border-radius: 3px; cursor: pointer; font: inherit;
 }
-.settings-editor.boxteam-settings :is(.settings-section-jump, .settings-workspace-prompt button):hover {
-  background: var(--bt-button-secondary-hover-background);
+.settings-editor.backyard-settings :is(.settings-section-jump, .settings-workspace-prompt button):hover {
+  background: var(--bkyd-button-secondary-hover-background);
 }
-.settings-editor.boxteam-settings .settings-section-jump { white-space: nowrap; }
-.settings-editor.boxteam-settings .settings-workspace-prompt { line-height: 1.6; }
-.settings-workspace-prompt strong { display: block; font-size: 16px; color: var(--bt-text-body); }
+.settings-editor.backyard-settings .settings-section-jump { white-space: nowrap; }
+.settings-editor.backyard-settings .settings-workspace-prompt { line-height: 1.6; }
+.settings-workspace-prompt strong { display: block; font-size: 16px; color: var(--bkyd-text-body); }
 .settings-workspace-prompt > span { display: block; margin: 6px 0 12px; }
 .settings-workspace-prompt button { margin: 0 8px 6px 0; }
-.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row[aria-level="1"] .settings-toc-entry {
+.settings-editor.backyard-settings .settings-toc-container .monaco-list-row[aria-level="1"] .settings-toc-entry {
   font-weight: 600;
 }
-.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row.selected {
-  box-shadow: inset 3px 0 var(--bt-focus-border);
+.settings-editor.backyard-settings .settings-toc-container .monaco-list-row.selected {
+  box-shadow: inset 3px 0 var(--bkyd-focus-border);
 }
-.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row[aria-level="2"] .settings-toc-entry {
+.settings-editor.backyard-settings .settings-toc-container .monaco-list-row[aria-level="2"] .settings-toc-entry {
   font-size: 12px;
 }
-.settings-editor.boxteam-settings .settings-context-label summary { padding-block: 3px; font-size: 12px; }
-.settings-editor.boxteam-settings .settings-context-label details[open] {
-  border-bottom: 1px solid var(--bt-settings-divider); padding-bottom: 8px;
+.settings-editor.backyard-settings .settings-context-label summary { padding-block: 3px; font-size: 12px; }
+.settings-editor.backyard-settings .settings-context-label details[open] {
+  border-bottom: 1px solid var(--bkyd-settings-divider); padding-bottom: 8px;
 }
-.settings-editor.boxteam-settings .settings-tree-container { container: settings-content / inline-size; }
+.settings-editor.backyard-settings .settings-tree-container { container: settings-content / inline-size; }
 @container settings-pane (max-width: 650px) {
-  .settings-editor.boxteam-settings > .settings-header { padding-inline: 10px; }
-  .settings-editor.boxteam-settings > .settings-header > .settings-header-controls { gap: 6px; }
-  .settings-editor.boxteam-settings .settings-config-selection { flex-direction: column; align-items: stretch; gap: 2px; }
-  .settings-editor.boxteam-settings .settings-config-selection .monaco-select-box { flex: none; }
-  .settings-editor.boxteam-settings .settings-section-jump { align-self: flex-end; }
+  .settings-editor.backyard-settings > .settings-header { padding-inline: 10px; }
+  .settings-editor.backyard-settings > .settings-header > .settings-header-controls { gap: 6px; }
+  .settings-editor.backyard-settings .settings-config-selection { flex-direction: column; align-items: stretch; gap: 2px; }
+  .settings-editor.backyard-settings .settings-config-selection .monaco-select-box { flex: none; }
+  .settings-editor.backyard-settings .settings-section-jump { align-self: flex-end; }
 }
 
-.settings-editor.boxteam-settings > .settings-body .settings-toc-container .monaco-list-row .settings-toc-entry {
+.settings-editor.backyard-settings > .settings-body .settings-toc-container .monaco-list-row .settings-toc-entry {
   display: flex; align-items: center; gap: 7px; line-height: 28px;
 }
-.settings-editor.boxteam-settings .settings-toc-entry .codicon { color: inherit; font-size: 15px; }
-.settings-editor.boxteam-settings .settings-toc-entry > span:last-child { text-overflow: ellipsis; overflow: hidden; }
-.settings-editor.boxteam-settings .settings-toc-container .monaco-list-row.selected .settings-toc-entry { font-weight: 600; }
-.settings-editor.boxteam-settings > .settings-body .settings-toc-wrapper { padding-inline-start: 10px; }
+.settings-editor.backyard-settings .settings-toc-entry .codicon { color: inherit; font-size: 15px; }
+.settings-editor.backyard-settings .settings-toc-entry > span:last-child { text-overflow: ellipsis; overflow: hidden; }
+.settings-editor.backyard-settings .settings-toc-container .monaco-list-row.selected .settings-toc-entry { font-weight: 600; }
+.settings-editor.backyard-settings > .settings-body .settings-toc-wrapper { padding-inline-start: 10px; }

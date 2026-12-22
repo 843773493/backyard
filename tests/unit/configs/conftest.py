@@ -89,10 +89,10 @@ def legacy_gateway(request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: 
     navigation.write_text(json.dumps(metadata["navigation"]), encoding="utf-8")
     for alias, value in metadata["workspaces"].items():
         native = directory / alias.replace("gw_local_", "workspace-")
-        (native / ".boxteam").mkdir(parents=True)
-        (native / ".boxteam/workspace-identity.json").write_text(
+        (native / ".bkyd").mkdir(parents=True)
+        (native / ".bkyd/workspace-identity.json").write_text(
             json.dumps(value["identity"]), encoding="utf-8"
         )
-    monkeypatch.setenv("BOXTEAM_HOME", str(directory / "home"))
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_HOME", str(directory / "home"))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     return LegacyGateway(directory, root, metadata)

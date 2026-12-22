@@ -49,7 +49,7 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
         assert pending["status"] == "running" and pending["reconciliation_status"] == "unknown"
         assert pending["transport_owner_revision"] == original["transport_owner_revision"] == 1
         assert pending["pages"] == []
-        rows = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())["browsers"]
+        rows = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())["browsers"]
         saved, = [row for row in rows if row["browser_id"] == target]
         assert saved["status"] == "running" and saved["reconciliation_status"] == "unknown"
         assert saved["page_id"] == original["active_page_id"]
@@ -76,7 +76,7 @@ async def test_late_popup_registration_keeps_close_unknown_until_original_execut
         assert isinstance(deleted_browser, dict)
         assert deleted_browser["status"] == "deleted"
         assert deleted_browser["reconciliation_status"] == "verified"
-        rows = json.loads((root / ".boxteam/browser-manager/browsers.json").read_text())["browsers"]
+        rows = json.loads((root / ".bkyd/browser-manager/browsers.json").read_text())["browsers"]
         saved, = [row for row in rows if row["browser_id"] == target]
         assert saved["status"] == "deleted" and saved["reconciliation_status"] == "verified"
         assert saved["page_id"] == original["page_id"]

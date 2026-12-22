@@ -5,9 +5,9 @@ import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 export type SettingsScope = 'gateway' | 'backend' | 'workspace';
 export const agentSharedGroups = ['tooling', 'mcp', 'resources'] as const;
 export type AgentSharedGroup = typeof agentSharedGroups[number];
-export const clientSettingsSections = ['appearance', 'commonlyUsed', 'editorAll'] as const;
+export const clientSettingsSections = ['appearance', 'notifications', 'commonlyUsed', 'editorAll'] as const;
 export const isAppearanceSection = (section?: string) => section === undefined || section === 'appearance';
-export const settingsCategories = [
+const categories = [
   { id: 'client', icon: 'color-mode', label: 'settings.category.client', scopes: [], groups: [] },
   { id: 'providers', icon: 'server', label: 'workbench.settings.modelsProviders', scopes: ['backend', 'workspace'], groups: [] },
   { id: 'modelPlans', icon: 'layers', label: 'workbench.settings.modelPlans', scopes: ['backend', 'workspace'], groups: [] },
@@ -18,8 +18,11 @@ export const settingsCategories = [
   { id: 'network', icon: 'globe', label: 'settings.category.network', scopes: ['backend', 'workspace', 'gateway'], groups: ['network'] },
   { id: 'observability', icon: 'pulse', label: 'settings.category.observability', scopes: ['gateway', 'backend', 'workspace'], groups: ['logging', 'telemetry', 'statistics', 'development'] },
   { id: 'runtime', icon: 'settings-gear', label: 'settings.category.runtime', scopes: ['backend', 'workspace', 'gateway'], groups: ['runtime', 'context', 'ui', 'features', 'permissions'] },
+  { id: 'updates', icon: 'cloud-download', label: 'settings.updateSource.title', scopes: [], groups: [] },
 ] as const;
-export type SettingsCategory = typeof settingsCategories[number]['id'];
+export type SettingsCategory = typeof categories[number]['id'];
+export const settingsCategories = categories.filter(category => category.id !== 'updates' || updateBridge());
+export const isLocalSettingsCategory = (category: SettingsCategory) => category === 'client' || category === 'updates';
 export type ManagementPage = GatewaySettingsPage | 'maintenance' | 'updates';
 
 export interface SettingsCategoryOptions {
@@ -32,11 +35,11 @@ export interface SettingsCategoryOptions {
 }
 
 export function settingsCategory(id: string | undefined) {
-  return settingsCategories.find(category => `boxteam.settings.category.${category.id}` === id);
+  return settingsCategories.find(category => `backyard.settings.category.${category.id}` === id);
 }
 
 export function settingsSections(category: typeof settingsCategories[number]): readonly string[] {
-  if (category.id === 'client') return updateBridge() ? [...clientSettingsSections, 'updates'] : clientSettingsSections;
+  if (category.id === 'client') return clientSettingsSections;
   // 专用表单已覆盖整页，保留来源字段分组，但不再重复导航。
   if (category.id === 'network' || category.id === 'auxiliaryWindows') return [];
   return category.groups;
@@ -44,12 +47,14 @@ export function settingsSections(category: typeof settingsCategories[number]): r
 
 export function settingsGroupLabel(id: string): string {
   const labels: Record<string, string> = {
-    appearance: 'settings.client.appearance', commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all', updates: 'settings.updateSource.title',
+    appearance: 'settings.client.appearance', notifications: 'settings.notifications.title',
+    commonlyUsed: 'settings.client.editor', editorAll: 'settings.client.all',
     tooling: 'settings.editor.groupTools', mcp: 'settings.editor.groupMcp', resources: 'settings.editor.groupResources',
     agents: 'settings.editor.groupAgents', default_agent: 'settings.editor.groupDefaultAgent', workspaces: 'settings.editor.groupConnections',
     logging: 'settings.editor.groupLogging', telemetry: 'settings.editor.groupTelemetry', statistics: 'settings.editor.groupStatistics',
     plugins: 'settings.editor.groupPlugins', network: 'settings.category.network', auxiliary_windows: 'workbench.auxiliaryWindows.title',
-    runtime: 'settings.editor.groupRuntime', development: 'settings.category.development', context: 'settings.category.context',
+    runtime: 'settings.editor.groupRuntime', session_history: 'settings.editor.groupSessionHistory',
+    development: 'settings.category.development', context: 'settings.category.context',
     ui: 'settings.category.conversation', features: 'settings.category.features', permissions: 'settings.category.permissions',
   };
   return labels[id] ? t(labels[id]) : id;

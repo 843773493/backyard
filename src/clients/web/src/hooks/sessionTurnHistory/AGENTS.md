@@ -7,6 +7,7 @@
 - Session Turn bootstrap 的 generation、取消和 partial 轮询。
 - 可视 Turn detail 批量水合及旧页分页加载。
 - 主时间线与子线程报告的可视 execution item 沿同一 history reader 按最多四个 ID 定点回补，不推进分页游标。
+- `useInlineTurnHistory.ts` 维护右侧内嵌对话的分页和报告窗口，沿用共享 epoch 判定与详情回补。报告目标由调用方显式选择。
 - 聚焦 hook 之间的轻量编排。
 
 # 不可修改内容

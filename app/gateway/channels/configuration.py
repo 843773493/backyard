@@ -38,7 +38,7 @@ if TYPE_CHECKING:
 
 # 两个已发布贡献的原配置也是卸载后的归属证据。
 _HISTORICAL_PROVIDERS = {
-    ("boxteam.gateway-channels", "channels"): frozenset({"channels.qq", "channels.feishu"}),
+    ("backyard.gateway-channels", "channels"): frozenset({"channels.qq", "channels.feishu"}),
 }
 
 

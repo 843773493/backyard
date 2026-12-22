@@ -30,8 +30,8 @@ const fakeUiSettings = {
   },
   workspace_file_tree: {
     expanded_paths_by_workspace: {
-      [workspaceKey("ws-active")]: ["boxteam://workspace/ws-active/resources/files/root"],
-      [workspaceKey("ws-other")]: ["boxteam://workspace/ws-other/resources/files/root"],
+      [workspaceKey("ws-active")]: ["backyard://workspace/ws-active/resources/files/root"],
+      [workspaceKey("ws-other")]: ["backyard://workspace/ws-other/resources/files/root"],
     },
   },
 } as unknown as WebUiSettings;
@@ -73,7 +73,7 @@ function session(sessionId: string): Session {
     session_id: sessionId,
     workspace_id: "ws_local",
     resource_identity: `fixture-${sessionId}`,
-    uri: `boxteam://workspace/ws_local/resources/session/${sessionId}`,
+    uri: `backyard://workspace/ws_local/resources/session/${sessionId}`,
     scope: "workspace",
     title: "测试会话",
     title_source: "user",
@@ -605,7 +605,7 @@ describe("Gateway 工作区删除", () => {
         expanded_root_tree_ids: [`workspace:${workspaceKey("ws-active")}`],
       },
       workspace_file_tree: {
-        expanded_paths_by_workspace: { [workspaceKey("ws-active")]: ["boxteam://workspace/ws-active/resources/files/root"] },
+        expanded_paths_by_workspace: { [workspaceKey("ws-active")]: ["backyard://workspace/ws-active/resources/files/root"] },
       },
     });
   });

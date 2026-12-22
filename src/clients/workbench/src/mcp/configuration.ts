@@ -5,7 +5,7 @@ import type { GatewayWorkspaceRequestTarget } from '../../../web/src/api/workspa
 import { HttpRequestError } from '../../../web/src/api/http.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { getConfigSourceDocument, preflightConfigSource, saveConfigSource } from '../../../web/src/api/configSources.js';
-import type { ConfigSourceDocumentDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { ConfigSourceDocumentDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 
 export const mcpConfigurationSourceKey = 'workspace_root_mutable_override';
 

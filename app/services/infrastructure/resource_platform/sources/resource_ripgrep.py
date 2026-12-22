@@ -14,8 +14,8 @@ from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
-from boxteam_plugin_sdk.failures import bounded_failure_text
-from boxteam_process_runtime import process_supervisor_path, spawn_owned_process
+from backyard_plugin_sdk.failures import bounded_failure_text
+from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 

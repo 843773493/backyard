@@ -20,7 +20,7 @@ import {
 import {
   createSessionCatalogOutboxTestRuntime,
 } from "../../tests/fixtures/session/sessionCatalogOutbox";
-import { flushReactEffects } from "../../tests/fixtures/session/asyncControl";
+import { createDeferredResult, flushReactEffects } from "../../tests/fixtures/session/asyncControl";
 import {
   createLiveSessionResourceExplorerHarness,
   createSessionResourceExplorerProps,
@@ -79,6 +79,76 @@ function waitForCatalogPrune(
 }
 
 describe("useSessionResourceExplorer 自动同步", () => {
+  test("创建只补读所在分页，另一目录续页时重取旧游标", async () => {
+    const fixture = createSessionCatalogOutboxTestRuntime();
+    let owner!: SessionCatalogFailureOwner;
+    const register = fixture.runtime.registerFailureOwner.bind(fixture.runtime);
+    const registration = spyOn(fixture.runtime, "registerFailureOwner").mockImplementation(value => {
+      owner = value;
+      return register(value);
+    });
+    const [oldFolder, otherFolder] = moveNodes.slice(1);
+    const children = (parent: string, id: string): SessionCatalogNode => ({
+      ...moveNodes[0], parent_node_id: parent, node_id: id, session_id: id,
+    });
+    const created = children(oldFolder.node_id, "ses_new");
+    const calls: Array<{ path: string; parent: string | null; cursor: string | null }> = [];
+    let revision = 3;
+    installGatewayFetch(withDefaultGatewayApiResponses(request => {
+      if (!["/api/v1/session-catalog/children", "/api/v1/session-catalog/export"].includes(request.path)) return undefined;
+      const query = new URL(request.url).searchParams;
+      const parent = query.get("parent_node_id");
+      const cursor = query.get("cursor");
+      calls.push({ path: request.path, parent, cursor });
+      const items = parent === null ? [oldFolder, otherFolder]
+        : [parent === oldFolder.node_id && revision === 4 ? created
+          : children(parent, `${parent}-${cursor ? "next" : "first"}`)];
+      return catalogReadResponse(request, {
+        revision: `view-${revision}`, catalog_revision: revision, parent_node_id: parent, items,
+        cursor: parent && !cursor ? `cursor-${revision}` : null, total: 2,
+      });
+    }));
+    const mounted = await mountSessionResourceExplorerHarness({ props: { sessionCatalogOutboxRuntime: fixture.runtime } });
+    try {
+      const workspace = TEST_GATEWAY_WORKSPACE_KEY;
+      await act(async () => { await mounted.explorer().loadBranch(workspace, oldFolder.node_id); });
+      await act(async () => { await mounted.explorer().loadBranch(workspace, otherFolder.node_id); });
+      expect(mounted.explorer().branches.get(`${workspace}:${oldFolder.node_id}`)).toMatchObject({
+        catalog_revision: 3, loading: false, cursor: "cursor-3", error: null,
+      });
+      revision = 4;
+      calls.length = 0;
+      await act(async () => {
+        const applied = await owner.applySessionInsertion!(TEST_GATEWAY_WORKSPACE_REQUEST_TARGET, {
+          workspace_id: TEST_GATEWAY_WORKSPACE_REQUEST_TARGET.workspace_id, catalog_revision: revision,
+          event_seq_watermark: 0, generation: revision, projection_revision: `view-${revision}`,
+          session_insertion: { node: created, index: 0 },
+        }, new AbortController().signal);
+        expect({ applied, calls }).toEqual({
+          applied: true, calls: [{ path: "/api/v1/session-catalog/children", parent: oldFolder.node_id, cursor: null }],
+        });
+      });
+      expect(mounted.explorer().branches.get(`${workspace}:${oldFolder.node_id}`)?.items.map(item => item.node_id))
+        .toEqual(["ses_new"]);
+      // 定位发出的 breadcrumb 早于创建通知，已更新的分支仍可用于定位。
+      calls.length = 0;
+      await act(async () => {
+        await mounted.explorer().revealSearchResult(workspace, [oldFolder.node_id, created.node_id], "session", {
+          minimumCatalogRevision: 3, knownRevision: "view-3",
+        });
+      });
+      expect(calls).toEqual([]);
+      calls.length = 0;
+      await act(async () => { await mounted.explorer().loadBranch(workspace, otherFolder.node_id, true); });
+      expect(calls.filter(call => call.parent === otherFolder.node_id).map(call => call.cursor)).toEqual([null, "cursor-4"]);
+      expect(mounted.explorer().branches.get(`${workspace}:${otherFolder.node_id}`)?.items.map(item => item.node_id))
+        .toEqual([`${otherFolder.node_id}-first`, `${otherFolder.node_id}-next`]);
+    } finally {
+      mounted.unmount();
+      registration.mockRestore();
+    }
+  });
+
   test("配置投影变化但目录数字相同，按权威 token 刷新并阻止下一次展开退回旧镜像", async () => {
     const fixture = createSessionCatalogOutboxTestRuntime();
     let owner!: SessionCatalogFailureOwner;
@@ -96,7 +166,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
         event_seq_watermark: 0, generation: 1, projection_revision: "config-new",
       });
       if (request.path !== "/api/v1/session-catalog/children" && request.path !== "/api/v1/session-catalog/export") return undefined;
-      const known = new Headers(request.init?.headers).get("X-BoxTeam-Catalog-Revision");
+      const known = new Headers(request.init?.headers).get("X-Backyard-Catalog-Revision");
       requested.push({ path: request.path, revision: known });
       // Gateway 的旧镜像仍在；携带新 token 才会走原权威有界页。
       const fresh = published && known === "config-new";
@@ -427,6 +497,85 @@ describe("useSessionResourceExplorer 自动同步", () => {
     });
   }
 
+  test("定位取消时，已有子分支的目录确认仍可完成，根目录不报错", async () => {
+    const exportStarted = createDeferredResult<void>();
+    const releaseExport = createDeferredResult<void>();
+    let hold = false;
+    installGatewayFetch(withDefaultGatewayApiResponses(async (request) => {
+      if (request.path === "/api/v1/session-catalog/export") {
+        if (hold) {
+          exportStarted.release();
+          await releaseExport.promise;
+        }
+        return catalogReadResponse(request, { revision: "catalog-4", catalog_revision: 4, items: moveNodes });
+      }
+      if (request.path === "/api/v1/session-catalog/children") {
+        const parent = new URL(request.url).searchParams.get("parent_node_id");
+        return catalogChildrenResponse("catalog-4", moveNodes.filter(node => node.parent_node_id === parent), parent, 4);
+      }
+      return undefined;
+    }));
+    const { explorer, unmount } = await mountSessionResourceExplorerHarness({});
+    try {
+      await act(async () => { await explorer().loadBranch(TEST_GATEWAY_WORKSPACE_KEY, "fld_old"); });
+      const reveal = new AbortController();
+      await act(async () => {
+        hold = true;
+        const oldSelection = explorer().loadBranch(TEST_GATEWAY_WORKSPACE_KEY, null, false, 4, reveal.signal)
+          .catch((error: unknown) => error);
+        await exportStarted.promise;
+        reveal.abort();
+        releaseExport.release();
+        expect(await oldSelection).toBe(reveal.signal.reason);
+      });
+      expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)).toMatchObject({
+        catalog_revision: 4, loading: false, error: null,
+      });
+      expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:fld_old`)?.items.map(node => node.node_id))
+        .toEqual(["ses_move"]);
+    } finally {
+      releaseExport.release();
+      unmount();
+    }
+  });
+
+  test("子分支被接管时，迟到的整批目录刷新不向仍归它的根目录发布故障", async () => {
+    const childStarted = createDeferredResult<void>();
+    const releaseChild = createDeferredResult<void>();
+    let holdChild = false;
+    installGatewayFetch(withDefaultGatewayApiResponses(async ({ url, path }) => {
+      if (path !== "/api/v1/session-catalog/children") return undefined;
+      const query = new URL(url).searchParams;
+      const parent = query.get("parent_node_id");
+      if (holdChild && parent === "fld_old" && query.get("minimum_catalog_revision") === "4") {
+        childStarted.release();
+        await releaseChild.promise;
+      }
+      return catalogChildrenResponse("catalog-4", moveNodes.filter(node => node.parent_node_id === parent), parent, 4);
+    }));
+    const { explorer, unmount } = await mountSessionResourceExplorerHarness({});
+    try {
+      await act(async () => {
+        holdChild = true;
+        const older = explorer().reconcileCatalogBranches(TEST_GATEWAY_WORKSPACE_KEY, [null, "fld_old"], [],
+          { minimumCatalogRevision: 4 }).catch((error: unknown) => error);
+        await childStarted.promise;
+        await explorer().reconcileCatalogBranches(TEST_GATEWAY_WORKSPACE_KEY, ["fld_old"], [],
+          { minimumCatalogRevision: 3 });
+        releaseChild.release();
+        expect(await older).toBeInstanceOf(Error);
+      });
+      expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:root`)).toMatchObject({
+        catalog_revision: 4, loading: false, error: null,
+      });
+      expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:fld_old`)?.items.map(node => node.node_id))
+        .toEqual(["ses_move"]);
+    } finally {
+      releaseChild.release();
+      unmount();
+    }
+  });
+
   test("恢复的终态分支被新读取取代后保留新 confirmed，只由新读取清理回执", async () => {
     const runtime = createSessionCatalogOutboxTestRuntime();
     await runtime.runtime.submit(TEST_GATEWAY_WORKSPACE_REQUEST_TARGET, { kind: "create_folder", name: "恢复的目录" }, { baseCatalogRevision: 3 });
@@ -619,7 +768,7 @@ describe("useSessionResourceExplorer 自动同步", () => {
       const { path, init } = request;
       if (path.includes("/api/v1/session-catalog/breadcrumb/")) {
         const headers = new Headers(init?.headers);
-        reads.push({ gatewayId: headers.get("X-BoxTeam-Target-Gateway-Id"), workspaceId: headers.get("X-BoxTeam-Workspace-Id") });
+        reads.push({ gatewayId: headers.get("X-Backyard-Target-Gateway-Id"), workspaceId: headers.get("X-Backyard-Workspace-Id") });
         return catalogReadResponse(request, { items: [] });
       }
       if (path === "/api/v1/session-catalog/export") return catalogReadResponse(request, { revision: "r1", catalog_revision: 1, items: [] });
@@ -641,36 +790,33 @@ describe("useSessionResourceExplorer 自动同步", () => {
     } finally { act(() => renderer?.unmount()); }
   });
 
-  test("当前会话定位复用已加载的根分支，不重复读取目录", async () => {
+  test("当前会话定位复用根分支，同一 breadcrumb 下的缺失分支并行读取", async () => {
     const catalogRequests: string[] = [];
-    installGatewayFetch(withDefaultGatewayApiResponses((request) => {
+    const releaseChildren = createDeferredResult<void>();
+    let exportRequests = 0;
+    const nodes = [
+      { node_id: "folder-a", kind: "folder", name: "Folder A", parent_node_id: null, has_children: true },
+      { node_id: "folder-b", kind: "folder", name: "Folder B", parent_node_id: "folder-a", has_children: true },
+      { node_id: "session-a", kind: "session", name: "Session A", parent_node_id: "folder-b", session_id: "session-a" },
+    ];
+    installGatewayFetch(withDefaultGatewayApiResponses(async (request) => {
       const { path, url } = request;
-      if (path === "/api/v1/session-catalog/export") return catalogReadResponse(request, {
-        revision: "catalog", catalog_revision: 3,
-        items: [
-          { node_id: "folder-a", kind: "folder", name: "Folder A", has_children: true },
-          { node_id: "session-a", kind: "session", name: "Session A", session_id: "session-a", parent_node_id: "folder-a" },
-        ],
-      });
+      if (path === "/api/v1/session-catalog/export") {
+        exportRequests += 1;
+        return catalogReadResponse(request, { revision: "catalog", catalog_revision: 3, items: nodes });
+      }
       const parentNodeId = new URL(url).searchParams.get("parent_node_id");
       if (path.includes("/api/v1/session-catalog/breadcrumb/")) {
-        return catalogReadResponse(request, {
-          revision: "catalog", catalog_revision: 3,
-          items: [
-            { node_id: "folder-a", kind: "folder", name: "Folder A" },
-            { node_id: "session-a", kind: "session", name: "Session A", session_id: "session-a" },
-          ],
-        });
+        return catalogReadResponse(request, { revision: "catalog", catalog_revision: 3, items: nodes });
       }
       if (path.includes("/api/v1/session-catalog/children")) {
         catalogRequests.push(parentNodeId ?? "root");
+        if (parentNodeId !== null) await releaseChildren.promise;
         return catalogReadResponse(request, {
           revision: "catalog",
           catalog_revision: 3,
           parent_node_id: parentNodeId,
-          items: parentNodeId === "folder-a"
-            ? [{ node_id: "session-a", kind: "session", name: "Session A", session_id: "session-a" }]
-            : [{ node_id: "folder-a", kind: "folder", name: "Folder A", has_children: true }],
+          items: nodes.filter(node => node.parent_node_id === parentNodeId),
           cursor: null,
           total: 1,
         });
@@ -678,14 +824,25 @@ describe("useSessionResourceExplorer 自动同步", () => {
       return undefined;
     }));
 
-    const { unmount } = await mountSessionResourceExplorerHarness({
+    const { explorer, unmount } = await mountSessionResourceExplorerHarness({
       props: { apiPort: 49_407, currentSessionId: "session-a" },
       flushes: 3,
     });
 
-    expect(catalogRequests.filter((parent) => parent === "root")).toHaveLength(1);
-    expect(catalogRequests.filter((parent) => parent === "folder-a")).toHaveLength(1);
-    unmount();
+    try {
+      expect(catalogRequests).toEqual(["root", "folder-a", "folder-b"]);
+      expect(exportRequests).toBe(0);
+      await act(async () => {
+        releaseChildren.release();
+        await flushReactEffects();
+      });
+      expect(explorer().branches.get(`${TEST_GATEWAY_WORKSPACE_KEY}:folder-b`)?.items[0]?.session_id).toBe("session-a");
+      expect(explorer().expandedIds.has(`catalog:${TEST_GATEWAY_WORKSPACE_KEY}:folder-b`)).toBe(true);
+      expect(explorer().revealError).toBeNull();
+    } finally {
+      releaseChildren.release();
+      unmount();
+    }
   });
 
   test("当前会话不在已完成缓存分支时会自动重读，避免误报导航故障", async () => {
@@ -807,15 +964,13 @@ describe("useSessionResourceExplorer 自动同步", () => {
 
     await act(async () => {
       navigationResolvers[1](apiSuccessResponse({ revision: "new", nodes: [] }));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushReactEffects();
     });
     expect((latestNavigation as WorkspaceNavigationTree | null)?.revision).toBe("new");
 
     await act(async () => {
       navigationResolvers[0](apiSuccessResponse({ revision: "old", nodes: [] }));
-      await Promise.resolve();
-      await Promise.resolve();
+      await flushReactEffects();
     });
     expect((latestNavigation as WorkspaceNavigationTree | null)?.revision).toBe("new");
     act(() => renderer.unmount());

@@ -2,10 +2,10 @@ import { create, toJson, type JsonObject } from "@bufbuild/protobuf";
 import {
   BrowserClientMessageSchema,
   type BrowserClientMessage,
-} from "@boxteam/plugin-sdk/generated/boxteam/browser/v1/browser_input_pb.js";
+} from "@backyard/plugin-sdk/generated/backyard/browser/v1/browser_input_pb.js";
 import {
   BrowserServerMessageSchema,
-} from "@boxteam/plugin-sdk/generated/boxteam/browser/v1/browser_page_pb.js";
+} from "@backyard/plugin-sdk/generated/backyard/browser/v1/browser_page_pb.js";
 
 function assertPlainObject(value: unknown, label: string): asserts value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {

@@ -4,11 +4,12 @@ import { browserGatewayId, getBrowserUiSettings } from "../../../../web/src/hook
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { getSession } from '../../../../web/src/api.js';
-import { listGatewayWorkspaces, watchGatewayManagementTargets } from '../../../../web/src/gatewayApi.js';
+import { listGatewayWorkspaces, watchGatewayWorkspaceDirectory } from '../../../../web/src/gatewayApi.js';
 import { INITIAL_APP_STATE } from '../../../../web/src/hooks/app/appStateSeed.js';
 import { cloneMaps } from '../../../../web/src/state/appStateMaps.js';
-import { withFreshGatewayWorkspaceList } from '../../../../web/src/state/gatewayWorkspaceState.js';
+import { olderGatewayWorkspaceDirectory, withFreshGatewayWorkspaceList } from '../../../../web/src/state/gatewayWorkspaceState.js';
 import { createSessionCatalogOutboxRuntime } from '../../../../web/src/hooks/session/sessionCatalogOutboxRuntime.js';
+import type { SessionCatalogSnapshot } from '../../../../web/src/api/session/sessionCatalogOperations.js';
 import { useSessionCreationActions } from '../../../../web/src/hooks/session/lifecycle/useSessionCreationActions.js';
 import { useSessionCatalogActions } from '../../../../web/src/hooks/session/lifecycle/useSessionCatalogActions.js';
 import { useGatewayWorkspaceActivation } from '../../../../web/src/hooks/gatewayWorkspace/useGatewayWorkspaceActivation.js';
@@ -32,10 +33,11 @@ const runDirectoryTask = workspaceContext.runDirectoryTask;
 export function useNavigationRuntime(
   onSessionCreated: (session: Session, workspaceKey: string | null) => Promise<void>,
   onError: (message: string) => void,
-  refreshSessionOwner: (target: GatewayWorkspaceRequestTarget, signal: AbortSignal) => Promise<void>,
+  refreshSessionOwner: (target: GatewayWorkspaceRequestTarget, signal: AbortSignal,
+    update?: NonNullable<SessionCatalogSnapshot['node_update']>) => Promise<void>,
 ) {
   const [state, setState] = useState<AppState>(() => ({ ...cloneMaps(INITIAL_APP_STATE), apiPort: 0 }));
-  const { browserViewScope, gatewayWorkspaces, activeGatewayWorkspaceId, uiSettings, uiSettingsLoaded, workspaceSwitching } = state;
+  const { browserViewScope, gatewayWorkspaces, gatewayWorkspaceDirectoryCursor, activeGatewayWorkspaceId, uiSettings, uiSettingsLoaded, workspaceSwitching } = state;
   const lastNavigation = useRef({ gatewayWorkspaces, activeGatewayWorkspaceId, uiSettings });
   useLayoutEffect(() => {
     workspaceContext.setNavigationSwitching(workspaceSwitching);
@@ -47,11 +49,13 @@ export function useNavigationRuntime(
     lastNavigation.current = { gatewayWorkspaces, activeGatewayWorkspaceId, uiSettings };
     if (snapshot.gatewayId !== browserViewScope) return;
     workspaceContext.publish({ ...snapshot,
-      ...(gatewayWorkspaces !== previous.gatewayWorkspaces && gatewayWorkspaces !== snapshot.workspaces ? { workspaces: gatewayWorkspaces, error: null } : {}),
+      ...(gatewayWorkspaces !== previous.gatewayWorkspaces && gatewayWorkspaces !== snapshot.workspaces
+        && !olderGatewayWorkspaceDirectory(gatewayWorkspaceDirectoryCursor, snapshot.directoryCursor)
+        ? { workspaces: gatewayWorkspaces, directoryCursor: gatewayWorkspaceDirectoryCursor, error: null } : {}),
       ...(activeGatewayWorkspaceId !== previous.activeGatewayWorkspaceId ? { activeId: activeGatewayWorkspaceId } : {}),
       ...(uiSettingsLoaded && uiSettings !== previous.uiSettings ? { settings: uiSettings } : {}),
     });
-  }, [browserViewScope, gatewayWorkspaces, activeGatewayWorkspaceId, uiSettings, uiSettingsLoaded]);
+  }, [browserViewScope, gatewayWorkspaces, gatewayWorkspaceDirectoryCursor, activeGatewayWorkspaceId, uiSettings, uiSettingsLoaded]);
   const latestStateRef = useRef(state); latestStateRef.current = state;
   const readState = useCallback(() => latestStateRef.current, []);
   const setStatus = useCallback((status: string) => setState(previous => ({ ...previous, status })), []);
@@ -82,7 +86,8 @@ export function useNavigationRuntime(
       const target = directory.items.find(item => gatewayWorkspaceKey(item) === nextKey);
       const previous = current.gatewayWorkspaces.find(item => gatewayWorkspaceKey(item) === nextKey);
       setState(previous => {
-        const next = withFreshGatewayWorkspaceList(previous, directory.items);
+        if (olderGatewayWorkspaceDirectory(directory.directory_cursor, previous.gatewayWorkspaceDirectoryCursor)) return previous;
+        const next = withFreshGatewayWorkspaceList(previous, directory);
         if (!applySelection || previous.isBootstrapping || previous.workspaceSwitching || selectionIntent !== selectionIntentRef.current) return next;
         return { ...next, ...active, gatewayError: null,
           sessions: active.activeGatewayWorkspaceId === previous.activeGatewayWorkspaceId ? previous.sessions
@@ -120,10 +125,10 @@ export function useNavigationRuntime(
         if (!isCurrent()) return null;
         const active = activeGatewayWorkspaceFields(directory);
         const snapshot = workspaceContext.getSnapshot();
-        workspaceContext.publish({ ...snapshot, gatewayId: browserViewScope, workspaces: directory.items,
+        workspaceContext.publish({ ...snapshot, gatewayId: browserViewScope, workspaces: directory.items, directoryCursor: directory.directory_cursor,
           activeId: active.activeGatewayWorkspaceId, loading: false, error: null });
         setState(previous => ({
-          ...withFreshGatewayWorkspaceList(previous, directory.items), ...active, browserViewScope,
+          ...withFreshGatewayWorkspaceList(previous, directory), ...active, browserViewScope,
           sessions: previous.sessionsByWorkspace.get(active.activeGatewayWorkspaceId ?? '') ?? [],
           isBootstrapping: false, gatewayError: null,
         }));
@@ -171,38 +176,26 @@ export function useNavigationRuntime(
   useEffect(() => {
     if (!gatewayReady) return;
     const subscription = new AbortController();
-    let revision: number | undefined;
-    let refresh: Promise<void> | undefined;
-    void watchGatewayManagementTargets(0, snapshot => {
-      if (revision === snapshot.revision) return;
-      revision = snapshot.revision;
-      if (refresh) return;
-      refresh = runDirectoryTask(async () => {
-        let observed: number | undefined;
-        do {
-          if (subscription.signal.aborted) return;
-          observed = revision;
-          const selection = workspaceContext.selectionVersion();
-          let registry: GatewayWorkspaceList;
-          try {
-            registry = await listGatewayWorkspaces(0, { signal: subscription.signal });
-          } catch (cause) {
-            if (!subscription.signal.aborted && observed === revision) workspaceContext.reportDirectoryFailure(cause);
-            throw cause;
-          }
-          if (!subscription.signal.aborted && observed === revision) {
-            const active = workspaceContext.getSnapshot().activeId;
-            workspaceContext.applyDirectory(registry, registry.items.some(item => gatewayWorkspaceKey(item) === active) ? undefined : selection);
-          }
-        } while (observed !== revision);
-      }).catch(cause => {
-        if (!subscription.signal.aborted) reportError(String(cause));
-      }).finally(() => { refresh = undefined; });
+    let pending: { directory: GatewayWorkspaceList; selection: number } | undefined;
+    void watchGatewayWorkspaceDirectory(0, directory => {
+      const queued = pending !== undefined;
+      pending = { directory, selection: workspaceContext.selectionVersion() };
+      if (queued) return;
+      void runDirectoryTask(async () => {
+        const update = pending;
+        pending = undefined;
+        if (!update || subscription.signal.aborted) return;
+        const current = workspaceContext.getSnapshot();
+        if (update.directory.directory_cursor && update.directory.directory_cursor === current.directoryCursor && !current.error) return;
+        if (olderGatewayWorkspaceDirectory(update.directory.directory_cursor, readState().gatewayWorkspaceDirectoryCursor)) return;
+        const stillListed = update.directory.items.some(item => gatewayWorkspaceKey(item) === current.activeId);
+        workspaceContext.applyDirectory(update.directory, stillListed ? undefined : update.selection);
+      }).catch(cause => { if (!subscription.signal.aborted) reportError(String(cause)); });
     }, subscription.signal).catch(cause => {
       if (!subscription.signal.aborted) reportError(String(cause));
     });
     return () => subscription.abort();
-  }, [gatewayReady, reportError]);
+  }, [gatewayReady, readState, reportError]);
   const refreshGatewayWorkspaceStatuses = useCallback(async () => { await refreshSessions(); }, [refreshSessions]);
   const orchestration = useWorkspaceRefreshOrchestration({
     apiPort: 0, gatewayWorkspaces: state.gatewayWorkspaces, setState, refreshSessions,

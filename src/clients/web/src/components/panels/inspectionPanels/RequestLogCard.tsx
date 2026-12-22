@@ -221,7 +221,7 @@ function UpstreamAttemptCard({
             <pre>{prettyJson(attempt.response)}</pre>
           </section>
           {attempt.error ? (
-            <section className="bt-error-notice">
+            <section className="bkyd-error-notice">
               <strong>{t("inspection.request.upstreamError")}</strong>
               <pre>{prettyJson(attempt.error)}</pre>
             </section>

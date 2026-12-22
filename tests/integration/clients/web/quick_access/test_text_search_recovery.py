@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
-from boxteam_process_runtime import bounded_command_args
+from backyard_process_runtime import bounded_command_args
 
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
@@ -30,7 +30,7 @@ from tests.support.workspaces import (
 
 @pytest.fixture
 def recovery_assets(request: pytest.FixtureRequest) -> Path:
-    prepared = os.getenv("BOXTEAM_TEXT_SEARCH_RECOVERY_ASSETS")
+    prepared = os.getenv("BACKYARD_TEXT_SEARCH_RECOVERY_ASSETS")
     assets = source_workbench_assets(request, prepared)
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     with (assets / "out/main.js").open("rb") as main:
@@ -59,7 +59,7 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
     workspaces = [prepare_test_workspace(workspace_root=root / name, template_root=template, template_items=()) for name in ("A", "B")]
     for target in workspaces:
         install_test_workspace_config(workspace_root=target, config_path=Path(integration_workspace_config_path),
-                                      schema_path=root / ".boxteam/workspace_schema.jsonc")
+                                      schema_path=root / ".bkyd/workspace_schema.jsonc")
         (target / "recover.txt").write_text(f"textrecovery {target.name} original\n", encoding="utf-8")
         (target / "cancel.txt").write_text(f"textcancel {target.name} original\n", encoding="utf-8")
         (target / "stale.txt").write_text(f"textstale {target.name} original\n" * (520 if target.name == "A" else 1), encoding="utf-8")
@@ -67,18 +67,18 @@ async def test_text_branch_failure_remote_cancel_and_explicit_retry(
             for query in ("identityretry", "identityeditor", "identityafter")), encoding="utf-8")
     gateway = start_gateway_process(workspace_root=workspaces[0], default_backend_url=None, port=search_gateway_port,
         asgi_app="tests.integration.clients.web.quick_access.query_gateway_fixture:app",
-        boxteam_home=context.boxteam_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
-        extra_env={"BOXTEAM_WEB_ASSETS": str(recovery_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
+        backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
+        extra_env={"BACKYARD_WEB_ASSETS": str(recovery_assets), "LITELLM_LOCAL_MODEL_COST_MAP": "true"})
     output = context.artifacts_dir / f"text-{scenario}.json"
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "120", "--",
                "node", "tests/integration/clients/web/quick_access/text_search_recovery.mjs"]
     try:
         with chromium_temporary_environment(context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(subprocess.run, command, cwd=context.project_root,
-                env={**os.environ, **temporary, "BOXTEAM_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
-                     "BOXTEAM_BROWSER_RESULT_PATH": str(output), "BOXTEAM_RECOVERY_WORKSPACE_B": str(workspaces[1]),
-                     "BOXTEAM_RECOVERY_WORKSPACE_A": str(workspaces[0]),
-                     "BOXTEAM_TEXT_SEARCH_SCENARIO": scenario,
+                env={**os.environ, **temporary, "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",
+                     "BACKYARD_BROWSER_RESULT_PATH": str(output), "BACKYARD_RECOVERY_WORKSPACE_B": str(workspaces[1]),
+                     "BACKYARD_RECOVERY_WORKSPACE_A": str(workspaces[0]),
+                     "BACKYARD_TEXT_SEARCH_SCENARIO": scenario,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium}, capture_output=True, timeout=135, check=False)
         (context.artifacts_dir / "browser.stdout.raw").write_bytes(completed.stdout)
         (context.artifacts_dir / "browser.stderr.raw").write_bytes(completed.stderr)

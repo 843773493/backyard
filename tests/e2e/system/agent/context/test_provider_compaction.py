@@ -78,9 +78,9 @@ def provider_compaction_config(e2e_workspace_config_path: str) -> None:
     # KILO 实际模型目录声明的输入容量；只用于本地预算，不增加请求输出上限。
     options = config["profiles"]["provider.backup_1"]["settings"]["model_options"]
     options["api_mode"]["model_info"]["max_input_tokens"] = 1048576
-    settings["llm"]["model_plans"]["default"] = {
+    settings["llm"]["model_plans"]["default"].update({
         "primary": {"provider_id": "backup_1", "model_id": "default"}, "fallbacks": [],
-    }
+    })
     path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
@@ -88,7 +88,7 @@ async def _checkpoint(
     workspace: Path, owner: MutationIntentOwner,
 ) -> tuple[list[AnyMessage], dict]:
     """只经正式 Saver 冷读；不替产品生成或修补历史。"""
-    saver = RolloutCheckpointSaver(sessions_dir=workspace / ".boxteam" / "sessions")
+    saver = RolloutCheckpointSaver(sessions_dir=workspace / ".bkyd" / "sessions")
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         checkpoint = await saver.aget_tuple(cast(RunnableConfig, build_checkpoint_config(owner.thread_id)))
         assert checkpoint is not None
@@ -209,7 +209,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     assert compact["summarized_message_count"] == 0 and "history_file_path" not in compact
     scheduled, _scheduled_channels = await _checkpoint(workspace, owner)
     assert messages_to_dict(scheduled) == messages_to_dict(before)
-    saver = RolloutCheckpointSaver(sessions_dir=workspace / ".boxteam" / "sessions")
+    saver = RolloutCheckpointSaver(sessions_dir=workspace / ".bkyd" / "sessions")
     assert compact["task_id"]
     async with asyncio.timeout(180):
         while True:
@@ -248,7 +248,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     assert ordinary[-2].content == "执行已安排的压缩，只回复 COMPACTED_OK，不要调用工具。"
     assert ordinary[-1].type == 'ai' and ordinary[-1].text.strip() == "COMPACTED_OK"
     assert not covered_ids & {canonical_message_anchor(message) for message in messages}
-    resolver = get_session_path_resolver(workspace / ".boxteam" / "sessions")
+    resolver = get_session_path_resolver(workspace / ".bkyd" / "sessions")
     session_node = resolver.resolve_session_node(session_id)
     thread_node = resolver.resolve_thread_node(session_id, thread_id)
     history_file = session_node / "context" / thread_id / "history.md"
@@ -277,7 +277,7 @@ async def test_real_provider_compacts_product_history_and_resumes_after_restart(
     assert cold["items"] == live["items"]
     cold_messages, _cold_channels = await _checkpoint(workspace, owner)
     assert messages_to_dict(cold_messages) == messages_to_dict(messages)
-    cold_saver = RolloutCheckpointSaver(sessions_dir=workspace / ".boxteam" / "sessions")
+    cold_saver = RolloutCheckpointSaver(sessions_dir=workspace / ".bkyd" / "sessions")
     assert cold_saver._storage.compactions.read(session_id, thread_id, frozen.candidate_id) == frozen
     assert cold_saver._storage.compactions.read_result(session_id, thread_id, frozen.candidate_id) == result
     assert await _audit_log_api(client, session_node, session_id, artifacts, phase="cold") == logs

@@ -46,10 +46,10 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
     try:
         async with httpx.AsyncClient(base_url=base_url, timeout=45, headers=LOCAL_TOKEN_HEADERS, trust_env=False) as client:
             a = read_workspace_id(root)
-            a_headers = {"X-BoxTeam-Workspace-Id": a}
+            a_headers = {"X-Backyard-Workspace-Id": a}
 
             async def health(workspace_id: str) -> dict[str, object]:
-                response = await client.get("/api/v1/health", headers={"X-BoxTeam-Workspace-Id": workspace_id})
+                response = await client.get("/api/v1/health", headers={"X-Backyard-Workspace-Id": workspace_id})
                 assert response.status_code == 200, response.text
                 return response.json()
 
@@ -105,8 +105,8 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 print(f"共享工作区首个业务健康验证完成: {(time.monotonic() - started) * 1000:.0f} ms")
                 assert b_ready["process_id"] == initial["process_id"]
                 assert b_ready["backend_generation"] == initial["backend_generation"]
-                b_headers = {"X-BoxTeam-Workspace-Id": b}
-                backend_log, = (root.parent / "boxteam-home/state/logs/backend").glob("local-backend-*.log")
+                b_headers = {"X-Backyard-Workspace-Id": b}
+                backend_log, = (root.parent / "backyard-home/state/logs/backend").glob("local-backend-*.log")
                 with backend_log.open(encoding="utf-8") as access_log:
                     access_log.seek(0, os.SEEK_END)
                     receipt = await client.get("/api/gateway/workspaces", params={"check_health": "false"})
@@ -137,7 +137,7 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 }))
                 assert (await navigation(subscription_id=2))["workspace_id"] == b
                 await socket.send(json.dumps({"type": "unsubscribe", "subscription_id": 2}))
-                metadata = member_root / ".boxteam"
+                metadata = member_root / ".bkyd"
                 previous_mode = S_IMODE(metadata.stat().st_mode)
                 try:
                     if os.name == "posix":
@@ -172,7 +172,7 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 assert (await health(a))["backend_generation"] == initial["backend_generation"]
                 assert (member_root / "keep.txt").read_text(encoding="utf-8") == "独立的工作区数据"
 
-                with AttachmentMaintenanceLock(member_root / ".boxteam/attachments", exclusive=True):
+                with AttachmentMaintenanceLock(member_root / ".bkyd/attachments", exclusive=True):
                     failed = await client.post("/api/gateway/workspaces/local", json={"root_path": str(member_root)})
                     assert failed.status_code == 500, failed.text
                     assert (await health(a))["process_id"] == initial["process_id"]
@@ -190,7 +190,7 @@ async def test_local_member_lifecycle_keeps_sibling_stream_and_process(
                 assert "A 仍可观察" in (await client.get("/api/v1/sessions", headers=a_headers)).text
 
                 if os.name == "posix":
-                    state_path = root.parent / "boxteam-home/state/gateway/gateway.sqlite"
+                    state_path = root.parent / "backyard-home/state/gateway/gateway.sqlite"
                     with closing(sqlite3.connect(f"{state_path.as_uri()}?mode=ro", uri=True)) as state:
                         def registry_revision() -> int:
                             row, = state.execute("SELECT revision FROM registry_meta WHERE registry_key='workspace'").fetchone()

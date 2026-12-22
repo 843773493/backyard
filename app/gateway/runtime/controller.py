@@ -9,7 +9,7 @@ from typing import Literal
 
 import httpx
 
-from app.core.failures import failure_detail
+from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.identifier import create_uuid_hex
 from app.gateway.auth import LOCAL_TOKEN
@@ -34,8 +34,6 @@ from app.schemas.gateway.lifecycle import (
     GatewayRuntimeRestartResultDTO,
     GatewayRuntimeStateResultDTO,
 )
-from app.schemas.gateway.workspace_identity import GatewaySearchWorkspaceOwnerDTO
-from app.schemas.gateway.workspaces import GatewayWorkspaceListDTO
 from app.schemas.internal_v2.config import (
     ConfigPendingHealthProofRequest,
     ConfigRestartCandidateDTO,
@@ -94,18 +92,23 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 async with asyncio.timeout(self._drain_timeout_seconds):
                     for target in targets:
                         status = await self._runtime_status(target, request_id=request_id)
-                        if (
-                            status["lifecycle_state"] != "ready" or self._parse_blockers(status["blockers"], target)
-                            or self._route_reference_blockers(target.workspace_id)
-                        ):
+                        if status["lifecycle_state"] != "ready" or self._parse_blockers(status["blockers"], target):
                             return False
                     for target in targets:
                         draining.append(target)
                         status = await self._runtime_action(target, "/api/v1/runtime/drain", request_id=request_id)
                         if self._parse_blockers(status["blockers"], target):
                             return False
-                    if any(self._route_reference_blockers(target.workspace_id) for target in targets):
-                        return False
+                    loop = asyncio.get_running_loop()
+                    deadline = loop.time() + self._connection_drain_timeout_seconds
+                    while any(any(self._registry.route_reference_counts(target.key, include_observations=False))
+                              for target in targets):
+                        if loop.time() >= deadline:
+                            return False
+                        await asyncio.sleep(self._drain_poll_interval_seconds)
+                # 已确认业务空闲。终止实时观察，让页面在新 Gateway 上从原游标重连。
+                for target in targets:
+                    self._registry.invalidate_route(target.key)
                 # 由同一进程交付退出意图，响应丢失时也不会暂停接单后继续运行。
                 await request_shutdown()
                 self._installation_stopping = True
@@ -318,6 +321,11 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 f"{target.backend_url.rstrip('/')}/api/internal/workspaces/{target.workspace_id}/config/managed-restart",
                 headers={**self._backend_headers(request_id, target.workspace_id), "X-Local-Token": get_gateway_local_token()},
             )
+            if response.status_code == 409:
+                detail = response.json().get("detail")
+                if isinstance(detail, str):
+                    # 只沿已认证的原配置 owner 传递已公开的预检原因。
+                    raise mark_public_failure(ValueError(detail), detail)
             response.raise_for_status()
         return ConfigRestartPreparationDTO.model_validate(self._response_data(response)).candidate
 
@@ -362,8 +370,8 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         return {
             "X-Local-Token": LOCAL_TOKEN,
             "X-Request-ID": request_id,
-            "X-BoxTeam-Workspace-Id": workspace_id,
-            "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+            "X-Backyard-Workspace-Id": workspace_id,
+            "X-Backyard-Gateway-Id": self._registry.gateway_id,
         }
 
     @staticmethod
@@ -456,12 +464,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
             "gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "status": data["status"],
             "backend_generation": data.get("backend_generation"), "affected_workspace_ids": affected,
             "blockers": blockers,
-            "workspaces": GatewayWorkspaceListDTO(
-                active_workspace=GatewaySearchWorkspaceOwnerDTO(
-                    gateway_id=self._registry.active_workspace[0], workspace_id=self._registry.active_workspace[1],
-                ) if self._registry.active_workspace is not None else None,
-                items=await self._registry.list_dtos(),
-            ),
+            "workspaces": await self._registry.workspace_directory(),
         }
         return GatewayRuntimeRestartResultDTO.model_validate({**result, "forced": forced}) if restart else GatewayRuntimeStateResultDTO.model_validate(result)
 
@@ -537,7 +540,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 ),
                 headers={
                     **self._registry.target_request_headers(target),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                 },
             )
             response.raise_for_status()
@@ -566,7 +569,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 json=self._remote_group_request(target, group_request, connection_id=connection_id),
                 headers={
                     **self._registry.target_request_headers(target, gateway_connection_id=connection_id),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                     "X-Request-ID": request_id,
                 },
             )
@@ -597,7 +600,7 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
                 json=self._remote_group_request(target, group_request, connection_id=connection_id),
                 headers={
                     **self._registry.target_request_headers(target, gateway_connection_id=connection_id),
-                    "X-BoxTeam-Gateway-Id": self._registry.gateway_id,
+                    "X-Backyard-Gateway-Id": self._registry.gateway_id,
                     "X-Request-ID": request_id,
                 },
             )

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import NoReturn
 
 import pytest
-from boxteam_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.failures import failure_message
 from fastapi import FastAPI, HTTPException
 from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
@@ -257,7 +257,7 @@ def test_operation_receipt_projects_native_workspace_and_request_gateway(
     stored_operation: tuple[TestClient, WorkspaceStateStore, McpConnectionOperationDTO], gateway_id: str | None,
 ) -> None:
     client, _, original = stored_operation
-    headers = {"X-BoxTeam-Gateway-Id": gateway_id} if gateway_id is not None else {}
+    headers = {"X-Backyard-Gateway-Id": gateway_id} if gateway_id is not None else {}
     response = client.get(BASE + f"/{OPERATION_ID}", headers=headers)
     assert response.status_code == 200, response.text
     body = response.json()

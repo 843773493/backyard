@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from app.api import messages as messages_api
 from app.api import sessions as sessions_api
 from app.core.exceptions import NotFoundError
+from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
 from app.schemas.internal_v2.pending_request import PendingRequestWithdrawalRequest
 from app.schemas.internal_v2.session_resource import SessionResourceControlRequest
 
@@ -30,7 +31,7 @@ class _FakeJobService:
     async def list_pending(self, session_id: str, *, thread_id=None):
         raise CATALOG_KEY_ERROR
 
-    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids):
+    async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids, for_edit=False):
         raise CATALOG_KEY_ERROR
 
 
@@ -48,6 +49,7 @@ class _FakeMessageService:
 @pytest.fixture
 def read_session_service():
     class ReadSessionService:
+        workspace_id = "workspace-test"
         @asynccontextmanager
         async def session_read_admission(self, session_id: str):
             yield
@@ -74,7 +76,7 @@ class _FakeTraceSessionService:
 
 
 class _FakeLlmLogService:
-    def list_session_log_summaries(self, session_id: str):
+    def list_session_log_summaries(self, session_id: str, **_options):
         raise CATALOG_KEY_ERROR
 
 
@@ -228,14 +230,18 @@ async def test_list_session_traces_maps_missing_session_to_404() -> None:
 
 @pytest.mark.asyncio
 async def test_llm_request_logs_maps_missing_session_to_404(read_session_service) -> None:
-    with pytest.raises(HTTPException) as captured:
-        await sessions_api.list_session_llm_request_logs(
-            MISSING,
-            _="local",
-            request_id="req",
-            llm_request_log_reader=_FakeLlmLogService(),
-            sessions=read_session_service,
-        )
+    token = set_current_gateway_id("gateway_0123456789abcdef0123456789abcdef")
+    try:
+        with pytest.raises(HTTPException) as captured:
+            await sessions_api.list_session_llm_request_logs(
+                MISSING,
+                _="local",
+                request_id="req",
+                llm_request_log_reader=_FakeLlmLogService(),
+                sessions=read_session_service,
+            )
+    finally:
+        reset_current_gateway_id(token)
 
     assert captured.value.status_code == 404
 

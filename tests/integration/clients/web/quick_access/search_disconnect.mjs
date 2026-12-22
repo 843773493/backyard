@@ -7,7 +7,7 @@ import { build } from '../../../../support/workbench/build.mjs';
 const [url, suffix, artifacts] = process.argv.slice(2);
 await build({ stdin: { contents: `
   import { streamFederatedSearch } from './src/clients/web/src/api/stream/federatedSearch.ts';
-  import { FederatedSearchRequest } from './src/clients/web/src/types/protocol_generated/boxteam/search/v1/public.ts';
+  import { FederatedSearchRequest } from './src/clients/web/src/types/protocol_generated/backyard/search/v1/public.ts';
   export async function exercise(suffix) {
     const originalFetch = globalThis.fetch, events = [];
     const release = () => originalFetch('/release/browser');

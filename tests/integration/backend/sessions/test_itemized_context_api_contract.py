@@ -25,7 +25,6 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 )
 from app.services.infrastructure.rollout_context.runtime.detail_manifest import (
     DetailUnavailableError,
-    detail_relative_path,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     RolloutNotMaterializedError,
@@ -48,6 +47,7 @@ from tests.support.processes.workspace import (
     close_backend_process,
     start_backend_process,
 )
+from tests.support.rollout.detail_payloads import DetailPayload
 from tests.support.rollout.itemized_projection import (
     register_projection_draft,
 )
@@ -90,7 +90,7 @@ async def context_source(integration_client, integration_workspace_root_path, in
     assert response.status_code == 200, response.text
     session = response.json()["data"]
     session_id = session["session_id"]
-    sessions = Path(integration_workspace_root_path) / ".boxteam/sessions"
+    sessions = Path(integration_workspace_root_path) / ".bkyd/sessions"
     with RolloutCheckpointSaver(sessions) as saver:
         turn_id = seed_dispatch_history(saver, session_id, registry=inspection_resource_registry)
         seed_dispatch_overlay(saver, session_id)
@@ -305,7 +305,7 @@ async def test_frozen_selection_http_and_active_history_survive_backend_restart(
     assert len(pages) > 1
     assert saver.read_canonical_items(session_id, saver._storage.storage.main_thread_id(session_id)) == canonical_before
     assert {ref["display_uri"] for ref in items[0]["resource_refs"]} == {
-        "boxteam://workspace/test/resources/skills/inspection/SKILL.md", None,
+        "backyard://workspace/test/resources/skills/inspection/SKILL.md", None,
     }
     assert len({ref["provenance_ref"]["token"] for ref in items[0]["resource_refs"]}) == 2
     assert "CURRENT_RESOURCE" not in json.dumps(items)
@@ -787,13 +787,14 @@ async def test_context_http_reads_selection_without_request_source_body(
     source = next(
         entry for entry in snapshot.selection if entry.base_delta_role == "base"
     )
-    sessions = Path(integration_workspace_root_path) / ".boxteam/sessions"
+    sessions = Path(integration_workspace_root_path) / ".bkyd/sessions"
     thread_root = get_session_path_resolver(sessions).resolve_thread_node(
         session_id, source.detail_ref.thread_id
     )
-    path = thread_root / detail_relative_path(source.detail_ref)
+    path = DetailPayload(thread_root, source.detail_ref)
     retained = context_artifacts / f"retained-{source.detail_ref.detail_id}"
-    path.rename(retained)
+    retained.write_bytes(path.read())
+    path.replace(None)
     try:
         items, _ = await _read_pages(
             integration_client, _resource(session, snapshot), context_artifacts
@@ -805,9 +806,9 @@ async def test_context_http_reads_selection_without_request_source_body(
                 saver._storage.storage.main_thread_id(session_id),
                 snapshot.as_sealed_plan(),
             )
-        assert isinstance(failure.value.__cause__, FileNotFoundError)
+        assert "正文缺失" in str(failure.value)
     finally:
-        retained.rename(path)
+        path.replace(retained.read_bytes())
 
 
 @pytest.mark.asyncio

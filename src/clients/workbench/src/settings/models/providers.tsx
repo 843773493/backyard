@@ -1,6 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
-import { ConfigurationEntities, definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../../web/src/components/settings/ConfigurationEntities.js';
-import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import { ConfigurationEntities } from '../../../../web/src/components/settings/ConfigurationEntities.js';
+import { definitionObject, definitionValue, localProfilePath, type ConfigurationSelector } from '../../../../web/src/components/settings/configurationDefinition.js';
+import type { ConfigModelInspectionDTO, ConfigProviderInspectionDTO, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { ModelConnectionProbe } from '../../../../web/src/components/settings/ModelConnectionProbe.js';
 import type { CatalogChoice } from '../../../../web/src/components/settings/ModelCatalogSelect.js';
 import { equals } from '../../../upstream/src/vs/base/common/objects.js';
@@ -94,6 +95,7 @@ export class ProviderSettings extends Disposable {
         gateway_connection_id: this.source.location.gateway_connection_id }} catalogSignal={this.lifetime.signal}
       onProviderTemplate={(id, choice) => this.actions.run(() => this.selectProvider(id, choice))}
       onAddModel={(id, model) => this.actions.run(() => this.addModel(id, model))}
+      onRemoveModel={(id, modelId) => this.actions.run(() => this.removeModel(id, modelId))}
       onShowActions={(id, modelId, anchor) => this.actions.run(() => this.showDefinitionActions(id, modelId, anchor))}
       onConnectionCommit={id => this.actions.run(() => this.commitConnection(id))}
       renderModelProbe={(id, providerName, models, selectedModelId, content) => <ModelConnectionProbe key={id} providerId={id} providerName={providerName} models={models} content={content}
@@ -102,8 +104,8 @@ export class ProviderSettings extends Disposable {
             gateway_connection_id: this.source.location.gateway_connection_id },
           jsonc: this.source.model.textEditorModel!.getValue(), version: this.source.model.textEditorModel!.getVersionId(),
           dirty: this.source.model.isDirty(), signal: this.lifetime.signal, connectionCommit: this.connectionCommits.get(id) ?? 0,
-          autoDiscover: this.storage.getBoolean('boxteam.settings.autoDiscoverModels', StorageScope.PROFILE, true),
-          onAutoDiscover: enabled => { this.storage.store('boxteam.settings.autoDiscoverModels', enabled, StorageScope.PROFILE, StorageTarget.USER); this.actions.refresh(); },
+          autoDiscover: this.storage.getBoolean('backyard.settings.autoDiscoverModels', StorageScope.PROFILE, true),
+          onAutoDiscover: enabled => { this.storage.store('backyard.settings.autoDiscoverModels', enabled, StorageScope.PROFILE, StorageTarget.USER); this.actions.refresh(); },
         }} onImport={(items, version) => {
           this.check();
           if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', id));
@@ -266,7 +268,6 @@ export class ProviderSettings extends Disposable {
   private showDefinitionActions(id: string, modelId: string | undefined, anchor: HTMLElement): void {
     const draft = this.source.readDraft();
     const enabled = this.source.document.writable;
-    const path = ['llm', 'providers', id, ...(modelId === undefined ? [] : ['models', modelId])];
     const actions = modelId === undefined ? [toAction({ id: 'settings.provider.copy',
       label: t('configuration.node.copyProvider'), enabled, run: () => this.actions.run(() => this.copyDefinition(id)) })] : [toAction({ id: 'settings.model.copy',
       label: t('configuration.entities.copyModel'), enabled, run: () => this.actions.run(() => this.copyDefinition(id, modelId)) })];
@@ -274,9 +275,9 @@ export class ProviderSettings extends Disposable {
       id: 'settings.model.createPlan', label: t('configuration.plan.fromModel'), enabled,
       run: () => this.actions.run(() => this.actions.createPlan({ provider_id: id, model_id: modelId })),
     }));
-    if (definitionValue(draft, ['settings', 'workspace', ...path]) !== undefined) actions.push(toAction({ id: 'settings.definition.remove', enabled,
-      label: t(modelId !== undefined ? 'configuration.entities.removeModel' : 'configuration.entities.removeProvider'),
-      run: () => this.actions.run(() => modelId === undefined ? this.removeProvider(id) : this.removeModel(id, modelId)) }));
+    if (modelId === undefined && definitionValue(draft, ['settings', 'workspace', 'llm', 'providers', id]) !== undefined) actions.push(toAction({
+      id: 'settings.definition.remove', enabled, label: t('configuration.entities.removeProvider'),
+      run: () => this.actions.run(() => this.removeProvider(id)) }));
     this.menus.showContextMenu({ getAnchor: () => anchor, getActions: () => actions });
   }
   private async setSecret(id: string, modelId?: string): Promise<void> {
@@ -339,9 +340,15 @@ export class ProviderSettings extends Disposable {
     this.selectedId = copy.provider_id; this.selectedModelId = copy.model_id ?? undefined; this.actions.refresh();
   }
   private async removeModel(providerId: string, modelId: string): Promise<void> {
+    const version = this.source.model.textEditorModel!.getVersionId();
     const confirmed = await this.dialogs.confirm({ type: 'warning', message: t('configuration.entities.confirmRemove', `${providerId} / ${modelId}`),
       detail: t('configuration.entities.removeModelBoundary'), primaryButton: t('configuration.entities.removeModel') });
-    this.check(); if (confirmed.confirmed) this.source.editPath(['llm', 'providers', providerId, 'models', modelId], undefined);
+    this.check();
+    if (!confirmed.confirmed) return;
+    if (this.source.model.textEditorModel!.getVersionId() !== version) throw new Error(t('configuration.entities.definitionChanged', modelId));
+    this.source.editPath(['llm', 'providers', providerId, 'models', modelId], undefined);
+    if (this.selectedId === providerId && this.selectedModelId === modelId) this.selectedModelId = undefined;
+    this.actions.refresh();
   }
 
   private async removeProvider(id: string): Promise<void> {

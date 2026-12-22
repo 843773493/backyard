@@ -148,7 +148,7 @@ def test_interrupted_publish_points_to_same_explicit_recovery(tmp_path: Path) ->
 def test_publish_rejects_source_changed_during_candidate_conversion(
     source: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / ".boxteam/session-control.sqlite"
+    target = tmp_path / ".bkyd/session-control.sqlite"
     target.parent.mkdir()
     with closing(sqlite3.connect(target)) as original:
         source.backup(original)

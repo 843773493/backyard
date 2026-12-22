@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from app.abstractions.background_task_registry import BackgroundTaskRegistryProtocol
+from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_lifecycle_gate import SessionLifecycleGate
 from app.core.shielded_cleanup import run_sync_shielded
@@ -28,6 +29,13 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
 from app.services.infrastructure.rollout_context.checkpoint.writer import (
     RolloutAppendWriter,
 )
+from app.services.infrastructure.rollout_context.operations.history_schedule import (
+    HISTORY_PRUNE_BATCH,
+    HISTORY_PRUNE_INTERVAL,
+    HistoryPruneDue,
+    RolloutHistorySchedule,
+    history_schedule_path,
+)
 from app.services.infrastructure.rollout_context.runtime.composer import (
     ContextPlanComposer,
 )
@@ -36,6 +44,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.activat
 )
 from app.services.infrastructure.rollout_context.runtime.detail_store import (
     ContextPlanDetailStore,
+)
+from app.services.infrastructure.rollout_context.storage.primitives import (
+    RolloutNotMaterializedError,
 )
 from app.services.infrastructure.rollout_context.store import RolloutContextStore
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
@@ -66,11 +77,13 @@ class RolloutCheckpointRuntime:
         self.sessions_dir = Path(sessions_dir).resolve()
         self._path_resolver = get_session_path_resolver(self.sessions_dir)
         self._lifecycle_gate = SessionLifecycleGate(self.sessions_dir)
+        self._history_schedule = RolloutHistorySchedule(history_schedule_path(self.sessions_dir))
         self.serde = serde or JsonPlusSerializer()
         self.storage = RolloutContextStore(
             self.sessions_dir,
             serde=self.serde,
             message_codec=LangChainMessageCodec(),
+            register_history_prune=self._history_schedule.register,
             attachment_ref_projector=attachment_store.project_attachment if attachment_store is not None else None,
         )
         self.append_writer = RolloutAppendWriter(
@@ -97,53 +110,126 @@ class RolloutCheckpointRuntime:
         )
 
     async def prune_rollout_history_storage(self, *, background_tasks: BackgroundTaskRegistryProtocol) -> int:
-        """按 catalog 回收已结清的运行状态和无引用详情。"""
+        """尝试一批到期 Thread，单条故障不会妨碍其他候选。"""
+        now = datetime.now(UTC)
+        failures: list[Exception] = []
+        try:
+            await self._bootstrap_history_prune(now)
+        except Exception as error:  # noqa: BLE001 - 补登记故障进入相同维护错误回执。
+            failures.append(error)
         removed = 0
-        expired_before = datetime.now(UTC)
-        nodes = await run_sync_shielded(self._path_resolver.list_nodes, kind="session")
-        for node in nodes:
-            async with self._lifecycle_gate.shared(node.node_id):
-                try:
-                    current = await run_sync_shielded(self._path_resolver.get_node, node.node_id)
-                except KeyError:
-                    # 列举后进入删除的会话由原删除owner回收整个节点。
-                    continue
-                if current.state != "active":
-                    continue
-                owners = await run_sync_shielded(
-                    self.storage.checkpoints.list_checkpoint_owners, session_id=node.node_id,
-                )
-                if not owners:
-                    continue
-                # Session 共享准入期间，后台任务不能新登记或重新领取。
-                tasks = await run_sync_shielded(background_tasks.list_handles, node.node_id)
-                active_tasks: dict[str, list[str]] = {}
-                for task in tasks:
-                    active_tasks.setdefault(task.thread_id, []).append(task.task_id)
-                for owner in owners:
-                    removed += await run_sync_shielded(
-                        self.storage.compactions.retire_settled, owner.session_id, owner.thread_id,
-                        active_task_ids=active_tasks.get(owner.thread_id, ()),
-                    )
-                    removed += await run_sync_shielded(
-                        self.storage.checkpoints.retire_settled_checkpoint_runtime, owner.session_id, owner.thread_id,
-                    )
-                    removed += await run_sync_shielded(
-                        self.saver.retire_settled_request_replays, owner.session_id, owner.thread_id,
-                        now=expired_before,
-                    )
-                    removed += await run_sync_shielded(
-                        self.saver.retire_settled_resource_activations, owner.session_id, owner.thread_id,
-                    )
-                    refs = await run_sync_shielded(
-                        self.saver.gc_context_plan_details, owner.session_id, owner.thread_id,
-                        expired_before=expired_before, checkpoint_ns=None,
-                    )
-                    removed += len(refs)
-                    await run_sync_shielded(
-                        self.storage.pruning.reclaim_free_pages, owner.session_id, owner.thread_id,
-                    )
+        for item in await run_sync_shielded(self._history_schedule.due, now):
+            try:
+                async with self._lifecycle_gate.shared(item.session_id, wait=False) as guard:
+                    if guard.acquired:
+                        count, next_due = await run_sync_shielded(self._prune_thread, item, now, background_tasks)
+                        removed += count
+                    else:
+                        next_due = now + HISTORY_PRUNE_INTERVAL
+            except Exception as error:  # noqa: BLE001 - 保留此待办并继续结算同批其他 Thread。
+                error.add_note(f"rollout 磁盘清理: session_id={item.session_id}, thread_id={item.thread_id}")
+                failures.append(error)
+                next_due = datetime.now(UTC) + HISTORY_PRUNE_INTERVAL
+            await run_sync_shielded(self._history_schedule.settle, item, next_due=next_due)
+        if failures:
+            raise ExceptionGroup("rollout 磁盘清理存在未结算项", failures)
         return removed
+
+    async def _bootstrap_history_prune(self, now: datetime) -> None:
+        position = await run_sync_shielded(self._history_schedule.bootstrap_position)
+        if position is None:
+            return
+        session_id, after_thread = position
+        nodes = await run_sync_shielded(self._path_resolver.maintenance_node_range, after=session_id, limit=HISTORY_PRUNE_BATCH)
+        remaining = HISTORY_PRUNE_BATCH
+        owners: list[tuple[str, str]] = []
+        for current, active in ([(session_id, True)] if after_thread else []) + nodes:
+            threads: tuple[tuple[str, bool], ...] = ()
+            if active:
+                try:
+                    async with self._lifecycle_gate.shared(current, wait=False) as guard:
+                        page = None
+                        if guard.acquired:
+                            page = await run_sync_shielded(
+                                self._bootstrap_thread_page, current, after_thread if current == session_id else "", remaining,
+                            )
+                except Exception as error:
+                    # 控制库故障后，从最后一个已核实的目录位置重试。
+                    error.add_note(f"rollout 清理补登记: session_id={current}")
+                    await run_sync_shielded(self._history_schedule.bootstrap_page, position, owners, now=now)
+                    raise
+                if page is None:
+                    await run_sync_shielded(self._history_schedule.bootstrap_page, position, owners, now=now)
+                    return
+                threads, eligible = page
+                owners.extend(eligible)
+            remaining -= len(threads)
+            if not remaining:
+                await run_sync_shielded(self._history_schedule.bootstrap_page, (current, threads[-1][0]), owners, now=now)
+                return
+            position = (current, "")
+        await run_sync_shielded(
+            self._history_schedule.bootstrap_page,
+            position if len(nodes) == HISTORY_PRUNE_BATCH else None, owners, now=now,
+        )
+
+    def _bootstrap_thread_page(
+        self, session_id: str, after: str, limit: int,
+    ) -> tuple[tuple[tuple[str, bool], ...], list[tuple[str, str]]]:
+        try:
+            node = self._path_resolver.get_node(session_id)
+        except KeyError:
+            return (), []
+        if node.state != "active":
+            return (), []
+        threads = self.storage.checkpoints.maintenance_thread_range(session_id, after=after, limit=limit)
+        eligible: list[tuple[str, str]] = []
+        for thread_id, active in threads:
+            if not active:
+                continue
+            try:
+                self.storage.storage.read_lock(session_id, thread_id)
+            except RolloutNotMaterializedError:
+                continue
+            except RuntimeError:
+                # 留给原维护入口核实并报告不完整的历史；同批正常项仍可登记。
+                pass
+            eligible.append((session_id, thread_id))
+        return threads, eligible
+
+    def _prune_thread(
+        self, item: HistoryPruneDue, now: datetime, background_tasks: BackgroundTaskRegistryProtocol,
+    ) -> tuple[int, datetime | None]:
+        session_id, thread_id = item.session_id, item.thread_id
+        with self._path_resolver.thread_resolution_scope():
+            try:
+                node = self._path_resolver.get_node(session_id)
+                if node.state != "active":
+                    return 0, None
+                self._path_resolver.resolve_readable_thread_node(session_id, thread_id)
+            except KeyError:
+                return 0, None
+            except SessionArchiveConflictError as error:
+                if error.code == "thread_deleted":
+                    return 0, None
+                raise
+
+            if self.storage.storage.thread_rollout_upgrade_pending(session_id, thread_id):
+                return 0, None
+            tasks = [task.task_id for task in background_tasks.list_handles(session_id) if task.thread_id == thread_id]
+            removed, waiting_for_compaction = self.storage.compactions.retire_settled(session_id, thread_id, active_task_ids=tasks)
+            removed += self.storage.checkpoints.retire_settled_checkpoint_runtime(session_id, thread_id)
+            removed += self.saver.retire_settled_request_replays(session_id, thread_id, now=now)
+            removed += self.saver.retire_settled_resource_activations(session_id, thread_id)
+            removed += len(self.saver.gc_context_plan_details(
+                session_id, thread_id, expired_before=now, checkpoint_ns=None,
+            ))
+            more_pages = self.storage.pruning.reclaim_free_pages(session_id, thread_id)
+            expiry = self.storage.assemblies.next_context_detail_expiration(session_id, thread_id, after=now)
+            if removed or more_pages or waiting_for_compaction:
+                retry_at = now + HISTORY_PRUNE_INTERVAL
+                return removed, min(expiry, retry_at) if expiry is not None else retry_at
+            return removed, expiry
 
 
 __all__ = ["RolloutCheckpointRuntime"]

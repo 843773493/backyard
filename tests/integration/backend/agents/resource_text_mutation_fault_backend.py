@@ -53,7 +53,7 @@ class _FaultMutationResponse:
                 for field in ("target", "path", "hash"):
                     name = "invalid-" + field + ".txt"
                     if target.endswith("/" + name):
-                        if (Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / ("repair-" + field)).exists():
+                        if (Path(os.environ["BACKYARD_TEST_MUTATION_ARTIFACTS"]) / ("repair-" + field)).exists():
                             break
                         _record("valid-" + field + ".json", payload)
                         native = "/private/text-mutation-" + name
@@ -75,7 +75,7 @@ class _FaultMutationResponse:
 
 
 def _record(name: str, value: object) -> None:
-    path = Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / name
+    path = Path(os.environ["BACKYARD_TEST_MUTATION_ARTIFACTS"]) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as stream:
         json.dump(value, stream)
@@ -93,7 +93,7 @@ def _fault_publish(path, *args, **options):
     if path.name in {"cancel-first.txt", "timeout-first.txt"}:
         phase = path.name.split("-", 1)[0]
         _record(phase + "-entered.json", {"stage": "first_file_published"})
-        release = Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / (phase + "-release")
+        release = Path(os.environ["BACKYARD_TEST_MUTATION_ARTIFACTS"]) / (phase + "-release")
         while not release.is_file():
             time.sleep(0.01)
     return result
@@ -102,7 +102,7 @@ def _fault_publish(path, *args, **options):
 def _fault_transfer(owner, payload):
     command = payload.command
     if any(command.target.endswith("/invalid-" + field + ".txt") for field in ("target", "path", "hash")):
-        with (Path(os.environ["BOXTEAM_TEST_MUTATION_ARTIFACTS"]) / "mutation-attempts.jsonl").open("a") as output:
+        with (Path(os.environ["BACKYARD_TEST_MUTATION_ARTIFACTS"]) / "mutation-attempts.jsonl").open("a") as output:
             output.write(json.dumps(command.model_dump()) + "\n")
     result = _transfer(owner, payload)
     if "response-drop-first.txt" in getattr(command, "input", ""):

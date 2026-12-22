@@ -1,17 +1,17 @@
 #!/bin/sh
 set -eu
 
-target_uid=${BOXTEAM_TARGET_UID:?缺少 BOXTEAM_TARGET_UID}
-target_gid=${BOXTEAM_TARGET_GID:?缺少 BOXTEAM_TARGET_GID}
-repository=/opt/boxteam-dev/repository
-artifacts=/opt/boxteam-dev/artifacts
-ssh_root=/opt/boxteam-dev/ssh
-target_home=/home/boxteam
+target_uid=${BACKYARD_TARGET_UID:?缺少 BACKYARD_TARGET_UID}
+target_gid=${BACKYARD_TARGET_GID:?缺少 BACKYARD_TARGET_GID}
+repository=/opt/backyard-dev/repository
+artifacts=/opt/backyard-dev/artifacts
+ssh_root=/opt/backyard-dev/ssh
+target_home=/home/backyard
 cache_root=$target_home/.cache
-bootstrap_key=/run/boxteam-target/authorized_key.pub
+bootstrap_key=/run/backyard-target/authorized_key.pub
 
-actual_uid=$(id -u boxteam)
-actual_gid=$(id -g boxteam)
+actual_uid=$(id -u backyard)
+actual_gid=$(id -g backyard)
 test "$actual_uid" = "$target_uid" || {
   printf 'Docker 目标 UID 不一致: image=%s runtime=%s\n' "$actual_uid" "$target_uid" >&2
   exit 1
@@ -53,14 +53,14 @@ PubkeyAuthentication yes
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
-AllowUsers boxteam
+AllowUsers backyard
 Subsystem sftp internal-sftp
 EOF
 chmod 600 "$sshd_config"
 
 # 开发服务默认只绑定回环；容器内端口要经 compose 发布给宿主机，必须显式放开。
-if ! grep -q '^BOXTEAM_DEV_LISTEN_HOST=' /etc/environment 2>/dev/null; then
-  printf '%s\n' 'BOXTEAM_DEV_LISTEN_HOST=0.0.0.0' >> /etc/environment
+if ! grep -q '^BACKYARD_DEV_LISTEN_HOST=' /etc/environment 2>/dev/null; then
+  printf '%s\n' 'BACKYARD_DEV_LISTEN_HOST=0.0.0.0' >> /etc/environment
 fi
 
 exec /usr/sbin/sshd -D -e -f "$sshd_config"

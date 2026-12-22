@@ -175,7 +175,7 @@ export async function runTargetAction({
   const encodedArguments = Buffer.from(JSON.stringify([action, ...args]), "utf8").toString(
     "base64",
   );
-  const input = `$env:BOXTEAM_TARGET_ARGUMENTS_BASE64='${encodedArguments}'\n${readFileSync(
+  const input = `$env:BACKYARD_TARGET_ARGUMENTS_BASE64='${encodedArguments}'\n${readFileSync(
     scriptPath,
     "utf8",
   )}`;

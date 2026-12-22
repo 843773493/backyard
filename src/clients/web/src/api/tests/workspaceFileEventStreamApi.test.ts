@@ -9,15 +9,15 @@ import { installSessionApiFetchMock, unwrapSessionApiFetch } from "../session/se
 
 const OWNER = { gatewayId: "gateway-file-events", workspaceId: "00000000-0000-4000-8000-000000000062" };
 const WORKSPACE_KEY = gatewayWorkspaceKey(OWNER);
-const ROOT = `boxteam://workspace/${OWNER.workspaceId}/resources/files/root`;
+const ROOT = `backyard://workspace/${OWNER.workspaceId}/resources/files/root`;
 
 function installStreamBackend(respond: (init: RequestInit | undefined) => Response): string[] {
   const requests: string[] = [];
   installSessionApiFetchMock(({ path, method, init }) => {
     expect(path).toBe("/api/v1/workspace/files/events");
     const headers = new Headers(init?.headers);
-    expect(headers.get("X-BoxTeam-Target-Gateway-Id")).toBe(OWNER.gatewayId);
-    expect(headers.get("X-BoxTeam-Workspace-Id")).toBe(OWNER.workspaceId);
+    expect(headers.get("X-Backyard-Target-Gateway-Id")).toBe(OWNER.gatewayId);
+    expect(headers.get("X-Backyard-Workspace-Id")).toBe(OWNER.workspaceId);
     requests.push(`${method} ${path}`);
     return respond(init);
   });

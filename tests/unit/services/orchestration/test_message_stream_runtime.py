@@ -1669,7 +1669,7 @@ async def test_writerless_internal_failure_marks_model_call_failed() -> None:
 async def test_callback_ui_and_real_start_flow_through_original_attempt(stream_writer):
     from datetime import UTC, datetime
 
-    from boxteam_plugin_sdk.tool_ui import ToolUi
+    from backyard_plugin_sdk.tool_ui import ToolUi
 
     runtime = MessageStreamRuntime(stream_writer())
     await runtime.start_model("activity-model", "primary")
@@ -1740,7 +1740,7 @@ def test_activity_timing_uses_event_time_and_stays_stable_on_replay(monkeypatch)
 
 @pytest.mark.parametrize("bind_before_start", [True, False])
 async def test_target_ui_uses_claimed_callback_without_another_attempt(stream_writer, bind_before_start):
-    from boxteam_plugin_sdk.tool_ui import ToolUi
+    from backyard_plugin_sdk.tool_ui import ToolUi
 
     runtime = MessageStreamRuntime(stream_writer())
     await runtime.start_model("target-model", "primary")

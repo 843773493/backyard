@@ -5,13 +5,13 @@ from pathlib import Path
 
 from configs.installer import atomic_write
 
-SSH_SOURCE_KEY_NAME = "boxteam_gateway_e2e_ed25519"
-SSH_KEY_NAME = "boxteam-container"
-SSH_KNOWN_HOSTS_NAME = "boxteam-container_known_hosts"
-SSH_HOST_ALIAS = "boxteam-container"
-SSH_COMPATIBILITY_HOST_ALIAS = "boxteam-gateway-e2e"
-SSH_BLOCK_BEGIN = "# BEGIN BOXTEAM GATEWAY E2E"
-SSH_BLOCK_END = "# END BOXTEAM GATEWAY E2E"
+SSH_SOURCE_KEY_NAME = "backyard_gateway_e2e_ed25519"
+SSH_KEY_NAME = "backyard-container"
+SSH_KNOWN_HOSTS_NAME = "backyard-container_known_hosts"
+SSH_HOST_ALIAS = "backyard-container"
+SSH_COMPATIBILITY_HOST_ALIAS = "backyard-gateway-e2e"
+SSH_BLOCK_BEGIN = "# BEGIN BACKYARD GATEWAY E2E"
+SSH_BLOCK_END = "# END BACKYARD GATEWAY E2E"
 DOCKER_TARGET_KNOWN_HOSTS = Path(
     "out/cross-platform-dev-targets/docker-debian/ssh/known_hosts"
 )
@@ -22,7 +22,7 @@ def _replace_managed_ssh_block(existing: str, block: str) -> str:
     end_count = existing.count(SSH_BLOCK_END)
     if begin_count != end_count or begin_count > 1:
         raise RuntimeError(
-            "~/.ssh/config 中的 BoxTeam 托管块损坏或重复，"
+            "~/.ssh/config 中的 Backyard 托管块损坏或重复，"
             f"begin={begin_count} end={end_count}"
         )
     if begin_count == 1:
@@ -53,7 +53,7 @@ def install_gateway_development_assets(*, project_root: Path, home: Path) -> Non
     atomic_write(private_target, private_source.read_bytes(), 0o600)
     atomic_write(public_target, public_source.read_bytes(), 0o644)
     # Docker 开发目标重建时由 provisioner 校验并更新专用 known-hosts。
-    # 这里只同步 BoxTeam 自有文件，不触碰用户通用 ~/.ssh/known_hosts。
+    # 这里只同步 Backyard 自有文件，不触碰用户通用 ~/.ssh/known_hosts。
     target_known_hosts = project_root / DOCKER_TARGET_KNOWN_HOSTS
     known_hosts_contents = (
         target_known_hosts.read_bytes() if target_known_hosts.is_file() else b""
@@ -64,9 +64,9 @@ def install_gateway_development_assets(*, project_root: Path, home: Path) -> Non
     if config_path.is_symlink():
         raise RuntimeError(f"拒绝修改符号链接 SSH config: {config_path}")
     existing = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
-    ssh_user = os.environ.get("BOXTEAM_GATEWAY_E2E_SSH_USER", "boxteam").strip()
+    ssh_user = os.environ.get("BACKYARD_GATEWAY_E2E_SSH_USER", "backyard").strip()
     if not ssh_user:
-        raise ValueError("BOXTEAM_GATEWAY_E2E_SSH_USER 不能为空")
+        raise ValueError("BACKYARD_GATEWAY_E2E_SSH_USER 不能为空")
     block = "\n".join(
         (
             SSH_BLOCK_BEGIN,

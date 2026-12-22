@@ -98,7 +98,7 @@ export async function streamSessionEvents(
       onActivity: options?.onActivity,
       onDisconnected: options?.onDisconnected,
       onConnected: (headers) => {
-        const routeRevision = headers.get("X-BoxTeam-Route-Revision");
+        const routeRevision = headers.get("X-Backyard-Route-Revision");
         connected = true;
         options?.onConnected?.(routeRevision);
       },

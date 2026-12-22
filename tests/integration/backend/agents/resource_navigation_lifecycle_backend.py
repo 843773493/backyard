@@ -19,7 +19,7 @@ _navigate = ResourceNavigation.navigate
 
 async def _blocked_navigation(owner, request, **options):
     if request.uri.endswith("/lifecycle-probe.txt"):
-        artifacts = Path(os.environ["BOXTEAM_TEST_NAVIGATION_ARTIFACTS"])
+        artifacts = Path(os.environ["BACKYARD_TEST_NAVIGATION_ARTIFACTS"])
         entered = artifacts / (owner._workspace_id + "-entered.json")
         pending = entered.with_suffix(".tmp")
         pending.write_text(json.dumps({

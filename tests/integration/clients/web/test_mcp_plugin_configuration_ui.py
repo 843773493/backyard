@@ -48,10 +48,10 @@ def mcp_ui_ports(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def mcp_ui_assets(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared = os.getenv("BOXTEAM_MCP_UI_ASSETS")
+    prepared = os.getenv("BACKYARD_MCP_UI_ASSETS")
     assets = source_workbench_assets(request, prepared)
     assert (assets / "out/main.js").is_file() and (assets / "version.json").is_file(), assets
-    monkeypatch.setenv("BOXTEAM_WEB_ASSETS", str(assets))
+    monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     (context.artifacts_dir / "assets.json").write_text(json.dumps({
         "path": str(assets), "prepared": bool(prepared),
@@ -79,8 +79,8 @@ async def test_add_plugin_service_and_http_from_original_workbench(
         await bind_gateway_mcp(case)
     else:
         await _publish(case, {"plugins": {
-            "runtime": {"entries": [{"package_id": "boxteam.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True}]},
-            "configuration": {"values": {"boxteam.mcp-stdio": {"stdio": {
+            "runtime": {"entries": [{"package_id": "backyard.mcp-stdio", "package_version": case.package_version, "plugin_id": "stdio", "enabled": True}]},
+            "configuration": {"values": {"backyard.mcp-stdio": {"stdio": {
                 "command": sys.executable,
                 "args": [str(Path.cwd() / "tests/support/mcp/schema_server.py"), str(definitions), str(receipts)],
                 "cwd": str(Path.cwd()),
@@ -99,7 +99,7 @@ async def test_add_plugin_service_and_http_from_original_workbench(
             result = await asyncio.to_thread(subprocess.run, command, timeout=180,
                 cwd=case.context.project_root, capture_output=True, text=True, check=False,
                 env={**os.environ, **temporary, "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": executable,
-                     "BOXTEAM_BROWSER_ARTIFACTS": str(browser_artifacts), "BOXTEAM_BROWSER_FIXTURE": json.dumps({
+                     "BACKYARD_BROWSER_ARTIFACTS": str(browser_artifacts), "BACKYARD_BROWSER_FIXTURE": json.dumps({
                          "baseUrl": str(case.client.base_url), "gatewayId": case.gateway_id,
                          "workspaceId": case.workspace_id, "endpoint": external.url, "scope": scope,
                          "packageVersion": case.package_version,

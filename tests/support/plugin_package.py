@@ -31,7 +31,7 @@ def write_scene_theme(archive_path: Path, *, version: str, scene_dir: Path | Non
     theme: dict[str, object] = {"id": "wallpaper", "name": "Scene wallpaper fixture"}
     if scene_dir is not None:
         theme["background"] = {"image": "preview.jpg", "scene": {"path": "wallpaper"}}
-    manifest = {"manifest_version": 1, "package_id": "boxteam.test-scene", "version": version,
+    manifest = {"manifest_version": 1, "package_id": "backyard.test-scene", "version": version,
                 "name": "Scene fixture", "extension_contract_version": 1, "plugins": [{
                     "id": "scene", "name": "Scene fixture", "instance_scope": "gateway",
                     "requires": [{"extension_point": "themes", "version": 1}],
@@ -79,7 +79,7 @@ def native_plugin_target(*runtimes: str) -> dict[str, object]:
         target["python"] = {"version": platform.python_version(),
                             "abi": f"cp{sys.version_info.major}{sys.version_info.minor}"}
     if "node" in runtimes:
-        executable = os.environ.get("BOXTEAM_NODE_BIN") or shutil.which("node")
+        executable = os.environ.get("BACKYARD_NODE_BIN") or shutil.which("node")
         if not executable:
             raise RuntimeError("Node 插件测试需要目标 Node 解释器")
         result = subprocess.run([executable, "--print",

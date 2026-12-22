@@ -25,7 +25,7 @@ from tests.unit.services.business.session_navigation.test_operations_queue impor
 async def test_enqueue_remains_available_while_worker_waits_for_topology(
     navigation_workspace: Path, monkeypatch: pytest.MonkeyPatch, action: str,
 ) -> None:
-    stack = _Stack(navigation_workspace / ".boxteam" / "sessions")
+    stack = _Stack(navigation_workspace / ".bkyd" / "sessions")
     initial = [stack.create_folder_intent(seed=f"{action}-{name}", sequence=index, name=name)
                for index, name in enumerate(["待修改", "目标父目录"], start=1)]
     try:

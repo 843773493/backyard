@@ -14,8 +14,8 @@ function verification({ readinessError, productError, cleanupError, gatewayStopE
   const calls = [];
   const child = { pid: 12345, exitCode, signalCode };
   const readOutput = () => output;
-  const options = { nodeExecutable: "/fixture/node.exe", launcherEntry: "/fixture/boxteam.mjs",
-    cwd: "/fixture", env: { BOXTEAM_HOME: "/fixture/home" }, pluginArchive: "/fixture/developer-tools.zip" };
+  const options = { nodeExecutable: "/fixture/node.exe", launcherEntry: "/fixture/bkyd.mjs",
+    cwd: "/fixture", env: { BACKYARD_HOME: "/fixture/home" }, pluginArchive: "/fixture/developer-tools.zip" };
   const headers = { "X-Local-Token": "fixture" };
   const context = vm.createContext({
     AggregateError, gatewayUrl: "http://127.0.0.1:8014", gatewayReadyTimeoutMs: 180_000, headers,

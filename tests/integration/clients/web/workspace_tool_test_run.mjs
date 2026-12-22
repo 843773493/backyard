@@ -4,7 +4,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 
-const fixture = JSON.parse(process.env.BOXTEAM_TOOL_TEST_FIXTURE);
+const fixture = JSON.parse(process.env.BACKYARD_TOOL_TEST_FIXTURE);
 const modelRef = { provider_id: fixture.providerId, model_id: fixture.modelId };
 const result = { phase: 'initialization', pageErrors: [], starts: [], observations: [], detailRequests: [] };
 let browser;
@@ -17,8 +17,8 @@ try {
     const pathname = new URL(request.url()).pathname;
     if (request.method() === 'POST' && /\/api\/v1\/tools\/[^/]+\/tests$/.test(pathname)) {
       const headers = request.headers();
-      result.starts.push({ body: request.postDataJSON(), gatewayId: headers['x-boxteam-target-gateway-id'],
-        workspaceId: headers['x-boxteam-workspace-id'] });
+      result.starts.push({ body: request.postDataJSON(), gatewayId: headers['x-backyard-target-gateway-id'],
+        workspaceId: headers['x-backyard-workspace-id'] });
     }
     if (/^\/api\/v1\/tools\/tests\/[^/]+\/events$/.test(pathname)) result.observations.push(pathname);
     if (/^\/api\/v1\/tools\/tests\/[^/]+$/.test(pathname)) result.detailRequests.push(pathname);
@@ -28,7 +28,7 @@ try {
     const credential = (await (await fetch('/api/gateway/auth/local-credential')).json()).data;
     const response = await fetch(target, { ...(body && { method: 'POST', body: JSON.stringify(body) }),
       headers: { 'Content-Type': 'application/json', 'X-Local-Token': credential.token,
-        'X-BoxTeam-Target-Gateway-Id': fixture.gatewayId, 'X-BoxTeam-Workspace-Id': fixture.workspaceId } });
+        'X-Backyard-Target-Gateway-Id': fixture.gatewayId, 'X-Backyard-Workspace-Id': fixture.workspaceId } });
     const envelope = await response.json();
     if (!response.ok || envelope.code !== 0 || !envelope.request_id
       || envelope.request_id !== response.headers.get('X-Request-ID')) throw new Error(`${target}: ${response.status}`);
@@ -39,7 +39,7 @@ try {
     await page.waitForFunction(() => !!globalThis.workbench?.commands?.executeCommand);
     await api('/api/gateway/health');
     await api('/api/v1/workspace');
-    await command('boxteam.settings.agents', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId }, 'default', null, true);
+    await command('backyard.settings.agents', { gatewayId: fixture.gatewayId, workspaceId: fixture.workspaceId }, 'default', null, true);
     const settings = page.locator('.settings-editor:visible');
     const summary = settings.locator('.configuration-agent-tools > summary');
     await expect(summary).toBeVisible();
@@ -117,7 +117,7 @@ try {
   await command('workbench.action.closeActiveEditor');
   const session = await api('/api/v1/sessions', { title: 'Agent 工具入口验收', agent_id: agentId });
   await page.locator(`button[data-session-id="${session.session_id}"]`).dblclick();
-  await page.locator('section.boxteam-thread:visible .composer-agent-button').click();
+  await page.locator('section.backyard-thread:visible .composer-agent-button').click();
   await page.getByRole('button', { name: '管理此 Agent 的工具', exact: true }).click();
   await expect(panel).toHaveAttribute('data-agent-id', agentId);
   await expect(panel).toHaveAttribute('open', '');

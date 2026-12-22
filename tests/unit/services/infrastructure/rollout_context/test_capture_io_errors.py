@@ -18,6 +18,7 @@ from app.domain.session_catalog import (
     fork_source_capture_relative_locator,
 )
 from app.services.infrastructure.rollout_context.fork import source_capture as capture
+from app.services.infrastructure.rollout_context.fork import source_snapshot
 from app.services.infrastructure.rollout_context.fork.source_snapshot import (
     ForkRolloutSourceSnapshot,
     ForkSourceSnapshot,
@@ -95,7 +96,7 @@ def test_publication_native_failure_keeps_original_and_never_claims_a_new_hash(
     original = item.bytes()
     native = PermissionError(errno.EACCES, f"原生失败 {item.root}", str(item.root))
     owner, operation = {
-        "scan": (os, "scandir"), "file_fsync": (capture, "fsync_file"), "write": (Path, "open"),
+        "scan": (os, "scandir"), "file_fsync": (source_snapshot, "fsync_file"), "write": (Path, "open"),
         "replace": (os, "replace"), "final_fsync": (capture, "fsync_directory"),
     }[phase]
     original_operation = getattr(owner, operation)

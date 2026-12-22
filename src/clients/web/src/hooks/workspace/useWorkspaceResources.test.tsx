@@ -38,13 +38,13 @@ function deferred<T>() {
 async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: DispatchWorkspaceResourceAction = runResourceAction,
   initialRetention?: "workspace") {
   let current!: ReturnType<typeof useWorkspaceResources>;
-  let onChange = () => {};
+  let onChange = (_ids: string[] | null) => {};
   let intervals = 0;
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
-    setInterval: (callback: () => void) => { intervals += 1; onChange = callback; return 1; }, clearInterval: () => {},
+    setInterval: () => { intervals += 1; return 1; }, clearInterval: () => {},
   } });
   const observe = spyOn(api, "observeWorkspaceResources").mockImplementation((_port, _workspace, changed, signal) => {
-    onChange = () => changed(null);
+    onChange = changed;
     changed(null);
     return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
   });
@@ -58,7 +58,7 @@ async function mount(kind: WorkspaceConnectionKind = "terminal", dispatch: Dispa
   renderers.push(renderer);
   return {
     current: () => current,
-    notify: () => onChange(),
+    notify: (ids: string[] | null = null) => onChange(ids),
     intervals: () => intervals,
     unmount: () => { act(() => renderer.unmount()); renderers.splice(renderers.indexOf(renderer), 1); },
     switchTo: async (workspaceId: string) => { await act(async () => renderer.update(<Probe workspaceId={workspaceId} />)); },
@@ -136,6 +136,21 @@ describe("工作区连接 owner 镜像", () => {
     expect(mounted.current().loading).toBe(false);
   });
 
+  test("只补读变化的资源，删除时保留其他资源", async () => {
+    const other = resource(3, "term_other");
+    const list = stubList().mockResolvedValueOnce({ workspace_id: "backend-uuid", items: [resource(), other] });
+    const mounted = await mount();
+    const pending = deferred<Awaited<ReturnType<typeof api.listWorkspaceResources>>>();
+    list.mockReturnValue(pending.promise);
+    const control = spyOn(api, "controlWorkspaceResource").mockResolvedValue(resource(2, "term_other"));
+    restores.push(() => control.mockRestore());
+    act(() => mounted.notify(["term_current"]));
+    await act(async () => { await mounted.current().runResourceAction(other, "promote"); });
+    await act(async () => { pending.resolve({ workspace_id: "backend-uuid", items: [] }); });
+    expect(list).toHaveBeenLastCalledWith(49_945, "gateway-a", "terminal", expect.any(AbortSignal), undefined, new Set(["term_current"]));
+    expect(mounted.current().items).toEqual([other]);
+  });
+
   test("视图关闭后迟到的读取不继续补读变化", async () => {
     const pending = deferred<Awaited<ReturnType<typeof api.listWorkspaceResources>>>();
     const list = stubList().mockReturnValue(pending.promise);
@@ -208,7 +223,7 @@ describe("工作区连接 owner 镜像", () => {
     const createBrowser = spyOn(api, "createWorkspaceBrowser").mockResolvedValue(created);
     restores.push(() => createBrowser.mockRestore());
     const mounted = await mount("browser");
-    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser", expect.any(AbortSignal), undefined);
+    expect(list).toHaveBeenCalledWith(49_945, "gateway-a", "browser", expect.any(AbortSignal), undefined, undefined);
     const thread = { session_id: "ses_owner", thread_id: "thr_actual" };
     await act(async () => { await mounted.current().createResource(thread, "workspace"); });
     expect(createBrowser).toHaveBeenCalledWith(49_945, "gateway-a", thread, "workspace");

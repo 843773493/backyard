@@ -340,4 +340,4 @@ def test_identity_input_rejection_preserves_original_public_rule_when_logging_fa
     assert str(source) in caplog.text and repr(value) in caplog.text
     assert str(source) not in str(caught.value) and value not in str(caught.value)
     assert "workspace-identity-log-secret" not in str(caught.value)
-    assert not source.exists() and not (tmp_path / ".boxteam").exists()
+    assert not source.exists() and not (tmp_path / ".bkyd").exists()

@@ -287,7 +287,7 @@ async def test_deepagents_filesystem_tools_share_relative_path_contract(
     assert relative_path in grep_result.content
     assert json.loads(ls_result.content)["entries"][0]["uri"].endswith("/files/root/src/shared-contract.txt")
     assert json.loads(glob_result.content)["entries"][0]["uri"].endswith("/files/root/src/shared-contract.txt")
-    assert json.loads(grep_result.content)["entries"][0]["uri"].startswith("boxteam://workspace/")
+    assert json.loads(grep_result.content)["entries"][0]["uri"].startswith("backyard://workspace/")
     assert relative_path in write_result.content
     assert relative_path in edit_result.content
     assert "after contract marker" in read_result.content
@@ -295,9 +295,9 @@ async def test_deepagents_filesystem_tools_share_relative_path_contract(
 
 @pytest.mark.asyncio
 async def test_agent_tools_use_dot_directory_as_ordinary_files(configure_filesystem_tools, tmp_path: Path) -> None:
-    directory = tmp_path / ".boxteam" / "fixtures"
+    directory = tmp_path / ".bkyd" / "fixtures"
     directory.mkdir(parents=True)
-    relative = ".boxteam/fixtures/example.txt"
+    relative = ".bkyd/fixtures/example.txt"
     middleware = FilesystemMiddleware(backend=build_workspace_backend(tmp_path), tool_token_limit_before_evict=None)
     configure_filesystem_tools(middleware, workspace_root=tmp_path)
     tools = {item.name: item for item in middleware.tools}
@@ -310,10 +310,10 @@ async def test_agent_tools_use_dot_directory_as_ordinary_files(configure_filesys
 
     await invoke("write_file", file_path=relative, content="original marker")
     listing = json.loads(await invoke("glob", path="."))
-    assert any(entry["uri"].endswith("/.boxteam") for entry in listing["entries"])
-    glob = json.loads(await invoke("glob", pattern="**/.boxteam/**/*.txt", path="."))
+    assert any(entry["uri"].endswith("/.bkyd") for entry in listing["entries"])
+    glob = json.loads(await invoke("glob", pattern="**/.bkyd/**/*.txt", path="."))
     assert [entry["uri"].split("/files/root/")[1] for entry in glob["entries"]] == [relative]
-    for root in (".", ".boxteam"):
+    for root in (".", ".bkyd"):
         grep = json.loads(await invoke("grep", pattern="original marker", path=root, glob="**/example.txt", output_mode="content"))
         assert [item["uri"].split("/files/root/")[1] for item in grep["matches"]] == [relative]
     await invoke("edit_file", file_path=relative, old_string="original marker", new_string="changed")
@@ -325,14 +325,14 @@ async def test_agent_tools_use_dot_directory_as_ordinary_files(configure_filesys
 async def attachment_tools(configure_filesystem_tools, tmp_path: Path, session_bundle_factory):
     """附件通过真实 ingest 发布，工具只取得当前 Session 的受信读取端口。"""
     session_id = "ses_019b781159d47374805bc4427d081a14"
-    session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(tmp_path / ".bkyd" / "sessions", session_id)
     store = AttachmentBlobStore(tmp_path)
     with BytesIO() as buffer:
         Image.new("RGB", (80, 60), "red").save(buffer, format="PNG")
         data = buffer.getvalue()
     ref = (await store.persist_inline(session_id, [AttachmentRef(file_id="inline:abc.png", name="abc.png", content_type="image/png", data_url="data:image/png;base64," + base64.b64encode(data).decode())], thread_id=store._path_resolver.main_thread_id(session_id), message_id="msg_" + create_uuid_hex(namespace="message")))[0]
     peer_session = "ses_019b9cdd1ad5758788a18bb227323523"
-    session_bundle_factory(tmp_path / ".boxteam" / "sessions", peer_session)
+    session_bundle_factory(tmp_path / ".bkyd" / "sessions", peer_session)
     peer_ref = (await store.persist_inline(peer_session, [AttachmentRef(file_id="inline:peer.png", name="peer.png", content_type="image/png", data_url="data:image/png;base64," + base64.b64encode(data).decode())], thread_id=store._path_resolver.main_thread_id(peer_session), message_id="msg_" + create_uuid_hex(namespace="message")))[0]
 
     def read(file_id, max_bytes):
@@ -382,11 +382,11 @@ async def test_logical_attachment_rejects_cross_session_writes_and_old_paths(att
     before = store.read("ses_019b781159d47374805bc4427d081a14", ref.file_id).data
 
     for tool_name, kwargs, expected in (
-        ("read_file", {"path": ".boxteam/sessions/ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
+        ("read_file", {"path": ".bkyd/sessions/ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
          "file_not_found"),
         ("glob", {"path": ref.file_id}, "capability_denied"),
         ("write_file", {"file_path": ref.file_id, "content": "spoofed"}, "capability_denied"),
-        ("read_file", {"path": "boxteam-session://ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
+        ("read_file", {"path": "backyard-session://ses_019b781159d47374805bc4427d081a14/attachments/abc.png"},
          "unknown_scheme"),
         ("edit_file", {"file_path": ref.file_id, "old_string": "attachment", "new_string": "spoofed"},
          "capability_denied"),
@@ -533,7 +533,7 @@ async def test_filesystem_tools_reject_escaping_paths(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("filename", ["SKILL.md", "README.md"])
 async def test_dot_path_does_not_implicitly_resolve_a_bundled_skill(configure_filesystem_tools, tmp_path: Path, filename: str):
-    path = ".boxteam/bundled-skills/debugging/" + filename
+    path = ".bkyd/bundled-skills/debugging/" + filename
     middleware = FilesystemMiddleware(backend=build_workspace_backend(tmp_path), tool_token_limit_before_evict=None)
     configure_filesystem_tools(middleware, workspace_root=tmp_path)
     tool = next(item for item in middleware.tools if item.name == "read_file")
@@ -555,7 +555,7 @@ async def test_read_file_resolves_model_visible_session_artifact_path(
     session_bundle_factory,
 ) -> None:
     session_id = "ses_019bc4518d0079d3a53e974eea6f21a9"
-    session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(tmp_path / ".bkyd" / "sessions", session_id)
     store = ToolOutputStore(
         workspace_root=tmp_path,
         max_lines=8,
@@ -601,7 +601,7 @@ async def test_grep_resolves_model_visible_session_artifact_path(
     session_bundle_factory,
 ) -> None:
     session_id = "ses_019bf1dcdb127cc0871f36d4c43359b5"
-    session_bundle_factory(tmp_path / ".boxteam" / "sessions", session_id)
+    session_bundle_factory(tmp_path / ".bkyd" / "sessions", session_id)
     store = ToolOutputStore(
         workspace_root=tmp_path,
         max_lines=8,
@@ -612,7 +612,7 @@ async def test_grep_resolves_model_visible_session_artifact_path(
         tool_name="large_tool",
         tool_call_id="call_grep_artifact",
         message=ToolMessage(
-            content="before\nretrieval-target=BOXTEAM_TEST\nafter\n" + "x" * 2_000,
+            content="before\nretrieval-target=BACKYARD_TEST\nafter\n" + "x" * 2_000,
             tool_call_id="call_grep_artifact",
         ),
     )
@@ -641,7 +641,7 @@ async def test_grep_resolves_model_visible_session_artifact_path(
 
     assert isinstance(result, ToolMessage)
     assert result.status == "success"
-    assert "retrieval-target=BOXTEAM_TEST" in result.content
+    assert "retrieval-target=BACKYARD_TEST" in result.content
     assert parse_session_artifact_uri(read_path, local_gateway_id=get_current_gateway_id()).display_uri in result.content
 
 

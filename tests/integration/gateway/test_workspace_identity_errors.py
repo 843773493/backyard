@@ -60,16 +60,16 @@ async def test_duplicate_native_uuid_registration_keeps_original_binding(
         ) as client:
             listed = (await client.get("/api/gateway/workspaces", params={"check_health": False})).raise_for_status().json()
             original, = listed["data"]["items"]
-            identity = primary / ".boxteam/workspace-identity.json"
+            identity = primary / ".bkyd/workspace-identity.json"
             original_identity = identity.read_bytes()
             assert json.loads(original_identity)["workspace_id"] == original["workspace_id"]
             assert "backend_workspace_id" not in original
             duplicate = primary / f"copied-identity-{'external' if external else 'managed'}"
-            (duplicate / ".boxteam").mkdir(parents=True, exist_ok=True)
-            duplicate_identity = duplicate / ".boxteam/workspace-identity.json"
+            (duplicate / ".bkyd").mkdir(parents=True, exist_ok=True)
+            duplicate_identity = duplicate / ".bkyd/workspace-identity.json"
             # 模拟用户复制目录形成重复 UUID；首份身份与登记仍由产品入口生成。
             shutil.copyfile(identity, duplicate_identity)
-            state = context.boxteam_home / "state/gateway/gateway.sqlite"
+            state = context.backyard_home / "state/gateway/gateway.sqlite"
             with closing(sqlite3.connect(f"{state.as_uri()}?mode=ro", uri=True)) as connection:
                 before = tuple(connection.execute("SELECT gateway_id,workspace_id,payload_json FROM gateway_workspace_registry"))
                 metadata = connection.execute(
@@ -126,9 +126,9 @@ async def test_known_root_reregistration_preserves_missing_or_changed_identity(
         ) as client:
             initial = (await client.get("/api/gateway/workspaces", params={"check_health": False})).raise_for_status().json()
             original, = initial["data"]["items"]
-            identity = root / ".boxteam/workspace-identity.json"
+            identity = root / ".bkyd/workspace-identity.json"
             original_identity = identity.read_bytes()
-            state = context.boxteam_home / "state/gateway/gateway.sqlite"
+            state = context.backyard_home / "state/gateway/gateway.sqlite"
             with closing(sqlite3.connect(f"{state.as_uri()}?mode=ro", uri=True)) as connection:
                 rows = tuple(connection.execute("SELECT gateway_id,workspace_id,payload_json FROM gateway_workspace_registry"))
                 metadata = connection.execute(
@@ -207,7 +207,7 @@ async def test_identity_cli_failure_is_path_free_and_recovery_preserves_binding(
             item = next(item for item in registered.json()["data"]["items"] if item["name"] == "identity-test")
             workspace_id = item["workspace_id"]
             gateway_id = item["gateway_id"]
-            identity = target / ".boxteam/workspace-identity.json"
+            identity = target / ".bkyd/workspace-identity.json"
             original = identity.read_bytes()
             assert json.loads(original)["workspace_id"] == workspace_id
             stopped = await client.post(f"/api/gateway/workspaces/{workspace_id}/runtime/stop")
@@ -218,7 +218,7 @@ async def test_identity_cli_failure_is_path_free_and_recovery_preserves_binding(
                 if item["workspace_id"] == workspace_id
             )
             assert stopped_item["status"] == "offline"
-            state = context.boxteam_home / "state/gateway/gateway.sqlite"
+            state = context.backyard_home / "state/gateway/gateway.sqlite"
             with closing(sqlite3.connect(f"{state.as_uri()}?mode=ro", uri=True)) as connection:
                 metadata_row, = connection.execute(
                     "SELECT payload_json FROM gateway_config WHERE config_key='workspace_registry_meta'",

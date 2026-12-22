@@ -40,7 +40,7 @@ test('ext过滤复用同次库存，保留同名插件的确切版本和管理�
 test('ext接受精确版本后打开原插件管理详情', async () => {
   const result = await exercise('open');
   expect(result.errors).toEqual([]);
-  expect(result.opened).toEqual([{ id: 'boxteam.views.extensionPackages', args: [
+  expect(result.opened).toEqual([{ id: 'backyard.views.extensionPackages', args: [
     { gateway_id: 'target-gateway', gateway_connection_id: 'connection-target' }, 'proof.same-package', '2.0.0', 'same-plugin', 'workspace',
   ] }]);
   expect(result.commands).toEqual([]);
@@ -48,7 +48,7 @@ test('ext接受精确版本后打开原插件管理详情', async () => {
 test('ext install无需库存或公网目录，接受后复用带冻结目标的原安装命令', async () => {
   const result = await exercise('install');
   expect(result.errors).toEqual([]); expect(inventoryRequests(result)).toEqual([]);
-  expect(result.commands).toEqual([['boxteam.plugins.installPackage', { gateway_id: 'target-gateway', gateway_connection_id: 'connection-target' }]]);
+  expect(result.commands).toEqual([['backyard.plugins.installPackage', { gateway_id: 'target-gateway', gateway_connection_id: 'connection-target' }]]);
   expect(result.opened).toEqual([]);
 });
 for (const mode of ['identity', 'install-identity']) test(`${mode}凭据失效后旧候选不能打开或安装`, async () => {
@@ -79,7 +79,7 @@ test('英文插件安装候选保持原命令及冻结目标，错误详情不�
   const installed = await exercise('install', 'en');
   expect(installed.items[0].label).toBe('Install Custom Plugin Package…');
   expect(installed.items[0].detail).toBe('target-gateway · ZIP, development directory, or configured custom source');
-  expect(installed.commands).toEqual([['boxteam.plugins.installPackage', { gateway_id: 'target-gateway', gateway_connection_id: 'connection-target' }]]);
+  expect(installed.commands).toEqual([['backyard.plugins.installPackage', { gateway_id: 'target-gateway', gateway_connection_id: 'connection-target' }]]);
   const failed = await exercise('failed', 'en');
   expect(failed.items[0].label).toContain('Plugin inventory is unavailable:');
   expect(failed.items[0].label).toContain('原安装域不可达');

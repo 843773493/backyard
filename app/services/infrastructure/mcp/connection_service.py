@@ -14,8 +14,8 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import parse_qs, urlparse
 
-from boxteam_plugin_sdk.failures import failure_message
-from boxteam_plugin_sdk.lifecycle import LifetimeScope
+from backyard_plugin_sdk.failures import failure_message
+from backyard_plugin_sdk.lifecycle import LifetimeScope
 
 from app.core.failures import report_failure
 from app.core.in_flight_read import start_in_flight_read

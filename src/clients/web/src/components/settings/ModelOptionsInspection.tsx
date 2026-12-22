@@ -1,7 +1,10 @@
+import TooltipButton, { TooltipText } from '../overlays/TooltipButton.js';
+import PanelFeedback from '../feedback/PanelFeedback.js';
+import { ActionButton } from '../feedback/ActionButton.js';
 import { useEffect, useRef, useState } from 'react';
 import { t } from '../../../../shared/core/i18n/index.js';
-import type { ConfigActiveOptionsInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/boxteam/workspace/v2/public.js';
-import type { ConfigurationSelector } from './ConfigurationEntities.js';
+import type { ConfigActiveOptionsInspectionDTO, ConfigSourcePreflightDTO } from '../../types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigurationSelector } from './configurationDefinition.js';
 import { errorSummary } from '../../utils/errorMessage.js';
 
 export type ConfigurationOptionsReceipt = ConfigSourcePreflightDTO | ConfigActiveOptionsInspectionDTO;
@@ -39,10 +42,10 @@ export function ModelOptionsInspection({ modelRef, version, inspect, onOpenSourc
   return <section className="configuration-model-inspection">
     <h4>{t('configuration.inspect.title')}</h4>
     <p>{t('configuration.inspect.boundary')}</p>
-    <button type="button" disabled={loading} onClick={() => void run()}>
-      {t(loading ? 'configuration.inspect.loading' : 'configuration.inspect.run')}
-    </button>
-    {error ? <p className="failure-summary" role="alert">{errorSummary(error)}</p> : null}
+    <div className="configuration-inspection-actions">
+      <ActionButton busy={loading} label={t('configuration.inspect.run')} progress={t('configuration.inspect.loading')} onClick={() => void run()} />
+      {error ? <PanelFeedback message={errorSummary(error)} /> : null}
+    </div>
     {current ? <>
       <p role="status">{t(current.version !== version ? 'configuration.inspect.stale'
         : 'active_digest' in current.data ? 'configuration.inspect.published' : 'configuration.inspect.current')}</p>
@@ -59,8 +62,10 @@ export function ModelOptionsInspection({ modelRef, version, inspect, onOpenSourc
               <dt>{t('configuration.inspect.protocol')}</dt><dd><code>{options.options?.api_mode?.protocol}</code></dd>
               <dt>{t('configuration.inspect.catalogUrl')}</dt><dd><code>{options.catalog_url ?? t('configuration.inspect.noCatalog')}</code></dd></dl>
             <p>{t('configuration.node.reference')} <code>{options.config_ref}</code></p>
-            <ol>{options.chain.map(node => <li key={node.node_id}><button type="button" title={node.source_uri ? node.source_uri + '#' + node.definition_path : node.node_id}
-              disabled={!node.source_uri} onClick={() => onOpenSource(node.source_key, node.definition_path)}>{node.source_key}<code>{node.definition_path}</code></button></li>)}</ol>
+            <ol>{options.chain.map(node => <li key={node.node_id}>
+              <SourceLocation sourceKey={node.source_key} path={node.definition_path} uri={node.source_uri}
+                onOpen={node.source_uri ? onOpenSource : undefined} />
+            </li>)}</ol>
             <details><summary>{t('configuration.node.local')}</summary><pre>{JSON.stringify(options.local_settings, null, 2)}</pre></details>
             <details><summary>{t('configuration.node.inherited')}</summary><pre>{JSON.stringify(options.inherited_settings, null, 2)}</pre></details>
             <details><summary>{t('configuration.node.network')}</summary><pre>{JSON.stringify(options.network, null, 2)}</pre></details>
@@ -68,10 +73,12 @@ export function ModelOptionsInspection({ modelRef, version, inspect, onOpenSourc
             <details><summary>{t('configuration.inspect.origins')}</summary>
               <table><thead><tr><th>{t('configuration.inspect.field')}</th><th>{t('configuration.inspect.definition')}</th><th>{t('configuration.inspect.source')}</th></tr></thead>
                 <tbody>{options.origins.map(origin => <tr key={origin.path}>
-                  <td><code>{origin.path}</code></td><td>{origin.definition === 'catalog' || origin.definition === 'builtin'
-                    ? t('configuration.catalog.automatic') : t('configuration.node.title')}</td>
-                  <td>{origin.definition === 'catalog' || origin.definition === 'builtin' ? <span title={origin.definition_path}>{origin.source_key}</span>
-                    : <button type="button" title={origin.definition_path} onClick={() => onOpenSource(origin.source_key, origin.definition_path)}>{origin.source_key}</button>}</td>
+                  <td><code>{origin.path}</code></td>
+                  <td>{t(origin.definition === 'catalog' ? 'configuration.origin.catalog'
+                    : origin.definition === 'builtin' ? 'configuration.origin.builtin' : 'configuration.origin.file')}</td>
+                  <td><SourceLocation sourceKey={origin.source_key} path={origin.definition_path}
+                    uri={options.chain.find(node => node.node_id === origin.node_id)?.source_uri}
+                    onOpen={origin.definition === 'node' ? onOpenSource : undefined} /></td>
                 </tr>)}</tbody></table>
             </details>
           </> : <p>{t('configuration.inspect.notActive')}</p>}
@@ -79,4 +86,21 @@ export function ModelOptionsInspection({ modelRef, version, inspect, onOpenSourc
       })}
     </> : null}
   </section>;
+}
+
+// URI 标识逻辑来源，只有已知的发行配置才有固定文件名。
+const sourceFiles = new Map([
+  ['inline', 'workspace_inline.jsonc'],
+  ['workspace_mutable_override', 'workspace.jsonc'],
+  ['workspace_local_mutable_override', 'workspace_local.jsonc'],
+  ['workspace_root_mutable_override', '.bkyd/workspace.jsonc'],
+]);
+
+function SourceLocation({ sourceKey, path, uri, onOpen }: {
+  sourceKey: string; path: string; uri?: string; onOpen?: (key: string, path: string) => void;
+}) {
+  const tooltip = [uri ?? sourceKey, path].filter(Boolean).join('\n');
+  const label = <>{sourceFiles.get(sourceKey) ?? sourceKey} <code>{path}</code></>;
+  return onOpen ? <TooltipButton type="button" tooltip={tooltip} onClick={() => onOpen(sourceKey, path)}>{label}</TooltipButton>
+    : <TooltipText tooltip={tooltip}>{label}</TooltipText>;
 }

@@ -153,7 +153,7 @@ class _ThreadsDirectoryResolver:
 @pytest.fixture
 def session_tree(tmp_path: Path) -> tuple[object, Path, Path]:
     """建立 ``ses_parent`` 与其直接子会话 ``ses_child`` 的权威物理树。"""
-    sessions_root = tmp_path / ".boxteam" / "sessions"
+    sessions_root = tmp_path / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_root)
     resolver.initialize()
     parent_dir = _create_session(resolver, _PARENT_SESSION_ID)

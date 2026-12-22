@@ -45,9 +45,9 @@ export async function runtimeActionContract(mode) {
     return new Promise(resolve => setTimeout(() => { active--; resolve(response()); }, 20));
   };
   installSessionApiFetchMock(({ path, url, method, init }) => {
-    const headers = new Headers(init?.headers), index = headers.get('X-BoxTeam-Target-Gateway-Id') === owners[1].gatewayId ? 1 : 0;
+    const headers = new Headers(init?.headers), index = headers.get('X-Backyard-Target-Gateway-Id') === owners[1].gatewayId ? 1 : 0;
     const body = init?.body ? JSON.parse(String(init.body)) : undefined;
-    requests.push({ path, method, body, gateway: headers.get('X-BoxTeam-Target-Gateway-Id'), query: new URL(url, location.href).search });
+    requests.push({ path, method, body, gateway: headers.get('X-Backyard-Target-Gateway-Id'), query: new URL(url, location.href).search });
     if (path === '/api/gateway/config/sources' || path === '/api/v1/config/sources') return ok({ sources: [] });
     // 此装具不准备附件或执行历史，但仍消费原 Provider 的精确 Thread 目录合同。
     if (path === `/api/v1/sessions/${thread.session_id}/threads/${thread.thread_id}/attachments`) {
@@ -69,7 +69,7 @@ export async function runtimeActionContract(mode) {
     });
     if (path === '/api/v1/resources/agent-spec') {
       return mode === 'mcp-independent' && index === 0 ? deferSource()
-        : ok({ node: { uri: 'boxteam://workspace/x/resources/agent-spec/root/AGENTS.md', resource_shape: 'file', operations: ['read'] } });
+        : ok({ node: { uri: 'backyard://workspace/x/resources/agent-spec/root/AGENTS.md', resource_shape: 'file', operations: ['read'] } });
     }
     if (path.endsWith('skill-sources') || path.endsWith('local-skills')) {
       const response = () => ok({ workspace_id: owners[index].workspaceId, entries: [] });

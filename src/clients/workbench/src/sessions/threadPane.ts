@@ -30,25 +30,25 @@ import { equals } from '../../upstream/src/vs/base/common/objects.js';
 import { threadOpenOptions, ThreadInput, UnavailableThreadInput } from './threadInput.js';
 import { threadAttention } from './threadAttention.js';
 import { addDisposableListener } from '../../upstream/src/vs/base/browser/dom.js';
-import { ChatSurface } from './threadChatSurface.js';
+import { ThreadEditorSurface } from './threadEditorSurface.js';
 import type { DisclosureOverrides } from '../../../web/src/state/timeline/transcriptNodes.js';
 import { ThreadFind } from './threadFind.js';
 import { showFileTreeMenu } from '../resources/fileOpenMenu.js';
 import './thread.css';
-import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../web/src/types/protocol_generated/boxteam/workspace/v2/public.js';
+import type { LLMRequestLogMatchDTO, TraceMatchDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { GatewayWorkspace, Session } from '../../../web/src/types/backend.js';
 
 import type { TurnNavigationTarget } from "../../../web/src/api/session/sessionTurnHistory.js";
 import type { TranscriptViewportPosition } from '../../../web/src/components/chat/useTranscriptNavigation.js';
 
 export interface ThreadEditorOptions extends IEditorOptions {
-  boxteamSession?: Session;
-  boxteamConnectionId?: string;
-  boxteamMessage?: TurnNavigationTarget;
-  boxteamRequestLog?: LLMRequestLogMatchDTO;
-  boxteamTrace?: TraceMatchDTO;
-  boxteamLogRecord?: boolean;
-  boxteamViewport?: TranscriptViewportPosition;
+  backyardSession?: Session;
+  backyardConnectionId?: string;
+  backyardMessage?: TurnNavigationTarget;
+  backyardRequestLog?: LLMRequestLogMatchDTO;
+  backyardTrace?: TraceMatchDTO;
+  backyardLogRecord?: boolean;
+  backyardViewport?: TranscriptViewportPosition;
 }
 
 export type ThreadLocation =
@@ -68,24 +68,24 @@ class ThreadEditorSelection implements IEditorPaneSelection {
     return equals(this.location, other.location) ? EditorPaneSelectionCompareResult.IDENTICAL : EditorPaneSelectionCompareResult.SIMILAR;
   }
   restore(options: IEditorOptions): ThreadEditorOptions {
-    const { boxteamMessage, boxteamRequestLog, boxteamTrace, boxteamLogRecord, boxteamViewport, ...rest } = options as ThreadEditorOptions;
+    const { backyardMessage, backyardRequestLog, backyardTrace, backyardLogRecord, backyardViewport, ...rest } = options as ThreadEditorOptions;
     const location = structuredClone(this.location);
     switch (location.kind) {
-      case 'message': return { ...rest, boxteamMessage: location.match };
-      case 'request': return { ...rest, boxteamRequestLog: location.match, boxteamLogRecord: location.recordOnly };
-      case 'trace': return { ...rest, boxteamTrace: location.match, boxteamLogRecord: location.recordOnly };
-      case 'viewport': return { ...rest, boxteamViewport: location.position };
+      case 'message': return { ...rest, backyardMessage: location.match };
+      case 'request': return { ...rest, backyardRequestLog: location.match, backyardLogRecord: location.recordOnly };
+      case 'trace': return { ...rest, backyardTrace: location.match, backyardLogRecord: location.recordOnly };
+      case 'viewport': return { ...rest, backyardViewport: location.position };
     }
   }
 }
 
 /** 原版只管理编辑器生命周期，完整会话产品由既有 React 组件呈现。 */
 export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState> implements IEditorPaneWithSelection {
-  static readonly ID = 'boxteam.editor.threadPane';
+  static readonly ID = 'backyard.editor.threadPane';
   override get minimumWidth(): number { return 280; }
   override get minimumHeight(): number { return 220; }
   private root!: HTMLElement;
-  private conversation?: ChatSurface;
+  private conversation?: ThreadEditorSurface;
   private find?: ThreadFind;
   private current?: ThreadInput;
   private readonly selectionChanged = this._register(new Emitter<IEditorPaneSelectionChangeEvent>());
@@ -105,7 +105,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     return true;
   }
   private readonly onSelectionChange = (reason: EditorPaneSelectionChangeReason) => this.selectionChanged.fire({ reason });
-  get threadTarget(): { input: ThreadInput; conversation: ChatSurface } | undefined {
+  get threadTarget(): { input: ThreadInput; conversation: ThreadEditorSurface } | undefined {
     return this.current && this.conversation ? { input: this.current, conversation: this.conversation } : undefined;
   }
 
@@ -131,9 +131,9 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
 
   protected override createEditor(parent: HTMLElement): void {
-    this.root = document.createElement('section'); this.root.className = 'boxteam-thread';
+    this.root = document.createElement('section'); this.root.className = 'backyard-thread';
     parent.append(this.root);
-    this._register(this.contextKeys.createScoped(this.root)).createKey('boxteamThreadFocus', true);
+    this._register(this.contextKeys.createScoped(this.root)).createKey('backyardThreadFocus', true);
     const acknowledge = (event: Event) => {
       if (event.isTrusted && this.current) threadAttention.acknowledge(this.current.resource.toString());
     };
@@ -148,10 +148,10 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     await super.setInput(input, options, context, token);
     if (token.isCancellationRequested || this.input !== input) return;
     if (input instanceof UnavailableThreadInput) throw createEditorOpenError(input.reason, [toAction({
-      id: 'boxteam.thread.removeUnavailableRecord', label: t('thread.restore.removeRecord'), run: () => this.group.closeEditor(input),
+      id: 'backyard.thread.removeUnavailableRecord', label: t('thread.restore.removeRecord'), run: () => this.group.closeEditor(input),
     })], { forceMessage: true });
     if (!(input instanceof ThreadInput)) throw new Error(t('thread.restore.invalidInput'));
-    if (options?.boxteamConnectionId) input.selectConnection(options.boxteamConnectionId);
+    if (options?.backyardConnectionId) input.selectConnection(options.backyardConnectionId);
     const presentation = options?.forceReload || context.newInGroup ? undefined : input.getPresentation();
     let workspaces: GatewayWorkspace[];
     try { workspaces = presentation?.workspaces ?? (await input.resolveOwner()).workspaces; }
@@ -164,9 +164,9 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     input.restoreViewState({ ...input.getViewState(), ...viewState });
     this.root.dataset.threadId = input.owner.threadId; this.root.dataset.sessionId = input.owner.sessionId;
     this.root.dataset.workspaceId = input.owner.workspaceId;
-    this.conversation = new ChatSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
+    this.conversation = new ThreadEditorSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
-      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.boxteamSession, presentation, viewState.disclosures);
+      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.backyardSession, presentation, viewState.disclosures);
     this.applyLocation({ ...options, viewState });
   }
   openThreadQuickPick(): void {
@@ -282,10 +282,10 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   private applyLocation(options?: ThreadEditorOptions): void {
     const saved = (options?.viewState as Partial<ThreadPaneViewState> | undefined)?.threadLocation;
-    const explicit: ThreadLocation | undefined = options?.boxteamMessage ? { kind: 'message', match: options.boxteamMessage }
-      : options?.boxteamRequestLog ? { kind: 'request', match: options.boxteamRequestLog, recordOnly: options.boxteamLogRecord }
-        : options?.boxteamTrace ? { kind: 'trace', match: options.boxteamTrace, recordOnly: options.boxteamLogRecord }
-          : options?.boxteamViewport ? { kind: 'viewport', position: options.boxteamViewport } : undefined;
+    const explicit: ThreadLocation | undefined = options?.backyardMessage ? { kind: 'message', match: options.backyardMessage }
+      : options?.backyardRequestLog ? { kind: 'request', match: options.backyardRequestLog, recordOnly: options.backyardLogRecord }
+        : options?.backyardTrace ? { kind: 'trace', match: options.backyardTrace, recordOnly: options.backyardLogRecord }
+          : options?.backyardViewport ? { kind: 'viewport', position: options.backyardViewport } : undefined;
     const location = explicit ?? saved;
     if (location) this.conversation?.revealLocation(location,
       explicit ? EditorPaneSelectionChangeReason.NAVIGATION : EditorPaneSelectionChangeReason.PROGRAMMATIC);

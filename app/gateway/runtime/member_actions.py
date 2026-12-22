@@ -6,7 +6,7 @@ import asyncio
 from dataclasses import replace
 
 import httpx
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app.core.failures import failure_detail, mark_public_failure
 from app.core.gateway_credentials import get_gateway_local_token
@@ -38,6 +38,7 @@ class ManagedWorkspaceMemberActions:
         if adding:
             payload = RuntimeWorkspaceMountRequest(
                 **payload.model_dump(), workspace_root=str(self._registry.local_workspace_root(workspace_id)),
+                plugin_creation=self._registry.resolve(workspace_id).plugin_creation,
             )
         async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
             # 请求超时不代表操作未执行；重复相同目标操作会等待原工作区 owner 结算。

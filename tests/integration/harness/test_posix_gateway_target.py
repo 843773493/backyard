@@ -48,7 +48,7 @@ def posix_gateway_case(
     run_root = context.workspace_root / runtime_root.parent.name / runtime_root.name
     repository_root = run_root / "O'Neil repository"
     remote_workspace = run_root / "O'Neil workspace"
-    boxteam_home = runtime_root / "O'Neil boxteam home"
+    backyard_home = runtime_root / "O'Neil backyard home"
     repository_root.mkdir(parents=True, exist_ok=True)
 
     for relative_path in (
@@ -78,10 +78,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 port = int(sys.argv[sys.argv.index('--port') + 1])
-capture = Path(os.environ['BOXTEAM_TEST_GATEWAY_CAPTURE'])
+capture = Path(os.environ['BACKYARD_TEST_GATEWAY_CAPTURE'])
 names = (
-    'BOXTEAM_HOME', 'BOXTEAM_GATEWAY_ROOT', 'BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT',
-    'BOXTEAM_RUNTIME_MANIFEST', 'BOXTEAM_PYTHON_BIN', 'BOXTEAM_NODE_BIN',
+    'BACKYARD_HOME', 'BACKYARD_GATEWAY_ROOT', 'BACKYARD_DEFAULT_USER_WORKSPACE_ROOT',
+    'BACKYARD_RUNTIME_MANIFEST', 'BACKYARD_PYTHON_BIN', 'BACKYARD_NODE_BIN',
     'PYTHONUNBUFFERED',
 )
 capture.write_text(json.dumps({
@@ -117,7 +117,7 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
         "PATH",
         str(fake_bin) + os.pathsep + os.environ.get("PATH", ""),
     )
-    monkeypatch.setenv("BOXTEAM_TEST_GATEWAY_CAPTURE", str(capture_path))
+    monkeypatch.setenv("BACKYARD_TEST_GATEWAY_CAPTURE", str(capture_path))
     monkeypatch.setenv("PYTHONPATH", str(context.project_root))
 
     target = GatewaySshTarget(
@@ -168,7 +168,7 @@ ThreadingHTTPServer(('127.0.0.1', port), Handler).serve_forever()
         target=target,
         repository_root=repository_root,
         workspace_root=remote_workspace,
-        boxteam_home=boxteam_home,
+        backyard_home=backyard_home,
         capture_path=capture_path,
         gateway_port=port_block.port(port_offset),
         package_version=str(package["version"]),
@@ -181,7 +181,7 @@ class PosixGatewayCase:
     target: GatewaySshTarget
     repository_root: Path
     workspace_root: Path
-    boxteam_home: Path
+    backyard_home: Path
     capture_path: Path
     gateway_port: int
     package_version: str
@@ -232,11 +232,11 @@ def test_posix_gateway_start_health_and_cleanup(
             target=case.target,
             remote_workspace_path=str(case.workspace_root),
             remote_gateway_port=case.gateway_port,
-            remote_boxteam_home=str(case.boxteam_home),
+            remote_backyard_home=str(case.backyard_home),
         )
         assert case.started_process["process_id"] == process_id
 
-        manifest_path = case.boxteam_home / "runtime" / "runtime-manifest.json"
+        manifest_path = case.backyard_home / "runtime" / "runtime-manifest.json"
         manifest_bytes = manifest_path.read_bytes()
         assert not manifest_bytes.startswith(b"\xef\xbb\xbf")
         manifest = json.loads(manifest_bytes.decode("utf-8"))
@@ -244,7 +244,7 @@ def test_posix_gateway_start_health_and_cleanup(
         assert manifest["version"] == case.package_version
         assert manifest["application_root"] == str(case.repository_root)
 
-        config_root = case.boxteam_home / "config"
+        config_root = case.backyard_home / "config"
         for domain, version in (
             ("gateway", GATEWAY_CONFIG_VERSION), ("workspace", WORKSPACE_CONFIG_VERSION),
         ):
@@ -263,21 +263,21 @@ def test_posix_gateway_start_health_and_cleanup(
         runtime_environment = json.loads(case.capture_path.read_text(encoding="utf-8"))[
             "environment"
         ]
-        assert runtime_environment["BOXTEAM_HOME"] == str(case.boxteam_home)
-        assert runtime_environment["BOXTEAM_GATEWAY_ROOT"] == str(
-            case.boxteam_home / "state" / "gateway"
+        assert runtime_environment["BACKYARD_HOME"] == str(case.backyard_home)
+        assert runtime_environment["BACKYARD_GATEWAY_ROOT"] == str(
+            case.backyard_home / "state" / "gateway"
         )
-        assert runtime_environment["BOXTEAM_DEFAULT_USER_WORKSPACE_ROOT"] == str(
+        assert runtime_environment["BACKYARD_DEFAULT_USER_WORKSPACE_ROOT"] == str(
             case.workspace_root
         )
-        assert runtime_environment["BOXTEAM_RUNTIME_MANIFEST"] == str(manifest_path)
-        assert runtime_environment["BOXTEAM_PYTHON_BIN"] == str(
+        assert runtime_environment["BACKYARD_RUNTIME_MANIFEST"] == str(manifest_path)
+        assert runtime_environment["BACKYARD_PYTHON_BIN"] == str(
             case.repository_root / ".venv" / "bin" / "python"
         )
         if case.target.platform == "linux":
-            assert runtime_environment["BOXTEAM_NODE_BIN"] == "/usr/local/bin/node"
+            assert runtime_environment["BACKYARD_NODE_BIN"] == "/usr/local/bin/node"
         else:
-            assert runtime_environment["BOXTEAM_NODE_BIN"].endswith("O'Neil bin/node")
+            assert runtime_environment["BACKYARD_NODE_BIN"].endswith("O'Neil bin/node")
         assert runtime_environment["PYTHONUNBUFFERED"] == "1"
     finally:
         process_id = process_id or case.started_process.get("process_id", "")

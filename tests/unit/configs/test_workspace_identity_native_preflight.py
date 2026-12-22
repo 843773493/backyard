@@ -32,7 +32,7 @@ class NativePreflight:
 @pytest.fixture
 async def native_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[NativePreflight]:
     root = tmp_path / "gateway"
-    monkeypatch.setenv("BOXTEAM_GATEWAY_ROOT", str(root))
+    monkeypatch.setenv("BACKYARD_GATEWAY_ROOT", str(root))
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     workspace_id = load_or_create_workspace_id(workspace)
@@ -51,9 +51,9 @@ async def native_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
         app.include_router(router)
         app.dependency_overrides[get_registry] = lambda: registry
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
-                                     base_url="http://gateway.test", headers={"X-BoxTeam-Federation-Token": credential.token}) as client:
+                                     base_url="http://gateway.test", headers={"X-Backyard-Federation-Token": credential.token}) as client:
             try:
-                yield NativePreflight(client, root, workspace / ".boxteam/workspace-identity.json", workspace_id, registry)
+                yield NativePreflight(client, root, workspace / ".bkyd/workspace-identity.json", workspace_id, registry)
             finally:
                 registry.close()
 
@@ -121,6 +121,6 @@ async def test_explicit_identity_probe_keeps_federation_authentication_boundary(
     state = native_preflight
     before = state.identity.read_bytes()
     response = await state.client.get("/api/gateway/federation/workspaces?verify_identity=true",
-                                      headers={"X-BoxTeam-Federation-Token": "invalid"})
+                                      headers={"X-Backyard-Federation-Token": "invalid"})
     assert response.status_code == 401, response.text
     assert state.identity.read_bytes() == before

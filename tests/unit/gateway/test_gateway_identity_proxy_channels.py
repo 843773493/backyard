@@ -7,7 +7,7 @@ from pathlib import Path
 
 import httpx
 import pytest
-from boxteam_plugin_sdk.request_context import (
+from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
@@ -53,12 +53,12 @@ def test_backend_headers_inject_authoritative_gateway_id(tmp_path: Path) -> None
         "00000000-0000-4000-8000-000000000001",
     )
 
-    assert headers["X-BoxTeam-Gateway-Id"] == _gateway_id(tmp_path)
-    assert headers["X-BoxTeam-Gateway-Id"].startswith("gateway_")
+    assert headers["X-Backyard-Gateway-Id"] == _gateway_id(tmp_path)
+    assert headers["X-Backyard-Gateway-Id"].startswith("gateway_")
     # 既有头部语义不被改动：仍是同一 request_id，绝不补造第二个请求 ID。
     assert headers["X-Request-ID"] == "req_control_plane"
     assert headers["X-Local-Token"]
-    assert headers["X-BoxTeam-Workspace-Id"] == "00000000-0000-4000-8000-000000000001"
+    assert headers["X-Backyard-Workspace-Id"] == "00000000-0000-4000-8000-000000000001"
 
 
 @pytest.fixture
@@ -108,6 +108,6 @@ async def test_workspace_discovery_injects_authoritative_gateway_id(
     assert workspaces == {"00000000-0000-4000-8000-000000000001": "thr_019b9dffc29a779e8564d196f78bb0a6"}
     assert len(captured) == 1
     # httpx 头部名统一小写；断言线上可见的真实权威值。
-    assert captured[0]["x-boxteam-gateway-id"] == _gateway_id(tmp_path)
-    assert captured[0]["x-boxteam-workspace-id"] == "00000000-0000-4000-8000-000000000001"
+    assert captured[0]["x-backyard-gateway-id"] == _gateway_id(tmp_path)
+    assert captured[0]["x-backyard-workspace-id"] == "00000000-0000-4000-8000-000000000001"
     assert captured[0]["x-request-id"] == catalog_request_id

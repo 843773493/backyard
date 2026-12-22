@@ -7,7 +7,7 @@ hyf_win 上旧 Gateway 退出后，三个 SSH 转发进程继续占用端口及�
 - 建立唯一的跨平台子进程模块，供产品自有的进程启动入口使用。集中创建、真实进程身份、停止、等待和平台回收机制，由领域 owner 决定何时启动、停止或交接。
 - 默认绑定声明的运行 owner。正常关闭等待真实进程退出，owner 崩溃或被强制终止时按平台释放其托管进程。已有正式接管的服务沿原安装域和交接合同处理。
 - 先迁齐 Gateway SSH 转发与 `exec_command` 的正常路径，再迁其它产品运行入口，逐项移除原平台实现和直接启动分支。Linux、Windows、macOS 均使用真实进程验收。
-- `exec_command` 增加显式 `lifetime="independent"`，用于可跨 BoxTeam 重启和升级的工作区后台命令。沿用终端资源身份和管理入口，首版交付后台命令状态、输出读取和停止。
+- `exec_command` 增加显式 `lifetime="independent"`，用于可跨 Backyard 重启和升级的工作区后台命令。沿用终端资源身份和管理入口，首版交付后台命令状态、输出读取和停止。
 
 ## Capabilities
 

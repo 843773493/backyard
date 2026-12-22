@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from boxteam_plugin_sdk.lifecycle import run_cleanup_shielded
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
 from app import main
 from app.core.path_utils import workspace_context
@@ -140,7 +140,7 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
         activity = selected.workspace_activity_service
         assert not activity.store._database._closed and record in activity.store.read_activity_page().records
         with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-            selected.workspace_root / ".boxteam/attachments", exclusive=True,
+            selected.workspace_root / ".bkyd/attachments", exclusive=True,
         ):
             pytest.fail("驻留原扫描未结算不能归还维护锁")
         with pytest.raises(RuntimeError, match="正在关闭"):
@@ -168,7 +168,7 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
             assert workspace._owner is owner and service._sweep_task is None
             assert not activity.store._database._closed and locator.is_dir()
             with pytest.raises(AttachmentMaintenanceBusyError), AttachmentMaintenanceLock(
-                selected.workspace_root / ".boxteam/attachments", exclusive=True,
+                selected.workspace_root / ".bkyd/attachments", exclusive=True,
             ):
                 pytest.fail("原错交付后仍须同入口完成剩余关闭")
             await backend.close()
@@ -179,7 +179,7 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
             assert record in cold.store.read_activity_page().records
         finally:
             cold.close()
-        with AttachmentMaintenanceLock(selected.workspace_root / ".boxteam/attachments", exclusive=True):
+        with AttachmentMaintenanceLock(selected.workspace_root / ".bkyd/attachments", exclusive=True):
             pass
     finally:
         finish.set()

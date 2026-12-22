@@ -155,10 +155,10 @@ class SessionControlStore(
 
     SCHEMA_VERSION: Annotated[
         int,
-        "boxteam.version:session.control.sqlite",
-        "boxteam.contract-files:_schema.py",
-        "boxteam.contract-files:migrations/*.sql",
-        "boxteam.contract-files:/app/core/session_control_*/migrations/*.sql",
+        "backyard.version:session.control.sqlite",
+        "backyard.contract-files:_schema.py",
+        "backyard.contract-files:migrations/*.sql",
+        "backyard.contract-files:/app/core/session_control_*/migrations/*.sql",
     ] = 33
 
     def __init__(self, database_path: Path, *, read_only: bool = False) -> None:
@@ -168,6 +168,7 @@ class SessionControlStore(
         self._read_only = read_only
         self._collaboration_notifications: list[int] = []
         self._collaboration_publication: Callable[[CollaborationFanoutRecord], None] | None = None
+        self._collaboration_maintenance: Callable[[], None] | None = None
         self._publication_lock = threading.RLock()
         self._closed = True
         self._rollback_failure: BaseException | None = None
@@ -232,12 +233,22 @@ class SessionControlStore(
         if self._closed:
             raise RuntimeError(_store_failure(self.database_path, "access", "session control store 已关闭"))
 
-    def bind_collaboration_publication(self, callback: Callable[[CollaborationFanoutRecord], None], publication_lock) -> None:
+    def bind_collaboration_publication(
+        self, callback: Callable[[CollaborationFanoutRecord], None] | None, publication_lock,
+    ) -> None:
         """writer 与 Registry capture 共用发布锁；通知只镜像已提交 fanout。"""
         if self._connection.in_transaction:
             raise RuntimeError("不能在活动事务中替换 collaboration publication")
         self._collaboration_publication = callback
         self._publication_lock = publication_lock
+
+    def bind_collaboration_maintenance(self, register: Callable[[], None]) -> None:
+        self._collaboration_maintenance = register
+
+    def schedule_collaboration_maintenance(self) -> None:
+        # 先登记再提交。回滚留下的待办由维护按账本事实结算。
+        if self._collaboration_maintenance is not None:
+            self._collaboration_maintenance()
 
     def _notify_committed(self, *, thread_id: str | None = None) -> None:
         self.notify_change(self.database_path, thread_id=thread_id)
@@ -255,7 +266,7 @@ class SessionControlStore(
         path = database_path.resolve()
         with _commit_observers_lock:
             for (owner, _thread_id, topic), listeners in _commit_observers.items():
-                if owner == path and topic is None:
+                if owner == path and topic in (None, "child_threads", "teams"):
                     for loop, changed in listeners:
                         loop.call_soon_threadsafe(changed.set)
 
@@ -313,7 +324,8 @@ class SessionControlStore(
 
     @contextmanager
     def _write_transaction(
-        self, *, notify: bool = True, on_publication_error: Callable[[Exception], None] | None = None,
+        self, *, notify: bool = True, topic: str | None = None,
+        on_publication_error: Callable[[Exception], None] | None = None,
     ) -> Iterator[sqlite3.Connection]:
         """在同一发布锁内结算写事务并通知已提交的协作记录。"""
         with self._publication_lock:
@@ -322,12 +334,16 @@ class SessionControlStore(
                 isolate_connection=self._isolate_failed_connection,
             ) as connection:
                 try:
+                    before = connection.total_changes
                     yield connection
                     revisions = tuple(self._collaboration_notifications)
+                    changed = connection.total_changes != before
                 finally:
                     self._collaboration_notifications.clear()
             try:
                 self._publish_committed(revisions, notify=notify)
+                if topic is not None and changed:
+                    self.notify_change(self.database_path, topic=topic)
             except Exception as error:
                 if on_publication_error is None:
                     raise
@@ -335,6 +351,8 @@ class SessionControlStore(
 
     def _publish_committed(self, revisions: tuple[int, ...], *, notify: bool) -> None:
         failure: BaseException | None = None
+        if revisions:
+            self.notify_change(self.database_path, topic="teams")
         if notify:
             try:
                 self._notify_committed()

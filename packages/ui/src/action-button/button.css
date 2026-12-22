@@ -7,20 +7,20 @@
 }
 
 .button-with-icon:hover:enabled {
-  background-color: var(--bt-button-hover-background, var(--bt-toolbar-hover-background, color-mix(in srgb, ButtonText 12%, ButtonFace)));
+  background-color: var(--bkyd-button-hover-background, var(--bkyd-toolbar-hover-background, color-mix(in srgb, ButtonText 12%, ButtonFace)));
 }
 
 .button-with-icon:enabled:active {
-  background-color: var(--bt-toolbar-active-background, color-mix(in srgb, ButtonText 20%, ButtonFace));
+  background-color: var(--bkyd-toolbar-active-background, color-mix(in srgb, ButtonText 20%, ButtonFace));
 }
 
 .button-with-icon:focus-visible {
-  outline: 1px solid var(--bt-focus-border, Highlight);
+  outline: 1px solid var(--bkyd-focus-border, Highlight);
   outline-offset: 1px;
 }
 
 .button-with-icon:disabled {
-  color: var(--bt-text-disabled, GrayText);
+  color: var(--bkyd-text-disabled, GrayText);
 }
 
 .button-with-icon > .codicon {
@@ -42,6 +42,6 @@
   justify-content: center;
 }
 
-@container bt-action-toolbar (inline-size < 260px) {
+@container bkyd-action-toolbar (inline-size < 260px) {
   .button-with-icon[data-compact-label] > .button-label { display: none; }
 }

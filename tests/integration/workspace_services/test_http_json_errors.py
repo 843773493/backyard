@@ -54,8 +54,8 @@ async def test_invalid_json_keeps_native_input_in_diagnostics_and_allows_retry(
         f"/api/gateway/service-plugins/{binding.package_id}/{binding.plugin_id}"
         f"/services/http/api/{kind}s"
     )
-    headers = {"X-BoxTeam-Workspace-Id": resource_owner_mount.workspace_id,
-               "X-BoxTeam-Resource-Owner": f"workspace-{kind}",
+    headers = {"X-Backyard-Workspace-Id": resource_owner_mount.workspace_id,
+               "X-Backyard-Resource-Owner": f"workspace-{kind}",
                "X-Local-Token": get_gateway_local_token()}
     params = {"package_version": binding.package_version, "workspace_id": resource_owner_mount.workspace_id}
     evidence = []
@@ -89,7 +89,7 @@ async def test_invalid_json_keeps_native_input_in_diagnostics_and_allows_retry(
         tombstone, = await transport.list_resources()
         assert tombstone[f"{kind}_id"] == resource_id and tombstone["status"] == "deleted"
 
-    logs = list((run.boxteam_home_for_node(request.node.nodeid) / "state/logs").rglob("*.log"))
+    logs = list((run.backyard_home_for_node(request.node.nodeid) / "state/logs").rglob("*.log"))
     assert logs and any("parse-secret" in path.read_text(encoding="utf-8") for path in logs)
     (run.artifacts_dir / f"http-json-errors-{kind}.json").write_text(json.dumps({
         "failures": evidence, "resource_id": resource_id,

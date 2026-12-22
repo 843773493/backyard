@@ -79,12 +79,13 @@ from configs.migrations.workspace.v6_sqlite_to_v7_sqlite import (
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import without_legacy_team
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     has_dev_request_log_snapshot,
+    has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
     # backyard.migrations:workspace.config:7:7
     # backyard.plan:runtime-config
     # backyard.artifact:sqlite-snapshot
     migrate_v7_request_log_snapshot,
-    migrate_v7_team_snapshot,
+    migrate_v7_workspace_snapshot,
 )
 from configs.runtime import require_current_workspace_config
 
@@ -206,7 +207,7 @@ def prepare_workspace_v7_maintenance_snapshot(
 ) -> tuple[dict[str, object], dict[str, object], str]:
     user = next(item.path for item in plan.inputs if item.domain == "workspace" and item.kind == "file"
                 and item.key == "workspace.jsonc")
-    convert = migrate_v7_request_log_snapshot if has_dev_request_log_snapshot(baseline) else migrate_v7_team_snapshot
+    convert = migrate_v7_request_log_snapshot if has_dev_request_log_snapshot(baseline) else migrate_v7_workspace_snapshot
     return convert(
         payload, baseline, workspace_root=source_path.parents[2], user=user, project_root=project_root,
         file_digests=file_digests or {},
@@ -247,7 +248,8 @@ def migrate_database(
         item.path == source_path and item.config_version == 6 for item in plan.inputs
     )
     workspace_v7_maintenance = domain == "workspace" and any(
-        item.path == source_path and (item.upgrades_dev_request_logs or item.retires_workspace_team) for item in plan.inputs
+        item.path == source_path and (item.upgrades_dev_request_logs or item.retires_workspace_team
+                                     or item.retires_workspace_naming) for item in plan.inputs
     )
     if domain == "workspace" and not (workspace_upgrade or workspace_v6_upgrade or workspace_v7_maintenance):
         return
@@ -341,6 +343,7 @@ def migrate_database(
     converting_workspace = convert_workspace_snapshot is not None and payload.get("config_version") == 6
     converting_v7 = convert_v7_snapshot is not None and payload.get("config_version") == 7 and (
         has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
+        or has_legacy_naming_snapshot(payload, baseline)
     )
     if (not converting_workspace and not converting_v7 and not retiring_gateway_defaults and payload == changed and not references
             and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
@@ -432,6 +435,7 @@ def _migrate_pending(
             payload, baseline, digest = convert_workspace_snapshot(original, baseline)
         converting_v7 = convert_v7_snapshot is not None and original.get("config_version") == 7 and (
             has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(original, baseline)
+            or has_legacy_naming_snapshot(original, baseline)
         )
         if convert_v7_snapshot is not None and converting_v7:
             payload, baseline, digest = convert_v7_snapshot(original, baseline)

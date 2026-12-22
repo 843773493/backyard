@@ -65,8 +65,8 @@ export async function reportWindowsDesktopQuit(transaction, status) {
   await closed;
 }
 
-/** @param {string} root @param {string} backyardHome @param {string} [updateId] */
-export async function closeInstalledDesktop(root, backyardHome, updateId) {
+/** @param {string} root @param {string} backyardHome @param {string} [updateId] @param {boolean} [closingTrial] */
+export async function closeInstalledDesktop(root, backyardHome, updateId, closingTrial = false) {
   const windowsRoot = process.env.SystemRoot;
   if (!windowsRoot) throw new Error('无法确定 Windows 系统目录');
   const systemDirectory = path.join(windowsRoot, 'System32');
@@ -82,6 +82,7 @@ export async function closeInstalledDesktop(root, backyardHome, updateId) {
   const wait = new AbortController();
   const sockets = new Set();
   let accepted = false;
+  let missingInstance = false;
   const receipts = createServer(socket => {
     sockets.add(socket);
     socket.setTimeout(1000, () => socket.destroy());
@@ -95,6 +96,11 @@ export async function closeInstalledDesktop(root, backyardHome, updateId) {
     socket.once('close', () => sockets.delete(socket));
     socket.once('end', () => {
       if (status === 'accepted') accepted = true;
+      if (status === 'no-instance' && closingTrial) {
+        // 试启动进程可能已释放单实例锁。继续等待 PowerShell 中此前打开的进程句柄。
+        missingInstance = true;
+        return;
+      }
       const failure = desktopQuitFailures.get(status);
       if (failure) wait.abort(new DesktopQuitError(failure.code, failure.message));
     });
@@ -201,6 +207,9 @@ export async function closeInstalledDesktop(root, backyardHome, updateId) {
         if (wait.signal.aborted) throw wait.signal.reason;
         const detail = error.stderr?.trim();
         const timedOut = detail?.match(/BACKYARD_DESKTOP_EXIT_TIMEOUT pid=(\d+)/);
+        if (timedOut && missingInstance) {
+          throw new DesktopQuitError(23, `试启动桌面进程 ${timedOut[1]} 尚未释放程序文件。`);
+        }
         if (timedOut) throw new DesktopQuitError(accepted ? 23 : 24, `桌面进程 ${timedOut[1]} 未退出：${accepted
           ? '桌面已确认接收请求，但尚未关闭。'
           : '未收到桌面确认。请从托盘退出后重试。'}`);

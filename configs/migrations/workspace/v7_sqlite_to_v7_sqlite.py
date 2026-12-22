@@ -21,7 +21,11 @@ from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
     without_legacy_team,
 )
 from configs.plugin_parameters import bound_plugin_configuration
-from configs.runtime import merge_json_objects, read_jsonc_object
+from configs.runtime import (
+    merge_json_objects,
+    read_jsonc_object,
+    workspace_config_nodes,
+)
 
 DEV_CONFIG_SOURCE = "acd717d86b0882b348cf3653ec3399c027472726"
 _DEV_INLINE_DOCUMENT = "c7a5b01f7ddff9951f36d257675ac0487f66266c9a7a58054616ef75f1dfd045"
@@ -44,13 +48,39 @@ def has_legacy_team_snapshot(payload: dict, baseline: dict[str, object]) -> bool
     )
 
 
-def _retire_team_sources(
+def legacy_naming_nodes(payload: dict) -> list[dict]:
+    return [
+        llm for node in workspace_config_nodes(payload)
+        if isinstance(llm := node.get("llm"), dict) and "tasks" in llm
+    ]
+
+
+def has_legacy_naming_snapshot(payload: dict, baseline: dict[str, object]) -> bool:
+    return bool(legacy_naming_nodes(payload)) or any(
+        isinstance(source, dict) and isinstance(document := source.get("document"), dict)
+        and legacy_naming_nodes(document)
+        for source in baseline.values()
+    )
+
+
+def _retire_workspace_sources(
     baseline: dict[str, object], *, inline: Path, file_digests: dict[str | None, str | None],
+    retire_naming: bool = False,
 ) -> None:
+    retired_inline = False
     for key, source in baseline.items():
         if not isinstance(source, dict) or not isinstance(document := source.get("document"), dict):
             raise TypeError(f"Workspace 快照缺少冻结来源文档，保留原件: {key}")
         candidate = without_legacy_team(document, source=key)
+        if retire_naming and (nodes := legacy_naming_nodes(candidate)):
+            # 1.0.5 把关闭的内置开关冻结进工作区快照。用户声明的旧字段不做转换。
+            if (source["layer"] != "inline" or candidate.get("config_version") != 7 or len(nodes) != 1
+                    or nodes[0]["tasks"] != {"session_naming": {"mode": "off"}}):
+                raise ValueError(f"Workspace 旧 llm.tasks.session_naming 来自自定义或未知来源，保留原件: {key}")
+            if candidate is document:
+                candidate = deepcopy(document)
+            del legacy_naming_nodes(candidate)[0]["tasks"]
+            retired_inline = True
         if candidate is not document:
             source["document"] = candidate
             if source["layer"] == "inline":
@@ -63,19 +93,40 @@ def _retire_team_sources(
                     source["layer_digest"] = file_digests.get(digest, config_revision(candidate))
         if isinstance(origins := source.get("value_origins"), dict):
             origins.pop("/runtime/team/enabled", None)
+            if retire_naming:
+                for pointer in tuple(origins):
+                    if pointer == "/llm/tasks" or pointer.startswith("/llm/tasks/"):
+                        del origins[pointer]
+    if retire_naming and not retired_inline:
+        raise ValueError("Workspace 旧 llm.tasks.session_naming 缺少冻结内置来源，保留原件")
 
 
-def migrate_v7_team_snapshot(
+def _retire_workspace_snapshot(
+    payload: dict[str, object], baseline: dict[str, object], *, inline: Path,
+    file_digests: dict[str | None, str | None],
+) -> tuple[dict[str, object], dict[str, object]]:
+    result = deepcopy(baseline)
+    retire_naming = has_legacy_naming_snapshot(payload, baseline)
+    _retire_workspace_sources(result, inline=inline, file_digests=file_digests, retire_naming=retire_naming)
+    candidate = without_legacy_team(payload, source="Workspace active/pending")
+    if retire_naming:
+        if candidate.get("llm", {}).get("tasks") != {"session_naming": {"mode": "off"}}:
+            raise ValueError("Workspace 旧 llm.tasks.session_naming 与内置默认值不一致，保留原件")
+        if candidate is payload:
+            candidate = deepcopy(payload)
+        del candidate["llm"]["tasks"]
+    return candidate, result
+
+
+def migrate_v7_workspace_snapshot(
     payload: dict[str, object], baseline: dict[str, object], *,
     workspace_root: Path, user: Path, project_root: Path | None,
     file_digests: dict[str | None, str | None],
 ) -> tuple[dict[str, object], dict[str, object], str]:
     from app.services.infrastructure.config_service import ConfigService
 
-    result = deepcopy(baseline)
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
-    _retire_team_sources(result, inline=inline, file_digests=file_digests)
-    candidate = without_legacy_team(payload, source="Workspace active/pending")
+    candidate, result = _retire_workspace_snapshot(payload, baseline, inline=inline, file_digests=file_digests)
     read_workspace_id(workspace_root)
     service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
     service._schema = read_jsonc_object(resolve_config_resource_source("workspace_schema.jsonc", project_root=project_root))
@@ -83,7 +134,7 @@ def migrate_v7_team_snapshot(
     settings = thaw(snapshot.graph.resolve_scope().settings)
     graph_payload = {**settings["workspace"], "network": settings["network"], "config_version": 7}
     if prepare_config_for_persistence(bound_plugin_configuration(graph_payload)) != candidate:
-        raise ValueError("Workspace 团队开关退役后正文与冻结来源不一致，保留原件")
+        raise ValueError("Workspace 退役内置字段后正文与冻结来源不一致，保留原件")
     return candidate, result, snapshot.revision
 
 
@@ -94,8 +145,7 @@ def migrate_v7_request_log_snapshot(
 ) -> tuple[dict[str, object], dict[str, object], str]:
     from app.services.infrastructure.config_service import ConfigService
 
-    result = deepcopy(baseline)
-    source, = (layer for layer in result.values() if isinstance(layer, dict) and is_dev_request_log_inline(layer))
+    key, = (key for key, layer in baseline.items() if isinstance(layer, dict) and is_dev_request_log_inline(layer))
     inline = resolve_config_resource_source("workspace_inline.jsonc", project_root=project_root)
     file = read_stable_config_file(inline)
     document = parse_stable_config_file(file)
@@ -104,13 +154,19 @@ def migrate_v7_request_log_snapshot(
     historical_settings = historical["settings"]["workspace"]
     historical_settings.pop("logging")
     historical_settings["runtime"]["team"] = _DEV_INLINE_TEAM
+    if naming := legacy_naming_nodes(baseline[key]["document"]):
+        historical_settings["llm"]["tasks"] = naming[0]["tasks"]
     if config_revision(prepare_config_for_persistence(historical)) != _DEV_INLINE_DOCUMENT:
         raise ValueError("旧 dev Workspace 的内置来源有其它变化，需要分别迁移，原件已保留")
     logging = settings["logging"]
+    candidate, result = _retire_workspace_snapshot(
+        payload, baseline, inline=inline, file_digests=file_digests or {},
+    )
+    source = result[key]
     source["document"] = document
     source["layer_digest"] = file.digest
-    _retire_team_sources(result, inline=inline, file_digests=file_digests or {})
-    candidate = deepcopy(without_legacy_team(payload, source="固定 dev Workspace active/pending"))
+    if candidate is payload:
+        candidate = deepcopy(payload)
     candidate["logging"] = merge_json_objects(logging, candidate.get("logging", {}))
     service = ConfigService(config_path=user, workspace_root=workspace_root, inline_config_path=inline)
     snapshot = service._build_frozen_snapshot(cast(dict, restore_environment_secret_references(candidate)), result)

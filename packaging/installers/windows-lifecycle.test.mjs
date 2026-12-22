@@ -65,7 +65,7 @@ test('Home 位于待替换目录时，在加载停止 owner 前拒绝', async ()
 
 // 使用真实维护入口和回执连接；本机替身只提供 Explorer 投递和 Windows 进程句柄的结果。
 for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered', 'vetoed', 'save-failed', 'accepted-but-running',
-  'online-vetoed', 'online-accepted-but-running']) {
+  'online-vetoed', 'online-accepted-but-running', 'trial-exited', 'trial-stuck']) {
   test.skipIf(process.platform === 'win32')(`退出回执/${scenario}不冒充桌面进程退出`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
@@ -86,7 +86,9 @@ for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered'
       expectedHome = path.join(realpathSync(userProfile), '.backyard');
     }
     const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed', 'online-vetoed': 'close-vetoed',
-      'save-failed': 'save-failed', 'accepted-but-running': 'accepted', 'online-accepted-but-running': 'accepted' }[scenario];
+      'save-failed': 'save-failed', 'accepted-but-running': 'accepted', 'online-accepted-but-running': 'accepted',
+      'trial-exited': 'no-instance', 'trial-stuck': 'no-instance' }[scenario];
+    const closingTrial = scenario.startsWith('trial-');
     writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
     writeFileSync(path.join(powerShell, 'powershell.exe.mjs'), `
 import { readFileSync } from 'node:fs';
@@ -100,10 +102,11 @@ const transaction = JSON.parse(readFileSync(${JSON.stringify(active)}, 'utf8'));
 if (transaction.id !== process.env.BACKYARD_INSTALL_QUIT) throw Error('请求与回执不是同一安装事务');
 if (transaction.backyardHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
 ${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}
-${['no-receipt', 'accepted-but-running', 'online-accepted-but-running'].includes(scenario) ? `console.error('BACKYARD_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
+${closingTrial ? 'await new Promise(resolve => setTimeout(resolve, 100));' : ''}
+${['no-receipt', 'accepted-but-running', 'online-accepted-but-running', 'trial-stuck'].includes(scenario) ? `console.error('BACKYARD_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
 ${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
 `);
-    const online = scenario.startsWith('online-');
+    const online = scenario.startsWith('online-') || closingTrial;
     const installLog = path.join(artifacts, 'installer.log');
     const transaction = { id: randomUUID(), backyardHome: expectedHome, desktopQuitReceipt: true };
     const runRoot = path.join(path.dirname(active), transaction.id);
@@ -113,7 +116,8 @@ ${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario)
       writeFileSync(path.join(runRoot, 'receipt-plan.json'), JSON.stringify(transaction));
     }
     const command = online
-      ? [Bun.which('node'), path.resolve('packaging/installers/windows-apply-update.mjs'), '--worker', 'close-desktop', root, runRoot, installLog]
+      ? [Bun.which('node'), path.resolve('packaging/installers/windows-apply-update.mjs'), '--worker',
+        closingTrial ? 'close-trial' : 'close-desktop', root, runRoot, installLog]
       : [Bun.which('node'), helper, root, '--close-desktop'];
     const result = spawnSync(command[0], command.slice(1), { cwd: workspace,
       env: environment,
@@ -124,10 +128,11 @@ ${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario)
     expect(result.signal).toBeNull();
     const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭', 'online-vetoed': '没有同意关闭',
       'save-failed': '保存工作台状态失败', 'accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭',
-      'online-accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭' };
+      'online-accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭',
+      'trial-stuck': '试启动桌面进程 12345 尚未释放程序文件' };
     const failure = failures[scenario];
     const exitCodes = { 'not-delivered': 20, vetoed: 21, 'online-vetoed': 21, 'save-failed': 22,
-      'accepted-but-running': 23, 'online-accepted-but-running': 23, 'no-receipt': 24 };
+      'accepted-but-running': 23, 'online-accepted-but-running': 23, 'no-receipt': 24, 'trial-stuck': 23 };
     expect(result.status).toBe(exitCodes[scenario] ?? 0);
     if (failure) expect(online ? readFileSync(installLog, 'utf16le') : result.stderr).toContain(failure);
     if (online) expect(readFileSync(active, 'utf8')).toBe(JSON.stringify(transaction));

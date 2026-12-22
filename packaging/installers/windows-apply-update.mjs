@@ -224,11 +224,11 @@ async function worker(phase, root, runRoot) {
     await writeFile(active, JSON.stringify({ ...plan, receipt, oldLauncherPid: oldLauncher.pid, desktopQuitReceipt: true }), { flag: "wx" });
     return;
   }
-  if (phase === "close-desktop" || phase === "before-trial" || phase === "commit" || phase === "rollback") {
+  if (phase === "close-desktop" || phase === "close-trial" || phase === "before-trial" || phase === "commit" || phase === "rollback") {
     const owned = JSON.parse(await readFile(active, "utf8"));
     if (owned.id !== plan.id || owned.backyardHome !== plan.backyardHome) throw new Error("安装事务归属变化");
-    if (phase === "close-desktop") {
-      await closeInstalledDesktop(root, owned.backyardHome, owned.id);
+    if (phase === "close-desktop" || phase === "close-trial") {
+      await closeInstalledDesktop(root, owned.backyardHome, owned.id, phase === "close-trial");
       return;
     }
     if (phase === "before-trial") {

@@ -291,7 +291,7 @@ def validate_runtime_logging_plan(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )
                 continue
-            if item.upgrades_dev_request_logs or item.retires_workspace_team:
+            if item.upgrades_dev_request_logs or item.retires_workspace_team or item.retires_workspace_naming:
                 prepare_workspace_v7_maintenance_snapshot(
                     plan, item.path, item.payload, item.source_baseline or {}, project_root=project_root,
                 )

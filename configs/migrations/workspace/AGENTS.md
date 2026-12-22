@@ -15,4 +15,5 @@
 - v3 来源用于用户明确授权的 dev 恢复，不构成已发布版本支持声明。
 - Workspace v6→v7 支持用户确认的 0.0.76（`4123da12d`）配置。沿现有离线维护入口升级 JSONC 和 SQLite 配置正文，不提升 SQLite 结构版本。
 - Workspace v7 已识别的旧 `runtime.team.enabled` 按用户裁定在原维护入口直接退役。保留已有插件绑定、候选其余设置和业务数据。此清理沿用配置 v7 和原 SQLite 结构。
+- Windows Insiders 1.0.5（`ce49d2fcb`）的 Workspace v7 冻结快照可退役已核实来自内置来源的 `llm.tasks.session_naming.mode = "off"`。显式旧命名配置仍由当前版本拒绝，预检保留原件；正常加载沿用当前格式。
 - 跨文件与 SQLite 的锁、备份、冻结来源、发布及恢复归 [maintenance/](../../maintenance)。

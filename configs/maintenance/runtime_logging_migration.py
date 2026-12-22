@@ -46,7 +46,9 @@ from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
 from configs.migrations.workspace.v7_sqlite_to_v7_sqlite import (
     DEV_CONFIG_SOURCE,
     has_dev_request_log_snapshot,
+    has_legacy_naming_snapshot,
     has_legacy_team_snapshot,
+    legacy_naming_nodes,
 )
 
 ConfigDomain = Literal["gateway", "workspace"]
@@ -120,10 +122,19 @@ class LoggingMigrationInput:
             self.payload, self.source_baseline or {},
         )
 
+    @property
+    def retires_workspace_naming(self) -> bool:
+        return (
+            self.domain == "workspace" and self.kind in {"active", "pending"} and self.config_version == 7
+            and self.payload is not None and has_legacy_naming_snapshot(self.payload, self.source_baseline or {})
+        )
+
     def settings(self, contract: RuntimeLogContract) -> dict[str, str | bool]:
         payload = self.payload or {}
         validate_retired_defaults(payload, self.domain, source=self.identity)
         if self.domain == "workspace":
+            if self.kind in {"file", "source_layer"} and legacy_naming_nodes(payload):
+                raise ValueError(f"Workspace 不再支持 llm.tasks.session_naming；请移除该声明，原件已保留: {self.identity}")
             if isinstance(workspace_logging := payload.get("logging"), dict) and "runtime" in workspace_logging:
                 raise ValueError(f"Workspace 不能包含 Gateway logging 配置: {self.identity}")
             value = payload.get("logger", {})
@@ -211,6 +222,7 @@ class RuntimeLoggingMigrationPlan:
                 or item.retires_gateway_defaults
                 or item.upgrades_dev_request_logs
                 or item.retires_workspace_team
+                or item.retires_workspace_naming
                 or item.payload is not None and (
                     item.domain == "workspace" and "logger" in item.payload
                     or item.domain == "workspace" and isinstance(item.payload.get("runtime"), dict)
@@ -255,6 +267,7 @@ class RuntimeLoggingMigrationPlan:
                     "legacy_logger": item.domain == "workspace" and "logger" in (item.payload or {}),
                     **({"request_log_retention_source": DEV_CONFIG_SOURCE} if item.upgrades_dev_request_logs else {}),
                     **({"retired_fields": ["/runtime/team/enabled"]} if item.retires_workspace_team else {}),
+                    **({"retires_default_session_naming": True} if item.retires_workspace_naming else {}),
                     "settings": item.settings(self.contract),
                 }
                 for item in self.inputs

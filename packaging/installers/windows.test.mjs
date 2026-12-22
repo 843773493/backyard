@@ -107,7 +107,7 @@ int wmain(int argc, wchar_t **argv) {
   if (argc == 7 && wcscmp(argv[2],L"--worker") == 0) {
     if (GetFileAttributesW(argv[1]) == INVALID_FILE_ATTRIBUTES) return 74;
     if (wcscmp(argv[3],L"accept") == 0) return 0;
-    if (wcscmp(argv[3],L"close-desktop") == 0) return close_desktop();
+    if (wcscmp(argv[3],L"close-desktop") == 0 || wcscmp(argv[3],L"close-trial") == 0) return close_desktop();
     if (wcscmp(argv[3],L"before-trial") == 0) {
       return GetEnvironmentVariableW(L"BACKYARD_TEST_DURABLE_UPGRADE",NULL,0) ? 10 : 0;
     }

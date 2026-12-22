@@ -321,8 +321,16 @@ Function CloseUpdateDesktop
     Call WaitForUpdateDesktopRelease
     Return
   ${EndIf}
-  !insertmacro UpdateWorker "close-desktop"
+  ${If} $TrialStarted == 1
+    !insertmacro UpdateWorker "close-trial"
+  ${Else}
+    !insertmacro UpdateWorker "close-desktop"
+  ${EndIf}
   ${If} $0 != 0
+    ${If} $RollingBack == 1
+      StrCpy $UpdateFailure "$UpdateFailure$\r$\n试启动桌面尚未确认退出（$0）。两版程序和安装事务已保留，请查看安装日志。"
+      Return
+    ${EndIf}
     !insertmacro DescribeDesktopCloseFailure "$0"
     !insertmacro Fail "" "$1"
   ${EndIf}
@@ -704,6 +712,9 @@ Function RollbackInstallation
     StrCpy $RollingBack 1
     ${If} $TrialStarted == 1
       Call CloseUpdateDesktop
+      ${If} $0 != 0
+        Return
+      ${EndIf}
       !insertmacro StopOwnedLauncher
       ${If} $0 != 0
         Push "试启动进程仍在使用新版，保留原程序与安装事务 $UpdateRoot。"

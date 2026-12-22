@@ -374,6 +374,62 @@ def _cli_startup(monkeypatch: pytest.MonkeyPatch, workspace: Path, *flags: str) 
     main()
 
 
+@pytest.mark.parametrize("legacy", ["inline", "explicit", "missing-origin"])
+def test_startup_retires_only_frozen_inline_session_naming_default(
+    migration_home: Path, migration_workspaces: tuple[Path, Path],
+    monkeypatch: pytest.MonkeyPatch, team_runtime_manifest_path: Path, legacy: str,
+) -> None:
+    monkeypatch.setenv("BACKYARD_RUNTIME_MANIFEST", str(team_runtime_manifest_path))
+    workspace = migration_workspaces[0]
+    user = migration_home / "config/workspace.jsonc"
+    install_user_configuration(config_root=user.parent, profile="default", workspace_root=workspace)
+    entry_path = workspace / ".bkyd/workspace.jsonc"
+    entry = read_jsonc_object(entry_path)
+    preserved = {"runtime": {"browser": {"recording_max_bytes": 536870912}}}
+    _write(entry_path, {**entry, "settings": {"workspace": preserved}})
+    old_tasks = {"session_naming": {"mode": "off"}}
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(config_path=user, workspace_root=workspace, workspace_state_store=store)
+        snapshot = service._build_candidate_snapshot(import_sources=False)
+        baseline, generation, revisions, digests = service._source_baseline(snapshot)
+        current = snapshot.to_dict()
+        payload = snapshot.to_dict()
+        payload["llm"]["tasks"] = old_tasks
+        if legacy != "missing-origin":
+            source = baseline["inline" if legacy == "inline" else "workspace_root_mutable_override"]
+            document = source["document"]
+            document["settings"]["workspace"].setdefault("llm", {})["tasks"] = old_tasks
+            source["layer_digest"] = config_revision(document)
+        store.ensure_active_config_snapshot(
+            config_domain="workspace", payload=payload, source_baseline=baseline, source_generation=generation,
+            layer_revisions=revisions, layer_digests=digests, effective_digest=config_revision(payload),
+            secret_bindings={}, schema_version=WORKSPACE_CONFIG_VERSION,
+        )
+        database = store.path
+    before = _database_dump(database)
+    original = entry_path.read_bytes()
+    if legacy != "inline":
+        with pytest.raises(ValueError, match=r"llm\.tasks\.session_naming"):
+            _cli_startup(monkeypatch, workspace, "--preview")
+        assert _database_dump(database) == before
+        assert entry_path.read_bytes() == original
+        return
+    _cli_startup(monkeypatch, workspace, "--preview")
+    assert _database_dump(database) == before
+    _cli_startup(monkeypatch, workspace)
+    assert entry_path.read_bytes() == original
+    journal = json.loads((user.parent / ".runtime-logging-migration.json").read_text())
+    backup = next(Path(asset["before"]) for asset in journal["assets"] if asset["path"] == str(database))
+    assert _database_dump(backup) == before
+    with WorkspaceStateStore(workspace_root=workspace) as store:
+        service = ConfigService(config_path=user, workspace_root=workspace, workspace_state_store=store)
+        assert service.get_snapshot().to_dict() == current
+        service._verify_snapshot_sources(service.get_snapshot())
+    migrated = _database_dump(database)
+    _cli_startup(monkeypatch, workspace)
+    assert _database_dump(database) == migrated
+
+
 @pytest.mark.parametrize("private_profile", [False, True], ids=["inherited-provider", "private-profile"])
 def test_startup_retains_removed_inline_models_used_by_partial_overrides(
     migration_home: Path, migration_workspaces: tuple[Path, Path],

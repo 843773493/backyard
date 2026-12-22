@@ -43,6 +43,15 @@ function publishTrialResult(outcome) {
   })();
 }
 
+function watchDesktopExit() {
+  // 应用已完成退出准备；仍可能需要回收卡住的 Chromium 原生进程。
+  const watcher = spawn(join(installRoot, 'Backyard.exe'), ['--watch-desktop-exit'], {
+    detached: true, windowsHide: true, stdio: 'ignore',
+  });
+  watcher.once('error', cause => console.error('启动桌面退出监护失败', cause));
+  watcher.unref();
+}
+
 /** @param {unknown} cause */
 async function failStartup(cause) {
   console.error('Electron 工作台启动失败', cause);
@@ -56,6 +65,7 @@ async function failStartup(cause) {
   } catch (error) {
     console.error('交付 Electron 启动故障失败', error);
   } finally {
+    if (trial) watchDesktopExit();
     app.exit(1);
   }
 }
@@ -246,14 +256,7 @@ async function start() {
     server.closeAllConnections();
     // Node 的 closeAllConnections 只回收 HTTP，实时连接已升级为 WebSocket。
     for (const socket of upgradedSockets) socket.destroy();
-    if (trayMode) app.once('quit', () => {
-      // 窗口保存和服务清理完成后，Chromium 仍可能在退出时等待 GPU。由外部进程等待实际退出。
-      const watcher = spawn(join(installRoot, 'Backyard.exe'), ['--watch-desktop-exit'], {
-        detached: true, windowsHide: true, stdio: 'ignore',
-      });
-      watcher.once('error', cause => console.error('启动桌面退出监护失败', cause));
-      watcher.unref();
-    });
+    if (trayMode) app.once('quit', watchDesktopExit);
   });
   app.on('window-all-closed', () => {
     if (quitting || (!trayMode && process.platform !== 'darwin')) app.quit();

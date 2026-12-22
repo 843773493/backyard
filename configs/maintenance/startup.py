@@ -365,7 +365,13 @@ def prepare_startup_migrations(
             retired_team_sources = [item.identity for item in plan.inputs if item.retires_workspace_team]
             if retired_team_sources:
                 configuration["retired_workspace_team_sources"] = retired_team_sources
+            retired_naming_sources = [item.identity for item in plan.inputs if item.retires_workspace_naming]
+            if retired_naming_sources:
+                configuration["retired_workspace_naming_sources"] = retired_naming_sources
             reports["configuration"] = configuration
+        elif preview:
+            # schema 版本号不变也可能退休字段，试启动前仍须验证已冻结的有效配置。
+            validate_runtime_logging_plan(plan, project_root=project_root)
     if identity is not None:
         if preview:
             reports["workspace_identity"] = {"state": "migration_required"}

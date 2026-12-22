@@ -1,4 +1,12 @@
 {
+  "installationUpdate.title": "Update Local Installation…",
+  "installationUpdate.confirmDetail": "Backyard will check the signed channel. If an update is available, it will restart when local tasks are idle.",
+  "installationUpdate.confirm": "Check and update",
+  "installationUpdate.working": "Checking and preparing the local installation…",
+  "installationUpdate.current": "Backyard {0} is up to date.",
+  "installationUpdate.blocked": "Backyard {0} is prepared. Wait for active tasks and operations to finish, then retry.",
+  "installationUpdate.failed": "The installation could not be updated. See installations/last-workbench-update.log in the Backyard Home.",
+  "installationUpdate.unknown": "The update result could not be confirmed. Check the running version and the local update log.",
   "channels.confirmBind": "Confirm binding",
   "channels.loading": "Loading chat channels…",
   "appearance.loadingLibrary": "Loading wallpapers…",

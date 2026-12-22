@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { initializeUserConfiguration } from "./config-bootstrap.mjs";
 import { loadRuntimeManifest, assertRuntimeResources, resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
@@ -16,29 +16,69 @@ import { acceptNpmUpdate, enableNpmRelease, generationLocation, prepareRuntimeGe
 import { npmRegistry } from "./configuration/npm-registry.mjs";
 import { scheduleComponentUpdate } from "./configuration/component-update-schedule.mjs";
 
-export function scheduleNpmUpdate({ backyardHome, environment, runtime, logger }) {
+const receiptPath = backyardHome => path.join(backyardHome, "installations", "last-workbench-update.json");
+
+export async function readWorkbenchUpdate(backyardHome) {
+  const receipt = await readFile(receiptPath(backyardHome), "utf8").then(JSON.parse, error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (!receipt) return null;
+  const { pid, ...status } = receipt;
+  return status.status === "running" && !processIsAlive(pid) ? { ...status, status: "failed" } : status;
+}
+
+export async function reportWorkbenchUpdate(backyardHome, operation, run) {
+  const file = receiptPath(backyardHome);
+  async function report(status) {
+    const temporary = `${file}.${operation}`;
+    await writeFile(temporary, JSON.stringify({ operation, pid: process.pid, ...status }), { mode: 0o600 });
+    await rename(temporary, file);
+  }
+  await report({ status: "running" });
+  try {
+    const result = await run();
+    await report({ status: result.status, version: result.prepared ?? result.running });
+    return result;
+  } catch (error) {
+    await report({ status: "failed" });
+    throw error;
+  }
+}
+
+export async function startNpmUpdate({ backyardHome, environment, runtime }, operation) {
   const launcher = path.join(path.dirname(environment.BACKYARD_NPM_ENTRY), "bin/bkyd.mjs");
-  const logPath = path.join(backyardHome, "installations", "last-npm-update.log");
+  const logPath = path.join(backyardHome, "installations", operation ? "last-workbench-update.log" : "last-npm-update.log");
   const workerEnvironment = { ...environment };
   // 更新命令须从固定 npm 入口读取最新 descriptor，结束后独立于原 Launcher 存活。
   delete workerEnvironment.BACKYARD_RUNTIME_MANIFEST;
   delete workerEnvironment.BACKYARD_NPM_SWITCH_TOKEN;
   delete workerEnvironment.BACKYARD_RUNTIME_LOG_SINK;
   delete workerEnvironment.BACKYARD_SERVICE_LOG_CAPTURED;
-  return scheduleComponentUpdate(async () => {
-    const log = await open(logPath, "w", 0o600);
-    let child;
-    try {
-      child = spawn(runtime.nodeExecutable, [launcher, "update"], {
-        env: workerEnvironment, detached: true, stdio: ["ignore", log.fd, log.fd],
-      });
-      child.unref();
-      const [code, signal] = await once(child, "exit");
+  delete workerEnvironment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+  if (operation) workerEnvironment.BACKYARD_WORKBENCH_UPDATE_OPERATION = operation;
+  const log = await open(logPath, "w", 0o600);
+  try {
+    const child = spawn(runtime.nodeExecutable, [launcher, "update"], {
+      env: workerEnvironment, detached: true, stdio: ["ignore", log.fd, log.fd],
+    });
+    const done = once(child, "exit").then(([code, signal]) => {
       if (code !== 0) throw new Error(`更新进程退出: ${signal ?? code}，见 ${logPath}`);
-    } finally {
-      await log.close();
-    }
-  }, { onError: error => logger.error(`Linux 后台检查更新失败：${String(error)}`) });
+    });
+    // 先交付实际启动结果，旧 Launcher 退出时无需等待负责换代的进程。
+    void done.catch(() => {});
+    await once(child, "spawn");
+    child.unref();
+    return { done };
+  } finally {
+    await log.close();
+  }
+}
+
+export function scheduleNpmUpdate(options) {
+  return scheduleComponentUpdate(async () => {
+    await (await startNpmUpdate(options)).done;
+  }, { onError: error => options.logger.error(`Linux 后台检查更新失败：${String(error)}`) });
 }
 
 export async function updateNpmRuntime({ backyardHome, entry, release, current, environment, onComponent }) {

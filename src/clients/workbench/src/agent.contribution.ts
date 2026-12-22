@@ -22,6 +22,7 @@ import './panels/workspacePanelState.js';
 import './workspace/workspaceIdentityRecovery.js';
 import './workspace/workspaceFileLabels.js';
 import './shell/developmentRuntime.js';
+import './shell/installationUpdate.js';
 import './shell/localData.js';
 import './search/searchService.js';
 import './settings/sources/commands.js';

@@ -387,6 +387,7 @@ export async function superviseGateway({
   gatewayStdout = process.stdout,
   gatewayStderr = process.stderr,
   onRuntimeLogging,
+  onNpmUpdate,
   authorizeStop,
   launcherInstance,
   processObject = process,
@@ -454,6 +455,8 @@ export async function superviseGateway({
       managedEnvironment.BACKYARD_LAUNCHER_CONTROL = JSON.stringify({
         address: controlAddress, pid: process.pid,
       });
+      if (onNpmUpdate) managedEnvironment.BACKYARD_LINUX_NPM_UPDATE = "1";
+      else delete managedEnvironment.BACKYARD_LINUX_NPM_UPDATE;
     }
     const removeSignalHandlers = installSignalHandlers
       ? installSignalForwarding(stopChildren, processObject)
@@ -550,6 +553,7 @@ export async function superviseGateway({
         : createGatewaySupervisorControl({
             address: controlAddress,
             onRuntimeLogging,
+            onNpmUpdate,
             async onConnect(payload) {
               if (!launcherInstance || payload.pid !== launcherInstance.pid || payload.launcher_token !== launcherInstance.token) {
                 throw new Error("连接请求的 Launcher 实例身份不匹配");

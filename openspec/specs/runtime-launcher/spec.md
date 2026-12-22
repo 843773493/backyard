@@ -66,3 +66,22 @@ runtime manifest SHALL（必须）区分 npm Launcher 提供的 Node 可执行�
 #### Scenario: 未来声明 bundled Node
 - **WHEN** 未来 manifest 声明 Node source 为 `bundled`
 - **THEN** 解析过程要求使用 manifest 声明的相对可执行文件；在 standalone packaging 实现前，返回明确的尚未支持错误
+
+### Requirement: 从本机 Workbench 更新 Linux npm 安装
+
+带签名渠道的 Linux npm Launcher SHALL 允许已认证的本机 Workbench 用户显式检查并应用更新。此操作与命令行更新共享签名校验、准备、排空、启用和恢复流程，结果归原 Launcher 更新进程。
+
+#### Scenario: 通过浏览器应用更新
+
+- **WHEN** 用户在运行中安装的 Workbench 确认更新，渠道包含可用且兼容的候选
+- **THEN** Launcher 准备候选，工作区空闲时切换，并在真实就绪后交付结果；浏览器等待同一操作完成后重新加载
+
+#### Scenario: 工作区仍在运行任务
+
+- **WHEN** 安装切换被工作区生命周期阻止
+- **THEN** 保持当前版本运行，Workbench 显示候选已准备和可重试状态
+
+#### Scenario: 其他安装方式
+
+- **WHEN** Gateway 由源码、独立运行时或非 Linux npm Launcher 启动
+- **THEN** Workbench 不显示 Linux 安装更新入口

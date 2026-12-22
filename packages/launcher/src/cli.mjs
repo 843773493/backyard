@@ -135,15 +135,21 @@ export async function main(args, { onReady } = {}) {
       process.stderr.write(`Backyard 组件 ${event.id}: ${event.reused ? "复用" : event.transferred ? `准备 npm 组件归档 ${event.transferred} 字节` : "使用已安装的 npm 组件"}\n`);
     }
     delete environment.BACKYARD_NPM_CHANNEL_FOLLOW;
-    if (release.channel && environment.BACKYARD_AUTO_UPDATE !== "0") {
-      environment.BACKYARD_NPM_CHANNEL_FOLLOW = "1";
+    delete environment.BACKYARD_LINUX_NPM_UPDATE;
+    if (release.channel && release.target === "linux-x64") {
+      environment.BACKYARD_LINUX_NPM_UPDATE = "1";
+      if (environment.BACKYARD_AUTO_UPDATE !== "0") environment.BACKYARD_NPM_CHANNEL_FOLLOW = "1";
     }
     if (command === "update") {
       if (effectiveArgs.length || release.target !== "linux-x64" || !release.channel) {
         throw new Error(`用法：${cliName} update（Linux npm 签名渠道安装）`);
       }
-      const { updateNpmRuntime } = await import("./npm-switch.mjs");
-      const result = await updateNpmRuntime({ backyardHome, entry, release, current: selectedRelease, environment, onComponent });
+      const { reportWorkbenchUpdate, updateNpmRuntime } = await import("./npm-switch.mjs");
+      const operation = environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+      delete environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
+      const run = () => updateNpmRuntime({ backyardHome, entry, release, current: selectedRelease, environment, onComponent });
+      const result = operation && /^[a-f\d-]{36}$/.test(operation)
+        ? await reportWorkbenchUpdate(backyardHome, operation, run) : await run();
       process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
@@ -310,9 +316,32 @@ export async function main(args, { onReady } = {}) {
       launcherLogger.info(`配置: ${bootstrap.output}`);
     }
     gatewayLog = await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment, role: "gateway" });
-    if (lock.value.npm_entry && environment.BACKYARD_NPM_CHANNEL_FOLLOW === "1") {
-      const { scheduleNpmUpdate } = await import("./npm-switch.mjs");
-      cancelUpdateCheck = scheduleNpmUpdate({ backyardHome, environment, runtime, logger: launcherLogger });
+    let onNpmUpdate;
+    if (process.platform === "linux" && lock.value.npm_entry && environment.BACKYARD_LINUX_NPM_UPDATE === "1") {
+      const { readWorkbenchUpdate, scheduleNpmUpdate, startNpmUpdate } = await import("./npm-switch.mjs");
+      const { randomUUID } = await import("node:crypto");
+      const updateOptions = { backyardHome, environment, runtime, logger: launcherLogger };
+      if (environment.BACKYARD_NPM_CHANNEL_FOLLOW === "1") cancelUpdateCheck = scheduleNpmUpdate(updateOptions);
+      let updating = false;
+      onNpmUpdate = async payload => {
+        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
+        verifyRuntimeControlToken(payload.token, token);
+        const last = await readWorkbenchUpdate(backyardHome);
+        if (payload.action === "status") return last ?? { status: "idle" };
+        if (payload.action !== "start") throw new Error("未知 Linux 更新操作");
+        if (last?.status === "running") return last;
+        if (updating) throw new Error("Linux 更新正在启动，请稍候再试");
+        updating = true;
+        const operation = randomUUID();
+        try {
+          const { done } = await startNpmUpdate(updateOptions, operation);
+          void done.catch(error => launcherLogger.error(String(error))).finally(() => { updating = false; });
+          return { operation, status: "running" };
+        } catch (error) {
+          updating = false;
+          throw error;
+        }
+      };
     }
     const exitCode = await superviseGateway({
       runtime,
@@ -323,6 +352,7 @@ export async function main(args, { onReady } = {}) {
       gatewayStdout: gatewayLog.stdout,
       gatewayStderr: gatewayLog.stderr,
       logger: launcherLogger,
+      onNpmUpdate,
       authorizeStop(payload) {
         const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
         verifyRuntimeControlToken(payload.token, token);

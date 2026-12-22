@@ -29,7 +29,7 @@ export function gatewaySupervisorControlAddress(
   return temporarySocketPath;
 }
 
-export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop, onConnect }) {
+export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLogging, onStop, onConnect, onNpmUpdate }) {
   if (typeof address !== "string" || address.length === 0) {
     throw new TypeError("Gateway supervisor control socket 路径无效");
   }
@@ -80,6 +80,10 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
           if (payload?.operation === "connect") {
             if (typeof onConnect !== "function") throw new Error("Launcher 未提供实例连接入口");
             return onConnect(payload);
+          }
+          if (payload?.operation === "npm_update") {
+            if (!onNpmUpdate) throw new Error("Launcher 未提供 Linux 更新入口");
+            return onNpmUpdate(payload);
           }
           if (payload?.operation !== undefined) throw new Error("未知 Launcher 控制操作");
           return onHandoff(payload);

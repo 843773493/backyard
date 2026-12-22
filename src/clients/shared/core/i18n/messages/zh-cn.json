@@ -1,4 +1,12 @@
 {
+  "installationUpdate.title": "更新本机安装…",
+  "installationUpdate.confirmDetail": "Backyard 将检查已签名的渠道。若有更新，会在本机任务空闲时重启。",
+  "installationUpdate.confirm": "检查并更新",
+  "installationUpdate.working": "正在检查并准备本机更新…",
+  "installationUpdate.current": "Backyard {0} 已是最新版本。",
+  "installationUpdate.blocked": "Backyard {0} 已准备好。请等当前任务和操作结束后重试。",
+  "installationUpdate.failed": "更新安装失败。请查看 Backyard Home 中的 installations/last-workbench-update.log。",
+  "installationUpdate.unknown": "未能确认更新结果。请检查运行版本和本机更新日志。",
   "channels.confirmBind": "确认绑定",
   "channels.loading": "正在读取聊天通道…",
   "appearance.loadingLibrary": "正在读取壁纸库…",

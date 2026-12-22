@@ -58,7 +58,7 @@ gateway/
 
 日志IO集中在[logging/](logging/AGENTS.md)：`cli.mjs`和`dev.mjs`消费日志输出与路径，`detached-process.mjs`复用同一描述符初始化。正常与故障fixture分别位于`out/tests/packages/launcher/src/logging/<测试名>/workspace/<run_id>/`；owner只释放本次持有的描述符。故障fixture按平台和场景保留输入及对应artifacts；既有初始化、短写和失败归属覆盖不变，新增创建/交付边界以Linux、macOS和Windows替身核调用顺序及错误身份，不启动后台进程。轮转fixture通过文件长度触发大小阈值，不分配同等大小的正文缓冲区；文件系统是否稀疏存储取决于宿主，不能据此宣称跨平台性能收益。
 
-`gateway/supervisor.mjs`的就绪探针按单调时钟共享请求及重试预算；只观察HTTP状态并取消正文，超时保留最后原因。每个待启动Gateway持有自己的取消信号，退出或就绪竞争结束即取消该探针，不能让旧generation继续轮询。`gateway/readiness.test.mjs`以随机端口的隔离HTTP服务验证请求释放，以进程替身验证实际supervisor入口的取消交付；不启动用户服务。
+`gateway/supervisor.mjs`的就绪探针按单调时钟共享请求及重试预算，核对健康响应的PID与原生启动回执一致；其它实例占用端口时拒绝报告就绪。每个待启动Gateway持有自己的取消信号，退出或就绪竞争结束即取消该探针，不能让旧generation继续轮询。`gateway/readiness.test.mjs`以随机端口的隔离HTTP服务验证请求释放和实例冲突，以进程替身验证实际supervisor入口的取消交付；不启动用户服务。
 
 `instance-lock.mjs`先排他创建锁，再写入并关闭描述符；初始化失败只清理本次尚未交付的锁，单一异常原样抛出，多重失败按发生顺序聚合并保留首个原因。两份`instance-lock*.test.mjs`分别验证实例冲突/失效替换和初始化失败，输入放各自`out/tests/packages/launcher/src/<测试名>/workspace/<run_id>/<scenario>/`。运行和场景目录独占创建，结束后保留正式现场；正常业务释放仍删除当前锁，不能为留证改变被测行为。
 

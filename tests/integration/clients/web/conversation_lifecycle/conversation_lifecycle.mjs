@@ -2046,7 +2046,7 @@ async function runBasicChat(surface) {
     ["mcp_tool_catalog", "mcp-tool-guidance:v1", "MCP 工具指引", "tail_only", "untracked"],
   ]);
   for (const context of contexts) {
-    assert.equal(context.protocol, "backyard-context-sources:v3");
+    assert.equal(context.protocol, "backyard-context-sources:v4");
     assert.deepEqual(context, contexts[0], "工具循环与续轮必须保留完整冻结上下文来源");
     // 初次为空的 AGENTS 与 team 来源不进入 Provider 输入。
     const [mcpGuidance] = context.sources;
@@ -2055,9 +2055,9 @@ async function runBasicChat(surface) {
       ["agent-collaboration", "debugging", "extension:browser", "extension:resource_search", "extension:terminal", "extension:testing", "extension:web"]);
     assert.equal(mcpGuidance.operation, "activate");
     assert.equal(mcpGuidance.representation, "full");
-    assert.equal(mcpGuidance.base_revision, null);
+    assert.equal(mcpGuidance.base_revision, undefined);
     assert.deepEqual(mcpGuidance.replaces, []);
-    assert.match(mcpGuidance.revision, /^sha256:jcs:v1:[a-f0-9]{64}$/);
+    assert.equal(mcpGuidance.revision, undefined);
   }
   assert.deepEqual(result.persisted.upstreamUserInputs,
     [[firstPrompt], [firstPrompt], [firstPrompt, secondPrompt], [firstPrompt, secondPrompt]],
@@ -9980,19 +9980,17 @@ async function runInitialAdmissionRecovery(surfaces) {
   const childInputs = childRequest.request.messages.filter(message => message.role === "user");
   assert.equal(childInputs.length, 1, "恢复后的首个 Provider 请求必须只包含一份上下文来源消息");
   const childSources = parseTaggedContextSources(childInputs[0].content);
-  assert.equal(childSources.protocol, "backyard-context-sources:v3");
+  assert.equal(childSources.protocol, "backyard-context-sources:v4");
   const seedSources = childSources.sources.filter(source => source.source_kind === "thread_task_seed");
   assert.equal(seedSources.length, 1, "恢复后的真实 Provider request 必须包含唯一冻结 seed 来源");
   assert.deepEqual(seedSources[0], {
     source_kind: "thread_task_seed",
     source_identity: `thread-seed:${metadata.request_input.reference.creation_idempotency_key}`,
     name: "冻结委派任务",
-    revision: `sha256:jcs:v1:${identityPreimageHash(metadata.request_input.reference)}`,
     root_placement: "tail_only",
     source_tracking_at_seal: "untracked",
     operation: "activate",
     representation: "full",
-    base_revision: null,
     replaces: [],
     body: expectedSeedContent,
   }, "冻结 seed 身份、reference hash、隔离策略和完整正文必须逐字段精确匹配");
@@ -10949,14 +10947,13 @@ async function runMcpActivation(surface, boundary) {
       .filter(message => message.role === "user" && isTaggedContextSources(message.content))
       .flatMap(message => {
         const context = parseTaggedContextSources(message.content);
-        assert.equal(context.protocol, "backyard-context-sources:v3");
+        assert.equal(context.protocol, "backyard-context-sources:v4");
         return context.sources;
       })
       .filter(source => source.source_identity === "mcp-tool-guidance:v1");
-    const recoveredSources = guidanceFrames.filter(source => source.revision === recoveredBinding.revision);
-    assert.equal(recoveredSources.length, 1, "原 Provider 请求必须包含本次完整发布的唯一冻结指引");
-    const recoveredSource = recoveredSources[0];
-    assert.equal(guidanceFrames.at(-1), recoveredSource);
+    const recoveredSource = guidanceFrames.at(-1);
+    assert.ok(recoveredSource, "原 Provider 请求必须包含本次冻结指引");
+    assert.equal(recoveredSource.revision, undefined);
     assert.deepEqual([recoveredSource.root_placement, recoveredSource.source_tracking_at_seal,
       recoveredSource.operation], ["tail_only", "untracked", "update"]);
     assert.equal(digestJcsJson(recoveredCatalog.guidance), recoveredBinding.revision);

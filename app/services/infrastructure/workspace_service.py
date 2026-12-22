@@ -28,6 +28,7 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceDTO,
     WorkspaceFileContentDTO,
     WorkspaceFileReferencesDTO,
+    WorkspaceFileReferenceTargetDTO,
     WorkspaceFileRootsDTO,
     WorkspaceFileScope,
     WorkspaceIndexRebuildDTO,
@@ -272,6 +273,40 @@ class WorkspaceService:
             return [self.file_paths.resolve(path, allow_empty=False, materialize=False)[1] for path in paths]
         return WorkspaceFileReferencesDTO(uris=await asyncio.to_thread(resolve))
 
+    async def file_reference_target(self, path: str, *, preview_text: bool) -> WorkspaceFileReferenceTargetDTO:
+        def read() -> WorkspaceFileReferenceTargetDTO:
+            with self.file_paths.access(path):
+                target, reference = self.file_paths.resolve(path, allow_empty=False, external_directory_anchor=True)
+                physical = native_io_path(target)
+                with file_access(reference, "文件引用"):
+                    metadata = physical.lstat()
+                directory = stat.S_ISDIR(metadata.st_mode)
+                if not directory and not stat.S_ISREG(metadata.st_mode):
+                    raise ValueError(f"目标不是普通文件或目录: {reference}")
+                uri, root_label = self.file_paths.file_tree_reference(reference)
+                previewable = False
+                if not directory:
+                    # 类型检查只读有界前缀；右键不构建文本快照、revision 或正文回执。
+                    limit = self._config_service.get_workspace_preview_binary_sample_bytes()
+                    with file_access(reference, "文件引用类型"), physical.open("rb") as stream:
+                        sample = stream.read(limit)
+                    decoder = codecs.getincrementaldecoder("utf-8-sig")()
+                    try:
+                        decoder.decode(sample, final=len(sample) >= metadata.st_size)
+                        previewable = not self._looks_like_binary(sample)
+                    except UnicodeDecodeError:
+                        pass
+                return WorkspaceFileReferenceTargetDTO(
+                    path=uri, kind="directory" if directory else "file", root_label=root_label,
+                    previewable=previewable,
+                    preview=self._read_file_content(target, uri) if preview_text and previewable else None,
+                    native_reveal=sys.platform in {"win32", "darwin"} or bool(
+                        (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+                        and (shutil.which("gio") or shutil.which("xdg-open"))),
+                )
+
+        return await run_sync_shielded(read)
+
     def _scan_directory(
         self,
         target_path: Path,
@@ -369,10 +404,13 @@ class WorkspaceService:
         def read():
             with self.file_paths.access(path):
                 target_path, relative_path = self.file_paths.resolve(path, scope=scope, allow_empty=False)
-                observed = read_file_preimage(target_path, reference=relative_path,
-                    max_bytes=self._config_service.get_workspace_preview_max_bytes())
-                return self._file_content_dto(target_path, relative_path, observed)
+                return self._read_file_content(target_path, relative_path)
         return await run_sync_shielded(read)
+
+    def _read_file_content(self, target: Path, reference: str) -> WorkspaceFileContentDTO:
+        observed = read_file_preimage(target, reference=reference,
+            max_bytes=self._config_service.get_workspace_preview_max_bytes())
+        return self._file_content_dto(target, reference, observed)
 
     def _file_content_dto(self, target_path: Path, reference: str, observed: FilePreimage) -> WorkspaceFileContentDTO:
         raw_content, metadata = observed.content, observed.metadata
@@ -596,7 +634,7 @@ class WorkspaceService:
     def _looks_like_binary(self, raw_content: bytes) -> bool:
         sample_size = self._config_service.get_workspace_preview_binary_sample_bytes()
         sample = raw_content[:sample_size]
-        return b"\x00" in sample
+        return b"\x00" in sample or sample.startswith(b"%PDF-")
 
     def _guess_language(self, filename: str) -> str:
         if filename in LANGUAGE_BY_FILENAME:

@@ -6,6 +6,8 @@ import {
   useWorkspaceFileReferenceContext,
   type WorkspaceFileReferenceResolution,
 } from "./WorkspaceFileReferenceContext";
+import { workspaceReferenceActions } from "../chat/WorkspaceFileReferenceLink";
+import type { WorkspaceFileSelection } from "../../utils/workspaceFileReferences";
 import { restoreGlobalDescriptor } from "../../tests/testGlobals";
 import MarkdownContent from "../chat/MarkdownContent";
 import { gatewayWorkspaceKey } from "../../api/workspaceIdentity";
@@ -43,11 +45,9 @@ function installWindow(): void {
  */
 function installBackend(
   content: (url: URL) => Response,
-): { contentPaths: string[]; listingPaths: string[]; metadataPaths: string[]; referencePaths: string[] } {
+): { contentPaths: string[]; listingPaths: string[] } {
   const contentPaths: string[] = [];
   const listingPaths: string[] = [];
-  const metadataPaths: string[] = [];
-  const referencePaths: string[] = [];
   globalThis.fetch = Object.assign(
     async (...args: Parameters<typeof fetch>) => {
       const [input, init] = args;
@@ -92,34 +92,24 @@ function installBackend(
           },
         });
       }
-      if (url.pathname === "/api/v1/workspace/files/content") {
+      if (url.pathname === "/api/v1/workspace/files/reference-target") {
         contentPaths.push(url.searchParams.get("path") ?? "");
         return content(url);
-      }
-      if (url.pathname === "/api/v1/workspace/files/raw" && init?.method === "HEAD") {
-        const path = url.searchParams.get("path") ?? "";
-        metadataPaths.push(path);
-        return new Response(null, path === "broken.ts" ? { status: 404 } : { headers: { "Content-Type": "text/plain" } });
-      }
-      if (url.pathname === "/api/v1/workspace/files/references") {
-        const { paths } = JSON.parse(String(init?.body));
-        referencePaths.push(...paths);
-        return Response.json({ code: 0, message: "ok", request_id: "req_references", data: { uris: paths } });
       }
       throw new Error(`Unexpected request: ${url.pathname}`);
     },
     { preconnect: originalFetch.preconnect },
   );
-  return { contentPaths, listingPaths, metadataPaths, referencePaths };
+  return { contentPaths, listingPaths };
 }
 
 interface Harness {
   renderer: ReactTestRenderer;
   resolve: (target: string) => Promise<WorkspaceFileReferenceResolution>;
-  copyReferenceUri: (target: string) => Promise<void>;
+  context: NonNullable<ReturnType<typeof useWorkspaceFileReferenceContext>>;
 }
 
-async function renderProvider(onCopyUri: (uri: string) => Promise<void> = async () => {}): Promise<Harness> {
+async function renderProvider(onCopyUri: (uri: string, selection?: WorkspaceFileSelection) => Promise<void> = async () => {}): Promise<Harness> {
   const holder: {
     context: ReturnType<typeof useWorkspaceFileReferenceContext>;
   } = { context: null };
@@ -133,7 +123,9 @@ async function renderProvider(onCopyUri: (uri: string) => Promise<void> = async 
       <WorkspaceFileReferenceProvider
         apiPort={port}
         workspaceId={WORKSPACE_KEY}
-        onOpen={() => {}}
+        onOpenInEditor={() => {}}
+        onOpenInFiles={() => {}}
+        onRevealInFiles={() => {}}
         onCopyUri={onCopyUri}
       >
         <Capture />
@@ -142,7 +134,7 @@ async function renderProvider(onCopyUri: (uri: string) => Promise<void> = async 
   });
   const context = holder.context;
   if (!context) throw new Error("Provider 未暴露文件引用上下文");
-  return { renderer, resolve: context.resolve, copyReferenceUri: context.copyReferenceUri };
+  return { renderer, resolve: context.resolve, context };
 }
 
 describe("工作区文件引用 404 判定", () => {
@@ -182,12 +174,30 @@ describe("工作区文件引用 404 判定", () => {
 
 function fileContent(path = `${workspaceRoot}/broken.ts`): Response {
   return Response.json({ code: 0, message: "ok", request_id: "req_file", data: {
-    root_path: workspaceRoot, path, name: "broken.ts", content: "目标原件", encoding: "utf-8",
+    path, kind: "file", previewable: true, native_reveal: false, preview: {
+    root_path: workspaceRoot, path, name: "broken.ts", content: "目标原件",
     language: "typescript", size: 12, modified_at: null, revision: "a".repeat(64),
-  } });
+  } } });
 }
 
 describe("文件引用固定目标与 URI 回执", () => {
+  test("Windows 目录保留后端返回的卷根标签与目标 URI", async () => {
+    installWindow();
+    const target = String.raw`C:\Program Files`;
+    const path = "backyard://gateway/gateway_00000000000040008000000000000001/resources/files/native-volume/Program%20Files";
+    const rootLabel = "C:\\";
+    const observed = installBackend(() => Response.json({ code: 0, request_id: "req_directory",
+      data: { path, kind: "directory", root_label: rootLabel, previewable: false, native_reveal: true } }));
+    const { renderer, resolve, context } = await renderProvider();
+    expect(await resolve(target)).toMatchObject({ status: "resolved", kind: "directory", rootLabel, reference: { path } });
+    const actions = await workspaceReferenceActions(context, target);
+    expect(actions.map(action => action.id)).toEqual(
+      ["revealInFiles", "revealNative", "copyResourceUri", "copyAbsolutePath", "downloadFile"]);
+    expect(observed.contentPaths).toEqual([target, target]);
+    expect(observed.listingPaths).toEqual([]);
+    renderer.unmount();
+  });
+
   test.each([
     "/native/外部 目录%/broken.ts",
     String.raw`C:\目标 目录\broken.ts`,
@@ -233,16 +243,24 @@ describe("文件引用固定目标与 URI 回执", () => {
 
   test("复制相对简写与打开指向同一唯一文件，不读取正文", async () => {
     installWindow();
-    const observed = installBackend(() => { throw new Error("复制不应读取正文"); });
-    const copied: string[] = [];
-    const { renderer, copyReferenceUri } = await renderProvider(async uri => { copied.push(uri); });
-    await copyReferenceUri("broken.ts:4:2");
     const uri = `${workspaceRoot}/broken.ts`;
-    expect(observed.metadataPaths).toEqual(["broken.ts", uri]);
+    const observed = installBackend(url => {
+      expect(url.searchParams.get("preview_text")).toBe("false");
+      if (url.searchParams.get("path") === "broken.ts") {
+        return Response.json({ code: 404, message: "简写不存在", request_id: "req_missing" }, { status: 404 });
+      }
+      return Response.json({ code: 0, request_id: "req_file", data: {
+        kind: "file", path: uri, previewable: true, native_reveal: false,
+      } });
+    });
+    const copied: Array<[string, WorkspaceFileSelection | undefined]> = [];
+    const { renderer, context } = await renderProvider(async (path, selection) => { copied.push([path, selection]); });
+    const actions = await workspaceReferenceActions(context, "broken.ts:4:2");
+    await actions.find(action => action.id === "copyResourceUri")!.run();
+    await actions.find(action => action.id === "copyReferenceSelection")!.run();
     expect(observed.listingPaths).toEqual(["", `${workspaceRoot}/.bkyd`]);
-    expect(observed.referencePaths).toEqual([uri]);
-    expect(observed.contentPaths).toEqual([]);
-    expect(copied).toEqual([uri]);
+    expect(observed.contentPaths).toEqual(["broken.ts", uri]);
+    expect(copied).toEqual([[uri, undefined], [uri, { startLine: 4, endLine: 4, startColumn: 2 }]]);
     renderer.unmount();
   });
 });
@@ -265,7 +283,8 @@ test("真实 Markdown 管线保留原生路径的空格、中文和字面百分�
     `${workspaceRoot}/引用%20%252F.ts`];
   let renderer!: ReactTestRenderer;
   await act(async () => {
-    renderer = create(<WorkspaceFileReferenceProvider apiPort={port} workspaceId={WORKSPACE_KEY} onOpen={() => {}} onCopyUri={async () => {}}>
+    renderer = create(<WorkspaceFileReferenceProvider apiPort={port} workspaceId={WORKSPACE_KEY}
+      onOpenInEditor={() => {}} onOpenInFiles={() => {}} onRevealInFiles={() => {}} onCopyUri={async () => {}}>
       <MarkdownContent value={targets.map((target, index) => `[目标${index}](<${target}#L2>)`).join("\n\n")
         + "\n\n[普通链接](running) [外部链接](https://example.com/file.ts)"} />
     </WorkspaceFileReferenceProvider>);

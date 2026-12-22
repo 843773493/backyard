@@ -1007,6 +1007,24 @@ class GatewayPluginRuntime:
                          websocket: bool = False) -> PluginServiceEndpoint:
         return self._service_endpoint(self._ready_slot(binding, instance_id), service_id, websocket=websocket)
 
+    async def wait_for_service_endpoint(self, binding: PluginBinding, *, service_id: str) -> PluginServiceEndpoint:
+        """观察者等原生命周期发布端点，不启动实例或改投其它版本。"""
+        key = self.key(binding)
+        seen = False
+        while True:
+            changed = self.changed
+            slot = self.slots.get(key)
+            if slot is None:
+                if seen:
+                    raise LookupError("插件绑定已移除")
+            else:
+                seen = True
+                if (not slot.binding.same_execution(binding)
+                        or slot.state not in {"starting", "stopping", "stopped"}
+                        or slot.declaration is not None and slot.declaration.runtime is None):
+                    return self.service_endpoint(binding, service_id=service_id, instance_id=None)
+            await changed.wait()
+
     def observation_endpoint(
         self, key: Slot, *, service_id: str, observation_id: str,
     ) -> tuple[PluginServiceEndpoint, list[str]]:

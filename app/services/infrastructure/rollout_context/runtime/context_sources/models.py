@@ -134,6 +134,8 @@ class ContextSourceDelta:
     control_revision: int = 0
     # 没有控制行的冻结来源以调用身份区分重复的版本更新。
     update_key: str | None = None
+    # Fork 的 wire 差分可基于继承版本，目标控制态仍按 previous_revision 提交。
+    inherited_base_revision: str | None = None
 
 
 SkillLoadStatus = Literal["loaded", "already_active", "not_tracked", "rebound"]
@@ -157,7 +159,7 @@ def source_delta_id(delta: ContextSourceDelta) -> str:
     identity = f"source-update:{delta.source_id}:{delta.revision}:{delta.kind}"
     if delta.update_key is not None:
         return f"{identity}:{delta.update_key}"
-    if delta.source_kind in {"skill", "mcp_tool_catalog"}:
+    if delta.control_revision or delta.source_kind in {"skill", "mcp_tool_catalog"}:
         return f"{identity}:{delta.selection_sequence}:{delta.control_revision}"
     return identity
 

@@ -307,27 +307,20 @@ test("Windows 桌面打包仅接受 Ed25519 SPKI，私钥在构建前拒绝", ()
   expect(build.result.status).toBe(0);
   expect(JSON.parse(build.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "test", public_key: pem,
-    base_url: "https://github.com/843773493/backyard/releases/latest/download/",
   });
   const stable = runEntry(fixture("desktop-update-trust-stable"), { ...options,
     args: ["--development", "--windows-channel-public-key", keyPath] });
   expect(stable.result.status).toBe(0);
   expect(JSON.parse(stable.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "stable", public_key: pem,
-    base_url: "https://github.com/843773493/backyard/releases/latest/download/",
   });
-  const insidersArgs = ["--development", "--insiders", "--windows-channel-public-key", keyPath];
   const insiders = runEntry(fixture("desktop-update-trust-insiders"), { ...options,
-    args: [...insidersArgs, "--insiders-update-source", "http://127.0.0.1:18314/"] });
+    args: ["--development", "--insiders", "--windows-channel-public-key", keyPath] });
   expect(insiders.result.status).toBe(0);
   expect(insiders.calls.map(call => call.edition)).toEqual(["insiders", "insiders", "insiders"]);
   expect(JSON.parse(insiders.calls.at(-1).windowsTrust)).toEqual({
     protocol: 1, channel: "insiders", edition: "insiders", public_key: pem,
-    base_url: "http://127.0.0.1:18314/",
   });
-  const missingSource = runEntry(fixture("desktop-update-trust-insiders-no-source"), { ...options, args: insidersArgs });
-  expect(missingSource.result.status).not.toBe(0);
-  expect(missingSource.calls).toEqual([]);
 });
 
 for (const product of ["runtime", "desktop"]) test(`${product}帮助不要求Git来源、不创建产物`, () => {

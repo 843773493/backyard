@@ -20,6 +20,12 @@ def _build_posix_shell_input(
         else '"${SHELL:-/bin/bash}"'
     )
     shell_mode_flag = "-lc" if login else "-c"
+    if login:
+        # 登录配置可能重设 PATH。使用创建当前 PTY 时交付的发行资产路径。
+        command_text = (
+            'test -z "$BACKYARD_TERMINAL_TOOLS_DIR" || export PATH="$BACKYARD_TERMINAL_TOOLS_DIR:$PATH"; '
+            + command_text
+        )
     invocation = f"{resolved_shell_executable} {shell_mode_flag} {shlex.quote(command_text)}"
     if working_directory is None:
         return invocation

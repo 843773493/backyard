@@ -221,7 +221,7 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
                 "username": "developer",
                 "private_key_path": "keys/id_ed25519",
                 "ssh_config_host": "developer-server",
-                "remote_pair_command": "backyard gateway issue-federation-token",
+                "remote_pair_command": "bkyd gateway issue-federation-token",
                 "remote_gateway_port": 9014,
             }
         ],
@@ -232,7 +232,7 @@ def test_load_gateway_config_accepts_remote_gateway(tmp_path: Path) -> None:
     workspace = result.workspaces[0]
     assert workspace.port == 22
     assert workspace.ssh_config_host == "developer-server"
-    assert workspace.remote_pair_command == "backyard gateway issue-federation-token"
+    assert workspace.remote_pair_command == "bkyd gateway issue-federation-token"
     assert workspace.remote_gateway_port == 9014
     assert workspace.activate is False
 

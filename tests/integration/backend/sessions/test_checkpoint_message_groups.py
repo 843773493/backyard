@@ -1133,7 +1133,7 @@ def test_tool_result_matches_real_id_when_distinct_messages_share_call_index(tmp
     a, b = (calls[f"{model_call_id}:tool-call:{call_id}"] for call_id in ("a", "b"))
     assert a.source.call_index == b.source.call_index == 0
     assert a.source.item_id != b.source.item_id
-    assert result.tool_call_id == "a" and result.tool_name == "read_file"
+    assert result.tool_call_id == a.tool_call_id and result.tool_name == "read_file"
     assert result.source.assistant_message_sequence == a.source.assistant_message_sequence
     assert result.source.assistant_message_sequence != b.source.assistant_message_sequence
     assert result.result == "A的结果"

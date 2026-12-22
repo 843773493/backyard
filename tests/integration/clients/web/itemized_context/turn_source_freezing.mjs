@@ -289,7 +289,7 @@ try {
       && marker.context_anchor === "before_model_call");
     assert(updateIndex >= 0);
     const update = facts.coldMarkers[updateIndex];
-    assert.match(markerContents[updateIndex][0].content, /^--- .+@sha256:/);
+    assert.match(markerContents[updateIndex][0].content, /^--- before\n/);
     const process = thread.locator(`[data-turn-id="${facts.firstTurn.turn_id}"] .chat-turn-activity .chat-process-header .chat-thinking-toggle`);
     await process.click();
     const marker = thread.locator(`[data-context-marker~="${update.id}"]`);

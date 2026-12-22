@@ -85,6 +85,15 @@ Gateway-to-Gateway 调用 MUST（必须）使用与浏览器本地认证分离�
 - **AND** 同机多实例由所选端口区分；只有目标 Gateway 进程或其 Launcher 持有该监听端口，且 SSH 用户能访问该实例的身份和凭据库时才可签发
 - **AND** 签发命令省略端口时使用默认端口 8014；连接测试和签发通过非交互 SSH 执行，使用独立的标准输入
 
+#### Scenario: 自动找到远端发行 CLI
+- **WHEN** 远端连接未配置 `remote_pair_command`
+- **THEN** 通过远端 SSH 环境选择查找方式，在 POSIX 目标的 PATH 和 `$HOME/.local/bin` 中查找 `bkyd` 或 `bkyd-insiders`，在 Windows 目标的 PATH 和当前用户安装登记中查找发行 CLI
+- **AND** 使用选定 CLI 签发一次；查找不到时报告如何配置，签发失败时返回原错误
+
+#### Scenario: 配置源码或便携实例的配对命令
+- **WHEN** 连接配置了 `remote_pair_command`
+- **THEN** 直接执行配置的命令并传入同一组签发参数
+
 #### Scenario: 重连端口指向其他实例
 - **WHEN** 已配对连接请求重新签发凭据，但该端口的 Gateway 身份发生变化
 - **THEN** 拒绝签发并报告身份冲突

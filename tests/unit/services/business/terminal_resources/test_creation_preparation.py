@@ -11,6 +11,7 @@ from threading import Event, get_ident
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import resource_display_uri
 from app.services.infrastructure.external_resource_leases import (
     ExternalResourceLeaseLedger,
@@ -83,7 +84,7 @@ async def preparation(
 
     def publishing(source: Path, target: Path) -> Path:
         if (not prepared.intercepted and prepared.stage == "reference"
-                and target == owner._store.path and prepared.uri in source.read_text()):
+                and target == native_io_path(owner._store.path) and prepared.uri in source.read_text()):
             hold_write()
         return replace(source, target)
 

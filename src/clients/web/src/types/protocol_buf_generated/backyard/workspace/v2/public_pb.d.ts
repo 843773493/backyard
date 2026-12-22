@@ -20745,3 +20745,44 @@ export declare type TeamCreateRequest = Message<"backyard.workspace.v2.TeamCreat
  */
 export declare const TeamCreateRequestSchema: GenMessage<TeamCreateRequest>;
 
+/**
+ * @generated from message backyard.workspace.v2.WorkspaceFileReferenceTargetDTO
+ */
+export declare type WorkspaceFileReferenceTargetDTO = Message<"backyard.workspace.v2.WorkspaceFileReferenceTargetDTO"> & {
+  /**
+   * @generated from field: string path = 1;
+   */
+  path: string;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: optional string root_label = 3;
+   */
+  rootLabel?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.WorkspaceFileContentDTO preview = 4;
+   */
+  preview?: WorkspaceFileContentDTO | undefined;
+
+  /**
+   * @generated from field: bool previewable = 5;
+   */
+  previewable: boolean;
+
+  /**
+   * @generated from field: bool native_reveal = 6;
+   */
+  nativeReveal: boolean;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.WorkspaceFileReferenceTargetDTO.
+ * Use `create(WorkspaceFileReferenceTargetDTOSchema)` to create a new message.
+ */
+export declare const WorkspaceFileReferenceTargetDTOSchema: GenMessage<WorkspaceFileReferenceTargetDTO>;
+

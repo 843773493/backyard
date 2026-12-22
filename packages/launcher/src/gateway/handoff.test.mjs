@@ -82,6 +82,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     },
     spawnProcess([_command, ...args], options) {
       const child = new EventEmitter();
+      child.pid = process.pid + children.length + 1;
       child.exitCode = null;
       child.signalCode = null;
       child.killedWith = [];
@@ -115,7 +116,9 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
           setImmediate(() => exitChild(1));
           return;
         }
-        response.end(isPending ? "pending" : "active");
+        response.end(request.url === "/api/gateway/health"
+          ? JSON.stringify({ data: { process_id: child.pid } })
+          : isPending ? "pending" : "active");
       });
       function exitChild(code) {
         if (child.exitCode !== null) return;
@@ -191,6 +194,7 @@ async function observeHandoff(scenario, supervisorUrl, controlUrl, lifetimeUrl, 
     }
     await within(waitForGateway({
       url: "http://127.0.0.1:" + publicPort + "/api/gateway/health", timeoutMs: 800, intervalMs: 5,
+      expectedPid: children[0].child.pid,
     }), "公开入口就绪");
     assert.equal(await readGeneration(), "active");
     if (scenario === "stop-failure") {

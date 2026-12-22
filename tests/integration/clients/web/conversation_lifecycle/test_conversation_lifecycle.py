@@ -534,16 +534,13 @@ async def test_conversation_lifecycle_through_real_workbench(
                 continue
             discovery = result["section8"][scenario]["recoveredDiscovery"]
             content = ""
-            revision = None
             for frame in discovery["guidanceFrames"]:
                 if frame["representation"] == "unified_diff":
-                    assert revision is not None and frame["base_revision"] == revision
                     content = apply_source_unified_diff(content, frame["body"])
                 else:
                     assert frame["representation"] == "full"
                     content = frame["body"]
-                revision = sha256_jcs({"content": content})
-                assert frame["revision"] == revision
+                assert {"revision", "base_revision"}.isdisjoint(frame)
             assert content == discovery["frozenGuidance"], "真实 Provider 请求必须重建同次冻结的完整指引"
         if "navigation_optimism" in selected:
             navigation = result["section8"]["navigation_optimism"]

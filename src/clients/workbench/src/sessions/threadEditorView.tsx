@@ -1,4 +1,5 @@
-import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
+import { workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
+import { createWorkspaceBrowser } from '../../../web/src/api/workspaceResources.js';
 import { ForkOriginActions } from "../../../web/src/components/chat/ForkOriginActions.js";
 import { OpenHistoricalNoticeContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
@@ -35,10 +36,12 @@ import { WorkspaceFileReferenceProvider } from '../../../web/src/components/work
 import { resourceFileRootUri } from '../../../web/src/utils/workspaceFileReferences.js';
 import { withWorkspaceFileConnection, workspaceFileUri } from '../workspace/workspaceFiles.js';
 import { COPY_RESOURCE_URI } from '../resources/resourceActions.js';
+import { OPEN_BROWSER_EDITOR } from '../resources/browserEditor.js';
 import { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import { resizeThreadResources } from '../../../web/src/layout/workbenchLayout.js';
 import { installPointerDrag } from '../../../web/src/utils/pointerDrag.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import type { WorkspaceFileTreeReveal } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
 import { threadHistoryCache, type ThreadHistoryOwner } from '../../../web/src/state/threadHistoryCache.js';
 import type { SessionTurnTimeline } from '../../../web/src/state/session/turnTimeline.js';
 import { HttpRequestError } from '../../../web/src/api/http.js';
@@ -113,6 +116,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
   const runtime = useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError });
   const reportResourceStatus = useResourceStatus(notifications);
   const persistFilePreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
+  const [fileTreeReveal, setFileTreeReveal] = useState<WorkspaceFileTreeReveal>();
   const filePreview = useWorkspacePreviewTabs({ apiPort: 0, workspaceId: requestKey,
     settingsLoaded: runtime.state.uiSettingsLoaded, restoredLayout: input.filePreviewLayout,
     onPersistLayout: persistFilePreview, onStatusChange: reportResourceStatus });
@@ -252,7 +256,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
   }), [runtime.composerValue, onPickModel, commands, owner.gatewayId, owner.workspaceId, owner.gatewayConnectionId, onError]);
   return <ContextNoticeContinuationContext.Provider value={history.loadMoreContext}><ComposerContext.Provider value={composerValue}>
     <TranscriptEditorContext.Provider value={transcriptEditor}>
-    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={requestKey} onOpen={async reference => {
+    <WorkspaceFileReferenceProvider apiPort={0} workspaceId={requestKey} onOpenInEditor={async reference => {
       const root = resourceFileRootUri(reference.path);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
       await editors.openEditor({ resource: withWorkspaceFileConnection(workspaceFileUri(owner, reference.path, root), owner.gatewayConnectionId), options: {
@@ -260,14 +264,24 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
         selection: reference.selection ? { startLineNumber: reference.selection.startLine, startColumn: reference.selection.startColumn ?? 1,
           endLineNumber: reference.selection.endLine, endColumn: 1 } : undefined,
       } });
-    }} onCopyUri={async path => {
+    }} onCopyUri={async (path, selection) => {
       const root = resourceFileRootUri(path);
       if (!root) throw new Error(t('thread.host.referenceRootMissing'));
-      await commands.executeCommand(COPY_RESOURCE_URI, workspaceFileUri(owner, path, root));
+      await commands.executeCommand(COPY_RESOURCE_URI, workspaceFileUri(owner, path, root), undefined, selection);
+    }} onOpenBrowser={async url => {
+      const thread = { session_id: owner.sessionId, thread_id: owner.threadId };
+      const browser = await createWorkspaceBrowser(0, requestKey, thread, 'thread', undefined, url);
+      await commands.executeCommand(OPEN_BROWSER_EDITOR, owner, browser.resource_id, thread, groupId, workspaceRequestTargetFromKey(requestKey));
     }} onOpenInFiles={(file, reference) => {
       input.selectedAttachment = undefined;
       input.resourcesVisible = true; input.resourceTab = 'files';
       filePreview.openWorkspaceFileReference(file, reference);
+      onUpdate();
+    }} onRevealInFiles={target => {
+      input.selectedAttachment = undefined;
+      input.resourcesVisible = true; input.resourceTab = 'files';
+      filePreview.setVisible(false);
+      setFileTreeReveal({ ...target, missing: () => onError(t('workbench.files.revealMissing', target.path)) });
       onUpdate();
     }}>
     <div className="native-thread-content">{toolbar(availability.archived !== null, !accessDenied && reportTurn
@@ -378,7 +392,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
         }, () => { stopResize.current = null; }, event.currentTarget.ownerDocument);
       }} /> : null}
       {!accessDenied && <ResourceView input={input} state={state} availability={availability} setArchived={runtime.setArchived}
-        refreshSessionResources={content.refreshSessionResources} controlSessionResource={content.controlSessionResource} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
+        refreshSessionResources={content.refreshSessionResources} controlSessionResource={content.controlSessionResource} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} fileTreeReveal={fileTreeReveal} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teams={teams} teamId={teamId} onSelectTeam={setTeamId}
         taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} />}</div></div>

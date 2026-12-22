@@ -14,8 +14,8 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import (
-    SourceVersionRef,
     parse_source_blocks,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
@@ -47,7 +47,6 @@ from tests.support.api_helpers import patch_main_thread_selection
 from tests.support.model_stream.config import ModelStreamReplay
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
-from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.processes.scope import capture_test_processes, register_test_process
 from tests.support.sealed_request_audit import audit_sealed_requests
 
@@ -75,7 +74,7 @@ def agents_source(integration_workspace_root_path: str) -> Path:
 
 async def test_tool_loop_freezes_agents_until_next_turn_and_cold_inspection(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
 ) -> None:
     await verify_agents_source_boundary(request, prefix_runtime, agents_source, boundary="turn")
@@ -83,18 +82,19 @@ async def test_tool_loop_freezes_agents_until_next_turn_and_cold_inspection(
 
 async def verify_agents_source_boundary(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
     *, boundary: Literal["turn", "model_call"],
     skill_source: Path | None = None,
     policy_update: Path | None = None,
 ) -> None:
-    base_url, workspace, replay, _ = prefix_runtime
+    base_url, workspace, replay, _, token_file = prefix_runtime
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     artifacts = context.artifacts_dir
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "Turn 来源冻结验收需要真实 Chromium"
-    async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=60) as client:
+    headers = {"X-Local-Token": token_file.read_text(encoding="utf-8").strip()}
+    async with httpx.AsyncClient(base_url=base_url, headers=headers, timeout=60) as client:
         registry = await client.get("/api/gateway/workspaces")
         assert registry.status_code == 200, registry.text
         active_owner = registry.json()["data"]["active_workspace"]
@@ -164,8 +164,10 @@ async def verify_agents_source_boundary(
         (artifacts / "browser.log").open("x", encoding="utf-8") as output,
         capture_test_processes(),
     ):
-        process = subprocess.Popen(command, env=environment | temporary,
-            stdout=output, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        process = await asyncio.to_thread(
+            subprocess.Popen, command, env=environment | temporary,
+            stdout=output, stderr=subprocess.STDOUT, text=True, start_new_session=True,
+        )
         managed = ManagedProcess(process=process, log_file=output)
         register_test_process(managed, managed.close)
         # 三调用场景原预算不变；五调用与五份完整UI检查按相同单位工作量计预算。
@@ -252,15 +254,26 @@ async def verify_agents_source_boundary(
             assert seal is not None and seal.root is not None
             root, = [block for block in parse_source_blocks(seal.root.content, expected_version=seal.root.source_protocol)
                      if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-            assert (root.body, root.revision, root.operation, root.representation) == (AGENTS_VERSIONS[0], revisions[0], "activate", "full")
-            updates = [block for frame in seal.prefix.state.frames if frame.role == "user" and frame.source_protocol is not None
-                       for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol)
+            assert (root.body, root.revision, root.operation, root.representation) == (
+                AGENTS_VERSIONS[0], None, "activate", "full",
+            )
+            assert next(source.revision for source in seal.root.sources
+                        if source.source_identity == WORKSPACE_AGENTS_SOURCE_ID) == revisions[0]
+            updates = [(ref, block) for frame in seal.prefix.state.frames
+                       if frame.role == "user" and frame.source_protocol is not None
+                       for ref, block in zip(frame.item_refs, parse_source_blocks(
+                           frame.content, expected_version=frame.source_protocol,
+                       ), strict=True)
                        if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-            assert len(updates) == int(version_indexes[ordinal] > 0)
+            expected_version = version_indexes[ordinal]
+            assert len(updates) == int(expected_version > 0)
             if updates:
-                update, = updates
+                (ref, update), = updates
+                assert ref.source_revision == revisions[expected_version]
                 assert (update.revision, update.base_revision, update.operation, update.representation, update.replaces) == (
-                    revisions[version_indexes[ordinal]], revisions[0], "update", "unified_diff", (SourceVersionRef(WORKSPACE_AGENTS_SOURCE_ID, revisions[0]),))
+                    None, None, "update", "unified_diff", (),
+                )
+                assert apply_source_unified_diff(AGENTS_VERSIONS[0], update.body) == AGENTS_VERSIONS[expected_version]
             if skill_source is not None:
                 catalog = skill_catalog_from_activation(activation, lambda snapshot, binding:
                     cold.read_resource_activation_payload(snapshot, binding, storage_owner=(session_id, thread_id)))

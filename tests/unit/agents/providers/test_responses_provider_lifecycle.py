@@ -55,9 +55,10 @@ def responses_function_events():
             type="response.output_item.added", output_index=index,
             item={"type": "function_call", "id": f"fc_{index}", "call_id": f"call_{index}",
                   "name": "invoke_extension_tool",
-                  "arguments": body if mode in {"added", "added_and_delta", "added_and_partial"} else ""},
+                  "arguments": "{}" if mode in {"placeholder", "placeholder_with_delta"}
+                  else body if mode in {"added", "added_and_delta", "added_and_partial"} else ""},
         ) for index, body in enumerate(arguments)]
-        if mode in {"partial", "complete", "added_and_partial"}:
+        if mode in {"partial", "complete", "added_and_partial", "placeholder_with_delta"}:
             events.extend(SimpleNamespace(
                 type="response.function_call_arguments.delta", output_index=index,
                 item_id=f"fc_{index}", delta=body[:8] if mode in {"partial", "added_and_partial"} else body,
@@ -82,7 +83,10 @@ def responses_function_events():
     return build
 
 
-@pytest.mark.parametrize("mode", ["done_only", "partial", "complete", "added", "added_and_delta", "added_and_partial"])
+@pytest.mark.parametrize("mode", [
+    "done_only", "partial", "complete", "added", "added_and_delta", "added_and_partial",
+    "placeholder", "placeholder_with_delta",
+])
 @pytest.mark.parametrize("asynchronous", [False, True])
 async def test_responses_done_arguments_preserve_parallel_calls_in_both_entries(
     monkeypatch: pytest.MonkeyPatch, responses_function_events, mode: str, asynchronous: bool,
@@ -144,13 +148,13 @@ async def test_responses_terminal_rejects_unconfirmed_added_arguments(
     assert is_provider_failure(failure.value)
 
 
-@pytest.mark.parametrize("failure", ["arguments", "added_arguments", "item_id", "call_id", "name", "late_delta"])
+@pytest.mark.parametrize("failure", ["arguments", "done_mismatch", "item_id", "call_id", "name", "late_delta"])
 def test_responses_completion_conflicts_fail_before_dispatch(responses_function_events, failure: str) -> None:
     events = responses_function_events("complete")
     if failure == "arguments":
         events[4].arguments = '{"lane":"other"}'
-    elif failure == "added_arguments":
-        events[0].item["arguments"] = '{"lane":"other"}'
+    elif failure == "done_mismatch":
+        events[5].item["arguments"] = '{"lane":"other"}'
     elif failure == "item_id":
         events[4].item_id = "fc_1"
     elif failure in {"call_id", "name"}:
@@ -161,6 +165,22 @@ def test_responses_completion_conflicts_fail_before_dispatch(responses_function_
     model = BackyardOpenAIResponsesModel(model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES)
     state = _StreamPartState()
     with pytest.raises(RuntimeError, match="冲突|完成后"):
+        for event in events:
+            model._convert_response_event(event, current_index=-1, current_output_index=-1,
+                                          current_sub_index=-1, part_state=state, original_schema=None)
+
+
+@pytest.mark.parametrize(("arguments", "error_type"), [('{"lane":"left"', RuntimeError), ("[]", TypeError)])
+def test_responses_done_rejects_non_object_or_unfinished_json(
+    responses_function_events, arguments: str, error_type: type[Exception],
+) -> None:
+    events = responses_function_events("done_only")
+    events[2].arguments = arguments
+    model = BackyardOpenAIResponsesModel(
+        model="gpt-test", api_key="test-key", custom_llm_provider="openai", proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    state = _StreamPartState()
+    with pytest.raises(error_type, match="完成参数.*JSON"):
         for event in events:
             model._convert_response_event(event, current_index=-1, current_output_index=-1,
                                           current_sub_index=-1, part_state=state, original_schema=None)

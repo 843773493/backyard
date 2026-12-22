@@ -19,6 +19,7 @@ import httpx
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.dispatch_ref import SealedContextDispatchRef
 from app.domain.itemized.epoch.prefix_epoch import (
@@ -26,7 +27,6 @@ from app.domain.itemized.epoch.prefix_epoch import (
     stable_prefix_digest,
 )
 from app.domain.itemized.epoch.source_protocol import (
-    SourceVersionRef,
     parse_source_blocks,
 )
 from app.domain.itemized.hashing import (
@@ -583,16 +583,6 @@ def _audit_agents_versions(
 ) -> None:
     """真实请求只追加精确 A→B→C delta，路由重投影仍保留原 A root。"""
     revisions = [sha256_jcs({"content": content}) for content in _AGENTS_VERSIONS]
-    deltas = (
-        (f"--- AGENTS.md@{revisions[0]}\n+++ AGENTS.md@{revisions[1]}\n"
-         "@@ -1,3 +1,4 @@\n-CIL_PROVIDER_AGENTS_A\n-审计回执：CIL_PROVENANCE_TURN_1_OK\n"
-         "+CIL_PROVIDER_AGENTS_B\r\n+保留末尾空白  \n+审计回执：CIL_PROVENANCE_TURN_2_OK\n"
-         " 回复规则：只输出上下文中最后出现的 CIL_PROVENANCE_TURN_<数字>_OK 完整标记，不添加其它内容，不调用工具。\n"),
-        (f"--- AGENTS.md@{revisions[1]}\n+++ AGENTS.md@{revisions[2]}\n"
-         "@@ -1,4 +1,4 @@\n-CIL_PROVIDER_AGENTS_B\r\n+CIL_PROVIDER_AGENTS_C 🧭\n 保留末尾空白  \n"
-         "-审计回执：CIL_PROVENANCE_TURN_2_OK\n+审计回执：CIL_PROVENANCE_TURN_3_OK\n"
-         " 回复规则：只输出上下文中最后出现的 CIL_PROVENANCE_TURN_<数字>_OK 完整标记，不添加其它内容，不调用工具。\n"),
-    )
     applied = []
     frames_by_assembly = {}
     for snapshot, _ in audited:
@@ -602,13 +592,13 @@ def _audit_agents_versions(
                         if source.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
         assert root_source.revision == revisions[0]
         assert root_source.content_hash == contribution_content_hash("root_source", _AGENTS_VERSIONS[0])
-        assert binding.root.source_protocol == 3
+        assert binding.root.source_protocol == 4
         root_block, = [block for block in parse_source_blocks(
             binding.root.content, expected_version=binding.root.source_protocol,
         ) if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
         assert (root_block.revision, root_block.base_revision, root_block.operation,
                 root_block.representation, root_block.body, root_block.replaces) == (
-            revisions[0], None, "activate", "full", _AGENTS_VERSIONS[0], (),
+            None, None, "activate", "full", _AGENTS_VERSIONS[0], (),
         )
         assert (root_block.source_kind, root_block.source_tracking_at_seal, root_block.root_placement) == (
             "workspace_agents", "tracked", "root_eligible",
@@ -619,16 +609,15 @@ def _audit_agents_versions(
                        frame.content, expected_version=frame.source_protocol,
                    ), strict=True)
                    if ref.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
-        assert [(ref.source_revision, frame.role, block.body) for frame, ref, block in members] == [
-            (revisions[index + 1], "user", deltas[index]) for index in range(ordinal - 1)
-        ]
+        assert len(members) == ordinal - 1
         for index, (frame, ref, block) in enumerate(members):
-            assert frame.source_protocol == 3
-            assert (block.revision, block.base_revision, block.operation, block.representation,
-                    block.replaces) == (
-                revisions[index + 1], revisions[index], "update", "unified_diff",
-                (SourceVersionRef(WORKSPACE_AGENTS_SOURCE_ID, revisions[index]),),
+            assert frame.source_protocol == 4 and frame.role == "user"
+            assert ref.source_revision == revisions[index + 1]
+            assert (block.revision, block.base_revision, block.operation, block.representation, block.replaces) == (
+                None, None, "update", "unified_diff", (),
             )
+            assert block.body.startswith("--- before\n+++ after\n")
+            assert apply_source_unified_diff(_AGENTS_VERSIONS[index], block.body) == _AGENTS_VERSIONS[index + 1]
             assert block.source_tracking_at_seal == ref.source_tracking_at_seal == "tracked"
         frames_by_assembly[snapshot.assembly_id] = [frame.to_dict() for frame, _ref, _block in members]
         for revision in binding.source_revisions:

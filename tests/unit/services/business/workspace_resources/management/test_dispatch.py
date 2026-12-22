@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -52,7 +53,7 @@ async def test_unknown_write_failure_protects_exact_management_lease(
 
     def reject_write(target: Path) -> None:
         nonlocal failures
-        if dispatched and target == (ledger_path if storage == "ledger" else owner._store.path):
+        if dispatched and target == (ledger_path if storage == "ledger" else native_io_path(owner._store.path)):
             failures += 1
             raise native
 

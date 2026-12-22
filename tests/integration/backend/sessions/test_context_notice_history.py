@@ -211,8 +211,9 @@ async def test_agents_change_marker_follows_the_user_whose_request_consumed_it(
         return result["turn_id"]
 
     with workspace_context(container.workspace_id, case.runner.workspace, session_catalog=container.session_catalog):
-        await send("先建立旧上下文")
-        guidance.write_text("# AGENTS\n\nCAUSAL_AGENTS_UPDATED\n", encoding="utf-8")
+        first_turn = await send("先建立旧上下文")
+        updated_body = "# AGENTS\n\nCAUSAL_AGENTS_UPDATED\n"
+        guidance.write_text(updated_body, encoding="utf-8")
         user_text = "本轮使用新的工作区指引"
         changed_turn = await send(user_text)
         snapshot = case.model_dispatches[-1].snapshot
@@ -227,6 +228,9 @@ async def test_agents_change_marker_follows_the_user_whose_request_consumed_it(
         assert user_index < source_index and wire[source_index]["role"] == "user"
         assert block["operation"] == ("update" if existing else "activate")
         assert block["representation"] == ("unified_diff" if existing else "full")
+        assert "revision" not in block and "base_revision" not in block
+        applied, = [source for source in snapshot.seal_binding.source_revisions
+                    if source.source_id == "agents:workspace"]
 
         # 确认后续同版本请求不会复制旧标记；冷历史仍锚定首次消费的那一轮。
         await send("继续沿用同一版本")
@@ -236,13 +240,26 @@ async def test_agents_change_marker_follows_the_user_whose_request_consumed_it(
         consuming = next(turn for turn in turns if turn["turn_id"] == changed_turn)
         matching = [(turn["turn_id"], part) for turn in turns for part in turn["response_items"]
                     if part["context_source_id"] == "agents:workspace"
-                    and part["context_source_revision"] == block["revision"]]
+                    and part["context_source_revision"] == applied.revision]
         assert len(matching) == 1 and matching[0][0] == changed_turn
         marker = matching[0][1]
         assert marker["context_model_call_id"] == snapshot.model_call_id
         assert marker["context_anchor"] == "before_model_call"
         assert marker["context_anchor_ordinal"] == consuming["root_logical_item_ordinal"] + 1
         assert marker["context_call_order"] > 0
+        if existing:
+            guidance.write_text("# AGENTS\n\nCAUSAL_AGENTS_BASE\n", encoding="utf-8")
+            reverted_turn = await send("恢复最初的工作区指引")
+            response = await notice_client.post(base + "/history", json={"direction": "tail"})
+            assert response.status_code == 200, response.text
+            restored_turns = {turn["turn_id"]: turn for turn in response.json()["data"]["items"]}
+            initial_marker, reverted_marker = [
+                next(part for part in restored_turns[turn]["response_items"]
+                     if part["context_source_id"] == "agents:workspace")
+                for turn in (first_turn, reverted_turn)
+            ]
+            assert reverted_marker["context_source_revision"] == initial_marker["context_source_revision"]
+            assert reverted_marker["context_content_ref"] != initial_marker["context_content_ref"]
 
 
 async def test_pending_reminders_are_displayed_once_at_the_consuming_request(

@@ -11,6 +11,7 @@ registerColor('backyard.readingPage.background', 'editorWidget.background', t('a
 export const errorBackground = registerColor('backyard.error.background', null, t('appearance.errorBackground'));
 export const errorForeground = registerColor('backyard.error.foreground', null, t('appearance.errorForeground'));
 registerColor('backyard.codeBackground', 'textCodeBlock.background', t('appearance.codeBackground'));
+registerColor('backyard.codeForeground', 'editor.foreground', t('appearance.codeForeground'));
 registerColor('backyard.linkForeground', 'textLink.foreground', t('appearance.linkForeground'));
 registerColor('backyard.chat.background', 'editor.background', t('appearance.chatBackground'));
 registerColor('backyard.chat.inputBackground', 'input.background', t('appearance.inputBackground'));

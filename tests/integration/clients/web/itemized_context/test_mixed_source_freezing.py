@@ -44,7 +44,7 @@ def skill_source(integration_workspace_root_path: str) -> Path:
 
 async def test_mixed_boundaries_load_original_call_skill_and_restore_frozen_ui(
     request: pytest.FixtureRequest,
-    prefix_runtime: tuple[str, Path, ModelStreamReplay, int],
+    prefix_runtime: tuple[str, Path, ModelStreamReplay, int, Path],
     agents_source: Path,
     skill_source: Path,
 ) -> None:

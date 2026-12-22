@@ -5,10 +5,10 @@
 ## Requirements
 
 ### Requirement: 统一前台 Launcher
-`backyard` 命令 SHALL（必须）默认在前台启动 Backyard、在启动 Gateway 前完成双配置初始化或布局迁移、监督 Gateway 进程、在未显式禁用时打开本地 Web UI，并转发终止信号以执行优雅关闭。
+`bkyd` 命令 SHALL（必须）默认在前台启动 Backyard、在启动 Gateway 前完成双配置初始化或布局迁移、监督 Gateway 进程、在未显式禁用时打开本地 Web UI，并转发终止信号以执行优雅关闭。
 
 #### Scenario: 不带子命令启动
-- **WHEN** 用户使用有效的已安装 runtime 运行 `backyard`
+- **WHEN** 用户使用有效的已安装 runtime 运行 `bkyd`
 - **THEN** Launcher 完成 Gateway 与 Workspace 配置准备后，在前台启动 Gateway 并打开 Gateway Web UI
 
 #### Scenario: 配置准备失败
@@ -23,7 +23,7 @@
 Launcher MUST（必须）从版本化 runtime manifest 解析 Python、应用资源、Web 资源、Chromium、Node provider 和双配置资源行为，并 MUST NOT（不得）根据当前工作目录或源码仓库标记推断已安装 runtime。
 
 #### Scenario: 在仓库外启动已安装 runtime
-- **WHEN** 从任意工作目录执行 `backyard`
+- **WHEN** 从任意工作目录执行 `bkyd`
 - **THEN** 所有 runtime 资源及 Gateway/Workspace 配置模板均从已安装 manifest 解析，启动不要求该目录包含 `pyproject.toml`
 
 #### Scenario: Runtime 资源缺失

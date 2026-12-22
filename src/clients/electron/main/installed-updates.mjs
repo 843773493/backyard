@@ -5,7 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { scheduleComponentUpdate } from "../../../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { readComponentUpdateSource, writeComponentUpdateSource } from "../../../../packages/launcher/src/configuration/component-installation.mjs";
-import { checkWindowsUpdate, readWindowsDefaultUpdateSource, stageWindowsUpdate } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
+import { checkWindowsUpdate, DEFAULT_COMPONENT_ORIGIN, stageWindowsUpdate } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { readWindowsTrial, waitForWindowsUpdateExecutor, windowsTrialPath } from "../../../../packages/launcher/src/configuration/windows-trial.mjs";
 
 const execute = promisify(execFile);
@@ -35,9 +35,8 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
   let changingSource = false;
 
   async function readSource() {
-    const defaultUrl = await readWindowsDefaultUpdateSource(installRoot);
     const source = await readComponentUpdateSource(backyardHome);
-    return { defaultUrl, sourceUrl: source?.href ?? null };
+    return { defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: source?.href ?? null };
   }
 
   /** @param {string | null} value */

@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 from contextlib import closing
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -180,6 +181,7 @@ async def test_unregistered_directory_browser_edit_and_shortcut_reopen(communica
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("communication_case", [{"resources": True}], indirect=True)
 async def test_chat_file_references_preserve_native_and_uri_targets(communication_case):
     case = communication_case
     local = case.workspace / "debug" / "参考 %2F" / "reference-target.ts"
@@ -222,8 +224,30 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
         {"label": "文件URL", "target": native.as_uri(), "uri": native_uri, "content": native.read_text()},
     ]
     missing = str(external / "不存在" / local.name)
+    bound_directory = external / "单独挂载下的子目录"
+    bound_directory.mkdir(exist_ok=True)
+    (bound_directory / "条目.txt").write_text("目录树定位", encoding="utf-8")
+    directories = [
+        {"label": str(local.parent), "target": str(local.parent), "child": local.name},
+        {"label": str(external), "target": str(external), "child": native.name},
+        {"label": file_uri_child(file_uri_root(native_uri), bound_directory.name),
+         "target": file_uri_child(file_uri_root(native_uri), bound_directory.name), "child": "条目.txt"},
+    ]
     markdown = "\n\n".join(f'[{item["label"]}](<{item["target"]}#L2>)' for item in references)
     markdown += f"\n\n[缺失绝对](<{missing}>)\n\n`{local_uri}`"
+    markdown += "".join(f'\n\n`{item["target"]}`' for item in directories)
+    binary = case.workspace / "交付 报告.pdf"
+    binary.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n")
+    menu_file = local.parent / "menu-download.txt"
+    menu_file.write_text("下载时必须沿用唯一匹配", encoding="utf-8")
+    menu_uri = file_uri_child(file_uri_root(local_uri), *menu_file.relative_to(case.workspace).parts)
+    browser_url = f"{str(case.client.base_url).rstrip('/')}/api/gateway/health"
+    markdown += (
+        f"\n\n[交付报告](<{binary.name}>)"
+        f"\n\n[工作区根]({file_uri_root(local_uri)})"
+        f"\n\n[简写菜单文件]({menu_file.name}#L1) [跳到标题](#定位示例) [本机网页]({browser_url})"
+        "\n\n## 定位示例"
+    )
     title = "文件链接统一目标"
     session_id = await create_session(case.client, title)
     # 受控 Provider 回显用户给定目标以验证 Markdown 文件入口；不代表系统引用生成策略。
@@ -237,12 +261,21 @@ async def test_chat_file_references_preserve_native_and_uri_targets(communicatio
     system, = (message for message in wire["messages"] if message["role"] == "system")
     assert "workspace_runtime_directory" in system["content"] and ".bkyd/" in system["content"]
     assert ".bkyd" not in json.dumps(wire["tools"], ensure_ascii=False)
+    artifacts = case.artifacts / f"run-{os.getpid()}/references"
     result = await _browse(case, {"session_id": session_id, "session_title": title,
-        "references": references, "missing": missing, "directory": str(external), "gateway_id": workspace["gateway_id"],
+        "references": references, "directories": directories, "missing": missing, "directory": str(external),
+        "binary": {"name": binary.name, "uri": file_uri_child(file_uri_root(local_uri), binary.name),
+                   "bytes": list(binary.read_bytes())},
+        "menu_file": {"uri": menu_uri, "content": menu_file.read_text(encoding="utf-8")},
+        "browser_url": browser_url,
+        "gateway_id": workspace["gateway_id"],
         "dot_file": {"uri": dot_uri, "content": dot_file.read_text(encoding="utf-8"), "edited": "saved from Workbench"}},
-        case.artifacts / f"run-{os.getpid()}/references")
+        artifacts)
+    with ZipFile(artifacts / "directory-download.zip") as archive:
+        assert archive.read(f"{local.parent.name}/{local.name}") == local.read_bytes()
     assert dot_file.read_text(encoding="utf-8") == "saved from Workbench"
     assert result["references"] == [item["uri"] for item in references]
+    assert len(result["directories"]) == len(directories)
     assert result["page_errors"] == []
     assert native.read_text() == "外部原件\n独立第二行\n"
     assert decoy.read_text() == "不得打开的旧回退对照\n"

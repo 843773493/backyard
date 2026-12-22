@@ -150,7 +150,7 @@
   outline-offset: -1px;
 }
 
-.session-resource-disclosure {
+.session-resource-branch-loading {
   flex: none;
   color: var(--bkyd-icon-foreground);
 }

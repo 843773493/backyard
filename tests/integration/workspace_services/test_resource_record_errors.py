@@ -12,6 +12,7 @@ from typing import cast
 import pytest
 
 from app.abstractions.workspace_resources import ResourceRequestError
+from app.core.filesystem import native_io_path
 from app.core.mounted_workspaces import MountedWorkspace
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.infrastructure.browser_plugin_client import BrowserPluginClient
@@ -56,14 +57,14 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
             assert ledger_path is not None
             leases = ledger_path.read_bytes()
             external = await owner._transport.get_resource(existing)
-            pending = owner._store.path.with_suffix(".tmp")
-            native_error = PermissionError(errno.EACCES, "owner 发布失败", str(pending))
+            record_path = native_io_path(owner._store.path)
+            native_error = PermissionError(errno.EACCES, "owner 发布失败", str(record_path))
             sink_error = OSError("日志写入失败 /private/owner-log-secret")
             replace = Path.replace
             call_handlers = logging.Logger.callHandlers
 
             def fail_publication(path: Path, target: Path) -> Path:
-                if path == pending:
+                if target == record_path:
                     raise native_error
                 return replace(path, target)
 
@@ -74,14 +75,15 @@ async def test_resource_creation_disk_failure_keeps_old_owner_and_allows_explici
 
             request_id = f"resource-record-{kind}-failure"
             with monkeypatch.context() as patch:
-                observe_lease_commits(patch, fail_publication)
+                patch.setattr(Path, "replace", fail_publication)
                 if log_failure:
                     patch.setattr(logging.Logger, "callHandlers", fail_owner_log)
                 failed = await client.post(endpoint, json={"session_id": sid, "title": "未发布的资源"},
                                            headers={"X-Request-ID": request_id})
             assert failed.status_code == 500, failed.text
             assert failed.headers["X-Request-ID"] == failed.json()["request_id"] == request_id
-            assert failed.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
+            assert failed.json()["message"].startswith("请求处理失败: stage=http_request, error=PermissionError, errno=13")
+            assert f"workspace_id={owner.workspace_id}, kind={kind}: stage=write" in failed.json()["message"]
             assert "stage=write" in caplog.text and f"kind={kind}" in caplog.text
             assert str(root) not in failed.text and str(ledger_path) not in failed.text
             assert "owner-log-secret" not in failed.text

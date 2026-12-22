@@ -276,6 +276,19 @@ async def test_changes_preserve_http_error_status(
 
 
 @pytest.mark.asyncio
+async def test_changes_report_transport_failure_stage_and_type(
+    terminal_plugin_client: TerminalPluginClient, resource_http,
+) -> None:
+    def fail(request: httpx.Request) -> httpx.Response:
+        raise httpx.RemoteProtocolError("peer closed without response", request=request)
+
+    resource_http(fail)
+    with pytest.raises(ConnectionError, match="打开订阅.*RemoteProtocolError") as caught:
+        await anext(terminal_plugin_client.changes())
+    assert isinstance(caught.value.__cause__, httpx.RemoteProtocolError)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["terminal_input_not_accepted", "unrecognized_error"])
 async def test_write_reports_not_dispatched_only_with_explicit_proof(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch, code: str,

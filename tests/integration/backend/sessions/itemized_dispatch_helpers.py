@@ -383,21 +383,29 @@ def native_http_server(
             elif self.path == "/v1/responses":
                 frames = responses_reply_frames(
                     ordinal, call_tool=(state.call_tool or state.output_tool_name is not None or state.responses_failure == "partial_tool") and ordinal == 1,
-                    text=state.response_text, tool_name=state.output_tool_name or "inspect_file",
+                    text=state.response_text, tool_name=state.output_tool_name or (
+                        "read_file" if state.responses_failure == "partial_tool" else "inspect_file"
+                    ),
                     reasoning_item=state.reasoning_item if ordinal == 1 else None,
                 )
                 protocol = "openai_responses_sse"
-                if state.responses_failure in {"stream", "partial_tool", "partial_text", "silent_text"}:
+                if state.responses_failure == "partial_tool":
+                    # 模拟代理占位和真正无效的完成参数，保留真实 Responses 事件形状。
+                    added, delta, done = frames[1:4]
+                    assert added.event == "response.output_item.added"
+                    assert delta.event == "response.function_call_arguments.delta"
+                    assert done.event == "response.function_call_arguments.done"
+                    assert isinstance(added.payload, dict) and isinstance(added.payload["item"], dict)
+                    assert isinstance(delta.payload, dict) and isinstance(delta.payload["delta"], str)
+                    assert isinstance(done.payload, dict)
+                    partial = delta.payload["delta"][:-1]
+                    frames = (frames[0], replace(added, payload={
+                        **added.payload, "item": {**added.payload["item"], "arguments": "{}"},
+                    }), replace(delta, payload={**delta.payload, "delta": partial}),
+                        replace(done, payload={**done.payload, "arguments": partial}))
+                elif state.responses_failure in {"stream", "partial_text", "silent_text"}:
                     prefix = frames[:1]
-                    if state.responses_failure == "partial_tool":
-                        # 参数已发出但尚未 done 时失败，不能在备用请求中偷放未闭合调用。
-                        delta = frames[2]
-                        assert delta.event == "response.function_call_arguments.delta"
-                        assert isinstance(delta.payload, dict) and isinstance(delta.payload["delta"], str)
-                        prefix = (*frames[:2], replace(delta, payload={
-                            **delta.payload, "delta": delta.payload["delta"][:-1],
-                        }))
-                    elif state.responses_failure in {"partial_text", "silent_text"}:
+                    if state.responses_failure in {"partial_text", "silent_text"}:
                         delta = next(i for i, frame in enumerate(frames) if frame.event == "response.output_text.delta")
                         prefix = frames[:delta + 1]
                     frames = prefix if state.responses_failure == "silent_text" else (*prefix, data_frame({

@@ -7,7 +7,13 @@
   z-index: 0;
   pointer-events: none;
 }
-.composer-ornament::after {
+/* 顶部装饰随输入框定位，在会话绘制层内铺到状态栏和消息的下方。 */
+.composer-ornament-backdrop {
+  bottom: auto;
+  height: 0;
+  z-index: -1;
+}
+.composer-ornament-backdrop::after {
   content: '';
   position: absolute;
   left: 50%;
@@ -90,7 +96,7 @@
   z-index: 1;
 }
 :host-context(.backyard-theme-composer-ornament) .composer-surface.new-chat-input-container {
-  padding: var(--backyard-theme-composer-ornament-clearance, 0px) 0 0;
+  position: relative;
 }
 :host-context(.backyard-theme-composer-ornament) .composer-copy.sessions-chat-editor {
   padding: var(--backyard-theme-composer-ornament-input-padding, 8px 10px 0);

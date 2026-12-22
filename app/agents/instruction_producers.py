@@ -56,16 +56,16 @@ class InstructionUpdateBinding:
 
     owner: Literal["workspace_config", "software_release", "skill_catalog", "fork_creation"]
     publication_revision: str
-    activation_boundary: Literal["next_job", "epoch", "resource_activation", "thread_creation"]
+    activation_boundary: Literal["next_job", "epoch", "resource_activation", "thread_creation", "source_protocol_upgrade"]
 
     def __post_init__(self) -> None:
         boundaries = {
-            "workspace_config": "next_job",
-            "software_release": "epoch",
-            "skill_catalog": "resource_activation",
-            "fork_creation": "thread_creation",
+            "workspace_config": {"next_job"},
+            "software_release": {"epoch", "source_protocol_upgrade"},
+            "skill_catalog": {"resource_activation"},
+            "fork_creation": {"thread_creation"},
         }
-        if boundaries.get(self.owner) != self.activation_boundary:
+        if self.activation_boundary not in boundaries.get(self.owner, set()):
             raise InstructionProducerError(
                 "instruction-update-binding-invalid", "来源 owner 与发布激活边界不匹配",
             )
@@ -147,6 +147,8 @@ def assert_producer_registrable(spec: InstructionProducerSpec) -> None:
     )
     # 配置和技能目录还发布不会进入提示词的事实，来源正文有自己的版本。
     if binding.owner != expected_owner or (
+        (binding.activation_boundary == "source_protocol_upgrade") != (spec.producer_id == "R10")
+    ) or (
         expected_owner in {"software_release", "fork_creation"} and binding.publication_revision != spec.revision
     ):
         raise InstructionProducerError(
@@ -262,6 +264,12 @@ def runtime_instruction_producers(
     identity_prompt = canonical_json_bytes({
         "protocol": RUNTIME_IDENTITY_PROTOCOL,
         "text": runtime_identity_description,
+        "response_format": (
+            "引用已确认的源码位置时，使用 Markdown 链接，例如 [实现](src/main.py#L12-L18)。"
+            "工具返回资源 URI 时沿用该 URI。包含空格的链接目标用尖括号包住。"
+            "目录使用行内代码或显式路径链接，相对目录以 ./ 开头；仅提及系统区域或未确认路径时用普通文字。"
+            "需要直接显示的图片使用 Markdown 图片；供下载的产物使用显式链接。"
+        ),
         "runtime_facts": {
             "agent_id": agent_id, "workspace_root": ".",
             "workspace_runtime_directory": ".bkyd/",
@@ -280,7 +288,7 @@ def runtime_instruction_producers(
             source_kind="csm_protocol", name="CSM 来源协议",
             root_placement="root_eligible", content=CSM_PROTOCOL_PROMPT,
             revision=protocol_revision,
-            update_binding=InstructionUpdateBinding("software_release", protocol_revision, "epoch"),
+            update_binding=InstructionUpdateBinding("software_release", protocol_revision, "source_protocol_upgrade"),
         ),
         InstructionProducerSpec(
             producer_id="R01", source_id="instruction:agent-instructions",

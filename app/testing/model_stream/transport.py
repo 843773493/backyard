@@ -320,6 +320,8 @@ class ModelStreamHTTPTransport(httpx.AsyncBaseTransport, httpx.BaseTransport):
         self._call_count += 1
         self._request_urls.append(str(request.url))
         if self._mode == "replay":
+            if self._replay_policy == "call_identity":
+                await observe_phase(current_model_call_identity().model_call_id, "model.request_received")
             response, model_call_id = self._replay_response(request)
             if model_call_id is not None:
                 await observe_phase(model_call_id, "model.response_ready")
@@ -336,6 +338,8 @@ class ModelStreamHTTPTransport(httpx.AsyncBaseTransport, httpx.BaseTransport):
         self._call_count += 1
         self._request_urls.append(str(request.url))
         if self._mode == "replay":
+            if self._replay_policy == "call_identity":
+                observe_phase_sync(current_model_call_identity().model_call_id, "model.request_received")
             response, model_call_id = self._replay_response(request)
             if model_call_id is not None:
                 observe_phase_sync(model_call_id, "model.response_ready")

@@ -397,7 +397,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             current_sources = {block.source_identity: block for block in team_sources(resumed_wire)}
             for identity, old in old_sources.items():
                 if (current := current_sources.get(identity)) is not None:
-                    assert current.revision != old.revision
+                    assert current.body != old.body
                     body = (apply_source_unified_diff(old.body, current.body)
                             if current.representation == "unified_diff" else current.body)
                     assert body == "", current

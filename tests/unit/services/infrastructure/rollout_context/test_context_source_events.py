@@ -225,7 +225,7 @@ def test_failed_observation_preserves_pending_and_same_manager_retries(
     if with_baseline:
         load_fixture_skill(manager, "demo", "base\n", mode="tracked")
         source_seal_case.seal(manager)
-        manager.observe("src_skill_1", "pending\n")
+        manager.observe("src_skill_1", "pending\n", revision=_revision("pending\n"))
     before = source_seal_case.saver.load_context_source_control_states(source_seal_case.owner)
     batch = manager.prepare_sources()
     observation = manager.source_observation_state("src_skill_1")
@@ -238,7 +238,7 @@ def test_failed_observation_preserves_pending_and_same_manager_retries(
     accept = (
         lambda: load_fixture_skill(manager, "demo", "retry\n", mode="tracked")
         if operation == "activate"
-        else manager.observe("src_skill_1", "retry\n")
+        else manager.observe("src_skill_1", "retry\n", revision=_revision("retry\n"))
     )
     monkeypatch.setattr(source_seal_case.saver, "apply_context_source_control_mutation", fail_persistence)
     with pytest.raises(RuntimeError, match="control state storage unavailable"):

@@ -16,7 +16,16 @@ Backyard 区分“代码从哪里来”和“以什么方式运行”，不为�
 
 ## 源码实例运行与验证
 
-1. 在 JS/TS 环境中使用 `bun`；使用 `bun install` 安装依赖，使用 `bun run dev` 启动本地开发环境。
+首次从根 checkout 构建 Web 或 Electron 工作台时，先初始化固定 Code OSS 子模块，再分别安装根目录、共享 React 客户端和 Workbench 的依赖。受管 checkout 由 [worktree 初始化](worktree-and-release-policy.md#worktree-脚本) 执行相应步骤。
+
+```sh
+git submodule update --init --recursive
+bun install
+bun install --cwd src/clients/web --frozen-lockfile
+bun install --cwd src/clients/workbench --frozen-lockfile
+```
+
+1. 用 `bun run dev` 启动本地开发环境。
 2. 默认开发入口以根 checkout 提供 Workbench/Vite，以固定 dev checkout 启动 Launcher、Gateway 和受管 Workspace。Terminal 与 Browser 的实例和服务端口由 Gateway 管理。dev/root/实验实例的 Home、源码选择和启停命令见 [Home 与服务实例](worktree-and-release-policy.md#home-与服务实例)。
 3. [源码实例基础端口](../../scripts/launch/development/environment.mjs)为后端 8010、Vite 8011、Gateway 8014、后端调试 8002。按管理器报告的偏移和实际监听地址访问。默认监听 `127.0.0.1`，跨机访问通过 `BACKYARD_DEV_LISTEN_HOST` 显式配置。在需要验证整个 Web 产品时，通过原管理器重启同一实例的完整服务组。
 4. `bun run dev` 在完整服务就绪后返回，`bun run dev:status` 查看状态，`bun run dev:stop` 停止并回收对应平台的服务组。只有需要前台调试整组进程时才使用 `bun run dev:foreground`；任一关键进程退出时仍会停止其余进程。
@@ -108,6 +117,8 @@ ${BACKYARD_HOME}/
 `inline → 用户配置 → *_local` 写成真实 `extends` 父边，工作区入口再明确继承
 `user:workspace_local`；启动只跟随所选入口的单父链，不按文件名额外叠加。
 上图中的 `gateway.jsonc`、`workspace.jsonc` 是用户定义节点，`.env` 仍是环境变量来源。
+
+在用户级 `gateway.jsonc` 的 `settings.gateway.logging.runtime` 中设置诊断日志等级 `level` 和布尔值 `pretty`，默认分别为 `info` 和 `true`。默认日志目录为 `${BACKYARD_HOME}/state/logs/`，`BACKYARD_SERVICE_LOG_PATH` 可显式指定 Launcher 的日志文件。热更新与轮转见[产品诊断日志规范](../../openspec/specs/product-runtime-logging/spec.md)。
 
 运行时 manifest 通过 `skill_resources` 声明发行包中的 Skill 资源。默认组和插件来源见 [Agent Skill 资源布局](agent-skills.md)。
 
@@ -256,7 +267,7 @@ Windows 安装和启动验收在实际交互用户下执行。从 `releases/` �
 ## npm 组件分发
 
 ```text
-backyard
+backyard-ai
 ├── @backyard/runtime-linux-x64
 └── @backyard/runtime-windows-x64
 ```
@@ -269,9 +280,9 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 安装资源位于 `${BACKYARD_HOME}/installations/`。卸载前先执行 `bkyd stop`，再执行 `bkyd installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/bkyd.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过 `backyard-release` 环境取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
+正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
 
-已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。本机 Home 只保存地址，应用同一安装的公钥、稳定渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
+已安装的 Windows 桌面从「设置 → 软件更新」修改或恢复本机下载地址。恢复默认会回到 GitHub Latest Release，请求当前安装对应的渠道附件。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
 在固定 release 的 `out/update-mirror/.env` 设置 `BACKYARD_UPDATE_MIRROR_PORT` 和原 `BACKYARD_COMPONENT_PUBLIC_KEY`（PEM），从 release 根目录运行 `bun --env-file=out/update-mirror/.env run release:mirror`。镜像监听 `0.0.0.0`，可把内网、Tailscale 或 NetBird 的目录地址填入本机设置。完整包入口为 `/installers/latest.exe`，校验和位于 `/installers/latest.exe.sha256`。镜像在 Windows 桌面版的原签名及文件核验通过后切换，并清理上一版完整包。若刷新失败，已准备的版本继续可读。
 
@@ -281,11 +292,11 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 ### 本地 Insiders 发行
 
-在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `backyard-insiders` CLI 和 `@backyard/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\Backyard Insiders`。Home 默认是 `~/.backyard-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
+在固定 release checkout 对同一提交做原生构建。Insiders 使用独立的 `bkyd-insiders` CLI 和 `@backyard/insiders-runtime-*` 平台包及组件，Windows 默认安装在 `%LOCALAPPDATA%\Programs\Backyard Insiders`。Home 默认是 `~/.backyard-insiders/`，Gateway 和默认 Backend 端口分别为 8114 和 8110。版本仍取根 `package.json`，两版可独立安装和运行。
 
-- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>` 和 `--insiders-update-source <镜像目录 URL>`，入口使用根 `.env` 中的 `BACKYARD_COMPONENT_PUBLIC_KEY` 构建本机桌面包并验收后台包。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
+- 从固定 release 目录运行 `bun --env-file=../../../.env run release:insiders --destination <签名产物目录> --sequence <序号> --expires-at <UTC ISO 时间>`，并提供另一平台的同提交产物。在 Linux 上提供 `--windows <桌面产物目录>`，入口会构建并验收本机后台包。在 Windows 上提供 `--linux <后台产物目录>`，入口使用根 `.env` 中的 `BACKYARD_COMPONENT_PUBLIC_KEY` 构建本机桌面包并验收后台包。私钥在构建后才读取。原生产物分别放在 `out/packaging/linux-x64-insiders/` 和 `out/packaging/electron-insiders/`。
 - 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源，`--publish-npm` 显式开启测试 npm 发布，安装入口为 `npm install -g backyard-ai-insiders`，命令为 `bkyd-insiders`。
-- 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存，Windows 安装版默认从打包时声明的 URL 检查更新。
+- 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存。使用本地签发的 Insiders 时，在「设置 → 软件更新」保存镜像目录地址。GitHub 的默认入口只有在发布对应的 `insiders` 签名附件后才能提供该渠道更新。
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
 

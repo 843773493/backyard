@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { access, copyFile, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import * as https from "node:https";
 import { promisify } from "node:util";
 import { c as createTar, t as listTar } from "tar";
 import path from "node:path";
@@ -547,6 +548,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await writeFile(record, installation.replace("protocol=1", "protocol=2"));
     async function trust(public_key) {
       await writeFile(trustFile, JSON.stringify({
+        // 既有安装曾把镜像写进信任文件，当前地址选择不应读取这个字段。
         protocol: 1, base_url: server.url.href, channel: "test", public_key,
       }));
     }
@@ -556,10 +558,10 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await writeFile(record, installation);
     const wrong = generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" });
     await trust(wrong);
-    await expect(checkWindowsUpdate(root)).rejects.toThrow("发行签名无效");
+    await expect(checkWindowsUpdate(root, { source: server.url })).rejects.toThrow("发行签名无效");
     expect(requests).toEqual(["channels/test.json"]);
     await trust(published.publicKey);
-    const plan = await checkWindowsUpdate(root);
+    const plan = await checkWindowsUpdate(root, { source: server.url });
     expect(plan).toMatchObject({ status: "available", installed: { version: newer.version }, manifest: { version: rebuilt.version } });
     expect(plan.required.map(({ id }) => id)).toEqual([updatedRuntime]);
     if (updatedRuntime === "desktop-app") {
@@ -568,7 +570,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
       const legacyRecord = splitRecord.split("\n")
         .filter(line => !line.startsWith("desktop-app=") && !line.startsWith("electron-runtime="));
       await writeFile(record, [...legacyRecord, `desktop=${digest}`].join("\n"));
-      const firstSplit = await checkWindowsUpdate(root);
+      const firstSplit = await checkWindowsUpdate(root, { source: server.url });
       expect(firstSplit.required.map(({ id }) => id).sort()).toEqual(["desktop-app", "electron-runtime"]);
       await writeFile(record, splitRecord);
     }
@@ -703,6 +705,8 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     });
     const mainStates = [];
     const auxiliaryStates = [];
+    expect(await updates.readSource()).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: null });
+    expect(await updates.setSource(server.url.href)).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: server.url.href });
     const disposeMain = updates.observe(state => mainStates.push(state));
     const disposeAuxiliary = updates.observe(state => auxiliaryStates.push(state));
     await trust(wrong);
@@ -768,7 +772,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const acceptedFile = path.join(root, ".backyard-updates", "accepted.json");
     await writeFile(acceptedFile, JSON.stringify(accepted));
     expect(await updates.setSource(new URL("mirror", server.url).href))
-      .toEqual({ defaultUrl: server.url.href, sourceUrl: new URL("mirror/", server.url).href });
+      .toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: new URL("mirror/", server.url).href });
     expect(updates.state.phase).toBe("idle");
     await updates.check();
     const pending = updates.download();
@@ -776,11 +780,25 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await pending;
     expect(updates.state.phase).toBe("ready");
     expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
-    expect(await updates.setSource(null)).toEqual({ defaultUrl: server.url.href, sourceUrl: null });
     rejectPreparation = true;
+    await updates.setSource(server.url.href);
     await updates.check(true);
     await updates.download(true);
     expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('只读升级预检失败'), backgroundError: true });
+    await writeFile(trustFile, JSON.stringify({ protocol: 1, edition: "insiders", channel: "insiders",
+      base_url: server.url.href, public_key: published.publicKey }));
+    expect(await updates.setSource(null)).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: null });
+    const beforeDefault = requests.length;
+    const download = spyOn(https, "get").mockImplementation(() => { throw new Error("隔离测试停止外部请求"); });
+    try {
+      await updates.check();
+      expect(download).toHaveBeenCalledTimes(1);
+      expect(download.mock.calls[0][0].href).toBe(DEFAULT_COMPONENT_ORIGIN + "channels--insiders.json");
+      expect(requests).toHaveLength(beforeDefault);
+    } finally {
+      download.mockRestore();
+    }
+    expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
     expect(auxiliaryStates).toEqual(mainStates);
     disposeAuxiliary();
     disposeMain();

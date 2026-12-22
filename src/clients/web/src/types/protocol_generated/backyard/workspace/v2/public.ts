@@ -4883,6 +4883,15 @@ export interface TeamCreateRequest {
   name: string;
 }
 
+export interface WorkspaceFileReferenceTargetDTO {
+  path: string;
+  kind: string;
+  root_label?: string | undefined;
+  preview?: WorkspaceFileContentDTO | undefined;
+  previewable: boolean;
+  native_reveal: boolean;
+}
+
 function createBaseAPIResponse(): APIResponse {
   return { code: undefined, message: undefined, data: undefined, request_id: "" };
 }
@@ -36073,6 +36082,64 @@ export const TeamCreateRequest: MessageFns<TeamCreateRequest> = {
   fromPartial<I extends Exact<DeepPartial<TeamCreateRequest>, I>>(object: I): TeamCreateRequest {
     const message = createBaseTeamCreateRequest();
     message.name = object.name ?? "";
+    return message;
+  },
+};
+
+function createBaseWorkspaceFileReferenceTargetDTO(): WorkspaceFileReferenceTargetDTO {
+  return { path: "", kind: "", root_label: undefined, preview: undefined, previewable: false, native_reveal: false };
+}
+
+export const WorkspaceFileReferenceTargetDTO: MessageFns<WorkspaceFileReferenceTargetDTO> = {
+  fromJSON(object: any): WorkspaceFileReferenceTargetDTO {
+    return {
+      path: isSet(object.path) ? globalThis.String(object.path) : "",
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      root_label: isSet(object.root_label) ? globalThis.String(object.root_label) : undefined,
+      preview: isSet(object.preview) ? WorkspaceFileContentDTO.fromJSON(object.preview) : undefined,
+      previewable: isSet(object.previewable) ? globalThis.Boolean(object.previewable) : false,
+      native_reveal: isSet(object.native_reveal) ? globalThis.Boolean(object.native_reveal) : false,
+    };
+  },
+
+  toJSON(message: WorkspaceFileReferenceTargetDTO): unknown {
+    const obj: any = {};
+    if (message.path !== "") {
+      obj.path = message.path;
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.root_label !== undefined) {
+      obj.root_label = message.root_label;
+    }
+    if (message.preview !== undefined) {
+      obj.preview = WorkspaceFileContentDTO.toJSON(message.preview);
+    }
+    if (message.previewable !== false) {
+      obj.previewable = message.previewable;
+    }
+    if (message.native_reveal !== false) {
+      obj.native_reveal = message.native_reveal;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<WorkspaceFileReferenceTargetDTO>, I>>(base?: I): WorkspaceFileReferenceTargetDTO {
+    return WorkspaceFileReferenceTargetDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<WorkspaceFileReferenceTargetDTO>, I>>(
+    object: I,
+  ): WorkspaceFileReferenceTargetDTO {
+    const message = createBaseWorkspaceFileReferenceTargetDTO();
+    message.path = object.path ?? "";
+    message.kind = object.kind ?? "";
+    message.root_label = object.root_label ?? undefined;
+    message.preview = (object.preview !== undefined && object.preview !== null)
+      ? WorkspaceFileContentDTO.fromPartial(object.preview)
+      : undefined;
+    message.previewable = object.previewable ?? false;
+    message.native_reveal = object.native_reveal ?? false;
     return message;
   },
 };

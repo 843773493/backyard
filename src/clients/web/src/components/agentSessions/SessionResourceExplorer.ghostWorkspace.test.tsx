@@ -483,21 +483,22 @@ describe("会话目录更新保持树行稳定", () => {
     return { tree, pages, base, updateOutbox, refresh };
   }
 
-  test("有子项的会话始终显示双气泡，箭头随折叠与展开更新", async () => {
+  test("有子项的会话通过整行展开和折叠，两种状态均显示双气泡", async () => {
     const { tree } = await mountCatalog("session");
     const toggle = () => tree.root.findByProps({ "aria-label": "折叠会话 parent" });
     expect(toggle().findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
-    expect(toggle().findByProps({ className: "codicon codicon-chevron-down session-resource-disclosure" })).toBeDefined();
+    expect(toggle().props["aria-expanded"]).toBe(true);
+    expect(toggle().findAll(node => node.type === "span" && node.props.className?.includes("codicon-chevron"))).toHaveLength(0);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
     expect(tree.root.findByProps({ "aria-label": "stable" }).props['aria-expanded']).toBeUndefined();
     await act(async () => toggle().props.onClick());
     const collapsed = tree.root.findByProps({ "aria-label": "展开会话 parent" });
     expect(collapsed.props["aria-expanded"]).toBe(false);
     expect(collapsed.findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
-    expect(collapsed.findByProps({ className: "codicon codicon-chevron-right session-resource-disclosure" })).toBeDefined();
+    expect(collapsed.findAll(node => node.type === "span" && node.props.className?.includes("codicon-chevron"))).toHaveLength(0);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(0);
     await act(async () => collapsed.props.onClick());
-    expect(toggle().findByProps({ className: "codicon codicon-chevron-down session-resource-disclosure" })).toBeDefined();
+    expect(toggle().props["aria-expanded"]).toBe(true);
     expect(tree.root.findAllByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-child` })).toHaveLength(1);
     act(() => tree.unmount());
   });
@@ -571,7 +572,7 @@ describe("会话目录更新保持树行稳定", () => {
     expect(toggle.props["aria-expanded"]).toBe(true);
     expect(toggle.props["aria-busy"]).toBe(true);
     expect(toggle.findByProps({ className: "codicon codicon-comment-discussion" })).toBeDefined();
-    expect(toggle.findByProps({ className: "codicon codicon-loading codicon-modifier-spin session-resource-disclosure" })).toBeDefined();
+    expect(toggle.findByProps({ className: "codicon codicon-loading codicon-modifier-spin session-resource-branch-loading" })).toBeDefined();
     expect(item.findAllByProps({ className: "session-resource-state" })).toHaveLength(0);
     expect(item.findAllByProps({ role: "treeitem" })).toHaveLength(1);
     expect(tree.root.findByProps({ "data-testid": `catalog-node-${WORKSPACE_KEY}-stable` })).toBe(stable);

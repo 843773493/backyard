@@ -136,7 +136,7 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 显式转换从实际导入或定义的函数上的 `# backyard.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "backyard.migrations:<契约 ID>"]` 映射读取。`backyard.plan:` 标识所属维护方案，`backyard.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `backyard.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
 
-正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `backyard` 和标准 Home 管理 installed 服务。
+正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `bkyd` 和标准 Home 管理 installed 服务。
 
 正式安装、远程切换及发布继续按任务授权执行。用户 Home 不从 dev 克隆；需要升级真实数据时先确认来源、授权与可恢复备份，不改写身份或授权账本伪造原安装。
 

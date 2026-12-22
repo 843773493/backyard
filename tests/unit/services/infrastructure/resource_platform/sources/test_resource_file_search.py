@@ -34,6 +34,35 @@ from tests.unit.services.infrastructure.resource_platform.sources.test_resource_
 )
 
 
+@pytest.mark.parametrize("ignore_mode", ["default", "respect", "none"])
+async def test_workspace_root_content_search_prunes_runtime_data_before_scan_budget(navigation_case, ignore_mode):
+    owner, workspace, uri = navigation_case
+    session = workspace / ".bkyd/sessions/session-test"
+    session.mkdir(parents=True)
+    (session / "session-control.sqlite-wal").write_text("needle", encoding="utf-8")
+    skill = workspace / ".bkyd/skills/example/SKILL.md"
+    skill.parent.mkdir(parents=True)
+    skill.write_text("needle", encoding="utf-8")
+    (workspace / "README.md").write_text("needle", encoding="utf-8")
+    nested = workspace / "src/.bkyd"
+    nested.mkdir(parents=True)
+    (nested / "notes.txt").write_text("needle", encoding="utf-8")
+
+    query = ResourceNavigationRequest(
+        uri=uri, operation="search", search_mode="content", query="needle", scan_limit=2,
+        search_options=ResourceNavigationSearchOptions(ignore_mode=ignore_mode, include_globs=("*.md", "*.txt", "*-wal")),
+    )
+    page = await owner.navigate(query, local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [uri + "/README.md", uri + "/src/.bkyd/notes.txt"]
+    assert page.coverage == "complete" and page.next_cursor is None
+
+    explicit = query.model_copy(update={"uri": uri + "/.bkyd/skills"})
+    page = await owner.navigate(explicit, local_gateway_id=GATEWAY_ID)
+    assert [hit.uri for hit in page.matches] == [uri + "/.bkyd/skills/example/SKILL.md"]
+    listed = await owner.navigate(ResourceNavigationRequest(uri=uri, operation="list"), local_gateway_id=GATEWAY_ID)
+    assert uri + "/.bkyd" in {entry.uri for entry in listed.entries}
+
+
 @pytest.mark.parametrize("synchronous", [False, True])
 async def test_content_cursor_skips_completed_file_bodies(navigation_case, monkeypatch, request, synchronous):
     owner, workspace, uri = navigation_case

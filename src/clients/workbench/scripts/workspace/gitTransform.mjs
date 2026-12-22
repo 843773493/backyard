@@ -675,7 +675,7 @@ export function projectGitManifest({ name, publisher, version, displayName, desc
     ...contributes.commands.map(item => item.command).filter(id => isCommitVariant(id) || id.startsWith('git.repositories.'))]);
   const usedProposals = ['agentsWindowConfiguration', 'contribDiffEditorGutterToolBarMenus', 'contribEditorContentMenu',
     'contribMultiDiffEditorMenus', 'contribSourceControlTitleMenu', 'contribSourceControlHistoryItemMenu', 'contribSourceControlHistoryTitleMenu',
-    'contribSourceControlArtifactGroupMenu', 'contribSourceControlArtifactMenu'];
+    'contribSourceControlArtifactGroupMenu', 'contribSourceControlArtifactMenu', 'contribViewsWelcome'];
   const enabledApiProposals = upstreamProposals.filter(proposal => usedProposals.includes(proposal));
   const mergeContext = 'mergeEditorBaseUri =~ /^backyard-git-comparison:/';
   const unstagedDiff = 'diffEditorOriginalUri =~ /^backyard-git-comparison:.*\\/unstaged\\/original\\/.*%26worktree_file%3D1$/ && diffEditorModifiedUri =~ /^backyard-file:/';

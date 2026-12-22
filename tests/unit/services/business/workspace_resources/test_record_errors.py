@@ -6,12 +6,14 @@ import errno
 import json
 import logging
 import os
+import tempfile
 from collections.abc import Iterator
 from copy import deepcopy
 from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from tests.support.resource_owners.browser import (
     BrowserOwnerFixture,
     build_browser_owner_fixture,
@@ -118,13 +120,23 @@ async def test_native_owner_store_failure_preserves_cause_and_unpublished_state(
             def fail_sync(_descriptor: int) -> None:
                 raise native_error
             fault.setattr(os, "fsync", fail_sync)
+        elif stage == "open":
+            mkstemp = tempfile.mkstemp
+
+            def fail_candidate(*, prefix: str, dir: Path) -> tuple[int, str]:
+                if prefix == f".{path.name}." and dir == native_io_path(path.parent):
+                    raise native_error
+                return mkstemp(prefix=prefix, dir=dir)
+
+            fault.setattr(tempfile, "mkstemp", fail_candidate)
         else:
-            method = {"read": "read_text", "mkdir": "mkdir", "open": "open", "replace": "replace"}[stage]
+            method = {"read": "read_text", "mkdir": "mkdir", "replace": "replace"}[stage]
             original_method = getattr(Path, method)
-            target = path if stage == "read" else path.parent if stage == "mkdir" else path.with_suffix(".tmp")
 
             def fail_at_target(current: Path, *arguments: object, **keywords: object) -> object:
-                if current == target:
+                if ((stage == "read" and current == path)
+                        or (stage == "mkdir" and current == native_io_path(path.parent))
+                        or (stage == "replace" and arguments == (native_io_path(path),))):
                     raise native_error
                 return original_method(current, *arguments, **keywords)
 

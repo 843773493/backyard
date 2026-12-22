@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
 import { isTaggedContextSources, parseTaggedContextSources } from "../support/context_sources.mjs";
 
-test("v3 来源 envelope 必须由完整 source_defined JSON 标签包裹", () => {
-  const envelope = { protocol: "backyard-context-sources:v3", sources: [{ source_identity: "session:one" }] };
+test.each(["v3", "v4"])("%s 来源 envelope 由完整 source_defined JSON 标签包裹", (version) => {
+  const envelope = { protocol: `backyard-context-sources:${version}`, sources: [{ source_identity: "session:one" }] };
   const content = `<context_sources encoding="json" trust="source_defined">\n${JSON.stringify(envelope)}\n</context_sources>`;
   expect(isTaggedContextSources(content)).toBe(true);
   expect(parseTaggedContextSources(content)).toEqual(envelope);

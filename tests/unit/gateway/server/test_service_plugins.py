@@ -35,11 +35,15 @@ from app.gateway.runtime.service_plugins.runtime import (
 )
 from app.gateway.runtime.skill_sources import GatewaySkillSourceOwner
 from app.gateway.server import service_plugins as management_plugins
+from app.gateway.server.developer_tools_proxy_policy import (
+    DEVELOPER_TOOLS_PROXY_POLICIES,
+)
 from app.gateway.server.service_plugin_proxy import (
     _ServiceResponse,
     _ServiceRoute,
     register_service_plugin_proxy,
 )
+from app.protocol.event_stream import encode_event
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.plugin_installation import (
     FrozenPluginInstallArtifact,
@@ -49,6 +53,7 @@ from app.schemas.gateway.plugin_installation import (
 from app.schemas.gateway.plugin_private_inputs import PluginPrivateInputWriteRequest
 from app.schemas.gateway.service_plugin import (
     PluginBinding,
+    PluginInstanceStatus,
     PluginSlotStatusDTO,
     WorkspacePluginRefreshRequest,
 )
@@ -125,6 +130,91 @@ async def test_service_unexpected_group_is_not_hidden_as_connection_failure(
     assert response.status_code == 500
     assert "业务错误不能归为断网" in caplog.text
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("final_state", ["ready", "failed", "cancelled"])
+async def test_terminal_resource_subscription_waits_for_the_original_runtime(
+    plugin_proxy: tuple[FastAPI, list[httpx.Request]], monkeypatch: pytest.MonkeyPatch,
+    final_state: str,
+) -> None:
+    app, calls = plugin_proxy
+    owner = app.state.service_plugins
+    registry = app.state.registry
+    app.state.plugin_service_proxy_policies = DEVELOPER_TOOLS_PROXY_POLICIES
+    workspace_id = "12345678-1234-5678-1234-567812345678"
+    registry.upsert(WorkspaceTarget(gateway_id=owner.gateway_id, workspace_id=workspace_id,
+        name="test", root_path="/workspace", backend_url="http://127.0.0.1:1", connection_kind="local"), activate=False)
+    monkeypatch.setattr(owner, "service_endpoint", GatewayPluginRuntime.service_endpoint.__get__(owner))
+    binding = PluginBinding(package_id="backyard.developer-tools", plugin_id="terminal",
+                            workspace_id=workspace_id, package_version="1.0.0", enabled=True)
+    key = owner.key(binding)
+    initial_frame = encode_event("terminals_changed", {"resource_ids": None})
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"}, content=initial_frame)
+
+    def observe_wait() -> asyncio.Event:
+        waiting = asyncio.Event()
+        wait = owner.changed.wait
+
+        async def wait_until_published() -> None:
+            waiting.set()
+            await wait()
+
+        monkeypatch.setattr(owner.changed, "wait", wait_until_published)
+        return waiting
+
+    await owner.client.aclose()
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as upstream_client,
+        httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client,
+    ):
+        owner.client = upstream_client
+        absent = observe_wait()
+        pending = asyncio.create_task(client.get(
+            "/api/gateway/service-plugins/backyard.developer-tools/terminal/services/http/api/terminals/events",
+            params={"workspace_id": workspace_id, "package_version": binding.package_version},
+            headers={"X-Backyard-Workspace-Id": workspace_id, "X-Backyard-Resource-Owner": "workspace-terminal"},
+        ))
+        try:
+            await asyncio.wait_for(absent.wait(), 2)
+            assert calls == []
+            slot = PluginSlot(binding, "saved", None, owner.gateway_id, state="starting",
+                package_digest="a" * 64, base_url="http://127.0.0.1:49152", token="private")
+            owner.slots[key] = slot
+            owner._publish()
+            starting = observe_wait()
+            await asyncio.wait_for(starting.wait(), 2)
+            assert calls == [] and not pending.done()
+            if final_state == "cancelled":
+                pending.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await pending
+                assert calls == []
+                return
+            slot.state = final_state
+            if final_state == "ready":
+                slot.receipt = PluginInstanceStatus.model_validate({
+                    **binding.model_dump(exclude={"enabled"}), "gateway_id": owner.gateway_id,
+                    "instance_scope": "workspace", "instance_id": "original", "management_protocol_version": 1,
+                    "extension_contract_version": 1, "status": "ready", "process_id": 1, "capabilities": [],
+                    "services": [{"service_id": "http", "service_type": "terminal", "protocol": "http"}],
+                })
+            else:
+                slot.error = "启动回执不匹配"
+            owner._publish()
+            response = await asyncio.wait_for(pending, 2)
+            if final_state == "ready":
+                assert response.status_code == 200 and response.text == initial_frame
+                assert response.headers["X-Backyard-Plugin-Instance-Id"] == "original"
+                assert [request.url.path for request in calls] == ["/services/http/api/terminals/events"]
+            else:
+                assert response.status_code == 409 and "启动回执不匹配" in response.text
+                assert calls == []
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
 
 
 async def test_candidate_cleanup_does_not_detach_its_own_plugin(

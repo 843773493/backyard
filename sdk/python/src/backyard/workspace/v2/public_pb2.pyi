@@ -8032,3 +8032,19 @@ class TeamCreateRequest(_message.Message):
     NAME_FIELD_NUMBER: _ClassVar[int]
     name: str
     def __init__(self, name: _Optional[str] = ...) -> None: ...
+
+class WorkspaceFileReferenceTargetDTO(_message.Message):
+    __slots__ = ("path", "kind", "root_label", "preview", "previewable", "native_reveal")
+    PATH_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    ROOT_LABEL_FIELD_NUMBER: _ClassVar[int]
+    PREVIEW_FIELD_NUMBER: _ClassVar[int]
+    PREVIEWABLE_FIELD_NUMBER: _ClassVar[int]
+    NATIVE_REVEAL_FIELD_NUMBER: _ClassVar[int]
+    path: str
+    kind: str
+    root_label: str
+    preview: WorkspaceFileContentDTO
+    previewable: bool
+    native_reveal: bool
+    def __init__(self, path: _Optional[str] = ..., kind: _Optional[str] = ..., root_label: _Optional[str] = ..., preview: _Optional[_Union[WorkspaceFileContentDTO, _Mapping]] = ..., previewable: _Optional[bool] = ..., native_reveal: _Optional[bool] = ...) -> None: ...

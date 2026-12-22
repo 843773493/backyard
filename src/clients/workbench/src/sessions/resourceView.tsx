@@ -46,6 +46,7 @@ import { useInlineThreadConversation } from '../../../web/src/hooks/session/useI
 import WorkspaceFilePreviewArea from '../../../web/src/components/workspace/WorkspaceFilePreviewArea.js';
 import type { useWorkspacePreviewTabs } from '../../../web/src/hooks/workspace/useWorkspacePreviewTabs.js';
 import type { ShowFileTreeMenu } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTreeContextMenu.js';
+import type { WorkspaceFileTreeReveal } from '../../../web/src/components/workspace/fileTree/WorkspaceFileTree.js';
 import type { ResourceAction, ResourceThreadRef } from '../../../web/src/api/workspaceResources.js';
 
 export function useResourceStatus(notifications: INotificationService) {
@@ -76,7 +77,7 @@ function ThreadDeleteTree({ targets }: { targets: readonly ThreadDeleteTargetDTO
 }
 
 /** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
-export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, attachment, filePreview, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
+export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, attachment, filePreview, fileTreeReveal, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teams, teamId, onSelectTeam, onBrowserViewChange }: {
   state: Pick<AppState, 'gatewayWorkspaces' | 'threadSelection' | 'currentSession' | 'sessionResources'
     | 'sessionResourcesLoading' | 'sessionResourcesError' | 'sessionResourcesLoadedAt'>;
@@ -87,6 +88,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   input: ThreadInput; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   notifications: INotificationService;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
+  fileTreeReveal?: WorkspaceFileTreeReveal;
   showFileTreeMenu: ShowFileTreeMenu;
   taskIntent?: TaskViewIntent;
   onForkThread: (threadId: string, point: SessionForkSourceSelection) => void;
@@ -280,7 +282,8 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
     <SessionResourcePanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={requestKey}
       workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={workspaceName}
-      sessionId={owner.sessionId} activeFilePath={filePreview.activePath}
+      sessionId={owner.sessionId} activeFilePath={filePreviewVisible ? filePreview.activePath : fileTreeReveal?.path ?? filePreview.activePath}
+      fileTreeReveal={fileTreeReveal}
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
       expandedFileTreePaths={expanded} onExpandedFileTreePathsChange={persistExpanded}
       onToggleSearch={() => setSearch(value => !value)} onCollapseAll={() => setCollapse(value => value + 1)}

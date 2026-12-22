@@ -22,6 +22,7 @@ from app.core.execution_identity import (
     reset_current_gateway_id,
     set_current_gateway_id,
 )
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import file_uri_child, parse_resource_uri
 from app.schemas.internal_v2.message import MessageCreateRequest
 from app.services.business.workspace_resources.records import ThreadRef
@@ -552,7 +553,7 @@ async def test_owner_terminal_commit_failure_keeps_real_workdir_until_durable_re
     failures: list[OSError] = []
 
     def fail_terminal_commit(path: Path, target: Path):
-        if target == owner._store.path and not failures:
+        if target == native_io_path(owner._store.path) and not failures:
             record, = json.loads(path.read_bytes())["records"]
             if record["status"] == "terminated" and record["reconciliation_status"] == "verified":
                 error = OSError("受控的 owner 终态发布失败")

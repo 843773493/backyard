@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import errno
 import json
 import os
 import re
@@ -41,6 +42,7 @@ from app.core.execution_identity import (
     set_current_gateway_id,
 )
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
+from app.core.filesystem import native_io_path
 from app.core.resource_uri import resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
@@ -943,6 +945,76 @@ async def test_exec_command_pairs_terminal_service_failure_by_dispatch_stage(
             assert receipt["limit"] == 64 and receipt["creation_outcome"] == "not_created"
         else:
             assert receipt["creation_outcome"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("winerror", "blocked", "lifetime"), [
+    (5, False, "managed"),
+    (32, False, "managed"),
+    (5, True, "managed"),
+    (32, True, "independent"),
+])
+async def test_exec_command_retries_only_windows_receipt_publication(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+    winerror: int, blocked: bool, lifetime: str,
+) -> None:
+    owner, client, context = terminal_env.owner, terminal_env.client, terminal_env.context
+    tool = create_exec_command_tool(SESSION_A, terminal_owner=owner, invocation_context=context)
+    record_path = native_io_path(owner._store.path)
+    candidates: list[Path] = []
+    receipt_published = False
+    create = client.create_terminal
+    independent_commands: list[object] = []
+    replace = Path.replace
+
+    async def create_once(*, independent: object = None, **arguments: Any) -> dict[str, Any]:
+        if independent is not None:
+            independent_commands.append(independent)
+        return await create(**arguments)
+
+    def replace_receipt(source: Path, target: Path) -> Path:
+        nonlocal receipt_published
+        if (target == record_path and not receipt_published
+                and json.loads(source.read_bytes())["records"][0]["status"] == "running"):
+            candidates.append(source)
+            if len(candidates) == 1 or blocked:
+                error = PermissionError(errno.EACCES, "终端记录替换被拒绝", str(target))
+                error.winerror = winerror
+                raise error
+            receipt_published = True
+        return replace(source, target)
+
+    call_id = context.require_tool_call_id()
+    with monkeypatch.context() as fault:
+        fault.setattr(client, "create_terminal", create_once)
+        fault.setattr(Path, "replace", replace_receipt)
+        result = await tool.ainvoke({
+            "name": tool.name, "type": "tool_call", "id": call_id,
+            "args": {"cmd": "echo ready", "yield_time_ms": 1, "lifetime": lifetime},
+        })
+
+    assert isinstance(result, ToolMessage) and result.tool_call_id == call_id
+    assert len(client.terminals) == 1 and client.next_id == 2
+    assert len(candidates) == (4 if blocked else 2) and len(set(candidates)) == 1
+    assert not candidates[0].exists()
+    assert len(independent_commands) == (1 if lifetime == "independent" else 0)
+    if not blocked:
+        assert result.status == "success" and len(client.writes) == 1
+        return
+
+    assert result.status == "error" and not client.writes
+    receipt = json.loads(result.content)
+    assert receipt["creation_outcome"] == "unknown"
+    if lifetime == "independent":
+        assert (receipt["submission"], receipt["operation_id"]) == ("unknown", call_id)
+        assert "勿重复派发" in receipt["error"]
+    else:
+        assert receipt["submission"] == "not_dispatched" and "命令未提交" in receipt["error"]
+    record, = owner._store.all()
+    persisted, = json.loads(record_path.read_bytes())["records"]
+    assert record.reconciliation_status == persisted["reconciliation_status"] == "unknown"
+    lease, = owner._leases.leases_for_resource(record.resource_id)
+    assert (lease.status, lease.operation_id) == ("reconcile_required", call_id)
 
 
 @pytest.mark.asyncio

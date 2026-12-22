@@ -40,9 +40,16 @@ export default function ComposerInput({
   }, [textareaRef, hidden, input.value]);
 
   return <div className="composer-surface new-chat-input-container" style={hidden ? { display: "none" } : undefined}>
+    <span className="composer-ornament composer-ornament-backdrop" aria-hidden="true">
+      <span className="composer-ornament-band top">
+        <span className="composer-ornament-cap" />
+        <span className="composer-ornament-body" />
+        <span className="composer-ornament-cap right" />
+      </span>
+    </span>
     <div className="new-chat-input-area">
       <span className="composer-ornament" aria-hidden="true">
-        {["top", "bottom-left", "bottom-right"].map(position => (
+        {["bottom-left", "bottom-right"].map(position => (
           <span key={position} className={`composer-ornament-band ${position}`}>
             {position !== "bottom-left" && <span className="composer-ornament-cap" />}
             <span className="composer-ornament-body" />

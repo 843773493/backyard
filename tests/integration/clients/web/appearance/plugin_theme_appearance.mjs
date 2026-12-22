@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseJsonc, modify, applyEdits } from 'jsonc-parser';
@@ -13,8 +14,16 @@ import { previewComposerFrame } from '../composer_frame.mjs';
 const input = JSON.parse(process.env.BACKYARD_THEME_UI_FIXTURE);
 const result = { phase: 'initialization', pageErrors: [], samples: [], responses: [], settingsEdits: [] };
 const inventoryReads = [], observations = [];
-const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
+const browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+  args: [`--remote-debugging-port=${input.cdpPort}`] });
 let page, root;
+const scanContrast = (name, selector) => {
+  const scan = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(),
+    '--cdp', `http://127.0.0.1:${input.cdpPort}`, '--selector', selector], { timeout: 30000, encoding: 'utf8' });
+  if (scan.error) throw scan.error;
+  assert.equal(scan.status, 0, scan.stderr);
+  return writeFile(path.join(input.artifacts, `${name}-contrast.log`), scan.stdout + scan.stderr);
+};
 const checkpoint = async phase => {
   result.phase = phase;
   await writeFile(path.join(input.artifacts, 'theme-progress.json'), JSON.stringify(result, null, 2));
@@ -491,16 +500,84 @@ try {
   await expect(root.locator(':scope > .monaco-grid-view')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   result.phase = 'real-message-surfaces';
   const thread = page.locator(`section.backyard-thread[data-session-id="${result.sessionId}"]`);
-  const replies = ['你好，雪山湖泊主题已准备好。', '输入区与消息分别使用独立表面，背景保持连续。', '好的，保留通透感，同时保证文字清晰。'];
-  await testControl({ action: 'plan_chat', session_id: result.sessionId, thread_id: await thread.getAttribute('data-thread-id'),
+  const replies = ['你好，雪山湖泊主题已准备好。', '普通正文里的 `grep` 应该清晰。\n\n```sh\nrg --files\n```',
+    '好的，保留通透感，同时保证文字清晰。', '队列执行完成，`grep` 仍然清晰。'];
+  const planned = await testControl({ action: 'plan_chat', session_id: result.sessionId, thread_id: await thread.getAttribute('data-thread-id'),
     model: 'theme-preview', url: input.modelUrl, responses: replies.map((text, index) => ({ response_id: `theme-preview-${index}`,
       deltas: [{ role: 'assistant', content: text }], finish_reason: 'stop' })) });
-  for (const [index, text] of ['你好，看看这套主题。', '输入区和消息要清楚。', '保留通透感。'].entries()) {
+  for (const [index, text] of ['你好，看看这套主题。', '输入区和消息要清楚。'].entries()) {
     await thread.getByTestId('composer-input').fill(text);
     await thread.getByTestId('composer-send').click();
-    await expect(thread.locator('.chat-response-bubble').filter({ hasText: replies[index] })).toBeVisible({ timeout: 60000 });
+    await expect(thread.locator('.chat-response-bubble').filter({ hasText: index === 0 ? replies[0] : 'rg --files' })).toBeVisible({ timeout: 60000 });
     await expect(thread.locator('#interruptButton')).toBeHidden({ timeout: 60000 });
   }
+  const codeContrast = async () => {
+    const ratios = await Promise.all(['code:not(pre code)', 'pre code'].map(async selector =>
+      contrast(await colorsAt(thread.locator(`.chat-response-bubble.chat-markdown ${selector}`).last()))));
+    assert(ratios.every(ratio => ratio >= 4.5), `Markdown 行内代码与代码块的对比度 ${ratios}`);
+    return ratios;
+  };
+  result.alpineMarkdownContrast = await codeContrast();
+  const threadSurface = `section.backyard-thread[data-session-id="${result.sessionId}"] > .backyard-react-surface`;
+  const queue = thread.locator('[data-status-section="queue"]');
+  await testControl({ action: 'arm', operation_id: planned[2], phase: 'model.response_ready' });
+  try {
+    const inputBox = thread.getByTestId('composer-input');
+    await inputBox.fill('保留通透感。');
+    await inputBox.press('Enter');
+    await testControl({ action: 'acknowledged', operation_id: planned[2], phase: 'model.response_ready' });
+    await inputBox.fill('队列与输入框应紧贴。');
+    await thread.getByTestId('composer-send').press('Shift+F10');
+    await page.getByRole('menuitem', { name: '排队', exact: true }).press('Enter');
+    const verifyLayout = async () => {
+      const layout = await queue.evaluate(trigger => {
+        const panel = trigger.closest('[data-testid="thread-status"]');
+        const conversation = panel.closest('.native-thread-conversation');
+        const footer = conversation.querySelector('footer.composer');
+        const input = footer.querySelector('.new-chat-input-area');
+        const backdrop = footer.querySelector('.composer-ornament-backdrop');
+        const transcript = conversation.querySelector('.chat-transcript');
+        const style = getComputedStyle(backdrop);
+        const layer = { zIndex: style.zIndex, pointerEvents: style.pointerEvents,
+          centerImage: getComputedStyle(backdrop, '::after').backgroundImage };
+        const measure = () => [input.getBoundingClientRect().toJSON(), footer.getBoundingClientRect().toJSON(),
+          conversation.scrollWidth, conversation.scrollHeight, transcript.scrollWidth, transcript.scrollHeight];
+        const decorated = measure();
+        backdrop.style.display = 'none';
+        const plain = measure();
+        backdrop.style.removeProperty('display');
+        return { gap: decorated[0].top - panel.getBoundingClientRect().bottom, layer, decorated, plain };
+      });
+      assert(layout.gap >= 0 && layout.gap <= 4, `状态栏离输入框 ${layout.gap}px`);
+      assert.equal(layout.layer.zIndex, '-1');
+      assert.equal(layout.layer.pointerEvents, 'none');
+      assert.match(layout.layer.centerImage, /\/ornament\/center/);
+      assert.deepEqual(layout.decorated, layout.plain, '顶部贴图改变了布局或滚动范围');
+      return layout.gap;
+    };
+    await expect(queue).toBeVisible();
+    await paint();
+    await page.mouse.move(page.viewportSize().width - 20, 55);
+    await page.screenshot({ path: path.join(input.artifacts, 'alpine-composer-status.png') });
+    result.alpineStatusGap = [await verifyLayout()];
+    await queue.click();
+    await expect(thread.locator('[data-status-panel="queue"]')).toBeVisible();
+    await page.setViewportSize({ width: 820, height: 650 });
+    result.alpineStatusGap.push(await verifyLayout());
+    await page.screenshot({ path: path.join(input.artifacts, 'alpine-composer-status-narrow.png') });
+  } finally {
+    await page.setViewportSize({ width: 1268, height: 794 });
+    await testControl({ action: 'release', operation_id: planned[2], phase: 'model.response_ready' });
+  }
+  await expect(thread.locator('.chat-response-bubble').filter({ hasText: '队列执行完成' })).toBeVisible({ timeout: 60000 });
+  await expect(thread.locator('#interruptButton')).toBeHidden({ timeout: 60000 });
+  await scanContrast('alpine-composer', `${threadSurface} >> .native-thread-conversation`);
+  await choose(true, '通透 · Clear');
+  await expect(thread.locator('.chat-response-bubble.chat-markdown code').last()).toHaveCSS('background-color', 'rgb(20, 38, 50)');
+  result.clearMarkdownContrast = await codeContrast();
+  await scanContrast('clear-markdown', `${threadSurface} >> .chat-markdown`);
+  await choose(true);
+  await paint();
   await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
   await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
   await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.1)');

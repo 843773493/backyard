@@ -418,12 +418,10 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 raise RuntimeError(
                     f"Responses function_call 缺少工具名: call_id={call_id}"
                 )
-            arguments = event_item_dict.get("arguments")
-            if not isinstance(arguments, str):
-                arguments = ""
             if output_index in part_state.responses_tool_calls:
                 raise RuntimeError(f"Responses function_call 重复 output_index: {output_index}")
-            part_state.responses_tool_calls[output_index] = _ResponsesToolCall(item_id, call_id, name, arguments)
+            # added 只登记工具身份；它的快照可能是代理占位，不能约束最终参数。
+            part_state.responses_tool_calls[output_index] = _ResponsesToolCall(item_id, call_id, name)
             return (
                 output_index,
                 output_index,

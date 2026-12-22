@@ -197,6 +197,18 @@ describe("useWorkspacePreviewTabs 预览页签切换的在途归属", () => {
     expect(current().tabs.some((tab) => tab.path === "backyard://workspace/workspace-preview/resources/files/root/b.txt")).toBe(false);
   });
 
+  test("从预览切回文件树后，迟到的文件读取不会盖住文件树", async () => {
+    const { current, requestB, requestC } = await selectTwoTabs();
+    act(() => current().setVisible(false));
+    expect(current().loadingPath).toBeNull();
+
+    requestB.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/b.txt"));
+    requestC.resolve(fileContent("backyard://workspace/workspace-preview/resources/files/root/c.txt"));
+    await flush();
+    expect(current().visible).toBe(false);
+    expect(current().loadingPath).toBeNull();
+  });
+
   test("恢复读取被用户点击顶替后，布局落库闸门不得被永久关闭", async () => {
     const persisted: WebUiLayoutSettings[] = [];
     const requestA = deferred<WorkspaceFileContent>();

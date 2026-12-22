@@ -78,6 +78,13 @@ export function useWorkspacePreviewTabs({
     fileOpenIntentRef.current += 1;
     return fileOpenIntentRef.current;
   }, []);
+  const setPreviewVisible = useCallback((show: boolean) => {
+    if (!show) {
+      beginFileOpenIntent();
+      setLoadingPath(null);
+    }
+    setVisible(show);
+  }, [beginFileOpenIntent]);
 
   const loadWorkspaceFileContent = useCallback((path: string) => {
     const requestKey = [apiPort ?? DEFAULT_BACKEND_PORT, workspaceId ?? "", path].join(":");
@@ -568,7 +575,7 @@ export function useWorkspacePreviewTabs({
     draftContent,
     savingPath,
     hasUnsavedEdit,
-    setVisible,
+    setVisible: setPreviewVisible,
     setMaximized,
     setActivePath,
     selectWorkspacePreviewTab,

@@ -14,6 +14,8 @@ from app.core.history_loading import (
     HistoryLoadingConfig,
     default_history_loading_config,
 )
+from app.domain.itemized.identity.item_projection import ItemProjectionIdentity
+from app.domain.itemized.identity.tool_call_identity import matches_tool_call_id
 from app.schemas.internal_v2.history_evidence import (
     HistoryEvidencePage,
     HistoryEvidenceRequest,
@@ -680,8 +682,6 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         if "tool_call" in include_fields:
             tool_kinds.add("tool_call")
             record_roles.add("assistant")
-        if "tool_result" in include_fields:
-            tool_kinds.add("tool_result")
         required_sequences: dict[str, set[int]] = {}
         for span in spans:
             projection = projections.get(span.turn_id)
@@ -696,6 +696,25 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 and "assistant" in include_fields
             ):
                 required_sequences.setdefault(span.turn_id, set()).add(final_sequence)
+            if "tool_result" in include_fields and item_ids is None:
+                # tool_calls 的执行结果指针会被后续提交替换。历史以本页
+                # canonical 投影选中的原结果位置补读正文，普通页和分支一致。
+                for item in projection["activity_items"]:
+                    if item.get("kind") != "tool_result":
+                        continue
+                    sequence = item.get("result_message_sequence")
+                    if sequence is None:
+                        continue
+                    if selected_tool_call_ids is not None:
+                        identity = ItemProjectionIdentity.from_dict(
+                            {"model_call_id": item.get("model_call_id")}
+                        )
+                        if not any(
+                            matches_tool_call_id(identity, item["tool_call_id"], selected_id)
+                            for selected_id in selected_tool_call_ids
+                        ):
+                            continue
+                    required_sequences.setdefault(span.turn_id, set()).add(sequence)
         if selected_tool_call_ids is not None:
             # 定点补载不读取该 Turn 的其它 assistant/tool message；同一
             # assistant message 内未命中的 call 由 mapper 再次过滤。

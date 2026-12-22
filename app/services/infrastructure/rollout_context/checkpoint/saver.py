@@ -269,6 +269,7 @@ class RolloutCheckpointSaver(
         *,
         thread_id: str,
         checkpoint_ns: str = "",
+        context_selected: bool = True,
     ) -> tuple[int, ...]:
         """由 Saver owner 以 AppendCanonicalItemIntent 追加 canonical items。
 
@@ -315,6 +316,7 @@ class RolloutCheckpointSaver(
                 execution_id=admission.execution_id,
                 records=typed_items,
                 item_ids=frozenset(item.item_id for item in typed_items),
+                context_selected=context_selected,
             )
             self._append_intent_batches[owner] = batch
             try:

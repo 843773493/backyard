@@ -60,6 +60,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     ContextSourceOwnerKey,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
+)
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.support.mcp.frozen_catalog import (
     catalog_workspace as catalog_workspace,  # noqa: PLC0414 - 显式注入 pytest fixture
@@ -352,12 +355,13 @@ async def test_empty_guidance_reappears_after_cold_successor_without_identity_dr
         if boundary == "model_call":
             assert returned_snapshot.seal_binding.prefix.state.frames[:-1] == cold_snapshot.seal_binding.prefix.state.frames
             block, = parse_source_blocks(returned_snapshot.seal_binding.prefix.state.frames[-1].content)
-            assert (block.source_identity, block.revision, block.operation, block.representation) == (
+            assert (block.source_identity, returned_snapshot.seal_binding.prefix.state.frames[-1].item_refs[0].source_revision,
+                    block.operation, block.representation) == (
                 MCP_GUIDANCE_SOURCE_ID, binding.revision, "update", "unified_diff",
             )
             populated, = parse_source_blocks(cold_snapshot.seal_binding.prefix.state.frames[-1].content)
-            assert populated.representation == "unified_diff" and populated.base_revision == initial_binding.revision
-            assert block.base_revision == populated.revision
+            assert populated.representation == "unified_diff"
+            assert block.base_revision is populated.base_revision is None
             populated_content = apply_source_unified_diff(initial_body["content"], populated.body)
             assert json.loads(populated_content)["navigation"]
             assert apply_source_unified_diff(populated_content, block.body) == initial_body["content"]
@@ -396,7 +400,7 @@ async def test_compaction_keeps_extension_guidance_before_the_changing_history(
         name="Agent 说明", description="Agent 说明", internal_locator="runtime:extension-guidance-test",
         root_placement="root_eligible",
     ), tracking_status="tracked")
-    manager.observe("instruction:extension-guidance-test", "这是独立的系统指令")
+    manager.observe("instruction:extension-guidance-test", "这是独立的系统指令", revision=source_content_hash("这是独立的系统指令"))
     tool = registry.snapshot(MCP_TOOL_CATALOG_RESOURCE_ID).members[0].member_id
     catalog_selection.apply_changes(agent_id="default", changes={tool: (True, True)})
     before, _ = prepare_tool_context("guidance-before-compaction", context_source_manager=manager)
@@ -463,13 +467,13 @@ async def test_owner_freeze_seal_and_restart_use_exact_guidance_and_members(
     )
     original = saver.get_context_assembly(session, thread, assembly_id=first["assembly_id"])
     assert [tool["function"]["name"] for tool in first["tools"]] == ["invoke_extension_tool"]
-    (guidance, block), = (
-        (frame, block) for frame in original.seal_binding.prefix.state.frames
+    (guidance, member, block), = (
+        (frame, ref, block) for frame in original.seal_binding.prefix.state.frames
         if frame.role == "user" and frame.source_protocol is not None
         for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
         if ref.source_identity == MCP_GUIDANCE_SOURCE_ID
     )
-    assert (block.source_identity, block.revision, block.body, block.source_kind, block.root_placement) == (
+    assert (block.source_identity, member.source_revision, block.body, block.source_kind, block.root_placement) == (
         MCP_GUIDANCE_SOURCE_ID, parent.revision, original_body["content"], "mcp_tool_catalog", "tail_only",
     )
     assert any(message.content == guidance.content for message in first["messages"])

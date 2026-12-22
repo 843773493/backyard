@@ -89,7 +89,8 @@ async def test_independent_command_survives_terminal_plugin_restart(independent_
     assert process_running(managed_pid)
 
     independent = await execute.ainvoke({
-        "cmd": "printf '1\n' >> launches; printf 'before\n'; "
+        "cmd": "test \"$(command -v rg)\" = \"$BACKYARD_TERMINAL_TOOLS_DIR/rg\" || exit 1; "
+               "printf '1\n' >> launches; printf 'before\n'; "
                "while [ ! -f resume ]; do sleep .1; done; "
                "sleep 90 & echo $! > child_pid; printf 'after\n'; wait",
         "login": False, "lifetime": "independent", "yield_time_ms": 600,

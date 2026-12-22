@@ -23,9 +23,12 @@ from app.core.resource_uri import (
     resource_display_uri,
     thread_resource_uri,
 )
+from app.core.text_diff import apply_source_unified_diff
+from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.domain.session_catalog import ForkCapturedPoint
 from app.schemas.internal_v2.session import SessionForkRequest
 from app.schemas.internal_v2.session_fork_transfer import FORK_TRANSFER_CHUNK_BYTES
+from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
 from app.services.infrastructure.attachment_blob_catalog.locator import (
     resolve_attachment_directory,
     resolve_captured_directory,
@@ -606,6 +609,11 @@ async def test_same_backend_two_gateway_routes_fork_and_cold_replay(
 async def test_exact_tool_prefix_survives_remote_source_completion_and_target_restart(transfer_triad):
     nodes, model, artifacts, control, fork_deadlines = transfer_triad
     source, target = nodes["b"], nodes["c"]
+    agents_before = "# AGENTS\n\n跨工作区共用的冻结基准。\n"
+    agents_after = "# AGENTS\n\n目标工作区发布的新指引。\n"
+    (source.workspace / "AGENTS.md").write_text(agents_before, encoding="utf-8")
+    target_agents = target.workspace / "AGENTS.md"
+    target_agents.write_text(agents_before, encoding="utf-8")
     session_id = await create_session(source.client, "跨端冻结运行中的工具")
     source_base = f"/api/v1/sessions/{session_id}"
     main = (await source.client.get(f"{source_base}/main-thread")).raise_for_status().json()["data"]["thread_id"]
@@ -644,6 +652,23 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
             "creation_kind": "new_session_main", "mode": "view_prefix_fork",
             "source_view_id": point["source_view_id"], "anchor_item_id": point["anchor_item_id"],
         }
+        wrong_scope = {
+            **request, "idempotency_key": "exact-tool-prefix-wrong-source-workspace",
+            "source_uri": thread_resource_uri(
+                target.workspace_id, session_id, main, gateway_authority=source.gateway_id,
+            ),
+        }
+        rejection = _fork_deadline(target, wrong_scope, fork_deadlines)
+        denied = await rejection.wait(
+            target.client.post(f"{source_base}/fork-context", json=wrong_scope),
+            "reject_wrong_source_workspace",
+        )
+        rejection.complete()
+        assert denied.status_code == 502, denied.text
+        denied_body = denied.json()
+        assert denied.headers["X-Request-ID"] == denied_body["request_id"]
+        assert "code=target_not_resolvable" in denied_body["detail"]
+        assert agents_before not in denied.text
         created = await _post_fork(target, session_id, request, _fork_deadline(target, request, fork_deadlines),
                                    stage="pending_remote_tool_fork")
         frozen = created.raise_for_status().json()["data"]
@@ -672,9 +697,25 @@ async def test_exact_tool_prefix_survives_remote_source_completion_and_target_re
     replies = [(message["tool_call_id"], message["content"]) for message in wire if message["role"] == "tool"]
     assert calls == [tool_id] and replies == [(tool_id, "分支截点尚无结果")]
     assert later_reply not in json.dumps(wire, ensure_ascii=False)
+    source_blocks = [block for message in wire
+                     if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
+                     for block in parse_source_blocks(message["content"], expected_version=4)
+                     if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+    assert [(block.representation, block.body) for block in source_blocks] == [("full", agents_before)]
+    target_agents.write_text(agents_after, encoding="utf-8")
+    await _send(target, target_session, "采用目标工作区的新指引", model=model, reply="已读取指引", thread_id=target_thread)
+    next_wire = _provider_requests(model)[-1]["messages"]
+    assert next_wire[:len(wire)] == wire
+    update, = [block for message in next_wire[len(wire):]
+               if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
+               for block in parse_source_blocks(message["content"], expected_version=4)
+               if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+    assert update.representation == "unified_diff" and update.revision is None
+    assert apply_source_unified_diff(agents_before, update.body) == agents_after
     (artifacts / "exact-remote-tool-prefix.json").write_text(json.dumps({
         "precheck": point_response.json(), "created": created.json(), "replay": replay.json(),
-        "lifecycle": lifecycle, "history": history.json(), "wire": wire,
+        "rejected_source_scope": {"status": denied.status_code, "response": denied_body},
+        "lifecycle": lifecycle, "history": history.json(), "wire": wire, "next_wire": next_wire,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

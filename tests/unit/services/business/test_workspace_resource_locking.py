@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.workspace_resources.owner import ResourceConflict
 from app.services.business.workspace_resources.records import ThreadRef
 from app.services.business.workspace_resources.recovery import RecoveryVersion
@@ -434,11 +435,11 @@ async def test_cancelling_recovery_keeps_frozen_revision_and_does_not_repeat_fin
     assert bundle.transport.creates == 2 and not bundle.transport.deleted
 
 
-@pytest.fixture(params=["dump", "fsync", "replace"])
+@pytest.fixture(params=["encode", "fsync", "replace"])
 def fail_record_write(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch):
     """只破坏原 owner 文件边界，lease 账本仍走自己的真实持久链。"""
     import json
-    from types import SimpleNamespace
+    import os
 
     from app.services.business.workspace_resources import records as records_module
 
@@ -447,7 +448,8 @@ def fail_record_write(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
     def predicate(_payload):
         return False
     original_replace = Path.replace
-    original_fsync = records_module.os.fsync
+    original_fsync = os.fsync
+    original_encode = records_module.to_json
 
     def fail(stage: str) -> None:
         if selected and not fired and request.param == stage:
@@ -455,18 +457,19 @@ def fail_record_write(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
             fired.append(error)
             raise error
 
-    def dump(payload, stream, **kwargs):
+    def encode(payload):
         nonlocal selected
-        selected = predicate(payload)
-        fail("dump")
-        return json.dump(payload, stream, **kwargs)
+        encoded = original_encode(payload)
+        selected = predicate(json.loads(encoded))
+        fail("encode")
+        return encoded
 
     def fsync(fd: int) -> None:
         fail("fsync")
         original_fsync(fd)
 
     def replace(path: Path, target: Path):
-        if path.name.endswith("-resources.tmp"):
+        if target.name in {"terminal-resources.json", "browser-resources.json"}:
             fail("replace")
         return original_replace(path, target)
 
@@ -475,8 +478,8 @@ def fail_record_write(request: pytest.FixtureRequest, monkeypatch: pytest.Monkey
         predicate = condition
         return fired
 
-    monkeypatch.setattr(records_module, "json", SimpleNamespace(loads=json.loads, dump=dump))
-    monkeypatch.setattr(records_module, "os", SimpleNamespace(fsync=fsync))
+    monkeypatch.setattr(records_module, "to_json", encode)
+    monkeypatch.setattr(os, "fsync", fsync)
     monkeypatch.setattr(Path, "replace", replace)
     return arm
 
@@ -595,7 +598,7 @@ async def test_failed_unknown_write_keeps_lease_and_last_published_record(
     def fail_terminal_record(path: Path, target: Path):
         import json
 
-        if target == owner._store.path:
+        if target == native_io_path(owner._store.path):
             saved = json.loads(path.read_bytes())["records"][0]
             if saved["reconciliation_status"] == "unknown" or saved["status"] in {"terminated", "closed"}:
                 raise OSError("终态和 unknown 记录写盘均失败")
@@ -645,7 +648,7 @@ async def test_unstored_unknown_cannot_be_cleared_by_a_live_snapshot(
     original_replace = Path.replace
 
     def fail_owner_file(path: Path, target: Path):
-        if target == owner._store.path:
+        if target == native_io_path(owner._store.path):
             raise OSError("owner 观察与 unknown 均不能写盘")
         return original_replace(path, target)
 

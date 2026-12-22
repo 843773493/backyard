@@ -35,7 +35,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.workspace_file_watch_service import (
     WorkspaceFileChange,
@@ -124,7 +126,7 @@ def _install_snapshot(
                     resource_id=f"skill-entry:test:{name}:activation",
                     entry_identity=f"skill-entry:test:{name}",
                     display_uri=display_uri,
-                    activation_revision=_revision(content),
+                    activation_revision=source_content_hash(content),
                     body=content,
                 )
             },

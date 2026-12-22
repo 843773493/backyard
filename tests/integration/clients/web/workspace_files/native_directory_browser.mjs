@@ -1,7 +1,7 @@
 // Integration：完整生产页面、Gateway 与文件 owner；文件引用场景由本地 Provider 桩回显 Markdown。
 import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { filePreviewEditor, pasteEditorText, readFilePreviewText } from "../../../../support/workbench/file-preview.mjs";
@@ -19,10 +19,12 @@ const releaseChromiumTemporaryDirectory = await configureChromiumTemporaryDirect
 const pageErrors = [], exchanges = [], failedRequests = [], pending = [];
 const promptHomeErrors = [];
 let context, page;
+let observeFileResponse;
 try {
   context = await chromium.launchPersistentContext(join(runtime, `profile-${fixture.session_id}`), {
     executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
     viewport: { width: 1920, height: 1100 },
+    downloadsPath: join(runtime, "downloads"),
   });
   await context.addCookies(fixture.cookies ?? []);
   page = await context.newPage();
@@ -39,9 +41,9 @@ try {
   page.on("requestfailed", request => {
     if (isFileRequest(request)) failedRequests.push({ url: request.url(), failure: request.failure() });
   });
-  page.on("requestfinished", (request) => {
+  observeFileResponse = (request) => {
     if (request.method() !== "HEAD" && isFileRequest(request)) {
-      pending.push((async () => {
+      const captured = (async () => {
         const response = await request.response();
         assert.ok(response);
         if (!response.headers()["content-type"]?.includes("application/json")) return;
@@ -55,9 +57,13 @@ try {
           ? serialized.replaceAll(JSON.stringify(requested).slice(1, -1), "") : serialized;
         assert.ok(!payload.includes(JSON.stringify(fixture.directory).slice(1, -1)), "文件响应泄露原生绝对目录");
         exchanges.push({ url: response.url(), status: response.status(), body });
-      })().catch(cause => { throw new Error(`读取验收响应失败: ${request.method()} ${request.url()}`, { cause }); }));
+      })().catch(cause => { throw new Error(`读取验收响应失败: ${request.method()} ${request.url()}`, { cause }); });
+      // 正文读取可能早于断言失败。先注册处理，检查点仍会报告原错误。
+      void captured.catch(() => {});
+      pending.push(captured);
     }
-  });
+  };
+  page.on("requestfinished", observeFileResponse);
   const thread = page.locator(`section.backyard-thread[data-session-id="${fixture.session_id}"]`);
   const selectSession = async () => {
     // 等原生编辑区恢复完成，避免启动页切换活动编辑器时撤销文件验收的打开意图。
@@ -211,7 +217,7 @@ try {
     const cache = dotFile.slice(0, dotFile.lastIndexOf("/"));
     const storage = cache.slice(0, cache.lastIndexOf("/"));
     const workspaceRoot = thread.locator(".files-tree-root button.root").first();
-    if (await workspaceRoot.getAttribute("aria-expanded") !== "true") await workspaceRoot.click();
+    await expect(workspaceRoot).toHaveAttribute("aria-expanded", "true");
     for (const uri of [storage, cache, dotFile]) {
       await (await revealTreeRow(thread.locator("[data-file-uri=" + JSON.stringify(uri) + "]"))).click();
     }
@@ -232,28 +238,56 @@ try {
     await expect(native).toHaveCount(0);
     await thread.getByRole("button", { name: "关闭文件预览", exact: true }).click();
     const opened = [];
+    const openedDirectories = [];
+    const verifyRightPreview = async (reference, line = null) => {
+      const preview = await filePreviewEditor(page, thread, reference.uri);
+      await expect.poll(async () => (await readFilePreviewText(preview)).trimEnd()).toBe(reference.content.trimEnd());
+      if (line !== null) await expect(preview.locator(".line-numbers.active-line-number")).toHaveText(line);
+      await expect(thread).toBeVisible();
+    };
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-    const copyUri = async (link, uri) => {
+    const copyUri = async (link, uri, suffix = "") => {
       const bodyReads = [];
       const record = request => {
-        if (request.method() === "GET" && /\/files\/(?:content|raw)$/.test(new URL(request.url()).pathname)) bodyReads.push(request.url());
+        const url = new URL(request.url());
+        if (request.method() === "GET" && (/\/files\/(?:content|raw)$/.test(url.pathname)
+          || url.pathname.endsWith("/files/reference-target") && url.searchParams.get("preview_text") !== "false")) bodyReads.push(request.url());
       };
       page.on("request", record);
       try {
         await link.click({ button: "right" });
         const address = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/resource-addresses/parse");
         // 原生菜单在弹出 100ms 内忽略鼠标释放，沿既有真实菜单验收节奏点击。
-        await page.getByRole("menuitem", { name: "复制资源链接", exact: true }).click({ delay: 120 });
+        await page.getByRole("menuitem", { name: suffix ? "复制带行号的链接" : "复制资源链接", exact: true }).click({ delay: 120 });
         const response = await address;
         assert.ok(response.ok());
         const { data } = await response.json();
         assert.equal(data.uri, uri);
         assert.equal(data.gateway_id, fixture.gateway_id);
-        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(data.reference_uri);
+        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(data.reference_uri + suffix);
         assert.deepEqual(bodyReads, [], "复制 URI 不应读取文件正文");
         await expect(thread).toBeVisible();
       } finally { page.off("request", record); }
     };
+    const menu = name => page.getByRole("menuitem", { name, exact: true });
+    const anchor = thread.getByRole("link", { name: "跳到标题", exact: true });
+    const anchorsBefore = new URL(page.url()).hash;
+    await anchor.click();
+    await expect(thread.locator('[data-markdown-heading="定位示例"]')).toBeFocused();
+    assert.equal(new URL(page.url()).hash, anchorsBefore);
+    const menuFile = thread.locator("button.chat-file-reference").filter({ hasText: "简写菜单文件" });
+    await copyUri(menuFile, fixture.menu_file.uri, "#L1");
+    await menuFile.click({ button: "right" });
+    await menu("在右侧文件树中定位").click({ delay: 120 });
+    await expect(thread.locator(`[data-file-uri=${JSON.stringify(fixture.menu_file.uri)}].active`)).toBeVisible();
+    await menuFile.click({ button: "right" });
+    const menuDownload = page.waitForEvent("download");
+    const menuBinding = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/files/download-binding");
+    await menu("下载").click({ delay: 120 });
+    assert.equal(new URL((await menuBinding).url()).searchParams.get("path"), fixture.menu_file.uri);
+    const menuDownloadPath = join(artifacts, "menu-download.txt");
+    await (await menuDownload).saveAs(menuDownloadPath);
+    assert.equal(await readFile(menuDownloadPath, "utf8"), fixture.menu_file.content);
     for (const reference of fixture.references) {
       await selectSession();
       const link = thread.locator("button.chat-file-reference").filter({ hasText: reference.label });
@@ -261,11 +295,14 @@ try {
       if (reference.label === "相对文件" || reference.label === "外部原生") await copyUri(link, reference.uri);
       const exchangeStart = exchanges.length;
       await link.click();
-      await verifyNativeContent(reference.content);
+      await verifyRightPreview(reference, "2");
       await expect.poll(() => exchanges.slice(exchangeStart).some(item => item.status === 200
-        && new URL(item.url).pathname.endsWith("/files/content") && item.body.data?.path === reference.uri)).toBe(true);
-      await expect(page.locator('[id="status.editor.selection"]')).toContainText(/(?:Ln|行)\s*2\b/u);
+        && new URL(item.url).pathname.endsWith("/files/reference-target") && item.body.data?.path === reference.uri)).toBe(true);
       if (reference.breadcrumbs) {
+        await link.click({ button: "right" });
+        await page.getByRole("menuitem", { name: "在编辑器中打开", exact: true }).click({ delay: 120 });
+        await verifyNativeContent(reference.content);
+        await expect(page.locator('[id="status.editor.selection"]')).toContainText(/(?:Ln|行)\s*2\b/u);
         const labels = page.locator(".monaco-breadcrumbs:visible .monaco-breadcrumb-item .label-name");
         await expect(labels).toHaveText(reference.breadcrumbs);
         await labels.first().click();
@@ -275,22 +312,67 @@ try {
       opened.push(reference.uri);
     }
     await selectSession();
+    for (const directory of fixture.directories) {
+      const link = thread.locator("button.chat-file-reference.inline-code").filter({ hasText: directory.label }).first();
+      const lookup = page.waitForResponse(response => {
+        const url = new URL(response.url());
+        return url.pathname.endsWith("/files/reference-target") && url.searchParams.get("path") === directory.target;
+      });
+      await link.click();
+      const response = await lookup;
+      assert.equal(response.status(), 200, await response.text());
+      const { data } = await response.json();
+      assert.equal(data.kind, "directory");
+      assert.equal(data.preview ?? null, null);
+      const selected = thread.locator(`[data-file-uri=${JSON.stringify(data.path)}].active`);
+      await expect(selected).toBeVisible();
+      await expect(selected).toHaveAttribute("aria-expanded", "true");
+      const child = thread.locator(`[data-file-uri=${JSON.stringify(data.path + "/" + encodeURIComponent(directory.child))}]`);
+      await expect(child).toBeVisible();
+      if (directory === fixture.directories[0]) {
+        await link.click({ button: "right" });
+        await expect(menu("在右侧文件树中定位")).toBeVisible();
+        await expect(menu("下载目录为 ZIP")).toBeVisible();
+        await expect(menu("在编辑器中打开")).toHaveCount(0);
+        const directoryDownload = page.waitForEvent("download");
+        await menu("下载目录为 ZIP").click({ delay: 120 });
+        await (await directoryDownload).saveAs(join(artifacts, "directory-download.zip"));
+      }
+      openedDirectories.push(data.path);
+    }
+    await thread.locator("button.chat-file-reference").filter({ hasText: "工作区根" }).click({ button: "right" });
+    await expect(menu("在右侧文件树中定位")).toBeVisible();
+    await expect(menu("下载目录为 ZIP")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    const download = page.waitForEvent("download");
+    const binding = page.waitForResponse(response => new URL(response.url()).pathname === "/api/gateway/files/download-binding");
+    await thread.locator("button.chat-file-reference").filter({ hasText: "交付报告" }).click();
+    const downloadBinding = await binding;
+    assert.equal(downloadBinding.status(), 200);
+    assert.equal(new URL(downloadBinding.url()).searchParams.get("path"), fixture.binary.uri);
+    const file = await download;
+    assert.equal(file.suggestedFilename(), fixture.binary.name);
+    const binaryDownloadPath = join(artifacts, "binary-download.pdf");
+    await file.saveAs(binaryDownloadPath);
+    assert.deepEqual([...await readFile(binaryDownloadPath)], fixture.binary.bytes);
     await thread.locator("button.chat-file-reference").filter({ hasText: "缺失绝对" }).click();
     await thread.locator(".chat-file-reference-fallback").filter({ hasText: "缺失绝对" }).waitFor();
-    const inline = thread.locator("button.chat-file-reference.inline-code");
+    const inline = thread.locator("button.chat-file-reference.inline-code").filter({ hasText: fixture.references[0].uri });
     await inline.waitFor();
     await copyUri(inline, fixture.references[0].uri);
     await inline.click();
-    await verifyNativeContent(fixture.references[0].content);
+    await verifyRightPreview(fixture.references[0]);
     await flushView();
-    // 刷新会销毁旧 document 的 CDP 响应句柄，先结清关闭生命周期期间进入的响应。
+    // 先停止接收旧 document 的响应，再结清已捕获的正文并刷新。
+    page.off("requestfinished", observeFileResponse);
     await Promise.all(pending);
     await page.reload({ waitUntil: "domcontentloaded" });
+    page.on("requestfinished", observeFileResponse);
     await selectSession();
     const reopened = thread.locator("button.chat-file-reference").filter({ hasText: fixture.references[3].label });
     await reopened.waitFor();
     await reopened.click();
-    await verifyNativeContent(fixture.references[3].content);
+    await verifyRightPreview(fixture.references[3], "2");
     await Promise.all(pending);
     assert.ok(exchanges.some((item) => new URL(item.url).searchParams.get("path") === fixture.missing
       && item.status === 404));
@@ -299,7 +381,16 @@ try {
     assert.ok(failedRequests.every(item => item.failure?.errorText === "net::ERR_ABORTED"), JSON.stringify(failedRequests));
     assert.deepEqual(pageErrors, []);
     assert.deepEqual(promptHomeErrors, []);
-    await writeFile(output, JSON.stringify({ references: opened, page_errors: pageErrors, exchanges, failed_requests: failedRequests }, null, 2) + "\n");
+    const browserLink = thread.getByRole("link", { name: "本机网页", exact: true });
+    await browserLink.click({ button: "right" });
+    const browserCreated = page.waitForResponse(response => response.request().method() === "POST"
+      && new URL(response.url()).pathname === "/api/v1/resources/browsers");
+    await menu("在工作台浏览器中打开").click({ delay: 120 });
+    const browserResponse = await browserCreated;
+    assert.equal(browserResponse.status(), 200, await browserResponse.text());
+    assert.equal(browserResponse.request().postDataJSON().url, fixture.browser_url);
+    await expect(page.locator(".monaco-workbench .tab.active")).toContainText("浏览器");
+    await writeFile(output, JSON.stringify({ references: opened, directories: openedDirectories, page_errors: pageErrors, exchanges, failed_requests: failedRequests }, null, 2) + "\n");
   } else {
   let shortcut;
   if (fixture.shortcut_uri) {
@@ -445,8 +536,11 @@ try {
   await writeFile(output, JSON.stringify({ shortcut_uri: shortcut.path, reopened_content: reopenedContent,
     preview_uri: previewUri, expanded_restored: true, page_errors: pageErrors, exchanges }, null, 2) + "\n");
   }
+  page.off("requestfinished", observeFileResponse);
+  await Promise.all(pending);
   await page.screenshot({ path: `${artifacts}/native-directory-browser.png` });
 } catch (error) {
+  if (page && observeFileResponse) page.off("requestfinished", observeFileResponse);
   await Promise.allSettled(pending);
   await writeFile(`${artifacts}/native-directory-failure-exchanges.json`, JSON.stringify({ page_errors: pageErrors, exchanges, failed_requests: failedRequests }, null, 2) + "\n");
   if (page) {

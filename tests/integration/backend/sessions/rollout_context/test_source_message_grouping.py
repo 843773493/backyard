@@ -132,7 +132,7 @@ async def test_product_tools_freeze_mixed_tracking_and_fork(
                    if block.name in names]
         assert [block.name for _, _, block in members] == list(names)
         assert [ref.source_tracking_at_seal for _, ref, _ in members] == ["tracked", "untracked"]
-        assert [ref.source_revision for _, ref, _ in members] == [block.revision for _, _, block in members]
+        assert all(block.revision is None and block.base_revision is None for _, _, block in members)
         assert len({frame.ordinal for frame, _, _ in members}) == (1 if active_grouping == "aggregate" else 2)
         for _, ref, block in members:
             assert block.body == block.name + " 唯一正文 Ω\n"

@@ -14,7 +14,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
     SkillCatalogSnapshotConflict,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 
 
@@ -22,7 +24,7 @@ def _catalog(body: str, *, revision: str | None = None) -> SkillCatalogActivatio
     binding = SkillCatalogBinding(
         name="demo", resource_id="demo:activation", entry_identity="demo",
         display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
-        activation_revision=revision or _revision(body), body=body,
+        activation_revision=revision or source_content_hash(body), body=body,
     )
     return SkillCatalogActivationSnapshot("catalog:" + binding.activation_revision, {"demo": binding})
 
@@ -64,7 +66,7 @@ def test_explicit_frozen_revision_replaces_automatic_pending(source_seal_case, s
     old = _catalog("v1\n")
     manager.load_skill("demo", "tracked", activation_snapshot=old)
     _, sealed = source_seal_case.seal(manager)
-    manager.observe("skill:demo", "automatic-v3\n").require_tracked()
+    manager.observe("skill:demo", "automatic-v3\n", revision=source_content_hash("automatic-v3\n")).require_tracked()
     manager.mark_pending_observation("skill:demo", "automatic-v4")
     explicit = _catalog("explicit-v2\n")
     receipt = manager.load_skill("demo", mode, activation_snapshot=explicit)
@@ -76,7 +78,7 @@ def test_explicit_frozen_revision_replaces_automatic_pending(source_seal_case, s
     assert receipt.revision == explicit.entries["demo"].activation_revision
     assert manager.pending_observation_count() == 0
     if mode == "snapshot":
-        assert manager.observe("skill:demo", "ignored-v5").status == "not_tracked"
+        assert manager.observe("skill:demo", "ignored-v5", revision=source_content_hash("ignored-v5")).status == "not_tracked"
     _, refreshed = source_seal_case.seal(manager)
     assert refreshed.prefix.state.frames[:len(sealed.prefix.state.frames)] == sealed.prefix.state.frames
     assert refreshed.prefix.state.frames[-1].item_refs[0].source_revision == receipt.revision
@@ -86,17 +88,16 @@ def test_explicit_frozen_revision_replaces_automatic_pending(source_seal_case, s
     assert (source["operation"], source["representation"], source["body"]) == (
         "replace", "full", explicit.entries["demo"].body,
     )
-    assert (source["base_revision"], source["revision"], source["source_tracking_at_seal"]) == (
-        old.entries["demo"].activation_revision, explicit.entries["demo"].activation_revision,
-        "tracked" if mode == "tracked" else "untracked",
-    )
+    assert "base_revision" not in source and "revision" not in source
+    assert source["source_tracking_at_seal"] == ("tracked" if mode == "tracked" else "untracked")
+    assert refreshed.source_revisions[-1].previous_revision == old.entries["demo"].activation_revision
 
 
 def test_failed_snapshot_keeps_control_pending_and_published_state(source_seal_case, skill_manager, monkeypatch):
     manager = skill_manager
     manager.load_skill("demo", "tracked", activation_snapshot=_catalog("v1\n"))
     source_seal_case.seal(manager)
-    manager.observe("skill:demo", "automatic-v3\n").require_tracked()
+    manager.observe("skill:demo", "automatic-v3\n", revision=source_content_hash("automatic-v3\n")).require_tracked()
     manager.mark_pending_observation("skill:demo", "automatic-v4")
     controls = source_seal_case.saver.load_context_source_control_states(source_seal_case.owner)
     pending = manager.prepare_sources()
@@ -145,11 +146,11 @@ def test_source_switch_does_not_promote_cancelled_candidate_on_tool_rebase(sourc
     manager.install_skill_activation_snapshot(original)
     manager.load_skill("demo", "tracked")
     source_seal_case.seal(manager)
-    manager.observe("skill:demo", "cancelled-auto\n").require_tracked()
+    manager.observe("skill:demo", "cancelled-auto\n", revision=source_content_hash("cancelled-auto\n")).require_tracked()
     replacement = replace(
         binding, entry_identity="replacement", resource_id="replacement:activation",
         display_uri=binding.display_uri.replace("/demo/", "/replacement/"),
-        activation_revision=_revision("new-body\n"), body="new-body\n",
+        activation_revision=source_content_hash("new-body\n"), body="new-body\n",
     )
     manager.load_skill("demo", activation_snapshot=SkillCatalogActivationSnapshot("catalog-new", {"demo": replacement}))
     pending = manager.prepare_pending()
@@ -175,7 +176,7 @@ def test_last_explicit_selection_wins_before_seal_and_after_cold_restore(source_
     a = original.entries["demo"]
     b = replace(a, entry_identity="alternate", resource_id="alternate:activation",
                 display_uri=a.display_uri.replace("/demo/", "/alternate/"),
-                activation_revision=_revision("alternate-B\n"), body="alternate-B\n")
+                activation_revision=source_content_hash("alternate-B\n"), body="alternate-B\n")
     alternate = SkillCatalogActivationSnapshot("catalog:alternate", {"demo": b})
     manager.load_skill("demo", activation_snapshot=original)
     _, first = case.seal(manager)
@@ -194,9 +195,9 @@ def test_last_explicit_selection_wins_before_seal_and_after_cold_restore(source_
     )) if rebase else None
     _, selected = case.seal(manager, tool_set=tools)
     frames = selected.prefix.state.frames if rebase else selected.prefix.state.frames[len(first.prefix.state.frames):]
-    blocks = [block for frame in frames if frame.source_protocol is not None
-              for block in parse_root_section(frame.content, tag="context_sources")["sources"]]
-    assert [(block["source_identity"], block["revision"], block["body"]) for block in blocks] == [
+    blocks = [(ref, block) for frame in frames if frame.role == "user" and frame.source_protocol is not None
+              for ref, block in zip(frame.item_refs, parse_root_section(frame.content, tag="context_sources")["sources"], strict=True)]
+    assert [(block["source_identity"], ref.source_revision, block["body"]) for ref, block in blocks] == [
         ("skill:demo", a.activation_revision, a.body),
     ]
     assert canonical_json_bytes(context_seal_binding_to_dict(first)) == before
@@ -216,12 +217,12 @@ def test_catalog_rebind_keeps_pending_tracked_update_sealable(source_seal_case):
     catalog = _catalog("v1\n")
     manager.load_skill("demo", "tracked", activation_snapshot=catalog)
     case.seal(manager)
-    manager.observe("skill:demo", "v2\n").require_tracked()
+    manager.observe("skill:demo", "v2\n", revision=source_content_hash("v2\n")).require_tracked()
     manager.register_skill_catalog(replace(catalog, catalog_revision="catalog:metadata-only"))
     _, sealed = case.seal(manager)
     block = parse_root_section(sealed.prefix.state.frames[-1].content, tag="context_sources")["sources"][0]
-    assert block["revision"] == _revision("v2\n")
-    assert block["base_revision"] == catalog.entries["demo"].activation_revision
+    assert sealed.prefix.state.frames[-1].item_refs[0].source_revision == source_content_hash("v2\n")
+    assert sealed.source_revisions[0].previous_revision == catalog.entries["demo"].activation_revision
     assert block["representation"] == "unified_diff"
 
 
@@ -253,7 +254,7 @@ def test_pending_selection_uses_original_call_catalog(source_seal_case, cold, cu
     _, sealed = case.seal(manager)
     block, = parse_root_section(sealed.prefix.state.frames[-1].content, tag="context_sources")["sources"]
     assert block["body"] == original.entries["demo"].body
-    assert block["revision"] == receipt.revision
+    assert sealed.prefix.state.frames[-1].item_refs[0].source_revision == receipt.revision
 
 
 @pytest.mark.parametrize("wrong_origin", [None, _catalog("another-call\n")], ids=["missing", "wrong-revision"])

@@ -4810,3 +4810,12 @@ message WorkspaceResourceChangesDTO {
 message TeamCreateRequest {
   string name = 1;
 }
+
+message WorkspaceFileReferenceTargetDTO {
+  string path = 1;
+  string kind = 2;
+  optional string root_label = 3;
+  optional WorkspaceFileContentDTO preview = 4;
+  bool previewable = 5;
+  bool native_reveal = 6;
+}

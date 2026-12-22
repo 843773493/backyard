@@ -110,6 +110,7 @@ class _AppendIntentBatch:
     execution_id: str
     records: tuple[CanonicalItemRecord, ...]
     item_ids: frozenset[str]
+    context_selected: bool
     commit_ids: tuple[int, ...] | None = None
 
 
@@ -213,6 +214,7 @@ class RolloutMutationIntentPortMixin:
                 batch.records,
                 execution_id=batch.execution_id,
                 checkpoint_ns=batch.checkpoint_ns,
+                context_selected=batch.context_selected,
             )
 
     def _mutation_intent_facade(

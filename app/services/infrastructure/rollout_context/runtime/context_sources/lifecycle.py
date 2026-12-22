@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from types import EllipsisType
 
@@ -14,7 +14,7 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
         _adopt_restored_baseline,
-        _revision,
+        source_content_hash,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
         CommittedContextSourceBatch,
@@ -34,9 +34,8 @@ class SourceLifecycleMixin:
         _pending: dict[str, None]
         _sources: dict[str, SourceState]
         _queue_source: Callable[[SourceState], None]
-        _build_source_delta: Callable[[SourceState], ContextSourceDelta]
 
-        def observe(self, source_id: str, content: str, *, revision: str | None = None,
+        def observe(self, source_id: str, content: str, *, revision: str,
                     rebuild: ContextSourceRebuildState | None | EllipsisType = ...) -> SourceObservationResult:
             """接收已登记来源快照；处理结果与待封存状态分别返回，不推进 applied。"""
             self.refresh_context_rebuild_state(rebuild)
@@ -47,21 +46,28 @@ class SourceLifecycleMixin:
                 raise TypeError("ContextSourceManager.observe.content 必须是字符串")
             if not state.tracked:
                 return SourceObservationResult(source_id, "not_tracked", source_id in self._pending)
-            if revision is not None and (not isinstance(revision, str) or not revision):
-                raise ValueError("ContextSourceManager.observe.revision 必须是非空字符串或 None")
-            effective_revision = _revision(content) if revision is None else revision
-            unchanged = state.latest_revision == effective_revision and state.latest_content == content
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("ContextSourceManager.observe.revision 必须由来源 owner 提供非空字符串")
+            if any(
+                revision == known_revision and known_content is not None and known_content != content
+                for known_revision, known_content in (
+                    (state.latest_revision, state.latest_content),
+                    (state.latest_visible_committed_revision, state.latest_visible_committed_content),
+                )
+            ):
+                raise ValueError("source-identity-conflict: owner 发布了版本相同但正文不同的来源: " + source_id)
+            unchanged = state.latest_revision == revision and state.latest_content == content
             # 重启恢复：已提交的同 revision 只重建 diff 基准。
-            restored = _adopt_restored_baseline(state, content, effective_revision)
+            restored = _adopt_restored_baseline(state, content, revision)
             if not unchanged and not restored:
-                self._accept_source_observation(state, content, effective_revision)
+                self._accept_source_observation(state, content, revision)
             self._published_source_revisions[source_id] = PublishedContextSourceRevision(
-                source_id, effective_revision, content,
+                source_id, revision, content,
             )
             pending = source_id in self._pending
             if restored or (
                 not unchanged and not pending
-                and effective_revision == state.latest_visible_committed_revision
+                and content == state.latest_visible_committed_content
             ):
                 return SourceObservationResult(source_id, "baseline_restored", pending)
             return SourceObservationResult(source_id, "unchanged" if unchanged else "accepted", pending)
@@ -120,7 +126,7 @@ class SourceLifecycleMixin:
                     raise ValueError(
                         "mark_pending_observation 非 reconcile 标记必须提供 revision"
                     )
-                if revision in {state.latest_revision, state.latest_visible_committed_revision}:
+                if revision == state.latest_revision:
                     return False
             marker = PendingSourceObservation(
                 source_id=source_id,
@@ -264,7 +270,7 @@ class SourceLifecycleMixin:
                     deltas.append(ContextSourceDelta(
                         source_id=state.source_id, source_name=state.name, source_kind=state.source_kind,
                         revision=frozen.revision, previous_revision=state.latest_visible_committed_revision,
-                        content=frozen.content, content_hash=_revision(frozen.content), kind="rebuild",
+                        content=frozen.content, content_hash=source_content_hash(frozen.content), kind="rebuild",
                         selection_sequence=state.selection_sequence,
                         control_revision=state.persisted_state_revision,
                     ))
@@ -280,6 +286,8 @@ class SourceLifecycleMixin:
         def prepare_sources(
             self,
             rebuild: ContextSourceRebuildState | None | EllipsisType = ...,
+            *,
+            inherited_baselines: Mapping[str, tuple[str, str]] | None = None,
         ) -> PendingContextSourceBatch:
             """冻结完整有效来源与最终 delta；不写 applied 或消费任何 intent。"""
             current_rebuild: ContextSourceRebuildState | None = self.refresh_context_rebuild_state(rebuild)
@@ -288,11 +296,14 @@ class SourceLifecycleMixin:
             # 对齐最新基准并剔除抵消的变化；diff 和控制 CAS 只在本次冻结时生成。
             for source_id in tuple(self._pending):
                 self._queue_source(self._sources[source_id])
-            return self.read_sources()
+            return self.read_sources(inherited_baselines=inherited_baselines)
 
-        def read_sources(self) -> PendingContextSourceBatch:
+        def read_sources(
+            self, *, inherited_baselines: Mapping[str, tuple[str, str]] | None = None,
+        ) -> PendingContextSourceBatch:
             """只读已接受的来源与 pending；预算观察不刷新控制状态或消费队列。"""
             sources = []
+            inherited_updates: dict[str, tuple[str, str]] = {}
             for state in tuple(self._sources.values()):
                 revision, content = state.latest_revision, state.latest_content
                 if not state.tracked and state.source_id not in self._pending:
@@ -301,7 +312,12 @@ class SourceLifecycleMixin:
                     revision, content = state.latest_visible_committed_revision, state.latest_visible_committed_content
                 if revision is None or content is None:
                     continue
-                if state.latest_visible_committed_revision is None and not content:
+                inherited = inherited_baselines.get(state.source_id) if (
+                    inherited_baselines and state.tracked and state.latest_visible_committed_revision is None
+                ) else None
+                if inherited is not None and inherited[1] != content:
+                    inherited_updates[state.source_id] = inherited
+                if state.latest_visible_committed_revision is None and not content and state.source_id not in inherited_updates:
                     continue
                 if state.descriptor is None:
                     raise RuntimeError(
@@ -316,7 +332,13 @@ class SourceLifecycleMixin:
                     selection_sequence=state.selection_sequence,
                 ))
             return PendingContextSourceBatch(
-                deltas=tuple(self._build_source_delta(self._sources[source_id]) for source_id in self._pending),
+                deltas=tuple(
+                    self._build_source_delta(self._sources[source_id], inherited_updates.get(source_id))
+                    for source_id in self._pending | inherited_updates
+                    if not (inherited_baselines and (baseline := inherited_baselines.get(source_id)) is not None
+                            and self._sources[source_id].latest_visible_committed_revision is None
+                            and self._sources[source_id].latest_content == baseline[1])
+                ),
                 sources=tuple(sources),
             )
 

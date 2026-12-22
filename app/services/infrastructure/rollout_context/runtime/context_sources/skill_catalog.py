@@ -11,7 +11,7 @@ from app.domain.itemized.resource_activation import (
 )
 from app.schemas.gateway.skill_sources import PluginSkillSourceDTO
 from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
-    _revision,
+    source_content_hash,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
@@ -252,7 +252,7 @@ class SkillCatalogMixin:
                     tracked=False,
                     display_uri=display_uri,
                     content_hash=(
-                        _revision(resolved.latest_content)
+                        source_content_hash(resolved.latest_content)
                         if resolved.latest_content is not None
                         else None
                     ),

@@ -41,7 +41,12 @@ from app.services.orchestration.message_stream.tool_calls import (
 )
 
 NormalizedBlockObserver = Callable[[str, Mapping[str, object]], Awaitable[None]]
-CanonicalItemSink = Callable[[Sequence[CanonicalItemRecord]], Awaitable[None]]
+
+
+class CanonicalItemSink(Protocol):
+    async def __call__(self, items: Sequence[CanonicalItemRecord], *, context_selected: bool = True) -> None: ...
+
+
 ToolResultSink = Callable[[ToolResultCompletion], Awaitable[CanonicalItemRecord]]
 ModelCallRegistrar = Callable[[str, int, str], Awaitable[str | None]]
 class ModelCallOutcomeSink(Protocol):

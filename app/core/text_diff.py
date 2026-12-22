@@ -1,55 +1,42 @@
-"""共用的文本 unified diff；保留 difflib 的匹配、autojunk 与三行上下文语义。"""
+"""来源的 Git unified diff 与已封存补丁的读取。"""
 
 import re
-from collections.abc import Iterator
-
-from cdifflib import CSequenceMatcher
 
 _LINE_ENDINGS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
-_UNIFIED_HUNK = re.compile(rf"(?<![^{_LINE_ENDINGS}])@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@\n")
+_HUNK_RANGE = r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@"
+_LEGACY_HUNK = re.compile(rf"(?<![^{_LINE_ENDINGS}]){_HUNK_RANGE}\n")
+_GIT_HUNK = re.compile(rf"^{_HUNK_RANGE}\n", re.MULTILINE)
+_GIT_HUNK_HEADER = re.compile(rb"^(@@ -\d+(?:,\d+)? \+\d+(?:,\d+)? @@)[^\n]*\n", re.MULTILINE)
 _NO_FINAL_NEWLINE = "\\ No newline at end of file\n"
 
 
-def iter_unified_diff(
-    before_content: str, after_content: str, *, fromfile: str, tofile: str,
-) -> Iterator[str]:
-    before = before_content.splitlines(keepends=True)
-    after = after_content.splitlines(keepends=True)
-    for index, group in enumerate(CSequenceMatcher(None, before, after).get_grouped_opcodes(3)):
-        if index == 0:
-            yield f"--- {fromfile}\n"
-            yield f"+++ {tofile}\n"
-        first, last = group[0], group[-1]
-        ranges = []
-        for start, end in ((first[1], last[2]), (first[3], last[4])):
-            length = end - start
-            beginning = start + 1 if length else start
-            ranges.append(str(beginning) if length == 1 else f"{beginning},{length}")
-        yield f"@@ -{ranges[0]} +{ranges[1]} @@\n"
-        for tag, i1, i2, j1, j2 in group:
-            if tag == "equal":
-                yield from (" " + line for line in before[i1:i2])
-            if tag in {"replace", "delete"}:
-                yield from ("-" + line for line in before[i1:i2])
-            if tag in {"replace", "insert"}:
-                yield from ("+" + line for line in after[j1:j2])
+def source_unified_diff(before: str, after: str) -> str:
+    """保留原始字节的 Git 文本补丁，标题由来源协议决定。"""
+    if before == after:
+        return ""
+    from app.core.text_diff_runtime import unified_diff_data
+
+    patch = unified_diff_data(before, after)
+    first = _GIT_HUNK_HEADER.search(patch)
+    if first is None:
+        raise ValueError("变化的来源正文没有 Git 文本差分")
+    body = _GIT_HUNK_HEADER.sub(rb"\1\n", patch[first.start():]).decode("utf-8")
+    return f"--- before\n+++ after\n{body}"
 
 
-def source_unified_diff(before: str, after: str, *, fromfile: str, tofile: str) -> str:
-    """保留来源的原始行尾，令无末尾换行的正文也能精确重放。"""
-    return "".join(
-        line if line[-1] in _LINE_ENDINGS else line + "\n" + _NO_FINAL_NEWLINE
-        for line in iter_unified_diff(before, after, fromfile=fromfile, tofile=tofile)
-    )
+def _git_lines(text: str) -> list[str]:
+    lines = text.split("\n")
+    return [line + "\n" for line in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
 
 
-def apply_source_unified_diff(before: str, diff: str) -> str:
-    """精确应用 source_unified_diff 生成的补丁。"""
-    header, *hunks = _UNIFIED_HUNK.split(diff)
-    headers = header.splitlines()
+def apply_source_unified_diff(before: str, diff: str, *, legacy: bool = False) -> str:
+    """Git 按 LF 分行；v1–v3 的已封存补丁使用原分行语义。"""
+    split = (lambda text: text.splitlines(keepends=True)) if legacy else _git_lines
+    header, *hunks = (_LEGACY_HUNK if legacy else _GIT_HUNK).split(diff)
+    headers = split(header)
     if not hunks or len(headers) != 2 or not headers[0].startswith("--- ") or not headers[1].startswith("+++ "):
         raise ValueError("来源 diff 缺少有效头部")
-    original = before.splitlines(keepends=True)
+    original = split(before)
     result: list[str] = []
     cursor = 0
     for index in range(0, len(hunks), 5):
@@ -63,7 +50,7 @@ def apply_source_unified_diff(before: str, diff: str) -> str:
             raise ValueError("来源 diff 目标范围无效")
         cursor = offset
         written = len(result)
-        lines = body.splitlines(keepends=True)
+        lines = split(body)
         for line_index, line in enumerate(lines):
             if line == _NO_FINAL_NEWLINE:
                 continue

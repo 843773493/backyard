@@ -506,14 +506,16 @@ def prepare_context_or_reuse_seal(
                         # 已退役资源的 diff 基准丢失时，继续从 canonical 历史和本次来源组装。
                         return None
 
-                install_frozen_agents_md_chain(
+                inherited_baselines = install_frozen_agents_md_chain(
                     context_source_manager, activation_snapshot, read_source_payload, read_committed_source,
+                    inherited_activation=read_committed_activation if rebuild is None and previous is not None
+                    and (previous.session_id, previous.thread_id) != (session_id, thread_id) else None,
                 )
                 install_frozen_resource_sources(
                     context_source_manager, frozen_sources, read_source_payload, read_committed_source,
                     rebuild=rebuild,
                 )
-                frozen = context_source_manager.prepare_sources(rebuild)
+                frozen = context_source_manager.prepare_sources(rebuild, inherited_baselines=inherited_baselines)
                 allowed = {
                     source.descriptor.source_id for source in frozen.sources
                     if source.descriptor.policy_key is None or source.descriptor.policy_key in tool_set.policy_keys

@@ -1004,6 +1004,11 @@ AGENTS 是自动装配的工作区来源。回放或 rewind 到其首次登记�
 - **WHEN** 共享file provider经SourceReconciler与ResourceDerivationGraph发布AGENTS语义revision B，而SessionThread已应用revision A
 - **THEN** 系统在该resource配置的turn或model_call activation boundary登记A→B delta并以user role追加；原root/base不被原地替换，model request路径不读盘也不运行`rg`
 
+#### Scenario: Fork 首轮续聊时 AGENTS 已变化
+
+- **WHEN** Fork 目标保留切点的可验证请求和 AGENTS 版本 A，首轮续聊观察到版本 B，Provider profile 和 ToolSet 兼容键相同
+- **THEN** 目标建立自己的 epoch，保留仍有效的连续请求前缀和 A 的完整来源链。CSM 在新输入后只追加 A→B 的统一差分，目标在同一 seal 提交控制态。缺少可用基准或投影不兼容时按原新 epoch 合同组装。
+
 #### Scenario: 二次回放到首轮输入前
 
 - **WHEN** 两轮真实执行后先改写第二轮，再回放至首轮输入前，目标控制快照尚无首次 prepare 登记的 AGENTS

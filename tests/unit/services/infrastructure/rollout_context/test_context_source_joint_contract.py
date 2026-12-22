@@ -65,7 +65,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.source_observation import (
     SourceObservation,
@@ -116,7 +118,7 @@ def _install_demo_snapshot(manager: ContextSourceManager, content: str) -> None:
                     resource_id="skill-entry:test:demo:activation",
                     entry_identity="skill-entry:test:demo",
                     display_uri="backyard://workspace/test/resources/skills/demo/SKILL.md",
-                    activation_revision=_revision(content),
+                    activation_revision=source_content_hash(content),
                     body=content,
                 )
             },
@@ -859,7 +861,7 @@ class TestSealedTypedFieldConsumption:
                 resource_id=f"skill-entry:{entry_layer}:demo:activation",
                 entry_identity=f"skill-entry:{entry_layer}:demo",
                 display_uri=display_uri,
-                activation_revision=_revision(body),
+                activation_revision=source_content_hash(body),
                 body=body,
             )
             manager.install_skill_activation_snapshot(

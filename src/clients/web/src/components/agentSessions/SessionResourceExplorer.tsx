@@ -607,8 +607,6 @@ export default function SessionResourceExplorer({
     const icon = isFolder
       ? expanded ? "codicon-folder-opened" : "codicon-folder"
       : node.has_children ? "codicon-comment-discussion" : "codicon-comment";
-    const disclosureIcon = loading ? "codicon-loading codicon-modifier-spin"
-      : expanded ? "codicon-chevron-down" : "codicon-chevron-right";
     const expandLabel = t(isFolder
       ? expanded ? 'navigation.catalog.collapseFolder' : 'navigation.catalog.expandFolder'
       : expanded ? 'navigation.catalog.collapseSession' : 'navigation.catalog.expandSession', node.name);
@@ -755,8 +753,8 @@ export default function SessionResourceExplorer({
                 {node.pending_state === "committed" ? t('navigation.catalog.committed') : node.state === "deleting" ? t('navigation.catalog.deleting') : node.pending_state === "accepted" ? t('navigation.catalog.waitingToCommit') : t('navigation.catalog.syncing')}
               </span>
             ) : null}
-            {!isFolder && canExpand ? (
-              <span className={`codicon ${disclosureIcon} session-resource-disclosure`} aria-hidden="true" />
+            {!isFolder && loading ? (
+              <span className="codicon codicon-loading codicon-modifier-spin session-resource-branch-loading" aria-hidden="true" />
             ) : null}
           </TooltipButton>
           {canExpand && expanded ? renderCatalogStatus(workspaceId, node.node_id) : null}

@@ -90,7 +90,7 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
   await put(installer, "fixture-installer");
   await put(installer + ".sha256", `${installerDigest}  ${installerName}\n`);
   await put(path.join(windows, "release.json"), JSON.stringify({ version, commit, edition: edition.id, installers: [{ sha256: installerDigest }],
-    updateTrust: { protocol: COMPONENT_PROTOCOL, channel: edition.id, edition: edition.id, base_url: "http://127.0.0.1:3211/", public_key: publicPem },
+    updateTrust: { protocol: COMPONENT_PROTOCOL, channel: edition.id, edition: edition.id, public_key: publicPem },
   }));
 
   const destination = path.join(workspace, "mirror");

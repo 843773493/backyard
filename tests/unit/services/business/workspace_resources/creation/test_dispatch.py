@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -51,7 +52,7 @@ async def test_lost_creation_receipt_keeps_exact_lease_after_failed_unknown_and_
         raise original
 
     def reject_write(target: Path) -> None:
-        if dispatched and target == (ledger_path if storage == "ledger" else owner._store.path):
+        if dispatched and target == (ledger_path if storage == "ledger" else native_io_path(owner._store.path)):
             raise native
 
     def unavailable(source: Path, target: Path) -> Path:

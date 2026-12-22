@@ -21,6 +21,9 @@ from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     LangChainMessageCodec,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
+)
 from app.services.infrastructure.rollout_context.runtime.context_sources.models import (
     ContextSourceDescriptor,
 )
@@ -197,7 +200,7 @@ async def test_source_acceptance_reassesses_original_compiler_without_seal_or_co
     compactor._preparation_scopes[owner].stable.reassess = capture_readonly
     original_execution = baseline["snapshot"].execution_id
     before = connection.execute("SELECT COUNT(*) FROM context_assemblies WHERE execution_id=?", (original_execution,)).fetchone()
-    manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500)
+    manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500, revision=source_content_hash("来源稳定更新后的完整规则。\n" * 2500))
     pending = manager.read_sources()
     states = execution._checkpointer.load_context_source_control_states(manager._owner)
     await _settle_observation(compactor, owner)
@@ -216,7 +219,7 @@ async def test_source_acceptance_reassesses_original_compiler_without_seal_or_co
     await asyncio.sleep(0)
     await _settle_observation(compactor, owner)
     assert compactor._preparation_scopes[owner].stable.budget.estimate.known_tokens < large
-    manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500)
+    manager.observe(source_id, "来源稳定更新后的完整规则。\n" * 2500, revision=source_content_hash("来源稳定更新后的完整规则。\n" * 2500))
     await _settle_observation(compactor, owner)
     # 本断言只比较同一冻结 compiler 的只读重评与真实 seal。自动采用另由
     # preparation/Web07 验证；此处排除 ready 摘要替换请求语义的干扰。
@@ -231,7 +234,7 @@ async def test_source_acceptance_reassesses_original_compiler_without_seal_or_co
         (frozen.candidate_id,),
     ).fetchone() == (None,)
     before_disabled = connection.execute("SELECT candidate_id, task_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall()
-    manager.observe(source_id, "自动压缩关闭后的新来源。" * 2500)
+    manager.observe(source_id, "自动压缩关闭后的新来源。" * 2500, revision=source_content_hash("自动压缩关闭后的新来源。" * 2500))
     await asyncio.sleep(0)
     assert compactor._preparation_scopes[owner].stable.task is None
     assert connection.execute("SELECT candidate_id, task_id FROM context_compaction_candidates ORDER BY candidate_id").fetchall() == before_disabled

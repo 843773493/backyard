@@ -41,8 +41,15 @@ for (const [framework, files] of groups) {
   if (files.length === 0) continue;
   const command = framework === "node:test" ? ["node", "--test", ...files] : ["bun", "test", ...files];
   console.log(`[workspace-services] ${framework}: ${files.length}个文件`);
-  const result = Bun.spawnSync(command, { cwd: root, env: { ...process.env, BACKYARD_PACKAGE_TEST_ROOT: path.join(root, "out/tests/plugins/developer-tools/tests") },
-    stdout: "inherit", stderr: "inherit" });
+  const result = Bun.spawnSync(command, {
+    cwd: root,
+    env: {
+      ...process.env,
+      BACKYARD_PROJECT_ROOT: root,
+      BACKYARD_PACKAGE_TEST_ROOT: path.join(root, "out/tests/plugins/developer-tools/tests"),
+    },
+    stdout: "inherit", stderr: "inherit",
+  });
   if (result.exitCode !== 0 || result.signalCode) {
     failed = true;
     console.error(`[workspace-services] ${framework}失败: exit=${result.exitCode}, signal=${result.signalCode ?? "none"}`);

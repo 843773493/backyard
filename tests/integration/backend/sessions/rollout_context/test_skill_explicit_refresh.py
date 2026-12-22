@@ -7,6 +7,8 @@ from contextlib import nullcontext
 import pytest
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from app.agents.instruction_producers import build_toolset_policy_keys
+from app.agents.tool_identity import tool_definition_name
 from app.agents.tools.skill_loading import SKILL_LOAD_TOOL, create_skill_load_tool
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.session_thread_context import session_thread_owner_scope
@@ -44,7 +46,10 @@ def seal_skill_context(skill_catalog_owner, frozen_provider_wire, frozen_provide
     policy = ResourceActivationPolicySnapshot(default_boundary="turn", boundaries={"skill": "model_call"})
 
     def seal(key, manager, *, tools=()):
-        tool_set = ToolSetSnapshot(selection_revision=sha256_jcs(tools), tools=tools)
+        tool_set = ToolSetSnapshot(
+            selection_revision=sha256_jcs(tools), tools=tools,
+            policy_keys=build_toolset_policy_keys(tuple(tool_definition_name(tool) for tool in tools)),
+        )
         with (
             session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread),
             execution_admission_scope(admission, langgraph_thread_id=thread),
@@ -78,12 +83,17 @@ async def test_skill_body_edit_refreshes_frozen_binding_without_resending_catalo
     await publish("目录保持不变", WORKSPACE_BODY)
     first = seal_skill_context("skill-prompt-before-body-edit", manager, tools=tools)
     frames = first.seal_binding.prefix.state.frames
-    assert "目录保持不变" in frames[0].content
+    catalog_source, = [
+        block for block in parse_source_blocks(first.seal_binding.root.content)
+        if block.source_identity == "instruction:skill-catalog"
+    ]
+    assert "目录保持不变" in catalog_source.body
     original_catalog = manager.frozen_skill_catalog()
 
     await publish("目录保持不变", "只有正文更新\n")
     refreshed = seal_skill_context("skill-prompt-after-body-edit", manager, tools=tools)
     assert refreshed.seal_binding.prefix.state.frames == frames
+    assert refreshed.seal_binding.root == first.seal_binding.root
     catalog = manager.frozen_skill_catalog()
     assert catalog.catalog_revision != original_catalog.catalog_revision
     assert catalog.entries["shared"].body == "只有正文更新\n"
@@ -139,15 +149,12 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
         if ref.source_identity == new_source]
     assert new_block.body == WORKSPACE_BODY
     switched, = [block for block in parse_root_section(new_frame.content, tag="context_sources")["sources"] if block["source_identity"] == new_source]
-    assert (switched["source_identity"], switched["revision"], switched["operation"]) == (
+    assert (switched["source_identity"], new_ref.source_revision, switched["operation"]) == (
         new_source, refreshed["revision"], "replace",
     )
     previous = next(ref for frame in first_frames for ref in frame.item_refs if ref.source_identity is not None
                     and ref.source_identity.startswith("skill:"))
-    assert switched["replaces"] == [{
-        "source_identity": previous.source_identity,
-        "revision": first["revision"],
-    }]
+    assert switched["replaces"] == [previous.source_identity]
     assert new_ref.source_tracking_at_seal == "untracked"
     enabled = json.loads(await tool.ainvoke({"name": "shared", "mode": "tracked"}))
     assert enabled["tracked"] is True and enabled["append_status"] == "already_active"
@@ -175,10 +182,11 @@ async def test_real_skill_refresh_and_modes_share_sealed_body(skill_catalog_owne
     manager = ContextSourceManager(owner=owner, control_state_port=saver)
     returned = seal("gateway-body-again")
     returned_block = parse_root_section(returned.seal_binding.prefix.state.frames[-1].content, tag="context_sources")["sources"][0]
-    assert (returned_block["source_identity"], returned_block["revision"], returned_block["operation"]) == (
-        gateway_source, first["revision"], "replace",
+    assert (returned_block["source_identity"], returned_block["operation"]) == (
+        gateway_source, "replace",
     )
-    assert returned_block["replaces"] == [{"source_identity": new_source, "revision": refreshed["revision"]}]
+    assert returned_block["replaces"] == [new_source]
+    assert returned.seal_binding.prefix.state.frames[-1].item_refs[0].source_revision == first["revision"]
     assert returned.seal_binding.prefix.state.frames[:-1] == seal("gateway-catalog-again").seal_binding.prefix.state.frames
     selected = {state.source_id: state for state in saver.load_context_source_control_states(owner)}[gateway_source]
     assert selected.selection_sequence == selected.latest_visible_selection_sequence == pending.selection_sequence

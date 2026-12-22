@@ -105,9 +105,13 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
     options = request.search_options
     mode = options.content_output if options is not None else "content"
     content = request.operation == "search" and request.search_mode == "content"
-    binding = hashlib.sha256(json.dumps({**request.model_dump(exclude={
+    exclude_workspace_data = content and parsed.scope == "workspace" and parsed.kind == "files" and parsed.tail_segments == ("root",)
+    binding_fields = {**request.model_dump(exclude={
         "uri", "cursor", "limit", "max_response_bytes", "response_envelope_bytes", "response_uri_prefix_bytes"}),
-        "uri": parsed.display_uri, "gateway_id": gateway_id, "engine": "rg-v1"}, sort_keys=True).encode()).hexdigest()
+        "uri": parsed.display_uri, "gateway_id": gateway_id, "engine": "rg-v1"}
+    if exclude_workspace_data:
+        binding_fields["exclude_workspace_data"] = True
+    binding = hashlib.sha256(json.dumps(binding_fields, sort_keys=True).encode()).hexdigest()
     resume = {"offset": 0, "matches": 0, "prefix": "", "version": ""}
     if request.cursor is not None:
         try:
@@ -250,6 +254,9 @@ def execute_query(owner: ResourceNavigation, parsed: ParsedResourceUri, node: Re
             ignore = options.ignore_mode if options is not None else 'default'
             if ignore == 'default' and content:
                 excludes.extend(('**/.git', '**/node_modules'))
+            if exclude_workspace_data:
+                # 只剪掉工作区根的运行数据，显式搜索其子目录时仍走原入口。
+                excludes.append('/.bkyd/')
             paths = work.discover(path, patterns, tuple(excludes), ignore)
         index = 0
         after = prefix.hexdigest()

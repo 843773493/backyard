@@ -232,7 +232,7 @@ def configured_remote_restore_case(request: pytest.FixtureRequest, startup_case:
         item = ConfiguredRemoteGateway(
             connection_id=f"rgw_{name}", name=name, host=f"{name}.example.com",
             username="developer", private_key_path=str(startup_case.gateway_root / "keys" / name),
-            ssh_config_host=name, remote_pair_command="backyard gateway pair", activate=index == 1,
+            ssh_config_host=name, remote_pair_command="bkyd gateway issue-federation-token", activate=index == 1,
         )
         connection = RemoteGatewayConnection(
             connection_id=item.connection_id, name=name, host=item.host, port=item.port,

@@ -381,7 +381,7 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
     result = await execute.ainvoke(
         {
             "cmd": (
-                "printf 'BACKYARD_TERMINAL_OK\\n'; read value; "
+                "command -v rg; printf 'BACKYARD_TERMINAL_OK\\n'; read value; "
                 "printf 'BACKYARD_STDIN:%s\\n' \"$value\"; "
                 f"printf '%016000d\\nBACKYARD_TAIL\\n' 0; exit {exit_code}"
             ),
@@ -395,6 +395,7 @@ async def test_real_tool_acceptance_owner_lease_pty_and_final_receipt(
         "BACKYARD_TERMINAL_OK" in result["output"]
         and "__BACKYARD_CMD_" not in result["output"]
     )
+    assert str(Path.cwd() / "out/native/ripgrep/rg") in result["output"].splitlines()
     resource = await owner.get_resource(result["terminal_id"])
     assert resource["source_thread"] == {
         "session_id": session_id,

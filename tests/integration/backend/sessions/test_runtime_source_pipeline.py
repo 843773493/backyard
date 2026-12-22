@@ -59,7 +59,6 @@ from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.agent_memory import MemorySource
 from app.domain.itemized.epoch.source_protocol import (
-    SourceVersionRef,
     parse_source_blocks,
 )
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
@@ -608,8 +607,8 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
         # 只有来源正文改变时，前缀不动，由具名版本替代旧规则。
         assert primary_wire["messages"][0] == root
         assert primary_sources == [("system", original), ("user", update)]
-        assert update.base_revision == original.revision
-        assert update.replaces == (SourceVersionRef(original.source_identity, original.revision),)
+        assert update.base_revision is None and update.revision is None
+        assert update.replaces == ()
     assert role == ("system" if legacy_tool_docs else "user")
     backup_wire = case.request(backup)
     backup_sources = [
@@ -1529,12 +1528,8 @@ async def test_team_modes_share_thread_runtime_and_stop_independently(
     next_assignment = await coordinator_assignment("协调者分配二", cycle=2)
     await _job(case, next_assignment.dispatched_job_id)
     next_blocks = team_sources(next_call)
-    review_revision = sha256_jcs(review_payload)
-    withdrawn, = (
-        block for block in next_blocks
-        if block.source_identity == review_source_id and block.revision == sha256_jcs({"content": ""})
-    )
-    assert withdrawn.replaces == (SourceVersionRef(review_source_id, review_revision),)
+    withdrawn = next(block for block in reversed(next_blocks) if block.source_identity == review_source_id)
+    assert withdrawn.replaces == ()
     assert withdrawn.representation == "unified_diff"
     assert apply_source_unified_diff(review_body, withdrawn.body) == ""
     assert any(team_id in block.body for block in next_blocks)
@@ -1618,11 +1613,12 @@ async def test_existing_thread_adopts_and_withdraws_team_sources_in_real_request
     withdrawals = {block.source_identity: block for block in sources[len(adopted):]}
     assert withdrawals.keys() == adopted.keys()
     for source, block in withdrawals.items():
-        assert block.revision == sha256_jcs({"content": ""})
-        assert block.replaces == (SourceVersionRef(source, adopted[source].revision),)
+        assert block.representation == "unified_diff" and block.replaces == ()
+        assert apply_source_unified_diff(adopted[source].body, block.body) == ""
     wire = case.request(continued)["messages"]
     result_index, = (index for index, entry in enumerate(wire) if entry.get("tool_call_id") == "team-withdraw-read")
-    assert all(any(block.revision in _wire_text(entry["content"]) for entry in wire[result_index + 1:])
+    assert all(any(block in parse_source_blocks(entry["content"]) for entry in wire[result_index + 1:]
+                   if isinstance(entry["content"], str) and entry["content"].startswith("<context_sources"))
                for block in withdrawals.values())
     assert canonical_json_bytes(saver.get_context_assembly(session, child, assembly_id=assembly_id).to_dict()) == frozen
     if rejoin_during_tool_batch:
@@ -1633,8 +1629,7 @@ async def test_existing_thread_adopts_and_withdraws_team_sources_in_real_request
         await _composer_job(case, accepted.raise_for_status().json()["data"])
         current = team_sources(reopened)[len(sources):]
         assert {block.source_identity for block in current} == adopted.keys()
-        assert all(block.replaces == (SourceVersionRef(block.source_identity, withdrawals[block.source_identity].revision),)
-                   for block in current)
+        assert all(block.replaces == () and apply_source_unified_diff("", block.body) for block in current)
 
 
 @pytest.mark.asyncio

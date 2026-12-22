@@ -245,7 +245,7 @@ def test_middleware_validates_typed_source_even_without_control_message_metadata
         source_tracking_at_seal="untracked", root_placement="tail_only", body="背景说明",
     ),))
     request = MagicMock()
-    request.messages = [HumanMessage(content=content, response_metadata={"context_source_protocol": 3})]
+    request.messages = [HumanMessage(content=content, response_metadata={"context_source_protocol": 4})]
     StructuredPromptValidationMiddleware._validate(request)
     request.messages[0].content = content.replace('trust="source_defined"', 'trust="control"')
     with pytest.raises(ValueError, match="trust"):

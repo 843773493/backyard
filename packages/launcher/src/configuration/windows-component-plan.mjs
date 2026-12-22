@@ -7,6 +7,8 @@ import {
 } from "./component-manifest.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 
+export { DEFAULT_COMPONENT_ORIGIN };
+
 const uuid = /^\{[a-f\d-]{36}\}$/i;
 const sha = /^[a-f\d]{64}$/;
 
@@ -43,13 +45,8 @@ export async function readWindowsComponentInstallation(root) {
   const trust = JSON.parse(trusted);
   if (trust.protocol !== COMPONENT_PROTOCOL || !/^[a-z][a-z0-9-]*$/.test(trust.channel) ||
       typeof trust.public_key !== "string") throw new Error("系统安装内的 Windows 更新信任记录无效");
-  const base = componentOrigin(trust.base_url, { allowHttp: trust.edition === "insiders" });
   const accepted = await optionalFile(path.join(root, ".backyard-updates", "accepted.json"));
-  return { root, installed, base, trust, accepted: accepted && JSON.parse(accepted) };
-}
-
-export async function readWindowsDefaultUpdateSource(root) {
-  return (await readWindowsComponentInstallation(root))?.base.href ?? DEFAULT_COMPONENT_ORIGIN;
+  return { root, installed, trust, accepted: accepted && JSON.parse(accepted) };
 }
 
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
@@ -88,7 +85,7 @@ export async function checkWindowsUpdate(root, { signal, source } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
   const { installed, trust, accepted } = installation;
-  const origin = source ?? installation.base;
+  const origin = source ?? componentOrigin(DEFAULT_COMPONENT_ORIGIN);
   const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   if (compareReleaseVersions(index.version, installed.version) < 0) {

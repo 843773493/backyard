@@ -1370,14 +1370,14 @@ def test_late_desired_after_seal_is_preserved_and_next_call_applies_exact_base(
     assert manager.prepare_pending() is None
 
 
-def test_same_body_new_semantic_revision_is_not_discarded(production_context):
+def test_same_body_new_revision_updates_observation_without_an_application(production_context):
     _saver, _session, _thread, connection, manager, prepare = production_context
-    prepare("same-body-first")
+    first = prepare("same-body-first")
     manager.observe("instruction:R01", "基础规则第一版", revision="instructions:2")
-    pending = manager.prepare_pending()
-    assert pending.deltas[0].revision == "instructions:2"
+    assert manager.prepare_pending() is None
     second = prepare("same-body-second")
-    assert parse_root_section(second["messages"][-1].content, tag="context_sources")["sources"][0]["body"] == "基础规则第一版"
+    assert second["messages"] == first["messages"]
+    assert second["snapshot"].seal_binding.source_revisions == ()
     assert connection.execute(
         "SELECT latest_visible_committed_revision, latest_revision FROM context_source_control_states"
-    ).fetchone() == ("instructions:2", "instructions:2")
+    ).fetchone() == ("instructions:1", "instructions:2")

@@ -63,7 +63,10 @@ def prefix_runtime(
     workspace = Path(integration_workspace_root_path)
     config_path = Path(integration_workspace_config_path)
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    provider = config["settings"]["workspace"]["llm"]["providers"]["primary"]
+    workspace_settings = config["settings"]["workspace"]
+    # 本场景冷读同一 Thread 的多个请求，按验收需要保留测试日志。
+    workspace_settings["logging"] = {"llm_requests": {"retention": {"max_records": 16}}}
+    provider = workspace_settings["llm"]["providers"]["primary"]
     config["profiles"]["provider.primary"]["settings"]["model_options"].update({
         "endpoint": f"http://127.0.0.1:{ports.port(10)}/v1",
         "api_key": "${BACKYARD_TEST_MODEL_API_KEY}",

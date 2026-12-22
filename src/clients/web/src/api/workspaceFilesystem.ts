@@ -1,4 +1,4 @@
-import type { WorkspaceFileReferencesDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
+import type { WorkspaceFileReferencesDTO, WorkspaceFileReferenceTargetDTO, WorkspaceFileRelocationRequest, WorkspaceFileRootsDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import type {
   APIResponse,
   FileTreeShortcut,
@@ -502,4 +502,11 @@ export async function resolveWorkspaceFileReferences(port: number, paths: string
     throw new Error("目标文件 owner 未返回配对的资源 URI");
   }
   return result.uris;
+}
+
+export async function getWorkspaceFileReferenceTarget(port: number, path: string, workspaceId: string, previewText: boolean): Promise<WorkspaceFileReferenceTargetDTO> {
+  const query = new URLSearchParams({ path, preview_text: String(previewText) });
+  return unwrapApiData(await requestJson<APIResponse<WorkspaceFileReferenceTargetDTO>>(
+    port, "/api/v1/workspace/files/reference-target?" + query, { headers: workspaceHeader(workspaceId) },
+  ));
 }

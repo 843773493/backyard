@@ -49,6 +49,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceDescriptor,
     ContextSourceManager,
 )
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
+)
 from app.testing.model_stream import (
     ModelCallIdentity,
     ModelStreamHTTPTransport,
@@ -105,7 +108,7 @@ class SealedTransportOwner:
                 name="工作区说明", description="随用户消息投影的工作区说明",
                 internal_locator="instruction-producer://transport-context", root_placement="tail_only",
             ), tracking_status="tracked")
-            self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。")
+            self.manager.observe("instruction:transport-context", "使用当前工作区的测试文件。", revision=source_content_hash("使用当前工作区的测试文件。"))
 
     @contextmanager
     def call_scope(

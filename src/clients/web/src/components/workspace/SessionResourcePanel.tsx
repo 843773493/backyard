@@ -2,6 +2,7 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import type { ReactNode } from "react";
 import type { WorkspaceFileNode } from "../../types/backend";
 import WorkspaceFileTreeWithFavorites from "./fileTree/WorkspaceFileTreeWithFavorites";
+import type { WorkspaceFileTreeReveal } from "./fileTree/WorkspaceFileTree";
 
 export type SessionResourceTab = "files" | "tasks" | "connections" | "threads" | "teams" | "debug";
 
@@ -16,6 +17,7 @@ interface SessionResourcePanelProps {
   sessionId: string;
   extensionWindow?: boolean;
   activeFilePath: string | null;
+  fileTreeReveal?: WorkspaceFileTreeReveal;
   searchOpen: boolean;
   collapseVersion: number;
   settingsVersion?: number;
@@ -47,6 +49,7 @@ export default function SessionResourcePanel({
   sessionId,
   extensionWindow = false,
   activeFilePath,
+  fileTreeReveal,
   searchOpen,
   collapseVersion,
   settingsVersion = 0,
@@ -109,6 +112,7 @@ export default function SessionResourcePanel({
             workspaceName={workspaceName}
             sessionId={sessionId}
             activeFilePath={activeFilePath}
+            reveal={fileTreeReveal}
             searchOpen={searchOpen}
             collapseVersion={collapseVersion}
             settingsVersion={settingsVersion}

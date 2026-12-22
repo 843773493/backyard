@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import source_content_hash
 from app.api.deps import get_session_skill_untrack_service
 from app.api.sessions import router, untrack_session_skill
 from app.core.trace_middleware import TraceMiddleware
@@ -34,7 +35,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from tests.unit.core.catalog_workspace_helper import build_catalog_workspace
@@ -141,7 +141,7 @@ def _snapshot() -> SkillCatalogActivationSnapshot:
                 resource_id="skill-entry:test:debugging:activation",
                 entry_identity="skill-entry:test:debugging",
                 display_uri="backyard://workspace/test/resources/skills/debugging/SKILL.md",
-                activation_revision=_revision(SKILL_CONTENT),
+                activation_revision=source_content_hash(SKILL_CONTENT),
                 body=SKILL_CONTENT,
             )
         },

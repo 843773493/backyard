@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -17,11 +18,16 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.filesystem import native_io_path
+from app.core.text_diff import apply_source_unified_diff
 from app.domain.itemized.epoch.source_protocol import parse_source_blocks
 from app.schemas.internal_v2.message import MessageReplayAccepted
 from app.schemas.internal_v2.session import (
     SessionForkResultDTO,
     SessionForkSourcePointDTO,
+)
+from app.services.business.resource_derivations.agents import WORKSPACE_AGENTS_SOURCE_ID
+from app.services.infrastructure.rollout_context.activation.body import (
+    ResourceActivationBodyStore,
 )
 from app.services.infrastructure.rollout_context.checkpoint import fork_source
 from app.services.infrastructure.rollout_context.checkpoint.fork_owner import (
@@ -185,6 +191,10 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
     source_case: RuntimeSourceCase, deadlines: ForkDeadlineRegistry, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
+    agents_before = "# AGENTS\n\n固定的 Fork 基准。\n"
+    agents_after = "# AGENTS\n\n目标首轮使用的新指引。\n"
+    agents_path = case.workspace / "AGENTS.md"
+    agents_path.write_text(agents_before, encoding="utf-8")
     session = await create_session(case.client, "旧回复分支 I/O")
     await case.plan(session, [{"content": "kept-prefix-answer"},
                               {"content": "excluded-tail-answer " + "无关后续正文。" * 4096}])
@@ -385,6 +395,78 @@ async def test_prefix_fork_does_not_read_unrelated_tail_or_clone_source_database
         assert len(reads) == len(set(reads)), reads
         assert not source_reads.get(f"shared-{scope}-0") and not source_reads.get(f"shared-{scope}-2048")
     assert all(result["p95"] <= .5 and result["max"] <= 1.5 for result in warm.values()), warm
+
+    agents_path.write_text(agents_after, encoding="utf-8")
+    parent_messages = case.requests()[0]["messages"]
+    payload_reads: list[tuple[str, str]] = []
+    read_payload = ResourceActivationBodyStore.read_payload
+
+    def observe_payload(owner, **kwargs):
+        binding = kwargs["binding"]
+        if binding.resource_kind == "workspace_agents":
+            payload_reads.append((binding.facet, binding.revision))
+        return read_payload(owner, **kwargs)
+
+    dispatches = {}
+    with monkeypatch.context() as patch:
+        patch.setattr(ResourceActivationBodyStore, "read_payload", observe_payload)
+        for entry in durable:
+            target = entry["result"]
+            target_session, target_thread = target["session"]["session_id"], target["thread_id"]
+            await case.plan(target_session, [{"content": "fork-bounded-next-answer"}], thread_id=target_thread)
+            payload_reads.clear()
+            previous_count = len(case.requests())
+            sent = await _send(case, target_session, "fork-bounded-next-turn")
+            await _job(case, sent["job_id"])
+            next_request, = case.requests()[previous_count:]
+            messages = next_request["messages"]
+            assert messages[:len(parent_messages)] == parent_messages
+            update, = [block for message in messages[len(parent_messages):]
+                       if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
+                       for block in parse_source_blocks(message["content"], expected_version=4)
+                       if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+            assert update.representation == "unified_diff"
+            assert apply_source_unified_diff(agents_before, update.body) == agents_after
+            dispatches[entry["stage"]] = {
+                "fork_request_id": entry["request_id"], "thread_id": target_thread,
+                "resource_body_reads": sorted(payload_reads), "wire": next_request,
+            }
+    for scope in anchor_queries:
+        before, after = (dispatches[f"capture-{scope}-{size}"] for size in (0, 2048))
+        assert before["resource_body_reads"]
+        assert after["resource_body_reads"] == before["resource_body_reads"]
+    case.write_actual("prefix-fork-source-dispatch-io", dispatches)
+
+    # 选点仍可读时，策略退役的请求正文允许新建 epoch。
+    saver = case.container.checkpointer
+    first_assembly = read_retained_request_snapshots(saver._storage, session, thread)[0]
+    assert saver.retire_settled_request_replays(session, thread, now=datetime.now(UTC)) >= 1
+    with pytest.raises(KeyError, match="context-request-expired"):
+        saver.get_context_assembly(session, thread, assembly_id=first_assembly.assembly_id)
+    retired_key = "old-reply-prefix-after-request-retirement"
+    deadline = deadlines.for_operation(body["target_container_uri"], retired_key)
+    retired_response = await deadline.wait(case.client.post(
+        f"/api/v1/sessions/{session}/fork-context", json={**body, "idempotency_key": retired_key},
+    ), "旧请求退役后的前缀分支")
+    deadlines.complete(deadline)
+    assert retired_response.status_code == 200, retired_response.text
+    retired = retired_response.json()["data"]
+    assert retired["anchor_item_id"] == anchor
+    retired_session, retired_thread = retired["session"]["session_id"], retired["thread_id"]
+    await case.plan(retired_session, [{"content": "retired-prefix-next-answer"}], thread_id=retired_thread)
+    continuation = await _send(case, retired_session, "retired-prefix-next-turn")
+    await _job(case, continuation["job_id"])
+    retired_wire = case.requests()[-1]["messages"]
+    active, = [block for message in retired_wire
+               if isinstance(message["content"], str) and message["content"].startswith("<context_sources")
+               for block in parse_source_blocks(message["content"], expected_version=4)
+               if block.source_identity == WORKSPACE_AGENTS_SOURCE_ID]
+    assert (active.representation, active.body) == ("full", agents_after)
+    retired_wire_text = json.dumps(retired_wire, ensure_ascii=False)
+    assert "kept-prefix-answer" in retired_wire_text and "excluded-tail-answer" not in retired_wire_text
+    case.write_actual("prefix-fork-retired-dispatch", {
+        "fork_request_id": retired_response.headers["X-Request-ID"], "wire": retired_wire,
+    })
 
 
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)

@@ -57,6 +57,7 @@ from app.schemas.internal_v2.workspace import (
     WorkspaceFilePasteRequest,
     WorkspaceFileReferencesDTO,
     WorkspaceFileReferencesRequest,
+    WorkspaceFileReferenceTargetDTO,
     WorkspaceFileRelocationRequest,
     WorkspaceFileRevealDTO,
     WorkspaceFileRootsDTO,
@@ -610,6 +611,21 @@ async def resolve_workspace_file_references(
         return APIResponse(data=await workspace_service.file_references(payload.paths), request_id=request_id)
     except (ValueError, OSError, ForbiddenError) as error:
         raise file_operation_http_error(error) from error
+
+
+@router.get("/files/reference-target", response_model=APIResponse[WorkspaceFileReferenceTargetDTO])
+async def get_workspace_file_reference_target(
+    path: Annotated[str, Query(min_length=1, max_length=8192)],
+    _: Annotated[str, Depends(verify_local_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    workspace_service: Annotated[WorkspaceService, Depends(get_workspace_service)],
+    preview_text: bool = True,
+):
+    try:
+        result = await workspace_service.file_reference_target(path, preview_text=preview_text)
+    except (ValueError, OSError, ForbiddenError) as error:
+        raise file_operation_http_error(error) from error
+    return APIResponse(data=result, request_id=request_id)
 
 
 @router.post(

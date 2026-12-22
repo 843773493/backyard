@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.filesystem import native_io_path
 from app.services.infrastructure.external_resource_leases import ResourceLease
 from tests.support.resource_owners.browser import BrowserOwnerFixture
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -45,7 +46,7 @@ async def test_failed_unknown_persistence_cannot_release_an_unconfirmed_grant(
 
     def reject_write(target: Path) -> None:
         nonlocal failures
-        if issued and target == (path if storage == "ledger" else owner._store.path) and (persistent or failures == 0):
+        if issued and target == (path if storage == "ledger" else native_io_path(owner._store.path)) and (persistent or failures == 0):
             failures += 1
             raise native
 

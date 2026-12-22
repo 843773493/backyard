@@ -199,12 +199,11 @@ def _openai_tool_call(tool_call: dict[str, Any]) -> dict[str, Any]:
 
 @dataclass(slots=True)
 class _ResponsesToolCall:
-    """added 是参数快照，delta 是从头累积的正文；done 校验后只补发缺失后缀。"""
+    """从 delta 累积参数；done 确认完整对象并只补发缺失后缀。"""
 
     item_id: str
     call_id: str
     name: str
-    added_arguments: str
     arguments: str = ""
     completed: bool = False
 
@@ -215,10 +214,18 @@ class _ResponsesToolCall:
         return delta
 
     def finish(self, arguments: str) -> str:
-        if self.added_arguments and not arguments.startswith(self.added_arguments):
-            raise RuntimeError(f"Responses function_call 完成参数与 added 快照冲突: call_id={self.call_id}")
-        if not arguments.startswith(self.arguments) or (self.completed and arguments != self.arguments):
+        if self.completed:
+            if arguments != self.arguments:
+                raise RuntimeError(f"Responses function_call 完成事件参数冲突: call_id={self.call_id}")
+            return ""
+        if not arguments.startswith(self.arguments):
             raise RuntimeError(f"Responses function_call 完成参数与已投递值冲突: call_id={self.call_id}")
+        try:
+            parsed = json.loads(arguments)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(f"Responses function_call 完成参数不是有效 JSON: call_id={self.call_id}") from error
+        if not isinstance(parsed, dict):
+            raise TypeError(f"Responses function_call 完成参数必须是 JSON 对象: call_id={self.call_id}")
         suffix = arguments[len(self.arguments):]
         self.arguments = arguments
         self.completed = True

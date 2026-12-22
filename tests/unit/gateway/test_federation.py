@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
+import shlex
 import subprocess
 import threading
 from dataclasses import dataclass, replace
@@ -25,6 +27,7 @@ from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 from app.gateway.federation import (
     FEDERATION_PROTOCOL_VERSION,
+    PAIRING_OS_PROBE,
     PAIRING_SSH_TIMEOUT_SECONDS,
     RemoteGatewayConnection,
     discover_remote_gateway,
@@ -184,86 +187,58 @@ def test_gateway_local_credential_is_generated_and_stable(
         ).stat().st_mode & 0o777 == 0o600
 
 
-def test_pairing_does_not_read_global_docker_command(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    captured: dict[str, object] = {}
-
-    def run(command: list[str], **_: object) -> SimpleNamespace:
-        captured["command"] = command
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps(
-                {
-                    "peer_gateway_id": "remote_gateway",
-                    "token": "federation-secret",
-                    "expires_at": "2026-08-05T00:00:00+00:00",
-                }
-            ),
-            stderr="",
-        )
-
-    monkeypatch.setenv(
-        "BACKYARD_REMOTE_PAIR_COMMAND",
-        "docker-only-command --must-not-be-used",
-    )
-    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
-
-    credential = obtain_pairing_credential_over_ssh(
-        connection_id="rgw_test",
-        local_gateway_id="gateway_local",
-        host="remote.example.com",
-        port=22,
-        remote_gateway_port=8030,
-        username="developer",
-        private_key_path=None,
-        ssh_config_host="developer-server",
-    )
-
-    command = captured["command"]
-    assert isinstance(command, list)
-    assert command[-1].startswith("backyard gateway issue-federation-token")
-    assert "--gateway-port 8030" in command[-1]
-    assert "-n" in command
-    assert "ClearAllForwardings=yes" in command
-    assert "docker-only-command" not in command[-1]
-    assert credential.peer_gateway_id == "remote_gateway"
-
-
+@pytest.mark.skipif(os.name == "nt", reason="需要 POSIX shell")
 @pytest.mark.parametrize(
-    ("exit_code", "stderr", "override", "uses_install_path"),
+    ("install_path", "exit_code", "error"),
     [
-        (127, "bash: line 1: backyard: command not found", None, True),
-        (127, "签发过程中返回的错误", None, False),
-        (255, "SSH authentication failed", None, False),
-        (127, "sh: 1: backyard: not found", "backyard custom-pair", False),
+        ("bin/bkyd", 0, None),
+        ("bin/bkyd-insiders", 0, None),
+        (".local/bin/bkyd", 0, None),
+        (".local/bin/bkyd-insiders", 0, None),
+        ("bin/bkyd", 127, "签发过程中返回的错误"),
+        (None, 127, "配置 remote_pair_command"),
     ],
 )
-def test_pairing_resolves_install_path_only_when_default_command_is_missing(
+def test_pairing_resolves_installed_posix_cli_and_runs_it_once(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    install_path: str | None,
     exit_code: int,
-    stderr: str,
-    override: str | None,
-    uses_install_path: bool,
+    error: str | None,
 ) -> None:
+    home = tmp_path / "home with spaces"
+    bin_dir = home / "bin"
+    bin_dir.mkdir(parents=True)
+    (bin_dir / "sh").symlink_to("/bin/sh")
+    if install_path:
+        cli = home / install_path
+        cli.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps({
+            "peer_gateway_id": "remote_gateway",
+            "token": "test-token",
+            "expires_at": "2026-08-05T00:00:00+00:00",
+        })
+        cli.write_text(
+            '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$HOME/args"\n'
+            f"printf '%s\\n' {shlex.quote(payload)}\n"
+            f"printf '%s\\n' {shlex.quote(error or '')} >&2\nexit {exit_code}\n",
+            encoding="utf-8",
+        )
+        cli.chmod(0o700)
     commands: list[str] = []
 
     def run(command: list[str], *, timeout: float, **_: object) -> subprocess.CompletedProcess[str]:
         commands.append(command[-1])
+        assert "-n" in command
         assert "ClearAllForwardings=yes" in command
-        if len(commands) == 1:
-            return subprocess.CompletedProcess(command, exit_code, "", stderr)
-        assert 0 < timeout < PAIRING_SSH_TIMEOUT_SECONDS
-        return subprocess.CompletedProcess(
-            command, 0,
-            json.dumps({
-                "peer_gateway_id": "remote_gateway",
-                "token": "test-token",
-                "expires_at": "2026-08-05T00:00:00+00:00",
-            }),
-            "",
+        if command[-1] != PAIRING_OS_PROBE:
+            assert 0 < timeout < PAIRING_SSH_TIMEOUT_SECONDS
+        return subprocess.run(
+            ["/bin/sh", "-c", command[-1]], env={"HOME": str(home), "PATH": str(bin_dir)},
+            check=False, capture_output=True, text=True, timeout=timeout,
         )
 
+    monkeypatch.setenv("BACKYARD_REMOTE_PAIR_COMMAND", "docker-only-command --must-not-be-used")
     monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
     params = {
         "connection_id": "rgw_test",
@@ -273,19 +248,33 @@ def test_pairing_resolves_install_path_only_when_default_command_is_missing(
         "remote_gateway_port": 8030,
         "username": "developer",
         "private_key_path": None,
-        "ssh_config_host": "developer-server",
-        "remote_pair_command": override,
+        "ssh_config_host": "name-containing-windows",
     }
-    if uses_install_path:
-        credential = obtain_pairing_credential_over_ssh(**params)
-        assert credential.peer_gateway_id == "remote_gateway"
-        assert commands == [commands[0], commands[0].replace(
-            "backyard ", '"$HOME/.local/bin/backyard" ', 1,
-        )]
-    else:
-        with pytest.raises(RuntimeError, match=stderr):
+    if error:
+        with pytest.raises(RuntimeError, match=error):
             obtain_pairing_credential_over_ssh(**params)
-        assert len(commands) == 1
+    else:
+        assert obtain_pairing_credential_over_ssh(**params).peer_gateway_id == "remote_gateway"
+    assert len(commands) == 2
+    if install_path:
+        assert (home / "args").read_text(encoding="utf-8").splitlines() == [
+            "gateway", "issue-federation-token", "--gateway-port", "8030",
+            "--connection-id", "rgw_test:gateway_local", "--peer-gateway-id", "gateway_local", "--json",
+        ]
+
+
+def test_pairing_does_not_sign_when_ssh_probe_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert command[-1] == PAIRING_OS_PROBE
+        return subprocess.CompletedProcess(command, 255, "", "SSH authentication failed")
+
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
+    with pytest.raises(RuntimeError, match="配对探测失败: SSH authentication failed"):
+        obtain_pairing_credential_over_ssh(
+            connection_id="rgw_test", local_gateway_id="gateway_local", host="remote.example.com",
+            port=22, remote_gateway_port=8030, username="developer",
+            private_key_path=None, ssh_config_host="developer-server",
+        )
 
 
 def test_pairing_rejects_empty_explicit_command() -> None:
@@ -303,12 +292,46 @@ def test_pairing_rejects_empty_explicit_command() -> None:
         )
 
 
-def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
+@pytest.mark.parametrize("probe_output", ["Windows_NT $env:OS\r\n", "%OS%\r\nWindows_NT\r\n"])
+def test_windows_ssh_pairing_uses_installed_runtime(
+    monkeypatch: pytest.MonkeyPatch,
+    probe_output: str,
+) -> None:
+    commands: list[str] = []
+
+    def run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command[-1])
+        if command[-1] == PAIRING_OS_PROBE:
+            return subprocess.CompletedProcess(command, 0, probe_output, "")
+        return subprocess.CompletedProcess(command, 0, json.dumps({
+            "peer_gateway_id": "remote_gateway", "token": "token", "expires_at": "2026-01-01T00:00:00+00:00",
+        }), "")
+
+    monkeypatch.setattr("app.gateway.federation.capture_ssh_command", run)
+    obtain_pairing_credential_over_ssh(
+        connection_id="rgw_test", local_gateway_id="gateway_local", host="127.0.0.1",
+        port=22022, remote_gateway_port=8030, username="developer",
+        private_key_path=None, ssh_config_host="workstation", expected_gateway_id=_REMOTE_GATEWAY_ID,
+    )
+
+    probe, command = commands
+    assert probe == PAIRING_OS_PROBE
+    assert command.startswith("powershell.exe -NoProfile -NonInteractive -EncodedCommand ")
+    script = base64.b64decode(command.split()[-1]).decode("utf-16-le")
+    assert "Get-Command bkyd.cmd,bkyd-insiders.cmd" in script
+    assert "'Backyard', 'Backyard Insiders'" in script
+    assert ".GetValue('InstallLocation')" in script
+    assert "'--gateway-port' '8030'" in script
+    assert f"'--expected-gateway-id' '{_REMOTE_GATEWAY_ID}'" in script
+
+
+def test_explicit_ssh_pairing_uses_source_runtime_without_probe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, object] = {}
 
     def fake_run(command: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+        assert "command" not in captured
         captured["command"] = command
         return subprocess.CompletedProcess(
             command,
@@ -333,7 +356,8 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
         remote_gateway_port=8030,
         username="Administrator",
         private_key_path=None,
-        ssh_config_host="a4500-windows-vm",
+        ssh_config_host="source-workstation",
+        remote_pair_command='powershell -NoProfile -Command "& J:\\source\\python.exe -m app.gateway.federation_pairing {pairing_args}"',
         expected_gateway_id=_REMOTE_GATEWAY_ID,
     )
 
@@ -343,7 +367,7 @@ def test_windows_ssh_config_uses_source_runtime_pairing_fallback(
     assert "--gateway-port 8030" in command[-1]
     assert command[-1].endswith(f'--expected-gateway-id {_REMOTE_GATEWAY_ID}"')
     assert "BACKYARD_HOME" not in command[-1]
-    assert "backyard-windows\\venv\\Scripts\\python.exe" in command[-1]
+    assert "J:\\source\\python.exe" in command[-1]
     assert "--connection-id rgw_test:gateway_local" in command[-1]
 
 

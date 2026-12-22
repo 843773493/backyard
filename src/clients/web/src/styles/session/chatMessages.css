@@ -580,6 +580,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--bkyd-code-background);
+  color: var(--bkyd-code-foreground);
   font-family: var(--bkyd-font-family-mono);
   font-size: 0.94em;
 }
@@ -591,11 +592,13 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   border: 1px solid var(--bkyd-border);
   border-radius: 6px;
   background: var(--bkyd-code-background);
+  color: var(--bkyd-code-foreground);
 }
 
 .chat-markdown pre code {
   padding: 0;
   background: transparent;
+  color: inherit;
 }
 
 .chat-code-block {
@@ -605,6 +608,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   border: 1px solid var(--bkyd-border);
   border-radius: 6px;
   background: var(--bkyd-code-background);
+  color: var(--bkyd-code-foreground);
 }
 
 .chat-code-toolbar {
@@ -621,7 +625,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--bkyd-text-muted);
   font-size: var(--bkyd-font-size-small);
 }
 
@@ -632,7 +635,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   padding: 0;
   border: 0;
   border-radius: var(--bkyd-radius-small);
-  color: var(--bkyd-icon-foreground);
+  color: inherit;
   background-color: transparent;
 }
 

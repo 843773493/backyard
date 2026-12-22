@@ -51,3 +51,19 @@ export function shellArgs() {
   }
   return ["-i"];
 }
+
+export function terminalToolsDirectory() {
+  const root = process.env.BACKYARD_PROJECT_ROOT;
+  if (!root || !path.isAbsolute(root)) throw new Error("终端插件缺少本机产品运行时根目录");
+  return path.join(root, "out", "native", "ripgrep");
+}
+
+export function terminalPtyEnvironment() {
+  const toolsDirectory = terminalToolsDirectory();
+  const env = { ...process.env, BACKYARD_TERMINAL_TOOLS_DIR: toolsDirectory, TERM: "xterm-256color" };
+  const pathKey = process.platform === "win32"
+    ? Object.keys(env).find(key => key.toUpperCase() === "PATH") ?? "Path"
+    : "PATH";
+  env[pathKey] = [toolsDirectory, env[pathKey]].filter(Boolean).join(path.delimiter);
+  return env;
+}

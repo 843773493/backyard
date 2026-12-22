@@ -142,6 +142,7 @@ class TerminalPluginClient:
             self._http_client = AsyncClient(timeout=DEFAULT_TERMINAL_REQUEST_TIMEOUT_SECONDS,
                 trust_env=False, follow_redirects=False, verify=auxiliary_service_tls_context())
         headers = plugin_headers(binding, streaming=True)
+        stage = "打开订阅"
         try:
             async with self._http_client.stream("GET", self._connection.resolve_gateway_url() + path,
                 params=plugin_query(binding),
@@ -152,6 +153,7 @@ class TerminalPluginClient:
                 response.raise_for_status()
                 if not response.headers.get("content-type", "").startswith("application/x-ndjson"):
                     raise self._protocol_error("changes.content_type", response.headers.get("content-type"))
+                stage = "读取事件"
                 async for line in response.aiter_lines():
                     event = json.loads(line)
                     if not isinstance(event, dict):
@@ -176,9 +178,10 @@ class TerminalPluginClient:
             raise TerminalRequestError(method="GET", path=path, status=error.response.status_code,
                 response_body=error.response.content.decode("utf-8", errors="replace")) from error
         except TimeoutException as error:
-            raise TimeoutError("终端状态事件流超过心跳等待期限") from error
+            raise TimeoutError(f"终端状态事件流超时（{stage}，{type(error).__name__}）") from error
         except RequestError as error:
-            raise ConnectionError("终端状态事件流断开；请查看工作区终端服务日志") from error
+            raise ConnectionError(f"终端状态事件流断开（{stage}，{type(error).__name__}）；"
+                                  "请查看 Gateway 和终端服务日志") from error
         raise ConnectionError("终端状态事件流已结束")
 
     async def read_terminal(self, terminal_id: str) -> dict[str, object]:

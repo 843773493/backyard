@@ -32,6 +32,8 @@ from app.domain.itemized.plans.request import ContextRequestPlan
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.selection import ContextSelectionEntry
 from app.domain.itemized.serde.registry import parse_context_ref
+from app.prompting import internal_message_factory
+from app.prompting.validation import validate_internal_message
 from app.services.mapping.itemized.canonical_langchain import (
     project_canonical_items,
     project_derived_summary_message,
@@ -146,11 +148,13 @@ def project_sealed_prefix(
                 raise ValueError("source-mismatch: compiled root 正文与 provenance 不一致")
             if blocks:
                 block = blocks[index]
-                if (block.source_identity, block.source_kind, block.name, block.revision, block.body,
+                if (block.source_identity, block.source_kind, block.name, block.body,
                     block.root_placement, block.representation) != (
-                    provenance.source_identity, provenance.source_kind, provenance.name, provenance.revision,
+                    provenance.source_identity, provenance.source_kind, provenance.name,
                     body, "root_eligible", "full",
-                ) or block.operation not in {"activate", "restore"}:
+                ) or block.operation not in {"activate", "restore"} or (
+                    root.source_protocol != 4 and block.revision != provenance.revision
+                ):
                     raise ValueError("source-mismatch: compiled root 来源块与 provenance 不一致")
             root_bodies.append(body)
             used.add(selection_ref_identity(entry.ref))
@@ -165,9 +169,9 @@ def project_sealed_prefix(
         if frame.role != "tool":
             tool_group.clear()
             tool_replies.clear()
-        if frame.source_protocol is not None:
-            for block in parse_source_blocks(frame.content, expected_version=frame.source_protocol):
-                replacements.record(block)
+        blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol) if frame.source_protocol is not None else ()
+        for block in blocks:
+            replacements.record(block)
         ref = frame.item_refs[0]
         if frame.role == "system":
             if root is None or frame.content != root.content:
@@ -197,7 +201,6 @@ def project_sealed_prefix(
             used.add(selection_ref_identity(entry.ref))
             continue
         if ref.ref_type == "source_item":
-            blocks = parse_source_blocks(frame.content, expected_version=frame.source_protocol) if frame.source_protocol is not None else ()
             if blocks and len(blocks) != len(frame.item_refs):
                 raise ValueError("source-mismatch: 来源块与有序 item 引用数量不一致")
             validated = []
@@ -214,11 +217,12 @@ def project_sealed_prefix(
                 body = resolve_selected_request_body(contributions, entry, bodies)
                 if blocks:
                     block = blocks[index]
-                    if (block.source_identity, block.source_kind, block.revision,
+                    if (block.source_identity, block.source_kind,
                         block.source_tracking_at_seal, block.root_placement) != (
-                        member.source_identity, source.source_kind, member.source_revision,
+                        member.source_identity, source.source_kind,
                         member.source_tracking_at_seal, source.root_placement,
-                    ) or canonical_json_bytes(block.body) != canonical_json_bytes(body):
+                    ) or (frame.source_protocol != 4 and block.revision != member.source_revision
+                          ) or canonical_json_bytes(block.body) != canonical_json_bytes(body):
                         raise ValueError("source-mismatch: source 来源块与 sealed 正文或绑定不一致")
                 elif canonical_json_bytes(body) != canonical_json_bytes(frame.content):
                     raise ValueError("source-mismatch: source wire frame 与 sealed 正文不一致")
@@ -283,9 +287,15 @@ def project_sealed_prefix(
                             "source-mismatch: Chat source frame 包含无法编码的 user text block: "
                             f"{ref.ref_id}[{index}]"
                         )
+            metadata = {"internal": True, "context_source_protocol": frame.source_protocol}
+            if source.contribution_kind == "csm_protocol_update":
+                if frame.source_protocol is not None or source.source_kind != "csm_protocol":
+                    raise ValueError("source-mismatch: CSM 协议说明更新必须来自独立 R10 来源帧")
+                metadata = internal_message_factory.metadata_for(kind="csm_protocol_update")
+                validate_internal_message(content, metadata)
             messages.append(HumanMessage(
                 content=content,
-                id=ref.ref_id, response_metadata={"internal": True, "context_source_protocol": frame.source_protocol},
+                id=ref.ref_id, response_metadata=metadata,
             ))
             used.add(("request_only", ref.ref_id, plan.thread_id))
             continue

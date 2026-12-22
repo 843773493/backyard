@@ -287,7 +287,7 @@ async def test_untrack_freezes_original_registration_not_current_catalog(source_
     assert result["append_status"] == "none"
     # 未向上下文追加任何新 item,也未读取 source。
     assert manager.prepare_pending() is None
-    assert manager.observe("skill:shared", "workspace body\n").status == "not_tracked"
+    assert manager.observe("skill:shared", "workspace body\n", revision=_revision("workspace body\n")).status == "not_tracked"
     assert binding.display_uri in json.dumps(result)
 
 
@@ -298,7 +298,7 @@ async def test_explicit_snapshot_supersedes_pending_tracked_revision(skill_contr
     assert json.loads(await skill_load.ainvoke({"name": "shared", "mode": "tracked"}))[
         "tracked"
     ] is True
-    manager.observe("skill:shared", "workspace v2\n").require_tracked()
+    manager.observe("skill:shared", "workspace v2\n", revision=_revision("workspace v2\n")).require_tracked()
 
     # 本次 snapshot 采用调用冻结的旧版本，并停止 tracking、替换未封存候选。
     result = json.loads(await skill_load.ainvoke({"name": "shared"}))

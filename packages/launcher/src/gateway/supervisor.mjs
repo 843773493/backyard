@@ -50,12 +50,16 @@ export function gatewayEndpoint(distribution, environment = process.env, edition
 export async function waitForGateway({
   fetchImpl = fetch,
   url,
+  expectedPid,
   timeoutMs = LAUNCHER_STARTUP_TIMEOUT_MS,
   intervalMs = 250,
   signal,
 }) {
   if (typeof url !== "string" || url.length === 0) {
     throw new TypeError("Gateway 健康检查 URL 必须是非空字符串");
+  }
+  if (!Number.isSafeInteger(expectedPid) || expectedPid <= 0) {
+    throw new TypeError("Gateway 就绪检查必须绑定已启动进程的 PID");
   }
   signal?.throwIfAborted();
   const deadlineMonotonicMs = performance.now() + timeoutMs;
@@ -64,7 +68,7 @@ export async function waitForGateway({
     signal?.throwIfAborted();
     const remainingMs = deadlineMonotonicMs - performance.now();
     if (remainingMs <= 0) break;
-    let ready = false;
+    let reportedPid;
     const requestController = new AbortController();
     const requestTimer = setTimeout(() => {
       requestController.abort(new Error("Gateway 健康请求超过就绪期限"));
@@ -75,13 +79,11 @@ export async function waitForGateway({
           ? requestController.signal
           : AbortSignal.any([signal, requestController.signal]),
       });
-      // 就绪只观察状态码；持续输出的正文也必须释放。
-      await response.body?.cancel();
-      if (performance.now() >= deadlineMonotonicMs) {
-        lastError = new Error("Gateway 健康响应超过就绪期限");
-      } else if (response.ok) {
-        ready = true;
+      if (response.ok) {
+        const health = await response.json();
+        reportedPid = health?.data?.process_id ?? null;
       } else {
+        await response.body?.cancel();
         lastError = new Error(`HTTP ${response.status} ${response.statusText}`);
       }
     } catch (error) {
@@ -91,7 +93,16 @@ export async function waitForGateway({
       requestController.abort();
     }
     signal?.throwIfAborted();
-    if (ready) return;
+    if (reportedPid !== undefined) {
+      if (performance.now() >= deadlineMonotonicMs) {
+        lastError = new Error("Gateway 健康响应超过就绪期限");
+      } else if (reportedPid !== expectedPid) {
+        const actual = Number.isSafeInteger(reportedPid) ? reportedPid : "未知";
+        throw new Error(`Gateway 端口已由其它实例响应: ${url}，预期 PID ${expectedPid}，响应 PID ${actual}`);
+      } else {
+        return;
+      }
+    }
     const retryDelayMs = Math.min(intervalMs, Math.ceil(deadlineMonotonicMs - performance.now()));
     if (retryDelayMs > 0) {
       try {
@@ -471,6 +482,7 @@ export async function superviseGateway({
         waitForGateway({
           fetchImpl,
           url: `http://${endpoint.host}:${childPort}/api/gateway/health`,
+          expectedPid: child.pid,
           signal: readinessController.signal,
         }),
         exitResult.then(({ code, signal, error }) => {

@@ -327,12 +327,12 @@ async def test_team_tool_policy_reload_preserves_ordinary_root_and_old_seals(
                 block = blocks[-1]
                 assert isinstance(block.body, str)
                 if block.representation == "unified_diff":
-                    assert block.base_revision is not None
-                    assert apply_source_unified_diff(guidance_versions[block.base_revision], block.body) == content
+                    assert revision.previous_revision is not None
+                    assert apply_source_unified_diff(guidance_versions[revision.previous_revision], block.body) == content
                 else:
                     assert block.body == content
                 assert block.source_tracking_at_seal == "tracked"
-                guidance_versions[block.revision] = content
+                guidance_versions[revision.revision] = content
                 if revision.decision_id.startswith("source-rebuild:"):
                     assert revision.expected_control_revision is not None
                 assert control[revision.source_id].tracking_status == "tracked"

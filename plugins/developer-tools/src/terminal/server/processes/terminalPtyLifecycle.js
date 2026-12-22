@@ -1,6 +1,6 @@
 import { isProcessSessionEmpty, readProcessStat, terminateProcessTree } from "@backyard/plugin-sdk/process-lifecycle";
 import { IsolatedPtyProcess } from "./isolatedPtyProcess.js";
-import { resolveTerminalCwd, recordTerminalFailure } from "./terminalEnvironment.js";
+import { resolveTerminalCwd, recordTerminalFailure, terminalPtyEnvironment } from "./terminalEnvironment.js";
 import { normalizeExitCode } from "../terminalExitCode.js";
 
 const CONFIRMED_STOP_RESULTS = new Set(["terminated", "force_killed", "missing"]);
@@ -27,6 +27,7 @@ export class TerminalPtyLifecycle {
     isolatedPty.onData((data, cols, rows) => this.session.handlePtyOutput(data, cols, rows));
     let resolvedCwd = null;
     try {
+      const env = terminalPtyEnvironment();
       resolvedCwd = await resolveTerminalCwd(this.session.manager.workspaceRoot, this.session.cwdRelative);
       await isolatedPty.start({
         command: this.session.command,
@@ -35,10 +36,7 @@ export class TerminalPtyLifecycle {
           cwd: resolvedCwd,
           cols: this.session.cols,
           rows: this.session.rows,
-          env: {
-            ...process.env,
-            TERM: "xterm-256color",
-          },
+          env,
         },
       });
     } catch (error) {

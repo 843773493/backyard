@@ -122,9 +122,7 @@ def audit_sealed_requests(
                 if (ref["session_id"], ref["thread_id"]) != (session, thread):
                     continue
                 call = ref["callback_model_call_id"]
-                registration = read_registration(
-                    connection, session, thread, ref["attempt_key"], read_shared_items=read_inherited_items,
-                )
+                registration = read_registration(connection, session, thread, ref["attempt_key"])
                 snapshot = registration.sealed_snapshot
                 assert snapshot is not None and snapshot.seal_binding is not None
                 expected_ref = SealedContextDispatchRef.from_snapshot(

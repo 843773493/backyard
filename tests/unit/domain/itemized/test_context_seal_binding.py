@@ -163,7 +163,7 @@ def test_grouped_seal_keeps_order_and_independent_tracking(binding):
         ))
     content = render_source_blocks(tuple(blocks))
     state = binding.prefix.state
-    frame = ProviderProfileItemFrame(2, state.provider_profile, "user", "text", content, members, source_protocol=3)
+    frame = ProviderProfileItemFrame(2, state.provider_profile, "user", "text", content, members, source_protocol=4)
     state = append_items(state, (frame,), desired_provider_profile=state.provider_profile,
                          desired_tool_compatibility_key=state.tool_compatibility_key)
     grouped = replace(binding, prefix=seal_assembly(state, assembly_id="grouped"), previous_assembly_id=binding.prefix.assembly_id)
@@ -201,13 +201,13 @@ def test_new_seal_distinguishes_source_tracking_from_canonical(binding):
     )
     updated = replace(binding, prefix=seal_assembly(state, assembly_id="new-version"), previous_assembly_id=binding.prefix.assembly_id)
     raw = json.loads(json.dumps(context_seal_binding_to_dict(updated)))
-    assert raw["format_version"] == 4
+    assert raw["format_version"] == 5
     assert [frame["item_refs"][0]["source_tracking_at_seal"] for frame in raw["prefix"]["state"]["frames"]] == ["tracked", None, "untracked"]
     assert b'"tracking_state"' not in canonical_json_bytes(raw)
     assert context_seal_binding_from_dict(raw) == updated
 
 
-@pytest.mark.parametrize("version", [None, 1, 5, True, "2", 2.0])
+@pytest.mark.parametrize("version", [None, 1, 6, True, "2", 2.0])
 def test_seal_codec_rejects_unknown_explicit_versions(binding, version):
     raw = context_seal_binding_to_dict(binding)
     raw["format_version"] = version

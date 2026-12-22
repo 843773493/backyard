@@ -62,8 +62,26 @@ class ContextSourceActivationMixin:
         elif binding.prefix.state.epoch.ordinal != 1 or binding.prefix.parent is not None:
             raise ItemSchemaError("context-seal-epoch-conflict: 首个 assembly 必须是 initial epoch")
         latest_skill_selections: dict[str, int] | None = None
-        selected_source_versions: set[tuple[str | None, str | None]] | None = None
-        selected_frames_indexed = False
+        inherited_count = len(previous_binding.prefix.state.frames) if (
+            previous is not None and (snapshot.session_id, snapshot.thread_id) == (previous.session_id, previous.thread_id)
+            and current_epoch == previous_epoch
+        ) else 0
+        selected_updates, effective_versions = set(), {}
+        if binding.source_revisions:
+            if inherited_count:
+                selected_updates = {
+                    (ref.ref_id, ref.source_identity, ref.source_revision)
+                    for frame in binding.prefix.state.frames[inherited_count:] for ref in frame.item_refs
+                }
+            else:
+                # 新 epoch 以完整 root 和有序尾部定义当前有效版本，包括继承的原应用位置。
+                if binding.root is not None:
+                    effective_versions.update((ref.source_identity, ref.revision) for ref in binding.root.sources)
+                effective_versions.update(
+                    (ref.source_identity, ref.source_revision)
+                    for frame in binding.prefix.state.frames if frame.role == "user"
+                    for ref in frame.item_refs if ref.ref_type == "source_item" and ref.source_identity is not None
+                )
         for source in binding.source_revisions:
             row = connection.execute(
                 f"SELECT {_SELECT_COLUMNS} FROM {_TABLE_NAME} "
@@ -121,21 +139,11 @@ class ContextSourceActivationMixin:
                     "context-source-seal-conflict: observed/applied revision 已变化: "
                     + source.source_id
                 )
-            # 同一 seal 的前缀不可变，按身份与版本一次索引，避免逐来源重扫历史。
-            # root 已命中时不遍历 frame；没有普通来源回执时也不建立索引。
-            if selected_source_versions is None:
-                selected_source_versions = {
-                    (provenance.source_identity, provenance.revision)
-                    for provenance in (() if binding.root is None else binding.root.sources)
-                }
-            identity = (source.source_id, source.revision)
-            if identity not in selected_source_versions and not selected_frames_indexed:
-                selected_source_versions.update(
-                    (ref.source_identity, ref.source_revision)
-                    for frame in binding.prefix.state.frames for ref in frame.item_refs
-                )
-                selected_frames_indexed = True
-            if identity not in selected_source_versions:
+            selected = (
+                (source.decision_id, source.source_id, source.revision) in selected_updates if inherited_count
+                else effective_versions.get(source.source_id) == source.revision
+            )
+            if not selected:
                 raise ItemSchemaError(
                     "context-source-seal-conflict: applied source 没有真实 selected frame: "
                     + source.source_id

@@ -462,53 +462,43 @@ async def test_deltas_for_next_model_call_are_not_appended_to_previous_call(
 
 
 @pytest.mark.asyncio
-async def test_stale_provider_run_id_is_bound_to_current_model_call(stream_writer) -> None:
-    writer = stream_writer()
-    item_sink = AsyncMock()
-    runtime = MessageStreamRuntime(
-        writer,
-        canonical_item_sink=item_sink,
-        canonical_turn_id="turn_1",
-    )
-
+async def test_late_provider_delta_does_not_enter_next_model_call(
+    runtime: MessageStreamRuntime, item_sink: AsyncMock,
+) -> None:
     await runtime.start_model("model_1", "test")
     await runtime.accept_message_chunk(
         AIMessageChunk(
-            content=[
-                {
-                    "id": "first-part",
-                    "index": 0,
-                    "type": "reasoning_content",
-                    "reasoning_content": "第一轮",
-                }
-            ]
+            content=[{"id": "part", "index": 0, "type": "reasoning_content", "reasoning_content": "第一轮"}],
         ),
         model_call_id="model_1",
     )
     await runtime.finish_model()
 
     await runtime.start_model("model_2", "test")
-    for text in ("第二轮第一段", "第二轮第二段"):
+    for model_call_id, text in (
+        ("model_2", "第二轮第一段"),
+        ("model_1", "第一轮迟到片段"),
+        ("model_2", "第二轮第二段"),
+    ):
         await runtime.accept_message_chunk(
             AIMessageChunk(
-                content=[
-                    {
-                        "id": "second-part",
-                        "index": 0,
-                        "type": "reasoning_content",
-                        "reasoning_content": text,
-                    }
-                ]
+                content=[{"id": "part", "index": 0, "type": "reasoning_content", "reasoning_content": text}],
             ),
-            # 某些 provider hook 在工具循环中错误复用上一层 run id。
-            model_call_id="model_1",
+            model_call_id=model_call_id,
         )
     await runtime.finish_model()
 
     assert len(item_sink.await_args_list) == 2
-    second_items = item_sink.await_args_list[1].args[0]
-    assert second_items[0].payload == "第二轮第一段第二轮第二段"
-    assert second_items[0].producer_ref["invocation_id"] == "model_2"
+    (first_item,), (second_item,) = [call.args[0] for call in item_sink.await_args_list]
+    assert (first_item.producer_ref["invocation_id"], first_item.payload) == ("model_1", "第一轮")
+    assert (second_item.producer_ref["invocation_id"], second_item.payload) == (
+        "model_2", "第二轮第一段第二轮第二段",
+    )
+    assert [
+        (call.kwargs["model_call_id"], call.args[1]["text"])
+        for call in runtime.writer.commit.await_args_list
+        if call.args[0] == "block.delta"
+    ] == [("model_1", "第一轮"), ("model_2", "第二轮第一段"), ("model_2", "第二轮第二段")]
 
 
 @pytest.mark.asyncio

@@ -136,6 +136,7 @@ interface BuildVisibleFileTreeRowsOptions {
   workspaceRootPath: string;
   filesystemRootPath: string;
   filesystemLabel: string;
+  revealedRoot?: { path: string; label: string };
 }
 
 export function buildVisibleFileTreeRows({
@@ -149,6 +150,7 @@ export function buildVisibleFileTreeRows({
   workspaceRootPath,
   filesystemRootPath,
   filesystemLabel,
+  revealedRoot,
 }: BuildVisibleFileTreeRowsOptions): WorkspaceFileTreeRow[] {
   const rows: WorkspaceFileTreeRow[] = [];
   const nodeMatchesSearch = searchMatcher
@@ -291,5 +293,6 @@ export function buildVisibleFileTreeRows({
     "workspace",
   );
   appendRoot(filesystemRootPath, filesystemLabel, filesystemLabel, null, "filesystem");
+  if (revealedRoot) appendRoot(revealedRoot.path, revealedRoot.label, revealedRoot.label, null, "filesystem");
   return rows;
 }

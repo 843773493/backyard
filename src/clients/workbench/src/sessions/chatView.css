@@ -1,6 +1,7 @@
 .thread-history-host { height: 100%; min-height: 0; }
 .react-session-content { height: 100%; min-height: 0; }
 .native-thread-conversation { height: 100%; display: flex; flex-direction: column; min-height: 0; overflow: clip; }
+:host-context(.backyard-theme-composer-ornament) .native-thread-conversation { isolation: isolate; }
 .native-thread-conversation .chat-panel { flex: 1; min-height: 0; }
 .native-thread-conversation .composer { flex: 0 0 auto; }
 .native-thread-toolbar { container: bkyd-action-toolbar / inline-size; display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; min-height: var(--backyard-thread-toolbar-height); padding: 0 8px; border-bottom: var(--bkyd-surface-border); background: var(--bkyd-workspace-header-background); }

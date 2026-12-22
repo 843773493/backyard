@@ -78,9 +78,11 @@ async def test_prepare_preserves_skill_selection_across_seal_and_restart(
         manager = ContextSourceManager(owner=owner, control_state_port=saver)
     selected = prepare("skill-batch-selected")
     unchanged = prepare("skill-batch-unchanged")
-    blocks = [block for frame in selected.seal_binding.prefix.state.frames if frame.source_protocol is not None
-              for block in parse_source_blocks(frame.content) if block.source_identity in selected_ids]
-    assert [(block.source_identity, block.revision, block.body) for block in blocks] == [
+    blocks = [(ref, block) for frame in selected.seal_binding.prefix.state.frames
+              if frame.role == "user" and frame.source_protocol is not None
+              for ref, block in zip(frame.item_refs, parse_source_blocks(frame.content), strict=True)
+              if block.source_identity in selected_ids]
+    assert [(block.source_identity, ref.source_revision, block.body) for ref, block in blocks] == [
         ("skill:" + frozen.entries[name].entry_identity, frozen.entries[name].activation_revision, frozen.entries[name].body)
         for name in names
     ]

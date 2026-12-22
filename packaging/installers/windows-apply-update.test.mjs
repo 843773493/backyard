@@ -33,7 +33,7 @@ test.skipIf(process.platform === "win32")("在线更新只读取当前用户对�
     ["insiders", "Backyard Insiders"],
   ]) {
     writeFileSync(path.join(runtime, ".backyard-update-trust.json"), JSON.stringify({
-      channel: edition, edition, protocol: 1, public_key: "unused", base_url: "https://example.test/",
+      channel: edition, edition, protocol: 1, public_key: "unused",
     }));
     const result = Bun.spawnSync([process.execPath, worker, "invalid-plan", "--prepare"], {
       cwd: root, timeout: 10_000, env: { ...process.env, SystemRoot: systemRoot,
@@ -76,7 +76,7 @@ test.skipIf(process.platform === "win32" || !existsSync(python))(
     write(path.join(installed, ".backyard-components.ini"),
       `[installation]\ntarget=windows-x64\nprotocol=1\nversion=1.2.3\ncommit=${"a".repeat(40)}\ngeneration=${from}\n`);
     write(path.join(installed, ".backyard-update-trust.json"), JSON.stringify({
-      channel: "test", protocol: 1, public_key: "unused", base_url: "https://example.test/",
+      channel: "test", protocol: 1, public_key: "unused",
     }));
     write(path.join(backyardHome, "state", "launcher.lock"), JSON.stringify({
       pid: 123, version: "1.2.3", manifest_path: path.join(installed, "runtime-manifest.json"),

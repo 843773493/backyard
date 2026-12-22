@@ -36,6 +36,7 @@
   --bkyd-menu-background: var(--vscode-menu-background);
   --bkyd-menu-foreground: var(--vscode-menu-foreground);
   --bkyd-code-background: var(--vscode-backyard-codeBackground);
+  --bkyd-code-foreground: var(--vscode-backyard-codeForeground);
   --bkyd-text-primary: var(--vscode-backyard-surface-foreground);
   --bkyd-text-muted: var(--vscode-descriptionForeground);
   --bkyd-text-disabled: var(--vscode-disabledForeground);

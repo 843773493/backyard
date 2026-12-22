@@ -194,11 +194,10 @@ jobs:
 
           windows=artifacts/backyard-windows-x64-unsigned
           linux=artifacts/backyard-linux-x64-unsigned
-          default_source="$(bun -e 'import { DEFAULT_COMPONENT_ORIGIN } from "./packages/launcher/src/configuration/component-manifest.mjs"; console.log(DEFAULT_COMPONENT_ORIGIN)')"
-          jq -e --arg commit "$release_commit" --arg version "${RELEASE_TAG#v}" --arg source "$default_source" '
+          jq -e --arg commit "$release_commit" --arg version "${RELEASE_TAG#v}" '
             .version == $version and .commit == $commit and .edition == "stable" and
             .platform == "win32" and .arch == "x64" and
-            .updateTrust.channel == "stable" and .updateTrust.base_url == $source and (.installers | length == 1)
+            .updateTrust.channel == "stable" and (.installers | length == 1)
           ' "$windows/release.json" >/dev/null
           cmp <(jq -er '.updateTrust.public_key' "$windows/release.json" | openssl pkey -pubin -outform DER) \
               <(printf '%s\n' "$PUBLIC_KEY" | openssl pkey -pubin -outform DER)

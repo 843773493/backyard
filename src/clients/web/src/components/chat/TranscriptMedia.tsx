@@ -68,26 +68,28 @@ export function TranscriptMediaViewer({ kind, name, source, error, onClose, gall
 }
 
 /** 正文媒体复用悬浮查看器；文件打开动作由实际来源提供。 */
-export function TranscriptMedia({ kind = "image", source, name, title, onError, actions = [] }: {
+export function TranscriptMedia({ kind = "image", source, name, title, onError, actions }: {
   kind?: Exclude<MessageMediaKind, "file">;
   source: string;
   name: string;
   title?: string;
   onError?: () => void;
-  actions?: readonly ChatItemMenuAction[];
+  actions?: () => Promise<ChatItemMenuAction[]>;
 }) {
   const [open, setOpen] = useState(false);
   const player = useRef<HTMLMediaElement | null>(null);
   const preview = () => { player.current?.pause(); setOpen(true); };
   const label = t("chat.media.preview", name);
-  const menu = useChatItemMenu(() => [
+  const menu = useChatItemMenu(() => {
+    const mediaActions: ChatItemMenuAction[] = [
     { id: "previewMedia", label: t("chat.media.previewMenu"), tooltip: label, run: preview },
-    ...actions,
     ...(/^https?:\/\//i.test(source) || source.startsWith("//") ? [{
       id: "openOriginal", label: t("chat.media.openOriginal"), tooltip: t("chat.media.openOriginalHint"),
       run: () => { window.open(source, "_blank", "noopener,noreferrer"); },
     }] : []),
-  ]);
+    ];
+    return actions ? actions().then(items => [...mediaActions, ...items]) : mediaActions;
+  });
   return <>
     {kind === "image" ? <img {...menu} src={source} alt={name} title={title} loading="lazy" onError={onError}
       className="transcript-preview-image" role="button" tabIndex={0} aria-label={label}

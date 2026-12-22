@@ -58,12 +58,12 @@ RUN chmod 755 /usr/local/bin/backyard-development-target-entrypoint \
         'set -eu' \
         'repository=/opt/backyard-dev/repository' \
         'manifest="$repository/out/development-runtime/runtime-manifest.json"' \
-        'test -f "$manifest" || { echo "backyard: 开发 runtime manifest 尚未生成，请先启动 development profile" >&2; exit 1; }' \
+        'test -f "$manifest" || { echo "bkyd: 开发 runtime manifest 尚未生成，请先启动 development profile" >&2; exit 1; }' \
         'export BACKYARD_RUNTIME_MANIFEST="$manifest"' \
         'export BACKYARD_HOME="${BACKYARD_HOME:-/home/backyard/.backyard-dev}"' \
         'exec node "$repository/packages/launcher/bin/bkyd.mjs" "$@"' \
-        > /usr/local/bin/backyard \
-    && chmod 755 /usr/local/bin/backyard
+        > /usr/local/bin/bkyd \
+    && chmod 755 /usr/local/bin/bkyd
 
 WORKDIR /opt/backyard-dev/repository
 EXPOSE 22 8011 8013 8016

@@ -19,6 +19,7 @@ import {
 
 function fakeChild() {
   const child = new EventEmitter();
+  child.pid = process.pid + 1;
   child.exitCode = null;
   child.signalCode = null;
   child.killedWith = [];
@@ -278,11 +279,7 @@ describe("gateway supervisor", () => {
         }, 20);
         return ownedProcessFixture(child);
       },
-      fetchImpl: async () => ({
-        ok: true,
-        status: 200,
-        statusText: "OK",
-      }),
+      fetchImpl: async () => Response.json({ data: { process_id: child.pid } }),
       logger: createRuntimeLogger("launcher", "test", { write: (value) => output.push(value) }),
       gatewayStdout: { write: (value) => gatewayOutput.push(value) },
       gatewayStderr: { write: (value) => gatewayOutput.push(value) },
@@ -318,7 +315,7 @@ describe("gateway supervisor", () => {
       },
       fetchImpl: async (url) => {
         healthUrls.push(url);
-        return { ok: true, status: 200, statusText: "OK" };
+        return Response.json({ data: { process_id: child.pid } });
       },
       logger: createRuntimeLogger("launcher", "test", { write() {} }),
       processObject,
@@ -366,7 +363,7 @@ describe("gateway supervisor", () => {
       fetchImpl: async () =>
         children.length === 1
           ? { ok: false, status: 503, statusText: "pending failed" }
-          : { ok: true, status: 200, statusText: "OK" },
+          : Response.json({ data: { process_id: children.at(-1).child.pid } }),
       logger: createRuntimeLogger("launcher", "test", { write: (value) => output.push(String(value)) }),
       processObject: new EventEmitter(),
     });
@@ -409,7 +406,7 @@ for (const scenario of ["desktop-close", "desktop-error", "gateway-close"]) {
       runtime: { ...runtime, distribution: "standalone", desktopExecutable: "/installed/runtime/desktop/backyard.exe" },
       environment: {}, processObject: new EventEmitter(),
       logger: createRuntimeLogger("launcher", "test", { write() { return true; } }),
-      fetchImpl: async () => { ready = true; return { ok: true, status: 200 }; },
+      fetchImpl: async () => { ready = true; return Response.json({ data: { process_id: gateway.pid } }); },
       spawnProcess([command, ...args], options) {
         calls.push({ command, args, options });
         return ownedProcessFixture(gateway);

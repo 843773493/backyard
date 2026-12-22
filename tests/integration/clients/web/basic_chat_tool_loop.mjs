@@ -828,7 +828,9 @@ try {
     await button.click({ delay: fromMenu ? 120 : 0 });
     const response = await binding;
     expect(response.ok()).toBe(true);
-    expect(new URL(response.url()).searchParams.get("path")).toBe(filename);
+    const path = new URL(response.url()).searchParams.get("path");
+    expect(path).toMatch(/^backyard:\/\//u);
+    expect(decodeURIComponent(path.split("/").at(-1))).toBe(filename);
     const file = await download;
     expect(file.suggestedFilename()).toBe(filename);
     const bytes = await readFile(await file.path());

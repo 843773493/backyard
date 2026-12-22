@@ -492,9 +492,7 @@ async def test_disabled_sealed_call_commits_failure_and_releases_qualification_b
                     update, = _wire_guidance(next_messages[len(followup):])
                     assert _wire_guidance(next_messages[-1:]) == [update]
                 assert update.representation == "unified_diff"
-                assert update.base_revision == old.revision and update.revision != old.revision
-                assert any(ref.source_identity == MCP_GUIDANCE_SOURCE_ID and ref.revision == old.revision
-                           for ref in update.replaces)
+                assert update.base_revision is None and update.revision is None and not update.replaces
                 updated = json.loads(apply_source_unified_diff(old.body, update.body))
                 assert updated["automatic_definitions"] == [
                     entry for entry in previous_tools if entry["tool_name"] != "mcp__schema__probe"

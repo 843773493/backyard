@@ -119,6 +119,7 @@ async def test_installed_theme_hot_switch_and_restore(request: pytest.FixtureReq
                     capture_output=True, timeout=BROWSER_SUITE_TIMEOUT_SECONDS, env={**os.environ, **temporary, **replay.environment,
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                     "BACKYARD_THEME_UI_FIXTURE": json.dumps({"baseUrl": f"http://127.0.0.1:{port}",
+                        "cdpPort": integration_ports_for_file(Path(request.node.path)).port(21),
                         "gatewayId": gateway_id, "artifacts": str(context.artifacts_dir), "updates": updates, "initialVersion": version,
                         "performanceBaseline": os.getenv("BACKYARD_THEME_PERFORMANCE_BASELINE") == "1",
                         "userImage": str(Path.cwd() / "plugins/alpine-lake/foliage-vine-cap.png"),

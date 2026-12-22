@@ -6,7 +6,7 @@ interface AvailableUpdate {
   bytes: number;
 }
 
-export function readWindowsDefaultUpdateSource(root: string): Promise<string>;
+export const DEFAULT_COMPONENT_ORIGIN: string;
 
 export function checkWindowsUpdate(root: string, settings?: { signal?: AbortSignal; source?: URL | null }): Promise<AvailableUpdate
   | { status: 'current'; installed: { version: string } }

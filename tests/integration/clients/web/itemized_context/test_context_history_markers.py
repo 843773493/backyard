@@ -96,7 +96,7 @@ async def test_interrupt_continue_and_reopen_context_markers(
         if not isinstance(message.get("content"), str) or not message["content"].startswith('<context_sources '):
             continue
         packet = parse_root_section(message["content"], tag="context_sources")
-        assert packet["protocol"] == "backyard-context-sources:v3"
+        assert packet["protocol"] == "backyard-context-sources:v4"
         injected.update({source["source_identity"]: (message["role"], source["body"]) for source in packet["sources"]})
         source_positions.update({source["source_identity"]: index for source in packet["sources"]})
     assert injected["instruction:agent-instructions"] == ("system", "CONTEXT_MARKER_SYSTEM：完整保留系统来源。")

@@ -632,6 +632,15 @@ class WorkspaceFileContentDTO(BaseModel):
     revision: str
 
 
+class WorkspaceFileReferenceTargetDTO(BaseModel):
+    path: WorkspaceFileURI
+    kind: Literal["file", "directory"]
+    root_label: str | None = None
+    preview: WorkspaceFileContentDTO | None = None
+    previewable: bool
+    native_reveal: bool
+
+
 class WorkspaceFileUpdateRequest(BaseModel):
     content: str
     expected_revision: str = Field(

@@ -27,23 +27,25 @@ export async function previewComposerFrame({ page, artifacts, sessionId, modelUr
     await thread.getByTestId('composer-send').click({ trial: true });
     const geometry = await composer.evaluate(node => {
       const frame = node.querySelector('.composer-ornament');
-      const leaves = getComputedStyle(frame, '::after');
+      const backdrop = node.previousElementSibling;
+      const leaves = getComputedStyle(backdrop, '::after');
       return { composer: node.getBoundingClientRect().toJSON(), frame: frame.getBoundingClientRect().toJSON(),
+        backdrop: backdrop.getBoundingClientRect().toJSON(),
         input: node.querySelector('[data-testid="composer-input"]').getBoundingClientRect().toJSON(),
         leavesWidth: parseFloat(leaves.width), leavesHeight: parseFloat(leaves.height), leavesCenter: parseFloat(leaves.left),
-        band: frame.querySelector('.composer-ornament-band.top').getBoundingClientRect().toJSON(),
+        band: backdrop.querySelector('.composer-ornament-band.top').getBoundingClientRect().toJSON(),
         bottomBands: [...frame.querySelectorAll('.composer-ornament-band:is(.bottom-left, .bottom-right)')]
           .map(band => band.getBoundingClientRect().toJSON()),
         topEdging: frame.querySelector('.composer-ornament-edging.top').getBoundingClientRect().toJSON(),
-        cap: frame.querySelector('.composer-ornament-cap').getBoundingClientRect().toJSON(),
+        cap: backdrop.querySelector('.composer-ornament-cap').getBoundingClientRect().toJSON(),
         repeat: getComputedStyle(frame.querySelector('.composer-ornament-body')).backgroundRepeat,
       };
     });
     assert(Math.abs(geometry.leavesWidth / geometry.leavesHeight - 772 / 275) < .01);
-    assert(Math.abs(geometry.leavesCenter - geometry.frame.width / 2) < 1);
+    assert(Math.abs(geometry.leavesCenter - geometry.backdrop.width / 2) < 1);
     assert(geometry.input.top >= Math.max(geometry.band.bottom, geometry.topEdging.bottom), '输入文字必须避开顶部藤蔓与细藤边');
     assert(geometry.input.top - geometry.topEdging.bottom <= 16, '细藤边与输入行之间应保持紧凑');
-    assert(Math.abs(geometry.band.width / geometry.frame.width - .8) < .001);
+    assert(Math.abs(geometry.band.width / geometry.backdrop.width - .8) < .001);
     assert.equal(geometry.bottomBands.length, 2);
     for (const band of geometry.bottomBands) {
       assert(Math.abs(band.width / geometry.frame.width - .2) < .001, '两侧横藤各占 Composer 装饰宽度的 20%');

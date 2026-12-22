@@ -11,7 +11,9 @@ from backyard_process_runtime import process_supervisor_path, spawn_owned_proces
 from app.core.env import get_project_root
 
 
-def capture_ssh_command(command: list[str], *, timeout: float = 10) -> subprocess.CompletedProcess[str]:
+def capture_ssh_command(
+    command: list[str], *, timeout: float = 10, encoding: str | None = None,
+) -> subprocess.CompletedProcess[str]:
     deadline = time.monotonic() + timeout
     process = spawn_owned_process(
         process_supervisor_path(get_project_root()), command, stdin=subprocess.DEVNULL,
@@ -19,7 +21,10 @@ def capture_ssh_command(command: list[str], *, timeout: float = 10) -> subproces
         startup_timeout=timeout,
     )
     code, stdout, stderr = process.capture(timeout=max(0, deadline - time.monotonic()))
-    with TextIOWrapper(BytesIO(stdout)) as out, TextIOWrapper(BytesIO(stderr)) as err:
+    with (
+        TextIOWrapper(BytesIO(stdout), encoding=encoding) as out,
+        TextIOWrapper(BytesIO(stderr), encoding=encoding, errors="replace" if encoding else None) as err,
+    ):
         return subprocess.CompletedProcess(command, code, out.read(), err.read())
 
 

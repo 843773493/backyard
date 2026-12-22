@@ -16,6 +16,7 @@ import { workspaceFileSource } from '../workspace/workspaceFiles.js';
 import { ThreadInput } from '../sessions/threadInput.js';
 import { configSourceScheme, sourceLocation } from '../settings/sources/sourceEditor.js';
 import { ConfigurationSourceOwner } from '../settings/sources/sourceOwner.js';
+import { workspaceFileSelectionSuffix, type WorkspaceFileSelection } from '../../../web/src/utils/workspaceFileReferences.js';
 
 export const COPY_RESOURCE_URI = 'backyard.resource.copyUri';
 export const ATTACH_RESOURCE_URI = 'backyard.resource.attachToChat';
@@ -90,11 +91,12 @@ registerAction2(class CopyResourceUri extends Action2 {
       f1: true, precondition: referenceContext,
       menu: { id: MenuId.EditorTitleContext, group: '2_copy', when: referenceContext } });
   }
-  async run(accessor: ServicesAccessor, supplied?: URI, owner?: ResourceReferenceOwner): Promise<void> {
+  async run(accessor: ServicesAccessor, supplied?: URI, owner?: ResourceReferenceOwner, selection?: WorkspaceFileSelection): Promise<void> {
     if (supplied !== undefined && !URI.isUri(supplied)) throw new Error(t('workbench.resource.copyUriRequired'));
     const resource = supplied ?? EditorResourceAccessor.getCanonicalUri(accessor.get(IEditorService).activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY });
     if (!resource) throw new Error(t('workbench.resource.referenceTargetMissing'));
     const clipboard = accessor.get(IClipboardService);
-    await clipboard.writeText(await resourceReference(resource, owner));
+    const reference = await resourceReference(resource, owner);
+    await clipboard.writeText(selection ? reference + workspaceFileSelectionSuffix(selection) : reference);
   }
 });

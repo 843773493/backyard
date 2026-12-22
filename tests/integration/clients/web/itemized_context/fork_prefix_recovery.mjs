@@ -203,6 +203,8 @@ async function send(owner, thread, index, responses) {
     && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${owner.threadId}/messages`
     && response.request().headers()["x-backyard-workspace-id"] === owner.workspaceId);
   await thread.locator(webSelectors.composer).fill(prompts[index]);
+  if (index === 2) await testControl({ action: "phase", operation_id: facts.modelCalls.at(-1),
+    phase: "browser.successor.before_send" });
   await thread.locator(webSelectors.sendButton).click();
   const response = await responsePromise;
   const accepted = await response.json();
@@ -210,6 +212,7 @@ async function send(owner, thread, index, responses) {
   assert.equal(response.headers()["x-request-id"], accepted.request_id);
   assert.equal(accepted.data.thread_id, owner.threadId);
   assert.equal(response.request().postDataJSON().message.content, prompts[index]);
+  if (index === 2) facts.successorSendRequestId = accepted.request_id;
   const turn = thread.locator(`.chat-turn[data-turn-id="${accepted.data.turn_id}"]`);
   await expect(turn.getByText(replies[index], { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect.poll(async () => (await api(`/api/v1/jobs/${accepted.data.job_id}`, owner)).status,
@@ -267,6 +270,12 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
     await testControl({ action: "acknowledged", ...gates[1] });
     await testControl({ action: "acknowledged", ...gates[0] });
     const turn = section(source).locator(`.chat-turn[data-turn-id="${sourceRun.turn_id}"]`);
+    const live = await api(`/api/v1/sessions/${source.sessionId}/turns/${sourceRun.turn_id}/message-stream/snapshot?thread_id=${source.threadId}`, source);
+    const argumentIds = calls.map(call => {
+      const itemId = live.tool_calls.find(tool => tool.tool_call_id === `${model}:tool-call:${call}`)?.arguments_anchor?.item_id;
+      assert(itemId, `缺少工具 ${call} 的已提交参数 Item`);
+      return itemId;
+    });
     for (const [index, mode] of ["tool_call", "group", "blank", "tool_result"].entries()) {
       if (index) {
         await selectThread(page, source, 0);
@@ -279,7 +288,8 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
       const toggle = turn.locator(".chat-turn-activity > .chat-process-header > .chat-thinking-toggle");
       if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
       const selectedCall = mode === "group" ? "running-c" : "running-b";
-      const groupToggle = turn.locator(`.chat-activity-group > button[data-transcript-members*="${selectedCall}"]`);
+      const selectedItem = argumentIds[calls.indexOf(selectedCall)];
+      const groupToggle = turn.locator(`.chat-activity-group > button[data-transcript-members*="${selectedItem}"]`);
       await expect(groupToggle).toBeVisible();
       const row = turn.locator(`.chat-tool-row[data-response-sources*="${selectedCall}"]`);
       const kind = mode === "tool_result" ? mode : "tool_call";
@@ -288,10 +298,10 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
       const references = async () => JSON.parse(await row.getAttribute("data-response-sources") ?? "[]");
       let item, groupTail;
       if (mode === "group") {
-        // 活动工具来源也可来自实时流。读取组标题已挂载的成员，独立核对返回的截点。
+        // 组标题和后端快照应引用相同的参数 Item，并保持并发组的调用顺序。
         const members = JSON.parse(await groupToggle.getAttribute("data-transcript-members"));
         const inputs = members.filter(member => member.slot === "tool_input");
-        assert.deepEqual(inputs.map(({ source_ref }) => source_ref.id.split(":").at(-1)), calls);
+        assert.deepEqual(inputs.map(({ source_ref }) => source_ref.id), argumentIds);
         groupTail = inputs.at(-1).source_ref.id;
       } else {
         await groupToggle.evaluate(button => {
@@ -376,7 +386,9 @@ async function verifyRunningToolForks(workspaceOwner, checkMenuThemes) {
       const snapshot = await history(child);
       const projected = snapshot.items[0].response_items;
       const resultCount = Number(mode === "tool_result");
-      assert.equal(projected.filter(part => part.kind === "tool_result").length, resultCount);
+      const results = projected.filter(part => part.kind === "tool_result");
+      assert.equal(results.length, resultCount);
+      if (resultCount) assert(results[0].result?.includes("# 统一测试工作区"));
       assert.equal(projected.filter(part => part.kind === "tool_call").length, mode === "group" ? 2 : resultCount + 1);
       assert.equal((await api(`/api/v1/jobs/${sourceRun.job_id}`, source)).status, "running");
       children.push({ child, call, snapshot });
@@ -965,6 +977,19 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   await assertPrefixVisible(restartedThread, earlier.turn_id);
   facts.phase = "child-successor";
   facts.successorTurnId = await send(child, restartedThread, 2, interactions.slice(4));
+  const modelCallId = facts.modelCalls.at(-1);
+  const modelPhases = (await testControl({ action: "events" })).filter(event => event.operation_id === modelCallId);
+  const sent = modelPhases.find(event => event.phase === "browser.successor.before_send");
+  const received = modelPhases.find(event => event.phase === "model.request_received");
+  const ready = modelPhases.find(event => event.phase === "model.response_ready");
+  const firstFrame = modelPhases.find(event => event.phase === "model.response_frame/0");
+  assert(sent && received && ready && firstFrame && sent.at <= received.at && received.at <= ready.at && ready.at <= firstFrame.at);
+  facts.forkTiming.successor = {
+    requestId: facts.successorSendRequestId, modelCallId,
+    sentAt: sent.at, providerRequestAt: received.at, responseReadyAt: ready.at, firstFrameAt: firstFrame.at,
+    sendToProviderRequestMs: 1000 * (received.at - sent.at),
+    providerRequestToFirstFrameMs: 1000 * (firstFrame.at - received.at),
+  };
   const continued = await history(child);
   assert.deepEqual(continued.items.map(turn => turn.turn_id), [earlier.turn_id, facts.successorTurnId]);
   assert.deepEqual(await history(source), before, "child 续聊不能修改 source 历史");
@@ -1066,8 +1091,6 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
     assert.deepEqual(sessionHistory.items.map(turn => turn.turn_id), facts.sourceTurnIds);
     facts.sessionFork = payload.data;
   } finally { await sessionDeadline?.complete(); }
-  facts.phase = "running-tool-forks";
-  facts.runningToolForkCalls = await verifyRunningToolForks(workspaceOwner, checkMenuThemes);
   facts.phase = "no-fork-position";
   const emptySession = await api("/api/v1/sessions", workspaceOwner, { title: "无历史可分支", agent_id: "default" });
   thread = await selectThread(page, {
@@ -1172,4 +1195,9 @@ async function verifyPrefixRecovery({ source, workspaceOwner, thread, singleTurn
   }));
   const detached = await createBranch(source, source.threadId, finalPart.source.item_id, "detached");
   facts.detachedThreadId = detached.thread_id;
+  facts.phase = "running-tool-forks";
+  facts.runningToolForkCalls = await verifyRunningToolForks(workspaceOwner, checkMenuThemes);
+  const { preflightMs, confirmToComposerMs } = facts.forkTiming.warmCreateSummary;
+  assert(preflightMs.p95Ms <= 500 && preflightMs.maxMs <= 1500, JSON.stringify(preflightMs));
+  assert(confirmToComposerMs.maxMs <= 2000, JSON.stringify(confirmToComposerMs));
 }

@@ -37,7 +37,7 @@ from app.agents.tools.terminal_contract import (
     truncate_output,
 )
 from app.core.execution_admission_context import require_current_execution_admission
-from app.core.failures import bounded_failure_text
+from app.core.failures import bounded_failure_text, failure_detail
 from app.core.identifier import create_uuid_hex
 from app.core.turn_execution_scope import get_current_turn_execution_scope
 from app.services.business.terminal_resources.operations import TerminalOperations
@@ -278,6 +278,19 @@ def create_exec_command_tool(
                     if result.get("creation_outcome") == "unknown" else
                     f"命令未提交。{bounded_failure_text(str(error), max_bytes=512)}"
                 )) from error
+            except OSError as error:
+                detail = failure_detail(error, stage="terminal_create", label="终端创建期间本地 I/O 失败",
+                                        include_reason=False)
+                if independent is not None:
+                    raise _terminal_failure(
+                        stage="create", submission="unknown", creation_outcome="unknown",
+                        operation_id=invocation_context.require_tool_call_id(),
+                        error=f"{detail}。独立命令可能已启动，请查询原执行，勿重复派发。",
+                    ) from error
+                raise _terminal_failure(
+                    stage="create", submission="not_dispatched", creation_outcome="unknown",
+                    error=f"命令未提交。{detail}。请先查询原终端。",
+                ) from error
             terminal_id = str(terminal["terminal_id"])
             if command_input is not None:
                 try:

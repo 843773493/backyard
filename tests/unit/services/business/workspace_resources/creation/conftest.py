@@ -11,6 +11,7 @@ from threading import Event, get_ident
 import pytest
 
 from app.abstractions.workspace_resources import ResourceSnapshot
+from app.core.filesystem import native_io_path
 from app.services.business.browser_resources.operations import BrowserOperations
 from app.services.business.terminal_resources.operations import TerminalOperations
 from tests.support.resource_owners.lease_storage import observe_lease_commits
@@ -60,7 +61,7 @@ async def creation_write(
     ledger_path = resource_owner.leases._state_path
     assert ledger_path is not None
     phase = request.param
-    target_path = resource_owner.owner._store.path if phase == "intent" else ledger_path
+    target_path = native_io_path(resource_owner.owner._store.path) if phase == "intent" else ledger_path
     gate = CreationWrite(phase)
     loop, replace = asyncio.get_running_loop(), Path.replace
 

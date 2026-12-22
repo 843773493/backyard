@@ -2,6 +2,7 @@ import { constants } from "node:fs";
 import { access, mkdir, open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { loadPluginProcessRuntime } from "../../../processRuntime.js";
+import { terminalToolsDirectory } from "./terminalEnvironment.js";
 
 const SYSTEMCTL = "/usr/bin/systemctl";
 const SYSTEMD_RUN = "/usr/bin/systemd-run";
@@ -74,11 +75,12 @@ export class IndependentCommand {
     await systemCommand(SYSTEMD_RUN, [
       "--user", "--quiet", "--no-ask-password", `--unit=${this.unit}`, `--description=${this.description}`,
       "--service-type=exec", "--expand-environment=no", `--working-directory=${cwd}`,
+      `--setenv=BACKYARD_TERMINAL_TOOLS_DIR=${terminalToolsDirectory()}`,
       "--property=Restart=no", "--property=RemainAfterExit=yes", "--property=ExitType=cgroup",
       "--property=KillMode=control-group", "--property=TimeoutStopSec=2s",
       "--property=StandardInput=null", "--property=StandardOutput=null", "--property=StandardError=null",
       "--", SHELL, "-c", RUN_COMMAND, "backyard-terminal", this.directory, OUTPUT_FILTER,
-      shell, login ? "-lc" : "-c", command,
+      shell, login ? "-lc" : "-c", `export PATH="$BACKYARD_TERMINAL_TOOLS_DIR:$PATH"\n${command}`,
     ]);
   }
 

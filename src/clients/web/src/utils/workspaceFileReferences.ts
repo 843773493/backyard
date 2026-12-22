@@ -17,6 +17,17 @@ export function resourceFileRootUri(uri: string): string | null {
   return root ? uri.slice(0, root.index + root[0].length) : null;
 }
 
+export function isWorkspaceRootFileReference(uri: string): boolean {
+  const root = resourceFileRootUri(uri);
+  return Boolean(root?.startsWith("backyard://workspace/") && root.endsWith("/resources/files/root"));
+}
+
+export function workspaceFileSelectionSuffix(selection: WorkspaceFileSelection): string {
+  const { startLine, endLine, startColumn } = selection;
+  if (startColumn !== undefined) return `:${startLine}:${startColumn}`;
+  return startLine === endLine ? `#L${startLine}` : `#L${startLine}-L${endLine}`;
+}
+
 interface MarkdownNode {
   type: string;
   value?: string;
@@ -66,7 +77,7 @@ export function isLikelyWorkspaceFileReference(target: string, explicitLink = fa
     return false;
   }
   // 二进制仅从显式 Markdown 链接进入下载动作；裸文本和行内代码保持原来的文本识别范围。
-  if (!isWorkspaceTextFilePath(normalized)) {
+  if (!isWorkspaceTextFilePath(normalized) && !/[\\/]$/.test(normalized)) {
     return explicitLink;
   }
   if (isExplicitWorkspaceFileTarget(normalized) && !/^https?:/i.test(normalized)) {
@@ -162,6 +173,10 @@ export function workspaceFileReferenceHref(target: string): string {
   return `${GENERATED_REFERENCE_PREFIX}${encodeURIComponent(target)}`;
 }
 
+export function isImplicitWorkspaceFileReferenceHref(href: string): boolean {
+  return href.startsWith(GENERATED_REFERENCE_PREFIX) && href.endsWith("&text=1");
+}
+
 export function plainWorkspaceFileReferences(value: string): Array<{
   start: number;
   end: number;
@@ -214,7 +229,7 @@ function linkifyTextNode(node: MarkdownNode): MarkdownNode[] {
     }
     result.push({
       type: "link",
-      url: workspaceFileReferenceHref(reference.target),
+      url: workspaceFileReferenceHref(reference.target) + "&text=1",
       children: [{ type: "text", value: reference.target }],
     });
     offset = reference.end;

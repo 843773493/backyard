@@ -87,8 +87,8 @@ def _frozen_source_refs(
     roots = set()
     root = binding.root
     root_tracking = {} if tracking_by_contribution is None or root is None or root.source_protocol is None else {
-        (block.source_identity, block.revision): block.source_tracking_at_seal
-        for block in parse_source_blocks(root.content, expected_version=root.source_protocol)
+        (provenance.source_identity, provenance.revision): block.source_tracking_at_seal
+        for provenance, block in zip(root.sources, parse_source_blocks(root.content, expected_version=root.source_protocol), strict=True)
     }
     for provenance in (() if binding.root is None else binding.root.sources):
         # A→B→A 的通知可复用内容版本；root 只对应完整 prompt，不对应 notice。

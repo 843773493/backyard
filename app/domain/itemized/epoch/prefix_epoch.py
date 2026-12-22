@@ -532,7 +532,7 @@ def restore_source_text(frames: SourceFrames) -> str:
         raise ItemSchemaError("context-source-seal-conflict: 来源增量缺少完整基准")
     for patch in reversed(patches):
         try:
-            content = apply_source_unified_diff(content, patch)
+            content = apply_source_unified_diff(content, patch, legacy=True)
         except ValueError as exc:
             raise ItemSchemaError(f"context-source-seal-conflict: {exc}") from exc
     return content
@@ -542,7 +542,7 @@ def _check_source_conflicts(
     inherited: tuple[ProviderProfileItemFrame, ...], additions: tuple[ProviderProfileItemFrame, ...],
 ) -> None:
     """已验证前缀不重播；A→B→A 只允许显式替换当前 B 且恢复同一份 A。"""
-    changed = {ref.source_identity for frame in additions for ref in frame.item_refs
+    changed = {ref.source_identity for frame in additions if frame.source_protocol != 4 for ref in frame.item_refs
                if ref.source_tracking_at_seal == "tracked"}
     if not changed:
         return
@@ -550,6 +550,8 @@ def _check_source_conflicts(
     history: dict[str, SourceFrames] = {}
     seen: dict[tuple[str, str], int] = {}
     for frame in (*inherited, *additions):
+        if frame.source_protocol == 4:
+            continue
         for ref in frame.item_refs:
             identity, revision = ref.source_identity, ref.source_revision
             if identity not in changed or identity is None or revision is None:

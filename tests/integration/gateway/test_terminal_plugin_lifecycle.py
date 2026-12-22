@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -402,8 +403,12 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                         break
                     assert time.monotonic() < resize_deadline, resized
                     time.sleep(0.05)
-                marker = f"gateway-plugin-{time.time_ns()}"
-                socket.send(json.dumps({"type": "input", "data": f"printf '{marker}\\n'\n"}))
+                stamp = time.time_ns()
+                marker = f"gateway-plugin-{stamp}"
+                bundled_rg = shlex.quote(str(project_root / "out/native/ripgrep/rg"))
+                # 分开传入标记的两部分，避免把终端的输入回显当成执行结果。
+                command = f'test "$(command -v rg)" = {bundled_rg} && printf "gateway-plugin-%s\\n" {stamp}'
+                socket.send(json.dumps({"type": "input", "data": command + "\n"}))
                 output = receive_terminal_output(socket, marker)
                 assert output["terminalId"] == resource["resource_id"]
                 _assert_terminal_observation_recovers(
@@ -573,13 +578,12 @@ def test_terminal_package_runs_through_gateway_owner_and_exact_instance_routes(
                     f"/api/v1/resources/{survivor['resource_id']}", headers=workspace_headers,
                 ))["data"]
                 assert missing["status"] == "exited"
-                assert missing["reconciliation_status"] == "reconcile_required"
+                assert missing["reconciliation_status"] == "verified"
                 assert missing["metadata"]["os_pid"] == survivor["metadata"]["os_pid"]
-                assert "attach" not in missing["available_actions"]
-                assert missing["error"]
+                assert missing["error"] is None
                 rejected = client.post(f"/api/v1/resources/{survivor['resource_id']}/transport-grant",
                     headers=workspace_headers, json={"expected_revision": missing["owner_revision"]})
-                assert rejected.status_code == 409, rejected.text
+                assert rejected.status_code == 409 and "不在运行状态" in rejected.text, rejected.text
                 current_http_route = old_http_route.replace(old_instance["instance_id"], new_instance["instance_id"])
                 records = _json(client.get(current_http_route, headers={
                     "X-Backyard-Resource-Owner": "workspace-terminal",

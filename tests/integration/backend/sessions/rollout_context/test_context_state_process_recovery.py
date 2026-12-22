@@ -28,7 +28,9 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
     ContextSourceManager,
     SkillCatalogActivationSnapshot,
     SkillCatalogBinding,
-    _revision,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.tool_selection_store import ToolSelectionStore
 from tests.harness.python.run_context import TestRunContext
@@ -104,7 +106,7 @@ def _install_skill_snapshot(manager: ContextSourceManager, bodies: dict[str, str
         entries={name: SkillCatalogBinding(
             name=name, resource_id=f"skill-entry:{name}", entry_identity=f"skill-entry:{name}",
             display_uri=f"backyard://workspace/test/resources/skills/{name}/SKILL.md",
-            activation_revision=_revision(body), body=body,
+            activation_revision=source_content_hash(body), body=body,
         ) for name, body in bodies.items()},
     ))
 
@@ -200,7 +202,7 @@ def test_independent_process_reads_frozen_owner_state_after_live_sources_and_des
 
     # 正式 CSM API 更新当前来源：一个 source 解除 tracking，另一个形成未封存 pending candidate。
     assert manager.load_skill("later-untracked", mode="untrack").tracked is False
-    assert manager.observe("skill:tracked", "父进程中新观察的 source revision\n").status == "accepted"
+    assert manager.observe("skill:tracked", "父进程中新观察的 source revision\n", revision=source_content_hash("父进程中新观察的 source revision\n")).status == "accepted"
     pending = manager.prepare_pending()
     assert pending is not None
     assert pending.deltas[0].source_id == "skill:tracked"

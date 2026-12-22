@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { COMPONENT_PROTOCOL, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
+import { COMPONENT_PROTOCOL, componentChannelObject,
   readComponentManifest } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
@@ -16,7 +16,6 @@ const { values } = parseArgs({ options: {
   "project-root": { type: "string" },
   windows: { type: "string" },
   linux: { type: "string" },
-  "insiders-update-source": { type: "string" },
   destination: { type: "string" },
   "signing-key": { type: "string" },
   sequence: { type: "string" },
@@ -32,8 +31,8 @@ if (values.help) {
   [--from <允许 Linux npm 在线升级的旧提交 SHA>] [--publish-npm] [--project-root <release checkout>]
 
 省略本机产物路径时执行原生打包，另一个目标须提供同一提交的产物。
-本机打包 Windows 需要 --insiders-update-source <镜像目录 URL>。
 Windows 打包使用 BACKYARD_COMPONENT_PUBLIC_KEY 中的 Ed25519 公钥。
+Windows Insiders 使用本地镜像时，在应用的「设置 → 软件更新」中填写镜像地址。
 可重复指定 --from。省略时 Linux npm 仅支持显式安装此版本。
 私钥可通过 BACKYARD_COMPONENT_SIGNING_KEY_FILE 指定。默认只准备本地签名产物。`);
   process.exit(0);
@@ -42,9 +41,9 @@ const signingKey = values["signing-key"] ?? process.env.BACKYARD_COMPONENT_SIGNI
 const buildWindows = !values.windows;
 const buildLinux = !values.linux;
 const x64 = process.arch === "x64";
-if ((buildWindows && (!x64 || process.platform !== "win32" || !values["insiders-update-source"])) ||
+if ((buildWindows && (!x64 || process.platform !== "win32")) ||
     (buildLinux && (!x64 || process.platform !== "linux"))) {
-  throw new Error("请提供另一目标的同提交产物。从 Windows 本机打包时还需指定 --insiders-update-source");
+  throw new Error("请提供另一目标的同提交产物");
 }
 if (!values.destination ||
     !/^[1-9]\d*$/.test(values.sequence ?? "") || !Number.isSafeInteger(Number(values.sequence)) ||
@@ -91,7 +90,7 @@ try {
     await writeFile(publicFile, publicKey);
     run(path.join(root, "scripts/release/package-desktop.mjs"), ["--insiders", "--with-standalone-runtime-packages",
       "--skip-runtime-installer", "--output-root", windows,
-      "--insiders-update-source", values["insiders-update-source"], "--windows-channel-public-key", publicFile]);
+      "--windows-channel-public-key", publicFile]);
     run(path.join(root, "packaging/runtime/verification/verify-windows-x64.mjs"), ["--output-root", path.join(windows, "runtime")]);
   }
   await Promise.all(targets.filter(({ build }) => build).map(verifyCandidate));
@@ -103,8 +102,7 @@ try {
   const release = JSON.parse(await readFile(path.join(windows, "release.json"), "utf8"));
   const trust = release.updateTrust;
   if (release.version !== version || release.commit !== commit || release.edition !== edition.id || trust?.protocol !== COMPONENT_PROTOCOL ||
-      trust.edition !== edition.id || trust.channel !== edition.id || trust.public_key !== publicPem ||
-      componentOrigin(trust.base_url, { allowHttp: true }).href === DEFAULT_COMPONENT_ORIGIN) {
+      trust.edition !== edition.id || trust.channel !== edition.id || trust.public_key !== publicPem) {
     throw new Error("Windows 完整包的更新信任与 Insiders 发布不一致");
   }
   const name = desktopInstallerFilename(version, edition);
@@ -166,7 +164,7 @@ try {
   for (const [index, target] of channelTargets.entries()) {
     await activateComponentChannel({ destination, target, channel: edition.id, index: signedIndices[index], publicKey: publicPem });
   }
-  console.log(JSON.stringify({ commit, version, update_source: trust.base_url, destination, desktop: { ...desktop, destination }, npm }));
+  console.log(JSON.stringify({ commit, version, destination, desktop: { ...desktop, destination }, npm }));
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

@@ -9,22 +9,27 @@ from dataclasses import replace
 import pytest
 
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
-from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.errors import ItemSchemaError
+from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemSourceManifest
 from app.domain.itemized.mutation_intents import (
     ApplySourceLifecycleDecision,
     ContextMutationIntent,
 )
+from app.services.infrastructure.rollout_context.checkpoint.durable import (
+    source_activation,
+)
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.rollout_context.checkpoint.seal import preparation
-from app.services.infrastructure.rollout_context.checkpoint.durable import source_activation
 from app.services.infrastructure.rollout_context.runtime.context_sources.context_source_manager import (
     CommittedContextSourceBatch,
     ContextSourceDescriptor,
     ContextSourceManager,
+)
+from app.services.infrastructure.rollout_context.runtime.context_sources.delta import (
+    source_content_hash,
 )
 from app.services.infrastructure.rollout_context.runtime.context_sources.source_observation import (
     SourceObservation,
@@ -225,7 +230,7 @@ def test_real_lifecycle_preserves_descriptor_root_policy(source_seal_case, root_
             root_placement=root_placement, policy_key=policy_key,
         ), tracking_status="tracked",
     )
-    manager.observe("instruction:R06", "遵守工作区路径规则")
+    manager.observe("instruction:R06", "遵守工作区路径规则", revision=source_content_hash("遵守工作区路径规则"))
     selected = ToolSetSnapshot(
         selection_revision=sha256_jcs({"read_file": True}),
         tools=({"name": "read_file", "parameters": {"type": "object"}},),
@@ -420,7 +425,7 @@ def test_control_decision_keeps_itemless_contract_at_owner(
 def test_invalid_observation_revision_is_rejected_without_hash_fallback(revision):
     manager = ContextSourceManager()
     manager.register(_descriptor("src_a", "a"), tracking_status="tracked")
-    with pytest.raises(ValueError, match="revision 必须是非空字符串"):
+    with pytest.raises(ValueError, match="revision 必须由来源 owner 提供非空字符串"):
         manager.observe("src_a", "beta", revision=revision)
 
 

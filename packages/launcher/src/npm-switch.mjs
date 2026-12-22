@@ -47,10 +47,10 @@ export async function reportWorkbenchUpdate(backyardHome, operation, run) {
 }
 
 export async function startNpmUpdate({ backyardHome, environment, runtime }, operation) {
-  const launcher = path.join(path.dirname(environment.BACKYARD_NPM_ENTRY), "bin/bkyd.mjs");
+  const launcher = path.join(runtime.runtimeRoot, "launcher/bin/bkyd.mjs");
   const logPath = path.join(backyardHome, "installations", operation ? "last-workbench-update.log" : "last-npm-update.log");
   const workerEnvironment = { ...environment };
-  // 更新命令须从固定 npm 入口读取最新 descriptor，结束后独立于原 Launcher 存活。
+  // 执行当前运行时代的更新代码，选择与试启动仍绑定到固定 npm 入口。
   delete workerEnvironment.BACKYARD_RUNTIME_MANIFEST;
   delete workerEnvironment.BACKYARD_NPM_SWITCH_TOKEN;
   delete workerEnvironment.BACKYARD_RUNTIME_LOG_SINK;
@@ -113,7 +113,7 @@ export async function updateNpmRuntime({ backyardHome, entry, release, current, 
     const url = await switchNpmRuntime(runtime, backyardHome, targetEnvironment, {
       expectedToken: running.token,
       async assertCandidate() {
-        if (discoverNpmComponentRelease(release.version, release.edition).manifest_sha256 !== release.manifest_sha256) {
+        if (discoverNpmComponentRelease(release.version, release.edition, entry).manifest_sha256 !== release.manifest_sha256) {
           throw new Error("准备渠道候选期间 npm 安装已变化，请重新检查");
         }
         await update.assertCurrent();

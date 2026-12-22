@@ -9,7 +9,7 @@ import { compareReleaseVersions } from "../../../packages/launcher/src/configura
 import { npmRuntimePackage } from "../../../packages/launcher/src/configuration/npm-component-packages.mjs";
 import { productEdition } from "../../../packages/launcher/src/configuration/product-edition.mjs";
 
-async function packageMetadata(archive) {
+export async function packageMetadata(archive) {
   let entry;
   await listTar({
     file: archive,
@@ -28,11 +28,15 @@ function npm(args, { allowMissing = false } = {}) {
   throw new Error(`npm ${args.join(" ")} 失败：${result.stderr.trim()}`);
 }
 
-async function publish(archive, name, version, tag) {
-  const spec = `${name}@${version}`;
+export async function packageIntegrity(archive) {
   const hash = createHash("sha512");
   for await (const chunk of createReadStream(archive)) hash.update(chunk);
-  const integrity = "sha512-" + hash.digest("base64");
+  return "sha512-" + hash.digest("base64");
+}
+
+async function publish(archive, name, version, tag) {
+  const spec = `${name}@${version}`;
+  const integrity = await packageIntegrity(archive);
   const lookup = () => npm(["view", spec, "dist.integrity", "--prefer-online"], { allowMissing: true });
   const previous = lookup();
   if (previous && previous !== integrity) throw new Error(`npm 已有同版异内容：${spec}`);

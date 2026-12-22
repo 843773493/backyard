@@ -77,6 +77,33 @@ export async function serveUpdateMirror({
   }
   let current = version && await readSnapshot(version);
 
+  async function serveLocalNpm(request, object) {
+    const filename = /^npm\/tarballs\/(backyard-[a-z\d.-]+\.tgz)$/.exec(object)?.[1];
+    if (filename) {
+      const file = Bun.file(path.join(localRelease, "npm/linux-x64", filename));
+      if (await file.exists()) return new Response(request.method === "HEAD" ? null : file, { headers: {
+        "Content-Length": String(file.size), "Content-Type": "application/octet-stream",
+        "Cache-Control": "public, max-age=31536000, immutable",
+      } });
+      return new Response(null, { status: 404 });
+    }
+    let name;
+    try { name = decodeURIComponent(object.slice("npm/".length)); }
+    catch { return new Response(null, { status: 400 }); }
+    const metadata = Bun.file(path.join(localRelease, "npm", `${current.win.version}.json`));
+    if (await metadata.exists()) {
+      const records = await metadata.json();
+      if (Object.hasOwn(records, name)) {
+        const { dist, ...pkg } = records[name];
+        const tarball = new URL(`/npm/tarballs/${dist.file}`, request.url).href;
+        return Response.json({ name, "dist-tags": { latest: pkg.version },
+          versions: { [pkg.version]: { ...pkg, dist: { tarball, integrity: dist.integrity } } },
+        }, { headers: { "Cache-Control": "no-cache" } });
+      }
+    }
+    return Response.json({ error: "包不在当前 Insiders 镜像中" }, { status: 404 });
+  }
+
   async function sync() {
     const winBytes = await readDocument(upstream, windows);
     const win = readIndex(winBytes, current?.win);
@@ -141,6 +168,7 @@ export async function serveUpdateMirror({
     if (request.method !== "GET" && request.method !== "HEAD") return new Response(null, { status: 405 });
     const object = new URL(request.url).pathname.slice(1);
     if (!current) return new Response("尚未镜像任何发行版本", { status: 503 });
+    if (localRelease && channel === "insiders" && object.startsWith("npm/")) return serveLocalNpm(request, object);
     let file, filename;
     if (object === windows) file = path.join(current.directory, object);
     else if (immutableObject.test(object)) file = path.join(root, object);

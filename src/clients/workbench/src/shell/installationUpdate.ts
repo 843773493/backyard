@@ -11,8 +11,8 @@ import { isTransientNetworkError, requestJson, unwrapApiData } from '../../../we
 import type { APIResponse } from '../../../web/src/types/backend.js';
 import { updateBridge } from '../host/code-oss/installedUpdateBridge.js';
 
-const available = new RawContextKey('backyardLinuxUpdateAvailable', false);
-const active = new RawContextKey('backyardLinuxUpdateActive', false);
+const available = new RawContextKey<boolean>('backyardLinuxUpdateAvailable', false);
+const active = new RawContextKey<boolean>('backyardLinuxUpdateActive', false);
 const endpoint = '/api/gateway/maintenance/installation-update';
 
 interface UpdateReceipt {

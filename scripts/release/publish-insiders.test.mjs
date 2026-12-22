@@ -4,12 +4,13 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
-import { packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
+import { packComponentNpmPackage, packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
 import { COMPONENT_PROTOCOL, componentChannelObject, readComponentChannel, sha256,
   windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
+import { serveUpdateMirror } from "./serve-update-mirror.mjs";
 
 test("Windows 桌面签发失败时保留两平台原始包，修复输入后可复用产物完成签发", async () => {
   const workspace = path.resolve("out/tests/scripts/release/publish-insiders/workspace", randomUUID());
@@ -78,6 +79,9 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
     destination: path.join(linuxFixture, "tarballs"), launcherTarball: path.join(linuxFixture, "tarballs", "launcher.tgz"),
   });
   await put(path.join(linuxFixture, "build-result.json"), JSON.stringify({ npm_components: npmComponents }));
+  const npmLauncher = path.join(workspace, "launcher");
+  await put(path.join(npmLauncher, "package.json"), JSON.stringify({ name: edition.npmPackage, version }));
+  await packComponentNpmPackage(npmLauncher, path.join(linuxFixture, "tarballs"));
   await components("windows-npm-x64", path.join(windows, "runtime/component-release"));
   const manifest = await components(desktopTarget, windowsComponents);
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -136,4 +140,17 @@ test("Windows 桌面签发失败时保留两平台原始包，修复输入后可
     expect(readComponentChannel(index, { target, publicKey: publicPem, channel: edition.id }).version).toBe(version);
   }
   expect(await readFile(path.join(destination, installerName), "utf8")).toBe("fixture-installer");
+  const mirror = await serveUpdateMirror({ root: path.join(workspace, "served"), publicKey: publicPem,
+    host: "127.0.0.1", port: 0, channel: edition.id, localRelease: destination });
+  try {
+    const response = await fetch(new URL(`npm/${edition.npmPackage}`, mirror.url));
+    expect(response.status).toBe(200);
+    const packument = await response.json();
+    expect(packument["dist-tags"].latest).toBe(version);
+    const tarball = await fetch(packument.versions[version].dist.tarball);
+    expect(tarball.status).toBe(200);
+    expect(Buffer.from(await tarball.arrayBuffer())).toEqual(await readFile(path.join(linux, "tarballs", `${edition.npmPackage}-${version}.tgz`)));
+  } finally {
+    await mirror.stop();
+  }
 }, 80_000);

@@ -9,7 +9,7 @@ import { COMPONENT_PROTOCOL, componentChannelObject,
 import { sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { activateComponentChannel, placeFixed } from "../../packaging/runtime/component-release.mjs";
-import { publishNpmRelease } from "./internal/publish-npm.mjs";
+import { packageIntegrity, packageMetadata, publishNpmRelease } from "./internal/publish-npm.mjs";
 import { assertReleaseSource } from "./source-policy.mjs";
 
 const { values } = parseArgs({ options: {
@@ -137,6 +137,20 @@ try {
   const publications = [signComponent(0, "--npm", ...channelArgs, ...linuxSources), signComponent(1, "--npm")];
   const desktop = signComponent(2, ...channelArgs);
   const signedIndices = await Promise.all(indices.map(index => readFile(path.join(storage, index))));
+  const launcher = path.join(linux, "tarballs", `${edition.npmPackage}-${version}.tgz`);
+  const launcherPackage = await packageMetadata(launcher);
+  if (launcherPackage.name !== edition.npmPackage || launcherPackage.version !== version) {
+    throw new Error("Insiders Linux 主包的名称与版本和候选不一致");
+  }
+  const localLauncher = path.join(storage, "npm/linux-x64", path.basename(launcher));
+  await copyFile(launcher, localLauncher);
+  const linuxNpm = publications[0];
+  const packages = {};
+  for (const archive of [localLauncher, linuxNpm.platform_tarball, ...linuxNpm.component_tarballs]) {
+    const pkg = await packageMetadata(archive);
+    packages[pkg.name] = { ...pkg, dist: { file: path.basename(archive), integrity: await packageIntegrity(archive) } };
+  }
+  await writeFile(path.join(storage, "npm", `${version}.json`), JSON.stringify(packages));
 
   // 来源和镜像目录可能位于不同文件系统。先冻结完整包，其余暂存产物与目标同卷。
   await copyFile(installer, path.join(storage, name));
@@ -158,8 +172,7 @@ try {
   const npm = publications.map(record => ({ ...record, platform_tarball: publishedPath(record.platform_tarball),
     component_tarballs: record.component_tarballs.map(publishedPath) }));
   if (values["publish-npm"]) {
-    await publishNpmRelease({ launcher: path.join(linux, "tarballs", `${edition.npmPackage}-${version}.tgz`),
-      records: npm, edition: edition.id, version });
+    await publishNpmRelease({ launcher, records: npm, edition: edition.id, version });
   }
   for (const [index, target] of channelTargets.entries()) {
     await activateComponentChannel({ destination, target, channel: edition.id, index: signedIndices[index], publicKey: publicPem });

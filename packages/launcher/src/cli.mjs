@@ -125,10 +125,11 @@ export async function main(args, { onReady } = {}) {
   let npmSelection;
   if (command === "update" && !installedNpm) throw new Error(`${cliName} update 仅适用于 Linux npm 渠道安装`);
   if (installedNpm) {
-    const release = discoverNpmComponentRelease(packageVersion(), edition);
+    const managedUpdate = command === "update" ? environment.BACKYARD_NPM_ENTRY : undefined;
+    const entry = managedUpdate ?? fileURLToPath(new URL("../package.json", import.meta.url));
+    const release = discoverNpmComponentRelease(managedUpdate ? JSON.parse(readFileSync(entry, "utf8")).version : packageVersion(), edition, entry);
     const { enabledNpmRelease, preparedGeneration, prepareRuntimeGeneration } =
       await import("./configuration/component-installation.mjs");
-    const entry = fileURLToPath(new URL("../package.json", import.meta.url));
     const enabled = release.channel ? await enabledNpmRelease(backyardHome, entry, release) : null;
     const selectedRelease = enabled ?? release;
     function onComponent(event) {

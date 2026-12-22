@@ -31,7 +31,7 @@ export function runtimePackageName(
   return target ? npmRuntimePackage(target) : null;
 }
 
-export function discoverNpmComponentRelease(version, edition) {
+export function discoverNpmComponentRelease(version, edition, entry) {
   const { platform, arch } = process;
   const target = PLATFORM_RUNTIME_TARGETS.get(platformKey(platform, arch));
   if (!target || (platform === "linux" && !process.report.getReport().header.glibcVersionRuntime)) {
@@ -41,7 +41,7 @@ export function discoverNpmComponentRelease(version, edition) {
   const packageName = npmRuntimePackage(target, edition);
   let file;
   try {
-    file = require.resolve(`${packageName}/component-release.json`);
+    file = (entry ? createRequire(entry) : require).resolve(`${packageName}/component-release.json`);
   } catch (error) {
     throw new Error(`缺少 ${packageName}@${version}；请重新安装 ${product.npmPackage}@${version} 并允许匹配的平台依赖。`, { cause: error });
   }

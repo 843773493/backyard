@@ -278,6 +278,10 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`bkyd update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `backyard-ai@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `bkyd start` 和 `bkyd restart` 均使用该代。npm 提供新的精确清单后，可用 `bkyd restart` 切到新清单对应的代。`bkyd doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 
+Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同一个流程。用户确认后，由 Launcher 启动更新进程，页面在本次操作期间等待原进程的结果。更新成功且工作台已就绪后重新加载。工作区仍有活动时，页面提示保留当前版本并可重试。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
+
+本地 Insiders 发布随同一候选 Windows 安装包提供 Linux 更新使用的 npm 元数据和组件。镜像的 `/npm/` 仅服务当前 Insiders 发布和已保留的归档。可通过 Linux Launcher 的 `npm_config_registry` 把定时与手动在线更新指向该地址。公开 npm 的发布仍需显式选择。
+
 安装资源位于 `${BACKYARD_HOME}/installations/`。卸载前先执行 `bkyd stop`，再执行 `bkyd installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/bkyd.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
 正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。

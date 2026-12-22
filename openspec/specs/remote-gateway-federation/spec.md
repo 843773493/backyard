@@ -39,6 +39,8 @@ A 通过 SSH 连接 B 时，A SHALL 默认阻止 B 在联邦通道上主动发�
 
 授权 SHALL 绑定 A 的连接登记、B 的 Gateway ID 和握手公钥。同一身份重连保持决定，删除连接或身份变更后重新确认。B 的访问仍须通过 A 和实际资源 owner 的业务授权。B 通过 A 访问第三台 Gateway 时，还须获得 A 联邦策略对该主体的显式中继授权。
 
+A 主动访问 B 的工作区管理权限 SHALL 由 B 按 `multi-workspace-backend-mounting` 的 SSH 配对合同判定。正向权限仅随 B 的本机凭据签发记录生效，B 主动发起请求仍须通过 A 的反向准入。
+
 #### Scenario: 首次反向访问、批准与撤销
 - **WHEN** B 首次尝试发现 A 的会话，用户在 A 的 Workbench 通知中批准，B 发起新的发现请求
 - **THEN** 首次请求返回需确认，只有新请求进入原资源准入，A 主动访问 B 的链路继续可用

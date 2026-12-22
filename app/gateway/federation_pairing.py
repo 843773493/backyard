@@ -80,7 +80,9 @@ def issue_federation_token(
     ).issue(
         connection_id=connection_id,
         peer_gateway_id=peer_gateway_id,
+        issued_via_ssh_pairing=True,
     )
+    # 签发来源只保存在被连 Gateway 的本地凭据记录，不随令牌返回给拨号端。
     return {
         "connection_id": credential.connection_id,
         "peer_gateway_id": credential.peer_gateway_id,

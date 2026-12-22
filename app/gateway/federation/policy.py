@@ -95,11 +95,14 @@ class FederationPolicySnapshot:
         origin_gateway_id: str,
         principal_ref: str,
         require_explicit: bool = False,
+        issued_via_ssh_pairing: bool = False,
     ) -> bool:
         """返回该实际操作/披露点是否获准；规则命中优先于默认值。"""
 
         explicit = require_explicit or capability in ADMINISTRATIVE_CAPABILITIES
         effect = "deny" if explicit else self.default_effect
+        if issued_via_ssh_pairing and capability == "managed_workspace_admin" and not require_explicit:
+            effect = "allow"
         for rule in self.rules:
             # 管理能力只接受精确认证主体的显式 allow；通配 allow 不授予它。
             if rule.matches(

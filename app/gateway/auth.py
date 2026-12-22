@@ -20,6 +20,7 @@ LOCAL_TOKEN_COOKIE_NAME = "backyard_local_token"
 class GatewayAuthContext:
     kind: Literal["local", "federation"]
     peer_gateway_id: str | None = None
+    issued_via_ssh_pairing: bool = False
 
 
 def verify_gateway_token(x_local_token: str | None = Header(default=None)) -> str:
@@ -48,6 +49,7 @@ def verify_gateway_access(
     return GatewayAuthContext(
         kind="federation",
         peer_gateway_id=credential.peer_gateway_id,
+        issued_via_ssh_pairing=credential.issued_via_ssh_pairing,
     )
 
 
@@ -104,6 +106,7 @@ def federation_capability_allowed(
         capability=capability,
         origin_gateway_id=auth.peer_gateway_id,
         principal_ref=principal_ref_for_gateway(auth.peer_gateway_id),
+        issued_via_ssh_pairing=auth.issued_via_ssh_pairing,
     )
 
 

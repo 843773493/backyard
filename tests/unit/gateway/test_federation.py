@@ -116,6 +116,9 @@ def test_federation_credentials_are_separate_and_owner_only(tmp_path: Path) -> N
         assert storage_path.stat().st_mode & 0o777 == 0o600
     payload = json.loads(storage_path.read_text(encoding="utf-8"))
     assert payload["credentials"][0]["token"] == issued.token
+    del payload["credentials"][0]["issued_via_ssh_pairing"]
+    storage_path.write_text(json.dumps(payload), encoding="utf-8")
+    assert not store.verify(issued.token).issued_via_ssh_pairing
 
 
 @pytest.mark.asyncio

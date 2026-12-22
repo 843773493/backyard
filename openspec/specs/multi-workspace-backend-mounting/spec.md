@@ -29,9 +29,11 @@
 
 用户授权的任意外部工作区注册与冷启动 MUST 保留。本机管理请求使用现有本地 managed token；该 token 代表本 Gateway 的管理权限，允许在本机注册、替换或移除 root binding。不得为此另建 RBAC、权限注册表或路径 ACL。
 
-远端注册、替换或移除 MUST 由承载目标工作区的原生 Gateway 做最终授权决定。该 Gateway MUST 复用唯一既有 `permissions.federation` policy owner（`FederationPolicyStore`）；它 MUST 从已认证的 federation peer 身份调用既有 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 派生 `principal_ref`，并要求现有策略规则显式允许 `capability="managed_workspace_admin"`。该权限按接收请求的目标 Gateway 授予，不按 workspace、路径或工作区资源 ACL 授予；首次注册时 `workspace_id` 尚不存在，授权判定 MUST 仅依赖已认证 peer principal 和该目标 Gateway 的 policy。不得新增第二个 policy owner、RBAC/权限注册表或路径 ACL。该 capability 的配置 schema、规范化/snapshot/evaluator 与全部注册、替换、移除调用方 MUST 在同一迁移批次闭合。
+远端工作区目录选择、注册、替换、移除和受管后端重启 MUST 由承载目标的原生 Gateway 使用现有 `FederationPolicyStore` 判定 `managed_workspace_admin`。该 Gateway MUST 从已认证的 federation peer 身份调用 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 派生 `principal_ref`。授权依据为目标 Gateway 自身的凭据签发记录和联邦策略，首次注册无需 `workspace_id`。
 
-`permissions.federation.default_effect="allow"` 对既有 `discovery|send|read|wait|reply|transit` 通信能力的含义与默认值 MUST 保持不变，但 MUST NOT 授予 `managed_workspace_admin`；只有命中以该 peer `principal_ref` 为主体的显式 `effect="allow"` 规则才能授予它。peer 配对成功或拥有 discovery/read 等通信权限 MUST NOT 推导管理权限。发往 relay 的请求 MUST 由 relay 透明转送，relay MUST NOT 替目标 Gateway 作出授权决定或把本地规则当作目标授权。未获授权的远端操作 MUST 在写入前返回 HTTP 403，且不得修改 root binding registry、managed Backend group 合同、成员集合或 generation。
+有权访问目标 Gateway 实例身份和凭据库的系统账号通过 SSH 在该实例完成配对时，目标 Gateway MUST 在本地签发记录标记该凭据，并默认授予该凭据的正向 `managed_workspace_admin`。已有凭据缺少签发标记时，拨号端可在升级后显式重新连接取得新凭据。目标 Gateway 匹配的显式规则优先于该默认值。
+
+普通联邦凭据 MUST 命中以认证 peer `principal_ref` 为主体的显式 `effect="allow"` 规则才可使用 `managed_workspace_admin`。`permissions.federation.default_effect` 继续作用于既有通信能力。relay MUST 透明转送，由目标 Gateway 作最终判权。未获授权的远端操作 MUST 在写入前返回 HTTP 403。
 
 注册请求携带用户提供的物理根时，原生 Gateway owner MUST 按上述权限合同核验后才写入唯一 binding；中继 Gateway MUST NOT 保存第二份根绑定或把该根作为联邦资源 projection 的定位依据。物理根 MUST NOT 编码进 URI，也 MUST NOT 由扫描、默认路径、同名路径或其它推测产生。读取/解析资源的权限 MUST NOT 推导创建、替换或移除 root binding 的授权。
 
@@ -42,15 +44,20 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 - **WHEN** 调用方使用本 Gateway 现有本地 managed token 请求注册、替换或移除本 Gateway 所管理 target 的 root binding
 - **THEN** 该 token 代表本 Gateway 的管理权限，由本机原生 Gateway owner 执行变更并只在唯一 registry 持久化 root；不要求另配 federation rule 或第二套权限记录
 
-#### Scenario: 远端管理操作由目标 Gateway 的显式 policy 授权
+#### Scenario: SSH 配对默认开放正向工作区管理
+
+- **WHEN** A 通过有权访问 B 的 Gateway 实例的系统账号完成 SSH 配对，并用 B 签发的凭据浏览添加工作区所用的目录或提交工作区管理操作
+- **THEN** B 默认允许 `managed_workspace_admin`，由 B 执行实际操作；匹配的显式 deny 优先
+
+#### Scenario: 普通联邦管理操作由目标 Gateway 的显式 policy 授权
 
 - **WHEN** 已认证的 federation peer 请求注册、替换或移除工作区 root binding，接收该请求的原生 Gateway policy 对 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 显式允许 `managed_workspace_admin`
 - **THEN** 目标 Gateway 按其本地 policy 作最终授权决定并执行唯一 registry 变更；若请求经过 relay，relay 只转送请求，不代替目标作授权
 
-#### Scenario: 默认通信允许或 peer 配对不授予 root 管理权限
+#### Scenario: 普通联邦凭据需要独立的工作区管理授权
 
-- **WHEN** 已认证 peer 已配对，且 `default_effect="allow"` 或显式规则允许其 discovery/read，但没有匹配该 peer 的 `managed_workspace_admin` 显式 allow 规则；该 peer 尝试注册、替换或移除 root binding
-- **THEN** 原生目标 Gateway MUST 在写入前返回 HTTP 403；root binding registry、managed Backend group 合同、成员集合与 generation 均保持不变。有效认证、配对、资源读取权限及通用默认 allow MUST NOT 被视为管理授权
+- **WHEN** peer 使用普通凭据，且 `default_effect="allow"` 或显式规则允许其 discovery/read，但没有匹配该 peer 的 `managed_workspace_admin` 显式 allow 规则；该 peer 尝试注册、替换或移除 root binding
+- **THEN** 原生目标 Gateway MUST 在写入前返回 HTTP 403
 
 #### Scenario: 冷启动只使用登记根绑定
 

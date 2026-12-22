@@ -75,7 +75,22 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
         assert projection == native_a == native_b == network.workspace_id
         assert projected["gateway_id"] == gateway_b
         first_connection = projected["remote_gateways"][0]["gateway_connection_id"]
-        assert remote_credentials.get(f"{first_connection}:{gateway_a}").peer_gateway_id == gateway_a
+        inbound = remote_credentials.get(f"{first_connection}:{gateway_a}")
+        assert inbound.peer_gateway_id == gateway_a and inbound.issued_via_ssh_pairing
+        outbound = FederationCredentialStore(
+            storage_path=network.gateway_homes[0] / "state/gateway/credentials/federation.json",
+        ).get(first_connection)
+        assert not outbound.issued_via_ssh_pairing
+        directory_request_id = "req_target_workspace_picker"
+        directories = request(
+            local, "GET", f"/api/gateway/local-directories?gateway_connection_id={first_connection}"
+            "&filesystem_root=true&show_hidden=false&workspace_add=true", directory_request_id,
+        )
+        assert directories.status_code == 200, directories.text
+        assert directories.json()["data"]["display_path"]
+        target_browse, = read_http_observations(network.observation_paths["gateway-b"], directory_request_id)
+        assert target_browse["path"] == "/api/gateway/federation/directories"
+        assert target_browse["status"] == 200 and target_browse["response_request_id"] == directory_request_id
         assert "backend_workspace_id" not in projected
         discovery = request(local, "GET", "/api/gateway/search/workspaces", "req_target_discovery")
         assert discovery.status_code == 200, discovery.text

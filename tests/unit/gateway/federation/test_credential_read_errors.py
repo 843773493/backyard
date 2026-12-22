@@ -146,7 +146,7 @@ def test_close_failure_keeps_original_credentials_and_can_retry(
     assert case.store.verify(case.credential.token) == case.credential
 
 
-@pytest.mark.parametrize("damage", ["version", "shape", "json", "utf8", "expiry", "credentials", "missing-field"])
+@pytest.mark.parametrize("damage", ["version", "shape", "json", "utf8", "expiry", "credentials", "missing-field", "ssh-pairing"])
 def test_invalid_credentials_report_stage_without_copying_private_values(
     credential_case: CredentialCase, caplog: pytest.LogCaptureFixture, damage: str,
 ) -> None:
@@ -163,6 +163,8 @@ def test_invalid_credentials_report_stage_without_copying_private_values(
             payload["credentials"] = None
         case "missing-field":
             del payload["credentials"][0]["token"]
+        case "ssh-pairing":
+            payload["credentials"][0]["issued_via_ssh_pairing"] = "false"
     damaged = json.dumps(payload).encode()
     if damage == "json":
         damaged = b'{"private": ' + json.dumps(str(case.path)).encode() + b','

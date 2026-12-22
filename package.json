@@ -6,7 +6,7 @@
   "bugs": {
     "url": "https://github.com/843773493/backyard/issues/new"
   },
-  "version": "1.0.6",
+  "version": "1.0.7",
   "type": "module",
   "scripts": {
     "worktree": "bun scripts/launch/worktree.mjs",

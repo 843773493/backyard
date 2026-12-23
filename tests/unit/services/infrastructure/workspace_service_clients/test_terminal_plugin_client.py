@@ -43,19 +43,24 @@ def _terminal_record(status: str = "running") -> dict[str, object]:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("shell_argv", [None, ("powershell.exe", "-NoLogo")])
 async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revision(
     terminal_plugin_client: TerminalPluginClient, monkeypatch: pytest.MonkeyPatch,
+    shell_argv: tuple[str, ...] | None,
 ) -> None:
     captured: dict[str, object] = {}
 
     async def request(method: str, path: str, payload: dict[str, object]) -> dict[str, object]:
         assert (method, path) == ("POST", "/api/terminals")
         captured.update(payload)
-        return {"data": _terminal_record()}
+        receipt = _terminal_record()
+        if shell_argv:
+            receipt["command"] = payload["command"]
+        return {"data": receipt}
 
     monkeypatch.setattr(terminal_plugin_client, "_json_request", request)
     result = await terminal_plugin_client.create_terminal(
-        terminal_id=TERMINAL_ID, owner_revision=3, title="用户终端", cwd="/workspace/app",
+        terminal_id=TERMINAL_ID, owner_revision=3, title="用户终端", cwd="/workspace/app", shell_argv=shell_argv,
     )
     assert captured["workspace_id"] == WORKSPACE_ID
     assert captured["terminal_id"] == TERMINAL_ID
@@ -64,6 +69,11 @@ async def test_create_sends_only_owner_allocated_pty_identity_and_transport_revi
     assert result["transport_owner_revision"] == 3
     assert isinstance(result["transport_owner_revision"], int)
     assert "cwd" not in result
+    if shell_argv:
+        assert captured["command"] == result["command"] == "powershell.exe"
+        assert captured["args"] == ["-NoLogo"]
+    else:
+        assert not {"command", "args"} & captured.keys()
 
 
 @pytest.mark.asyncio

@@ -40,6 +40,12 @@
 - **THEN** 客户端使用同一工作区资源创建协议，选定目标的 owner 创建并返回完整资源；没有该工作区的当前 Thread 时省略来源，资源初始无 Thread 关联，可在之后显式关联
 - **AND** 临时资源创建仍须提供目标工作区的有效来源；普通浏览器继续使用独立资料，与工作区的持久 Chromium 资料入口各自管理
 
+#### Scenario: Windows Agent 命令直接运行在所选 Shell 的 PTY 中
+
+- **WHEN** Windows 上的 Agent 通过 `exec_command` 选择 PowerShell 或 CMD
+- **THEN** 终端服务直接用该解释器启动受管 PTY，按对应 Shell 语法执行正文，工具回执从终端记录返回实际的 `shell`
+- **AND** `write_stdin` 沿同一终端身份续读或输入。命令已确认开始且直接退出 Shell 时，终端 owner 用已核实的原生退出码结算，按原保留规则回收资源
+
 ### Requirement: 工作区持久记录按字段职责引用资源
 
 本 capability MUST 遵循 `add-unified-virtual-resource-addressing` requirement「默认寻址政策必须以 URI 为默认形式」及「位置字段必须按业务职责明确声明和校验」。跨 owner 资源关联使用 ResourceIdentity 与资源 URI／既有领域端点；原生操作参数、展示、正文、诊断及必要原生配置允许存在，不建立第二权威定位关系。资源 owner 以原 resource_id 管理终端／浏览器主记录、关联与生命周期，没有 URI 模板时不得伪造 URI。既有原生相对 cwd 保持其可移植语义，不能据此禁止所有原生路径。

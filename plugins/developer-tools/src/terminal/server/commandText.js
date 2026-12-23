@@ -42,3 +42,10 @@ export function latestCommandExitCode(buffer, doneMarker = null) {
   }
   return latestExitCodeText === null ? null : Number(latestExitCodeText);
 }
+
+export function commandStartWasPrinted(buffer, startMarker) {
+  if (!startMarker || !buffer.includes(startMarker)) return false;
+  const output = normalizeTerminalLines(new TerminalPlainText().push(buffer));
+  const line = `${startMarker}\n`;
+  return output.startsWith(line) || output.includes(`\n${line}`);
+}

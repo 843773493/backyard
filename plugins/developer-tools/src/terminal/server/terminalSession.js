@@ -12,6 +12,7 @@ import { TerminalPlainText } from "./output/terminalPlainText.js";
 import { incompleteUtf8TailLength, splitTerminalOutputChunks, trimTerminalBuffer } from "./output/terminalUtf8Output.js";
 import { displayOutputSnapshot, recordOutputDimensions } from "./output/terminalReplayDimensions.js";
 import {
+  commandStartWasPrinted,
   commandMarkersFromInput,
   lastNonEmptyInputLine,
   latestCommandExitCode,
@@ -127,6 +128,7 @@ export class TerminalSession {
     this.lastCommandCompletedAt = record.last_command_completed_at || null;
     this.lastCommandStartMarker = record.last_command_start_marker || null;
     this.lastCommandDoneMarker = record.last_command_done_marker || null;
+    this.commandStartObserved = false;
     const inferredLastInput = record.last_input;
     this.lastInput = inferredLastInput || null;
     this.lastInputSource = record.last_input_source || (inferredLastInput ? "interactive" : null);
@@ -177,15 +179,15 @@ export class TerminalSession {
         timestamp: outputReceivedAt,
       });
     }
-    const exitCode = this.independent === null && this.lastCommandStatus === "running"
+    const managedCommandRunning = this.independent === null && this.lastCommandStatus === "running";
+    if (process.platform === "win32" && managedCommandRunning && !this.commandStartObserved) {
+      this.commandStartObserved = commandStartWasPrinted(this.buffer, this.lastCommandStartMarker);
+    }
+    const exitCode = managedCommandRunning
       ? latestCommandExitCode(this.buffer, this.lastCommandDoneMarker)
       : null;
     if (exitCode !== null) {
-      this.lastCommandStatus = "completed";
-      this.lastCommandExitCode = exitCode;
-      this.lastCommandCompletedAt = nowIso();
-      this.completionEventId =
-        this.completionEventId || `terminal_completed:${this.id}:${this.outputSequence}`;
+      this.finishManagedCommand(exitCode, nowIso());
       void this.lifecycle.terminateForRelease({
         status: "completed",
         commandStatus: "completed",
@@ -199,6 +201,13 @@ export class TerminalSession {
     }
     this.touch();
     if (!this.independent) void this.manager.persist();
+  }
+
+  finishManagedCommand(exitCode, completedAt) {
+    this.lastCommandStatus = "completed";
+    this.lastCommandExitCode = exitCode;
+    this.lastCommandCompletedAt = completedAt;
+    this.completionEventId ??= `terminal_completed:${this.id}:${this.outputSequence}`;
   }
 
   async refreshIndependent({ inspect = true } = {}) {
@@ -388,6 +397,7 @@ export class TerminalSession {
       this.lastCommandCompletedAt = null;
       this.lastCommandStartMarker = markers.startMarker;
       this.lastCommandDoneMarker = markers.doneMarker;
+      this.commandStartObserved = false;
       this.modelBackgrounded = false;
       this.backgroundSourceExecutionId = null;
       this.completionObservedByModel = false;

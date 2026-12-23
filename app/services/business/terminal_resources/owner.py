@@ -162,6 +162,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
         cwd: str | None,
         cols: int,
         rows: int,
+        shell_argv: tuple[str, ...] | None,
         independent: IndependentTerminalCommand | None,
     ) -> TerminalSnapshot:
         # 原生路径及目录 URI 都可能等待文件系统或同机 Gateway；原 holder 覆盖 worker 结算。
@@ -194,6 +195,7 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
             create=lambda record: self._transport.create_terminal(
                 terminal_id=record.resource_id, owner_revision=record.owner_revision,
                 title=title, agent_id=agent_id, cwd=resolved_cwd, cols=cols, rows=rows,
+                **({"shell_argv": shell_argv} if shell_argv is not None else {}),
                 **({"independent": independent} if independent is not None else {}),
             ),
         )

@@ -356,7 +356,7 @@ def agent_execution_dependencies(
     saver = MagicMock(
         spec=[
             "append_items",
-            "transcript_tool_anchors",
+            "transcript_item_anchors",
             "commit_tool_result",
             "register_model_call",
             "consume_pending_sealed_dispatch",
@@ -378,7 +378,7 @@ def agent_execution_dependencies(
             "register_execution_source",
         ]
     )
-    saver.transcript_tool_anchors.return_value = None
+    saver.transcript_item_anchors.return_value = {}
     saver.accepted_user_message.side_effect = accepted_inputs.read_user_message
     saver.execution_admission_for_job.side_effect = accepted_inputs.read_admission
     def read_execution_admission(session_id, *, thread_id, execution_id, checkpoint_ns=""):

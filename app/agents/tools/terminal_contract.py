@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import re
 from secrets import token_hex
 from typing import Any
@@ -145,6 +146,8 @@ def tool_output(
         "original_token_count": original_token_count,
         "output": truncated_output,
     }
+    if os.name == "nt" and isinstance(executable := terminal.get("command"), str):
+        result["shell"] = executable
     if exit_code is not None:
         result["exit_code"] = exit_code
         result["status"] = "success" if exit_code == 0 else "error"

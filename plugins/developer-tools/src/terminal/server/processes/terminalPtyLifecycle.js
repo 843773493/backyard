@@ -65,11 +65,18 @@ export class TerminalPtyLifecycle {
     this.ptyProcess = null;
     this.session.status = "exited";
     this.session.endedAt = nowIso();
-    this.session.markReconciliationStatus(CONFIRMED_STOP_RESULTS.has(cleanupResult) ? "verified" : "unknown");
+    const released = CONFIRMED_STOP_RESULTS.has(cleanupResult);
+    this.session.markReconciliationStatus(released ? "verified" : "unknown");
     if (error) this.session.releaseReason = "pty_exit_cleanup_failed";
     if (this.session.lastCommandStatus === "running") {
-      this.session.lastCommandStatus = "exited";
-      this.session.lastCommandCompletedAt = this.session.endedAt;
+      // Windows 命令可直接退出其 PTY Shell，来不及打印结束标记。先核实命令确实开始。
+      if (process.platform === "win32" && released && !error && !signal && this.session.exitCode !== null
+          && this.session.commandStartObserved) {
+        this.session.finishManagedCommand(this.session.exitCode, this.session.endedAt);
+      } else {
+        this.session.lastCommandStatus = "exited";
+        this.session.lastCommandCompletedAt = this.session.endedAt;
+      }
     }
     this.session.touch();
     const failure = error && recordTerminalFailure(error, `[terminal-session] PTY 退出失败: terminal_id=${this.session.id}`, error);

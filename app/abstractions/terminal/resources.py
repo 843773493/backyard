@@ -87,6 +87,7 @@ class TerminalTransport(ResourceTransport, Protocol):
         self, *, terminal_id: str, owner_revision: int, title: str, cwd: str,
         agent_id: str | None = None,
         cols: int = 100, rows: int = 30,
+        shell_argv: tuple[str, ...] | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot: ...
 

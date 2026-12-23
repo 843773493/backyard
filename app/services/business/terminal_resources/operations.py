@@ -37,6 +37,7 @@ class TerminalOperations(ResourceOperations):
         self, *, retention_scope: RetentionScope, title: str,
         agent_id: str | None = None, cwd: str | None = None,
         cols: int = 100, rows: int = 30,
+        shell_argv: tuple[str, ...] | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> TerminalSnapshot:
         self._assert_open()
@@ -46,7 +47,7 @@ class TerminalOperations(ResourceOperations):
             raise ResourceRequestNotDispatched("独立后台命令必须使用工作区保留范围")
         terminal = await self._owner._create(
             operation=self, retention_scope=retention_scope, title=title,
-            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, independent=independent,
+            agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, shell_argv=shell_argv, independent=independent,
         )
         return terminal
 

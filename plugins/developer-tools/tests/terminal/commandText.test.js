@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { lastNonEmptyInputLine, latestCommandExitCode } from "../../src/terminal/server/commandText.js";
+import { commandStartWasPrinted, lastNonEmptyInputLine, latestCommandExitCode } from "../../src/terminal/server/commandText.js";
 import { stripCommandMarkerLines } from "@backyard/plugin-sdk/terminal-command-markers";
 
 test("退出码取最后完整匹配，尾部残缺或非法码不覆盖已有结果", () => {
@@ -47,6 +47,13 @@ test("OSC元数据内的伪完成标记仍被忽略，真实退出码保留", ()
   const input = `\x1b]0;${marker}:99\x1b\\${marker}:7\n\x1b]0;${marker}:88\x1b\\`;
   assert.equal(latestCommandExitCode(input, marker), 7);
   assert.equal(latestCommandExitCode(input), 7);
+});
+
+test("Shell 命令回显及标题不能证明实际开始，独立输出行才是执行证据", () => {
+  const marker = "__BACKYARD_CMD_START_cafe__";
+  const echo = `PS> Write-Output '${marker}'\r\n\x1b]0;${marker}\x07`;
+  assert.equal(commandStartWasPrinted(echo, marker), false);
+  assert.equal(commandStartWasPrinted(echo + `\x1b[m${marker}\r\n正文`, marker), true);
 });
 
 test("输入标签取最后非空CR或LF行，保留行内空白、ANSI及Unicode正文", () => {

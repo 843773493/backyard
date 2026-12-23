@@ -325,15 +325,15 @@ class StepRunner:
                 session_id, thread_id, internal_execution_id=internal_history_id,
             )
 
-        async def publish_tool_anchors(items: Sequence[CanonicalItemRecord]) -> None:
+        async def publish_item_anchors(items: Sequence[CanonicalItemRecord]) -> None:
             if message_stream_writer is None:
                 return
-            payload = await run_sync_shielded(
-                checkpointer.transcript_tool_anchors, session_id, thread_id, items,
+            anchors = await run_sync_shielded(
+                checkpointer.transcript_item_anchors, session_id, thread_id, items,
                 checkpoint_ns=rollout_checkpoint_ns,
             )
-            if payload is not None:
-                await message_stream_writer.commit("tool.items_committed", payload)
+            for event, payload in anchors.items():
+                await message_stream_writer.commit(event, payload)
 
         canonical_sink = CanonicalItemSink(
             checkpointer,
@@ -342,7 +342,7 @@ class StepRunner:
             checkpoint_ns=rollout_checkpoint_ns,
             committed_item_observer=self.ports.committed_item_observer,
             on_history_changed=publish_history_changed,
-            on_items_committed=publish_tool_anchors,
+            on_items_committed=publish_item_anchors,
         )
         model_call_adapter = StepModelCallAdapter(
             checkpointer=checkpointer,

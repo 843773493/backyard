@@ -77,7 +77,10 @@ def create_python_execution_tool(
         code: str,
         timeout_seconds: Annotated[int, Field(le=600, description="脚本运行超时（秒），上限为 600 秒。")] = 30,
     ) -> dict[str, str | int | None]:
-        """使用工作区 .venv 虚拟环境中的 Python 解释器执行 Python 代码。"""
+        """运行一次 Python 脚本，适合解析 JSON、检查编码和比对结构化数据。
+
+        调用项目 CLI 或需要持续读写时用 exec_command。搜索源码优先用 glob 或 grep 缩小范围。
+        """
         if not code.strip():
             raise ToolException("code 不能为空")
 

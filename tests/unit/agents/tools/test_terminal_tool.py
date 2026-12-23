@@ -9,6 +9,7 @@ import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +27,8 @@ from app.agents.tool_invocation_context import (
     ThreadRuntimeBinding,
     ToolInvocationContext,
 )
+from app.agents.tools import terminal as terminal_module
+from app.agents.tools import terminal_command, terminal_contract
 from app.agents.tools.extension_invocation import (
     create_extension_catalog_resolver_from_tools,
     create_extension_tool_invoker_tool,
@@ -34,7 +37,7 @@ from app.agents.tools.terminal import (
     create_exec_command_tool,
     create_write_stdin_tool,
 )
-from app.agents.tools.terminal_command import _build_terminal_input
+from app.agents.tools.terminal_command import _build_terminal_input, windows_shell_argv
 from app.agents.tools.terminal_contract import tool_output, truncate_output
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.execution_identity import (
@@ -82,10 +85,11 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
     monkeypatch.setattr(os, "name", "nt")
     monkeypatch.setenv("COMSPEC", r"C:\Windows\System32\cmd.exe")
 
+    argv = windows_shell_argv(None)
+    assert argv == (r"C:\Windows\System32\cmd.exe",)
     terminal_input = _build_terminal_input(
         command_text="echo BACKYARD_CMD_OK",
-        working_directory=r"C:\workspace\demo",
-        shell_executable=None,
+        shell_executable=argv[0],
         login=True,
         start_marker="__BACKYARD_CMD_START_test__",
         done_marker="__BACKYARD_CMD_DONE_test__",
@@ -93,7 +97,6 @@ def test_windows_cmd_wrapper_uses_cmd_syntax(
 
     assert "${SHELL" not in terminal_input
     assert "printf" not in terminal_input
-    assert 'cd /d "C:\\workspace\\demo"' in terminal_input
     assert "echo __BACKYARD_CMD_START_test__" in terminal_input
     assert 'call echo __BACKYARD_CMD_DONE_test__:%%ERRORLEVEL%%' in terminal_input
     assert 'echo __BACKYARD_CMD_DONE_test__:%__BACKYARD_RC%' not in terminal_input
@@ -109,8 +112,7 @@ def test_windows_cmd_interactive_command_has_no_queued_completion_input(
 
     terminal_input = _build_terminal_input(
         command_text="date\r\n",
-        working_directory=None,
-        shell_executable=None,
+        shell_executable="cmd.exe",
         login=True,
         start_marker="__BACKYARD_CMD_START_test__",
         done_marker="__BACKYARD_CMD_DONE_test__",
@@ -126,39 +128,38 @@ def test_windows_powershell_wrapper_preserves_command_and_markers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(os, "name", "nt")
+    executable = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+    argv = windows_shell_argv(executable)
+    assert argv == (executable, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass")
+    command = 'Write-Output "中文" | Select-Object -First 1'
     terminal_input = _build_terminal_input(
-        command_text='Write-Output "中文"',
-        working_directory=r"C:\workspace\demo",
-        shell_executable=r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+        command_text=command,
+        shell_executable=argv[0],
         login=True,
-        start_marker="__BACKYARD_CMD_START_test__",
-        done_marker="__BACKYARD_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_a__",
+        done_marker="__BACKYARD_CMD_DONE_a__",
     )
 
-    encoded_script = terminal_input.rstrip("\r").split()[-1]
-    script = base64.b64decode(encoded_script).decode("utf-16le")
-    assert "${SHELL" not in terminal_input
-    assert "-EncodedCommand" in terminal_input
-    assert "Set-Location -LiteralPath 'C:\\workspace\\demo'" in script
-    assert "Write-Output '__BACKYARD_CMD_START_test__'" in script
-    encoded_command = base64.b64encode('Write-Output "中文"'.encode()).decode()
-    assert encoded_command in script
-    assert "__BACKYARD_CMD_DONE_test__:" in script
+    assert executable not in terminal_input and "-EncodedCommand" not in terminal_input
+    assert "FromBase64String" in terminal_input
+    assert base64.b64encode(command.encode()).decode() in terminal_input
+    assert "Write-Output '__BACKYARD_CMD_START_a__'" in terminal_input
+    assert "__BACKYARD_CMD_DONE_a__:" in terminal_input
+    assert terminal_input.count("\r") == 1
 
 
-def test_posix_wrapper_quotes_working_directory() -> None:
+def test_posix_wrapper_uses_selected_shell_and_keeps_exit_markers() -> None:
     terminal_input = _build_terminal_input(
         command_text="printf hello",
-        working_directory="/workspace with spaces",
         shell_executable="/bin/sh",
         login=False,
-        start_marker="__BACKYARD_CMD_START_test__",
-        done_marker="__BACKYARD_CMD_DONE_test__",
+        start_marker="__BACKYARD_CMD_START_a__",
+        done_marker="__BACKYARD_CMD_DONE_a__",
     )
 
-    assert terminal_input == (
-        "cd -- '/workspace with spaces' && /bin/sh -c 'printf hello'"
-    )
+    assert "/bin/sh -c 'printf hello'; __backyard_rc=$?" in terminal_input
+    assert "__BACKYARD_CMD_START_a__" in terminal_input
+    assert "__BACKYARD_CMD_DONE_a__:%s" in terminal_input
 
 
 def test_terminal_output_marks_port_conflict_as_retryable_environment_issue() -> None:
@@ -208,6 +209,7 @@ class _FakeTerminalClient:
         cwd: str | None = None,
         cols: int = 100,
         rows: int = 30,
+        shell_argv: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         self.next_id += 1
         terminal = {
@@ -226,6 +228,9 @@ class _FakeTerminalClient:
             "last_command_status": None,
             "buffer": "",
         }
+        if shell_argv is not None:
+            terminal["command"] = shell_argv[0]
+            terminal["args"] = list(shell_argv[1:])
         self.terminals[terminal_id] = terminal
         self.created_cwds[terminal_id] = cwd or str(self.root)
         self.pending_output[terminal_id] = ""
@@ -376,6 +381,34 @@ def test_exec_command_schema_advertises_background_lifetime(terminal_env: Termin
     assert schema["properties"]["retention_scope"]["anyOf"][0]["enum"] == ["thread", "workspace"]
     assert schema["properties"]["lifetime"]["default"] == "managed"
     assert schema["properties"]["lifetime"]["enum"] == ["managed", "independent"]
+
+
+@pytest.mark.asyncio
+async def test_windows_exec_passes_powershell_to_pty_owner_and_reports_shell(
+    terminal_env: TerminalEnvironment, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    windows = SimpleNamespace(name="nt", environ={"COMSPEC": "cmd.exe"})
+    for module in (terminal_module, terminal_command, terminal_contract):
+        monkeypatch.setattr(module, "os", windows)
+    client = terminal_env.client
+    client.complete_commands = False
+    context, owner = terminal_env.context, terminal_env.owner
+    execute = create_exec_command_tool(SESSION_A, terminal_owner=owner, invocation_context=context)
+    continue_execution = create_write_stdin_tool(SESSION_A, terminal_owner=owner, invocation_context=context)
+
+    started = await execute.ainvoke({
+        "cmd": 'Read-Host "继续"', "shell": "PowerShell.exe", "yield_time_ms": 1,
+    })
+    terminal_id = started["session_id"]
+    assert started["shell"] == client.terminals[terminal_id]["command"] == "PowerShell.exe"
+    assert client.terminals[terminal_id]["args"] == ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"]
+    assert client.writes[0]["terminal_id"] == terminal_id
+    assert str(client.writes[0]["data"]).startswith("Write-Output '__BACKYARD_CMD_START_")
+
+    continued = await continue_execution.ainvoke({"session_id": terminal_id, "chars": "收到\r"})
+    assert continued["session_id"] == terminal_id
+    assert continued["shell"] == started["shell"]
+    assert client.writes[-1]["data"] == "收到\r"
 
 
 @pytest.mark.asyncio

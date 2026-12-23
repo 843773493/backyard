@@ -99,6 +99,7 @@ class TerminalPluginClient:
         agent_id: str | None = None,
         cols: int = 100,
         rows: int = 30,
+        shell_argv: tuple[str, ...] | None = None,
         independent: IndependentTerminalCommand | None = None,
     ) -> dict[str, object]:
         payload = {
@@ -110,6 +111,7 @@ class TerminalPluginClient:
             "cwd": cwd,
             "cols": cols,
             "rows": rows,
+            **({"command": shell_argv[0], "args": list(shell_argv[1:])} if shell_argv is not None else {}),
             **({"independent": independent} if independent is not None else {}),
         }
         response = await self._json_request("POST", "/api/terminals", payload)

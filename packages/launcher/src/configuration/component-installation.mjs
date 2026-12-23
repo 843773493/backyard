@@ -8,6 +8,8 @@ import {
 import { automaticCandidateAllowed, rejectInstallation, selectInstallation, writeInstallationRecord } from "./installation-selection.mjs";
 import { extractComponent, inspectComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
 import { installedNpmComponent, npmSignedManifest } from "./npm-component-packages.mjs";
+import { readNpmSwitch } from "../instance-lock.mjs";
+import { migrateNpmSelection } from "./migrations/v1_json_to_v2_json.mjs";
 
 const complete = ".backyard-complete.json";
 const digestName = /^[a-f\d]{64}$/;
@@ -56,18 +58,43 @@ function npmStatePath(backyardHome, entry) {
   return path.join(backyardHome, "installations", "npm-entries", sha256(entry) + ".json");
 }
 
-async function readNpmState(file) {
+async function loadNpmState(file, entry) {
   const bytes = await optionalFile(file);
-  if (bytes === null) return {};
+  if (bytes === null) return { state: {} };
   const state = JSON.parse(bytes);
+  // TODO：退出条件是已支持的发行来源和已安装 npm 入口都已写入 v2。
+  if (state && !Object.hasOwn(state, "protocol")) {
+    return { state: migrateNpmSelection(state, file, entry), legacy: state };
+  }
   if (state?.protocol !== COMPONENT_PROTOCOL || typeof state.entry !== "string" ||
+      (entry !== undefined && state.entry !== entry) ||
       path.basename(file) !== sha256(state.entry) + ".json" ||
       (state.current && !digestName.test(state.npm_digest)) ||
       (state.previous && !state.current)) throw new Error(`npm 安装记录身份或协议无效：${file}`);
   for (const item of [state.current, state.previous]) {
     if (item) manifestObject("linux-x64", item.version, item.manifest_sha256);
   }
-  return state;
+  return { state };
+}
+
+async function preserveLegacyNpmState(file, legacy) {
+  if (legacy) {
+    const backup = `${file}.v1.${sha256(JSON.stringify(legacy))}.bak`;
+    if (await optionalFile(backup) === null) await writeInstallationRecord(backup, legacy);
+  }
+}
+
+async function writeNpmState(file, loaded, state, release) {
+  await preserveLegacyNpmState(file, loaded.legacy);
+  // TODO：旧 npm 启动器仍从 enabled 找到当前代；其余消费者只使用 current。
+  // 旧启动器退出支持窗口后移除这个随选择一起提交的字段。
+  if (state.current && state.current.manifest_sha256 !== state.npm_digest &&
+      (state.enabled || (release && compareReleaseVersions(release.version, "1.0.9") < 0))) {
+    state.enabled = { entry: state.entry, npm_digest: state.npm_digest, ...state.current };
+  } else {
+    delete state.enabled;
+  }
+  await writeInstallationRecord(file, state);
 }
 
 function updateSourcePath(backyardHome) {
@@ -100,7 +127,20 @@ export async function writeComponentUpdateSource(backyardHome, value) {
 }
 
 export async function npmSelection(backyardHome, entry) {
-  return readNpmState(npmStatePath(backyardHome, entry));
+  const file = npmStatePath(backyardHome, entry);
+  const loaded = await loadNpmState(file, entry);
+  if (!loaded.legacy || readNpmSwitch(backyardHome)) return loaded.state;
+  return withInstallations(backyardHome, async () => {
+    const latest = await loadNpmState(file, entry);
+    if (latest.legacy && !readNpmSwitch(backyardHome)) {
+      const { current } = latest.state;
+      if (current && !await preparedGeneration(backyardHome, { target: "linux-x64", ...current })) {
+        throw new Error(`旧 npm 安装记录引用未准备的运行时代：${file}`);
+      }
+      await writeNpmState(file, latest, latest.state);
+    }
+    return latest.state;
+  });
 }
 
 export async function enabledNpmRelease(backyardHome, entry, release) {
@@ -116,21 +156,22 @@ export async function enabledNpmRelease(backyardHome, entry, release) {
 export async function enableNpmRelease(backyardHome, entry, release, selected, options = {}) {
   await withInstallations(backyardHome, async () => {
     const file = npmStatePath(backyardHome, entry);
-    const state = await readNpmState(file);
+    const loaded = await loadNpmState(file, entry);
+    const { state } = loaded;
     const record = ({ version, manifest_sha256 }) => ({ version, manifest_sha256 });
     const source = options.source ?? state.current ?? release;
     const selection = selectInstallation({ ...state, current: record(source) }, record(selected), options);
     if (!await preparedGeneration(backyardHome, { ...release, ...selected })) throw new Error("不能启用未准备完成的 npm 运行时代");
-    await writeInstallationRecord(file, { ...selection, protocol: COMPONENT_PROTOCOL, entry, npm_digest: release.manifest_sha256 });
+    await writeNpmState(file, loaded, { ...selection, protocol: COMPONENT_PROTOCOL, entry, npm_digest: release.manifest_sha256 }, release);
   });
 }
 
 export async function rejectNpmRelease(backyardHome, entry, target, { source, release } = {}) {
   await withInstallations(backyardHome, async () => {
     const file = npmStatePath(backyardHome, entry);
-    const state = await readNpmState(file);
-    await writeInstallationRecord(file, { ...rejectInstallation(state, target), entry, protocol: COMPONENT_PROTOCOL,
-      ...(source && { current: source, npm_digest: release.manifest_sha256 }) });
+    const loaded = await loadNpmState(file, entry);
+    await writeNpmState(file, loaded, { ...rejectInstallation(loaded.state, target), entry, protocol: COMPONENT_PROTOCOL,
+      ...(source && { current: source, npm_digest: release.manifest_sha256 }) }, release);
   });
 }
 
@@ -141,7 +182,8 @@ export async function acceptNpmUpdate({ backyardHome, entry, release, current, c
   const channelKey = sha256(JSON.stringify([object, release.public_key]));
   const metadata = JSON.parse(await readFile(path.join(generationLocation(backyardHome, current), complete), "utf8"));
   return withInstallations(backyardHome, async () => {
-    const state = await readNpmState(file);
+    const loaded = await loadNpmState(file, entry);
+    const { state } = loaded;
     const channels = state.channels ?? {};
     const index = readComponentChannel(indexBytes, {
       target: release.target, publicKey: release.public_key, channel: release.channel,
@@ -156,11 +198,11 @@ export async function acceptNpmUpdate({ backyardHome, entry, release, current, c
     }
     if (channels[channelKey]?.digest !== index.digest) {
       channels[channelKey] = { sequence: index.sequence, digest: index.digest };
-      await writeInstallationRecord(file, { ...state, protocol: COMPONENT_PROTOCOL, entry, channels });
+      await writeNpmState(file, loaded, { ...state, protocol: COMPONENT_PROTOCOL, entry, channels }, release);
     }
     return {
       async assertCurrent() {
-        const latest = await readNpmState(file);
+        const { state: latest } = await loadNpmState(file, entry);
         if (latest.channels?.[channelKey]?.digest !== index.digest || Date.parse(index.expires_at) <= Date.now()) {
           throw new Error("已准备的渠道候选过期或被替代，请重新检查");
         }
@@ -214,7 +256,8 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
   for (const name of await names(entries)) {
     if (!name.endsWith(".json")) continue;
     const file = path.join(entries, name);
-    const state = await readNpmState(file);
+    const loaded = await loadNpmState(file);
+    const { state } = loaded;
     if (!state.current) continue;
     const installed = await lstat(state.entry).catch((error) => {
       if (error.code !== "ENOENT") throw error;
@@ -226,7 +269,7 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
     } else {
       delete state.current;
       delete state.previous;
-      await writeInstallationRecord(file, state);
+      await writeNpmState(file, loaded, state);
     }
   }
   for (const name of await names(pins)) {

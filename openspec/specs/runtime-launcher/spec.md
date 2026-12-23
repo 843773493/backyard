@@ -81,6 +81,11 @@ runtime manifest SHALL（必须）区分 npm Launcher 提供的 Node 可执行�
 - **WHEN** 工作区已空闲，Workbench 仍订阅可重连的实时事件
 - **THEN** 原 Gateway 在切换时关闭这些观察；Workbench 可向新 Gateway 恢复订阅
 
+#### Scenario: 旧 npm 更新进程提交选择
+
+- **WHEN** 受支持的旧 npm 更新进程用旧格式写入安装选择并结算切换
+- **THEN** 新 Launcher 备份并原子迁移选择，保留已接受的签名序号，原 npm 启动入口继续启动选中的运行代，Workbench 可继续检查更新
+
 #### Scenario: 工作区仍在运行任务
 
 - **WHEN** 安装切换被工作区生命周期阻止

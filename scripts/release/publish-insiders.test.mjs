@@ -35,7 +35,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   `);
   const configuration = "packages/launcher/src/configuration";
   for (const file of ["LICENSE", "scripts/install/prepare-npm-runtime.mjs", "packages/launcher/src/instance-lock.mjs", ...[
-    "component-manifest.mjs", "component-files.mjs", "component-installation.mjs", "installation-selection.mjs",
+    "component-manifest.mjs", "component-files.mjs", "component-roots.mjs", "component-installation.mjs", "installation-selection.mjs",
     "npm-component-packages.mjs", "product-edition.mjs", "migrations/v1_json_to_v2_json.mjs",
   ].map(name => `${configuration}/${name}`)]) {
     await mkdir(path.join(repository, path.dirname(file)), { recursive: true });

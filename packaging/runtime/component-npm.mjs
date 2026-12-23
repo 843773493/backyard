@@ -3,6 +3,7 @@ import { generateKeyPairSync } from "node:crypto";
 import { copyFile, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
+import { build } from "esbuild";
 import crossSpawn from "cross-spawn";
 import { componentChannelObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
@@ -107,7 +108,7 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
     ...platform, dependencies,
     exports: { "./component-release.json": "./component-release.json" },
     scripts: { postinstall: "node prepare-npm-runtime.mjs" },
-    files: ["component-release.json", "component-*.mjs", "installation-selection.mjs", "npm-component-packages.mjs", "product-edition.mjs", "prepare-npm-runtime.mjs",
+    files: ["component-release.json", "component-installation.mjs", "product-edition.mjs", "prepare-npm-runtime.mjs",
       npmSignedManifest, ...(channel ? [npmSignedChannel] : [])],
   };
   await Promise.all([
@@ -116,11 +117,11 @@ async function stageComponentNpmPackage({ projectRoot, directory, storage, signe
     writeFile(path.join(root, "component-release.json"), JSON.stringify(descriptor, null, 2) + "\n"),
     copyFile(path.join(storage, signed.object), path.join(root, npmSignedManifest)),
     ...(channel ? [copyFile(path.join(storage, componentChannelObject(manifest.target, channel)), path.join(root, npmSignedChannel))] : []),
-    ...["manifest", "files", "installation"].map((file) =>
-      copyFile(path.join(source, `component-${file}.mjs`), path.join(root, `component-${file}.mjs`))),
+    // 从准备入口跟随实际依赖打包，避免逐个平铺文件后相对导入越出平台包。
+    build({ entryPoints: [path.join(source, "component-installation.mjs")],
+      outfile: path.join(root, "component-installation.mjs"), bundle: true, platform: "node",
+      format: "esm", packages: "external", target: "node22" }),
     copyFile(path.join(projectRoot, "scripts/install/prepare-npm-runtime.mjs"), path.join(root, "prepare-npm-runtime.mjs")),
-    copyFile(path.join(source, "installation-selection.mjs"), path.join(root, "installation-selection.mjs")),
-    copyFile(path.join(source, "npm-component-packages.mjs"), path.join(root, "npm-component-packages.mjs")),
     copyFile(path.join(source, "product-edition.mjs"), path.join(root, "product-edition.mjs")),
   ]);
   return { root, componentParts };

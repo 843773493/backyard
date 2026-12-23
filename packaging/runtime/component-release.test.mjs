@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { access, copyFile, cp, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import fs, { createReadStream } from "node:fs";
+import { realpath, utimes, access, copyFile, cp, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import * as https from "node:https";
 import { promisify } from "node:util";
@@ -10,6 +10,8 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { cleanWindowsVersions, verifyWindowsVersion } from "../../packages/launcher/src/configuration/windows-installation.mjs";
+import { publishWindowsRoot } from "../../packages/launcher/src/configuration/component-roots.mjs";
 import { acceptNpmUpdate, verifyNpmGeneration, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, validateWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
@@ -262,6 +264,14 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     const backyardHome = path.join(workspace, "home");
     const entry = path.join(directory, "package.json");
     requests.length = 0;
+    // 隔离 registry 只提供第三方依赖元数据，运行时使用仓库锁定的真实依赖。
+    for (const dependency of ["tar", "@lickle/lock"]) {
+      await rm(path.join(install, "node_modules", dependency), { recursive: true });
+    }
+    // 真实平台包必须能独立导入准备入口，避免安装后遗漏传递依赖。
+    await promisify(execFile)(node, ["prepare-npm-runtime.mjs"], {
+      cwd: directory, env: { ...environment, BACKYARD_HOME: backyardHome }, timeout: 20_000,
+    });
     const older = await prepareRuntimeGeneration({ backyardHome, release });
     expect(requests).toEqual([]);
 
@@ -296,8 +306,35 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     expect(await readFile(path.join(older, "web/index.html"), "utf8")).toBe("web/index.html");
     await expect(registry.candidate(release, enabled)).resolves.toBeNull();
     expect(await verifyNpmGeneration(backyardHome, release)).toBe(older);
+    // 第二个入口继续使用 A。第一入口升 C 时保留 B，直到第二入口卸载才能释放 A。
+    const other = path.join(workspace, "prefix2.json");
+    await writeFile(other, "{}");
+    await enableNpmRelease(backyardHome, other, release, release);
+    const third = "0.0.59";
+    await writeFile(path.join(root, "web/index.html"), "第三版");
+    const source = path.join(workspace, third);
+    await buildComponentRelease({ root, output: source, target, version: third, commit: "c".repeat(40) });
+    const signed = await publishComponentRelease({ source, destination: storage, privateKey: key });
+    await copyFile(path.join(storage, signed.object), path.join(source, "manifest.signed.json"));
+    const last = { ...release, directory: source, version: third, manifest_sha256: signed.digest };
+    const prepare = readArchive => prepareRuntimeGeneration({ backyardHome, release: last, readArchive });
+    const directoryStore = path.join(backyardHome, "installations/components");
+    const before = await readdir(directoryStore);
+    await expect(prepare(async () => [path.join(source, "manifest.signed.json")])).rejects.toThrow();
+    expect(await readdir(directoryStore)).toEqual(before);
+    const latestRoot = await prepare(async component => [path.join(storage, component.archive)]);
+    await enableNpmRelease(backyardHome, entry, release, last);
+    await cleanRuntimeInstallations(backyardHome);
+    const shared = "python/lib/python3.12/site-packages";
+    expect(await realpath(path.join(older, shared))).toBe(await realpath(path.join(latestRoot, shared)));
+    expect(await readFile(path.join(newer, "web/index.html"), "utf8")).toBe("新版工作台");
+    const oldWeb = await realpath(path.join(older, "web"));
     await writeFile(path.join(older, "web/index.html"), "已损坏");
-    await expect(verifyNpmGeneration(backyardHome, release)).rejects.toThrow("上一版组件损坏");
+    await expect(verifyNpmGeneration(backyardHome, release)).rejects.toThrow("目标组件损坏");
+    await rm(other);
+    await cleanRuntimeInstallations(backyardHome);
+    await expect(access(oldWeb)).rejects.toThrow();
+    await expect(verifyNpmGeneration(backyardHome, last)).resolves.toBe(latestRoot);
   } finally {
     await server.stop(true);
   }
@@ -539,8 +576,9 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
       const bytes = JSON.stringify(manifest);
       state.current = { version: manifest.version, commit: manifest.commit, manifest_sha256: sha256(bytes) };
       const versionRoot = path.join(root, 'versions', state.current.manifest_sha256);
-      await mkdir(versionRoot, { recursive: true });
+      await rm(versionRoot, { recursive: true, force: true });
       await cp(staging, versionRoot, { recursive: true });
+      for (const component of manifest.components) await publishWindowsRoot(root, versionRoot, component);
       await writeFile(path.join(versionRoot, '.backyard-release.json'), bytes);
       await writeFile(selection, JSON.stringify(state));
       return versionRoot;
@@ -612,6 +650,20 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     expect(requests.filter(file => file.startsWith("components/"))).toEqual([changed.archive, changed.archive]);
 
     if (updatedRuntime === 'workbench' && process.platform === 'linux') {
+      const deps = path.join(versionRoot, "runtime/python/Lib/site-packages");
+      const file = path.join(deps, "package.py");
+      const info = await stat(file);
+      await writeFile(file, "dependency");
+      await utimes(file, info.atime, info.mtime);
+      const discovery = await checkWindowsUpdate(root, { source: server.url });
+      expect(discovery.required.map(c => c.id)).toEqual(["workbench"]);
+      const repair = plan.manifest.components.find(c => c.id === "python-dependencies");
+      const samples = [];
+      const repaired = await stageWindowsUpdate(discovery, cache, { onProgress: event => samples.push(event) });
+      expect(samples[0]).toEqual({ received: 0, planned: repair.archive_bytes, reused: changed.archive_bytes });
+      expect(repaired.received).toBe(repair.archive_bytes);
+      await expect(verifyWindowsVersion(root, state.current, "stable")).rejects.toThrow("python-dependencies");
+      await writeFile(file, "Dependency");
       const prepareCache = path.join(backyardHome, 'installations', 'windows-update');
       const systemRoot = path.join(workspace, 'system');
       const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -635,6 +687,24 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
       expect((await stat(path.join(target, shared))).ino).toEqual((await stat(path.join(versionRoot, shared))).ino);
       expect(JSON.parse(await readFile(selection, 'utf8')).current).toEqual(state.current);
       await rm(prepareCache, { recursive: true });
+      const next = { manifest_sha256: receipt.digest, version: rebuilt.version };
+      const nextDeps = path.join(target, "runtime/python/Lib/site-packages");
+      expect(await realpath(nextDeps)).toBe(await realpath(deps));
+      await verifyWindowsVersion(root, next, "stable");
+      await rm(nextDeps);
+      await symlink(path.join(staging, "runtime/python/Lib/site-packages"), nextDeps);
+      await expect(verifyWindowsVersion(root, next, "stable")).rejects.toThrow("引用越界");
+      await rm(nextDeps);
+      await symlink(await realpath(deps), nextDeps);
+      // 已准备、回退所需和仍在运行的代都必须保护相应对象。
+      const nextWeb = await realpath(path.join(target, "runtime/web"));
+      await cleanWindowsVersions(root, state, async () => false);
+      await access(nextWeb);
+      await cleanWindowsVersions(root, { ...state, skipped_digest: receipt.digest }, async dir => dir === target);
+      await access(nextWeb);
+      await cleanWindowsVersions(root, { ...state, skipped_digest: receipt.digest }, async () => false);
+      await expect(access(nextWeb)).rejects.toThrow();
+      await verifyWindowsVersion(root, state.current, "stable");
     }
 
     const tooltips = [];
@@ -710,7 +780,12 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     await expect(validateWindowsUpdate(await readWindowsComponentInstallation(root), plan.indexBytes, plan.manifestBytes))
       .rejects.toThrow("拒绝从 0.0.61 降级到 0.0.60");
     await install(newer);
+    const beforeConcurrentCheck = requests.length;
+    const automatic = updates.check(true);
+    expect(updates.state.phase).toBe("checking");
     await updates.check();
+    await automatic;
+    expect(requests.slice(beforeConcurrentCheck)).toEqual(["channels/test.json", published.object]);
     expect(updates.state).toMatchObject({ phase: "available", release: { bytes: plan.bytes } });
     const checked = await updates.installation();
     expect(checked.operation).toMatch(/^[a-f0-9-]{36}$/);
@@ -802,3 +877,57 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     server.stop(true);
   }
 }
+
+test("npm 回收拒绝被重定向的组件仓库，不删除其它安装的对象", async () => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const home = path.join(workspace, "home");
+  const store = path.join(workspace, "other", "installations", "components");
+  const object = path.join(store, `linux-x64-workbench-1-${"a".repeat(64)}-${randomUUID()}`);
+  try {
+    await mkdir(object, { recursive: true });
+    await mkdir(path.join(home, "installations"), { recursive: true });
+    await symlink(store, path.join(home, "installations", "components"), "junction");
+    await expect(cleanRuntimeInstallations(home)).rejects.toThrow("重定向");
+    await access(object);
+  } finally { await rm(workspace, { recursive: true, force: true }); }
+});
+
+test("组件分片按规范目录顺序验收，拒绝重复、越界、损坏和未写完的文件", async () => {
+  const root = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const target = "linux-x64";
+  await mkdir(path.join(root, "web"), { recursive: true });
+  try {
+    await writeFile(path.join(root, "web/a"), "A");
+    await writeFile(path.join(root, "web/b"), Buffer.alloc(200000, 66));
+    const { digest, bytes } = await inspectComponent(root, ["web"], target);
+    async function archive(entries) {
+      const file = path.join(root, randomUUID());
+      await createTar({ cwd: root, file, gzip: true, noDirRecurse: true }, entries);
+      const data = await readFile(file);
+      const parts = [file + ".1", file + ".2"];
+      await writeFile(parts[0], data.subarray(0, 9));
+      await writeFile(parts[1], data.subarray(9));
+      const component = { id: "workbench", paths: ["web"], content_sha256: digest, content_bytes: bytes,
+        archive_bytes: data.length, archive_sha256: sha256(data) };
+      return (override, signal) => extractComponent(parts, path.join(root, randomUUID()),
+        { ...component, ...override }, target, undefined, signal);
+    }
+    const unpack = await archive(["web/b", "web", "web/a"]);
+    await expect(unpack({ content_bytes: 2 })).rejects.toThrow("超出清单");
+    await expect(unpack({ archive_sha256: "0".repeat(64) })).rejects.toThrow("SHA-256");
+    await expect(unpack({ content_sha256: "0".repeat(64) })).rejects.toThrow("内容不匹配");
+    await expect(unpack({}, AbortSignal.abort())).rejects.toThrow();
+    const truncated = path.join(root, "truncated");
+    await writeFile(truncated, Buffer.from([31, 139, 8]));
+    await expect(extractComponent(truncated, path.join(root, "incomplete"), {
+      id: "workbench", paths: ["web"], archive_bytes: 3, archive_sha256: sha256(await readFile(truncated)),
+    }, target)).rejects.toThrow();
+    const full = spyOn(fs, "writeFileSync").mockImplementationOnce(() => { throw new Error("ENOSPC"); });
+    try { await expect(unpack()).rejects.toThrow("ENOSPC"); }
+    finally { full.mockRestore(); }
+    await unpack();
+    await expect((await archive(["web", "web/a", "web/a"]))()).rejects.toThrow("路径重复");
+    await symlink("../../outside", path.join(root, "web/escape"));
+    await expect((await archive(["web", "web/escape"]))()).rejects.toThrow("链接越界");
+  } finally { await rm(root, { recursive: true, force: true }); }
+});

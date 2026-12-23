@@ -6,6 +6,8 @@
 configuration/
 ├── installation-selection.mjs   npm 和 Windows 共用的提交、回退与跳过规则
 ├── component-installation.mjs   组件组装、npm 安装引用与回收
+├── component-files.mjs          归档流、文件规则与规范摘要
+├── component-roots.mjs          独立目录引用、归属校验及相邻文件装配
 ├── windows-installation.mjs     本机安装记录和版本目录的切换与回收
 ├── windows-trial.mjs            试启动身份与中断结算
 ├── runtime-discovery.mjs        按平台选择 runtime 包并加载完整 runtime

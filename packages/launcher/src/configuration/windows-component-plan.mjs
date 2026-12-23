@@ -5,7 +5,8 @@ import {
   COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
   missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
-import { fetchComponent, fetchReleaseDocument, inspectComponent, verifyComponentArchive } from "./component-files.mjs";
+import { installedComponentMatches } from "./component-roots.mjs";
+import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
 import { readWindowsInstallation, readWindowsVersionManifest, windowsVersionRoot } from './windows-installation.mjs';
 import { automaticCandidateAllowed } from './installation-selection.mjs';
 
@@ -36,7 +37,7 @@ export function windowsUpdateDefaultOrigin(channel) {
   return channel === "insiders" ? null : componentOrigin(DEFAULT_COMPONENT_ORIGIN);
 }
 
-export async function validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic = false, verifyReuse = true } = {}) {
+export async function validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic = false } = {}) {
   const { installed, trust, accepted, versionRoot } = installation;
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   const comparison = compareReleaseVersions(index.version, installed.version);
@@ -50,28 +51,19 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
   if (automatic && !automaticCandidateAllowed(installation.state, { manifest_sha256: sha256(JSON.stringify(manifest)) })) {
     return { status: "skipped", installed };
   }
-  const selected = new Map(installed.digests);
-  for (const component of verifyReuse ? manifest.components : []) {
-    if (selected.get(component.id) !== component.content_sha256) continue;
-    const actual = await inspectComponent(versionRoot, component.paths, manifest.target).catch(error => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!actual || actual.digest !== component.content_sha256) selected.delete(component.id);
-  }
-  const required = missingComponents(manifest, selected);
-  return { status: "available", root: installation.root, installed, index, manifest, required,
+  const required = missingComponents(manifest, installed.digests);
+  return { status: "available", root: installation.root, versionRoot, installed, index, manifest, required,
     bytes: required.reduce((total, component) => total + component.archive_bytes, 0) };
 }
 
-// 可用空间已经扣除当前代和上一代。新增占用包括安装盘的受保护归档、展开内容和待下载的缓存。
+// 可用空间已经扣除当前代和上一代。新增占用包括安装盘的展开内容和待下载的缓存。
 export async function checkWindowsUpdateSpace(plan, cache, downloadBytes = 0) {
   async function check(folder, needed, label) {
     const space = await statfs(folder, { bigint: true });
     if (space.bavail * space.bsize < needed) throw new Error(`${label}空间不足，至少需要 ${needed} 字节`);
   }
   let required = plan.required.reduce((sum, component) =>
-    sum + BigInt(component.content_bytes) + BigInt(component.archive_bytes), 0n);
+    sum + BigInt(component.content_bytes), 0n);
   if (downloadBytes) {
     const [installDisk, cacheDisk] = await Promise.all([stat(plan.root), stat(cache)]);
     if (installDisk.dev === cacheDisk.dev) required += BigInt(downloadBytes);
@@ -106,22 +98,30 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress, id =
       await rm(path.join(cache, entry.name), { recursive: true });
     }
   }
+  // 发现阶段只比较登记。准备时检查本机内容，损坏的同版组件也需要传输。
+  const required = [...plan.required];
+  for (const component of plan.manifest.components) {
+    if (plan.installed.digests.get(component.id) !== component.content_sha256) continue;
+    signal?.throwIfAborted();
+    if (!await installedComponentMatches(plan.root, plan.versionRoot, component, plan.manifest.target, signal)) required.push(component);
+  }
   let reused = 0;
   const missing = [];
-  for (const component of plan.required) {
+  for (const component of required) {
     signal?.throwIfAborted();
     const target = path.join(folder, component.archive_sha256 + ".tar.gz");
     try {
-      await verifyComponentArchive(target, component);
+      await verifyComponentArchive(target, component, signal);
       reused += component.archive_bytes;
     } catch (error) {
+      signal?.throwIfAborted();
       if (error.code !== "ENOENT") await rm(target);
       missing.push({ component, target });
     }
   }
   let received = 0;
-  const planned = plan.bytes - reused;
-  await checkWindowsUpdateSpace(plan, folder, planned);
+  const planned = required.reduce((sum, item) => sum + item.archive_bytes, 0) - reused;
+  await checkWindowsUpdateSpace({ ...plan, required }, folder, planned);
   onProgress?.({ received, planned, reused });
   for (const { component, target } of missing) {
     signal?.throwIfAborted();
@@ -134,7 +134,7 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress, id =
   const temporary = path.join(folder, `plan-${id}.part`);
   await writeFile(temporary, JSON.stringify({
     generation: plan.installed.generation,
-    archives: plan.required.map(component => component.id),
+    archives: required.map(component => component.id),
     index: plan.indexBytes.toString("base64"),
     manifest: plan.manifestBytes.toString("base64"),
   }), { flag: "wx", mode: 0o600 });

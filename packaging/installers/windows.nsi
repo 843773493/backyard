@@ -581,6 +581,7 @@ Function RollbackInstallation
     RMDir /r "$Incoming"
     ${If} $PreviousInstall == ""
       RMDir "$INSTDIR\versions"
+      RMDir "$INSTDIR\components"
       Delete "$INSTDIR\.backyard-install-home"
     ${EndIf}
   ${EndIf}
@@ -652,6 +653,7 @@ Section "${PRODUCT_NAME}" MainSection
     !insertmacro RejectUnregisteredEntry "windows-lifecycle.mjs" "file"
     !insertmacro RejectUnregisteredEntry "Uninstall.exe" "file"
     !insertmacro RejectUnregisteredEntry "versions" "directory"
+    !insertmacro RejectUnregisteredEntry "components" "directory"
     !insertmacro RejectUnregisteredEntry "runtime" "directory"
     !insertmacro RejectUnregisteredEntry "launcher" "directory"
   ${EndIf}
@@ -862,6 +864,7 @@ Section "Uninstall"
   Delete "$INSTDIR\installation.json"
   Delete "$INSTDIR\.backyard-install-home"
   RMDir "$INSTDIR\versions"
+  RMDir "$INSTDIR\components"
   RMDir /r "$INSTDIR\.backyard-updates"
   ${If} $RemovalFailed == 1
     !insertmacro Fail "un." "部分程序文件仍被占用；用户数据与安装记录已保留，请关闭程序后重试。"

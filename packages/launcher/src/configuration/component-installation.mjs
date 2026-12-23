@@ -1,12 +1,13 @@
-import { lstat, link, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createReadStream } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   COMPONENT_PROTOCOL, componentChannelObject, componentOrigin, compareReleaseVersions, manifestObject,
   readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
 import { automaticCandidateAllowed, rejectInstallation, selectInstallation, writeInstallationRecord } from "./installation-selection.mjs";
-import { extractComponent, inspectComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
+import { assembleComponent, componentKey, directDirectory, installedComponentMatches, publishWindowsRoot } from "./component-roots.mjs";
+import { extractComponent, componentMatches } from "./component-files.mjs";
 import { installedNpmComponent, npmSignedManifest } from "./npm-component-packages.mjs";
 import { readNpmSwitch } from "../instance-lock.mjs";
 import { migrateNpmSelection } from "./migrations/v1_json_to_v2_json.mjs";
@@ -38,17 +39,16 @@ export async function preparedGeneration(backyardHome, release) {
   return root;
 }
 
-// 只有用户回退时才重读整代。普通状态查询不扫描已展开的组件。
+// 切换或回退前确认实际内容。普通状态查询不扫描已展开的组件。
 export async function verifyNpmGeneration(backyardHome, release) {
   const root = await preparedGeneration(backyardHome, release);
-  if (!root) throw new Error("上一版程序资源缺失");
+  if (!root) throw new Error("目标程序资源缺失");
   const bytes = await readFile(path.join(root, npmSignedManifest));
   const { document } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
   const manifest = readComponentManifest(document, release.target, release.version, release.edition ?? "stable");
   for (const component of manifest.components) {
-    const actual = await inspectComponent(root, component.paths, manifest.target);
-    if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
-      throw new Error(`上一版组件损坏：${component.id}`);
+    if (!await installedComponentMatches(path.join(backyardHome, "installations"), root, component, manifest.target)) {
+      throw new Error(`目标组件损坏：${component.id}`);
     }
   }
   return root;
@@ -211,23 +211,10 @@ export async function acceptNpmUpdate({ backyardHome, entry, release, current, c
   });
 }
 
-async function linkTree(source, destination) {
-  const type = await lstat(source);
-  if (type.isDirectory()) {
-    await mkdir(destination, { recursive: true });
-    for (const name of await readdir(source)) {
-      await linkTree(path.join(source, name), path.join(destination, name));
-    }
-  } else if (type.isSymbolicLink()) {
-    await symlink(await readlink(source), destination);
-  } else {
-    await link(source, destination);
-  }
-}
-
 async function withInstallations(backyardHome, operation) {
   const root = path.join(backyardHome, "installations");
   await mkdir(root, { recursive: true, mode: 0o700 });
+  await directDirectory(backyardHome, "installations");
   const { Lock, openLock } = await import("@lickle/lock");
   const guard = await openLock(path.join(root, "prepare.lock"), Lock.Exclusive, { timeout: 20 * 60_000 });
   try { return await operation(root); }
@@ -247,10 +234,16 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
   const roots = path.join(installationRoot, "generations");
   const pins = path.join(installationRoot, "uses");
   const components = path.join(installationRoot, "components");
-  const names = async (directory) => readdir(directory).catch((error) => {
-    if (error.code !== "ENOENT") throw error;
-    return [];
-  });
+  async function names(directory) {
+    try {
+      return await readdir(await directDirectory(installationRoot, path.basename(directory)));
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      return [];
+    }
+  }
+  // 删代前先确认组件仓库也属于本次安装，避免沿重定向删除其它安装的对象。
+  const objects = await names(components);
   const retained = new Set(retain ? [retain] : []);
   const entries = path.join(installationRoot, "npm-entries");
   for (const name of await names(entries)) {
@@ -315,12 +308,12 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
       await rm(path.join(roots, record.name), { recursive: true });
     }
   }
-  for (const name of await names(components)) {
-    if (/^[a-z\d-]+-[a-f\d]{64}$/.test(name) && !references.has(name)) {
+  for (const name of objects) {
+    if (/^[a-z\d-]+-[a-f\d]{64}-[a-f\d-]{36}$/.test(name) && !references.has(name)) {
       await rm(path.join(components, name), { recursive: true });
     }
   }
-  for (const name of await names(installationRoot)) {
+  for (const name of await readdir(installationRoot)) {
     if (name.startsWith(".preparing-")) await rm(path.join(installationRoot, name), { recursive: true });
   }
 }
@@ -362,35 +355,30 @@ export async function prepareWindowsGeneration({ installationRoot, manifest, dig
   if (existing) {
     if (!existing.isDirectory()) throw new Error("Windows 版本目录不允许重定向");
     for (const component of manifest.components) {
-      const actual = await inspectComponent(destination, component.paths, manifest.target);
-      if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+      if (!await installedComponentMatches(installationRoot, destination, component, manifest.target)) {
         throw new Error(`已暂存 Windows 版本内容已变化: ${component.id}`);
       }
     }
     return destination;
   }
   const stage = await mkdtemp(path.join(versions, ".preparing-"));
+  const created = [];
   try {
     for (const component of manifest.components) {
       const archive = archives.get(component.id);
       if (archive) {
-        await verifyComponentArchive(archive, component);
         await extractComponent(archive, stage, component, manifest.target);
+        await publishWindowsRoot(installationRoot, stage, component, destination, created);
       } else {
         if (!previousRoot) throw new Error(`缺少 Windows 组件: ${component.id}`);
-        for (const entry of component.paths) {
-          const target = path.join(stage, entry);
-          await mkdir(path.dirname(target), { recursive: true });
-          await linkTree(path.join(previousRoot, entry), target);
-        }
-        const actual = await inspectComponent(stage, component.paths, manifest.target);
-        if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
-          throw new Error(`本机复用组件内容已变化: ${component.id}`);
-        }
+        await assembleComponent(installationRoot, previousRoot, stage, component, manifest.target, destination);
       }
     }
     await rename(stage, destination);
     return destination;
+  } catch (error) {
+    for (const object of created) await rm(object, { recursive: true });
+    throw error;
   } finally {
     await rm(stage, { recursive: true, force: true });
   }
@@ -398,6 +386,7 @@ export async function prepareWindowsGeneration({ installationRoot, manifest, dig
 
 async function assembleRuntimeGeneration(installationRoot, root, release, readArchive, onComponent) {
   let temporary;
+  const created = [];
   try {
     const bytes = await readFile(path.join(release.directory, npmSignedManifest));
     const { document, digest } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
@@ -406,49 +395,54 @@ async function assembleRuntimeGeneration(installationRoot, root, release, readAr
     const stage = path.join(temporary, "generation");
     await mkdir(stage, { mode: 0o700 });
     const cacheKeys = [];
-    const plan = await Promise.all(manifest.components.map(async component => {
-      const cacheKey = `${manifest.target}-${component.id}-${component.layout}-${component.content_sha256}`;
-      const cache = path.join(installationRoot, "components", cacheKey);
-      return { component, cacheKey, cache, record: await optionalFile(path.join(cache, complete)) };
-    }));
-    const total = readArchive ? plan.reduce((sum, item) => sum + (item.record === null ? item.component.archive_bytes : 0), 0) : 0;
-    for (const { component, cacheKey, cache, record } of plan) {
+    await mkdir(path.join(installationRoot, "components"), { recursive: true, mode: 0o700 });
+    const store = await directDirectory(installationRoot, "components");
+    const objects = await readdir(store);
+    const plan = [];
+    for (const component of manifest.components) {
+      const prefix = componentKey(manifest.target, component) + "-";
+      let found;
+      for (const key of objects) {
+        if (!key.startsWith(prefix) || !/^[a-f0-9-]{36}$/.test(key.slice(prefix.length))) continue;
+        const folder = await directDirectory(store, key);
+        if (await optionalFile(path.join(folder, complete)) !== key) continue;
+        const payload = await directDirectory(folder, "payload");
+        if (await componentMatches(payload, component, manifest.target)) {
+          found = key;
+          break;
+        }
+      }
+      // 损坏对象可能仍由在用代引用，独立发布修复结果，由原回收器释放旧对象。
+      const cacheKey = found ?? prefix + randomUUID();
+      plan.push({ component, cacheKey, cache: path.join(store, cacheKey), reused: Boolean(found) });
+    }
+    const total = readArchive ? plan.reduce((sum, item) => sum + (item.reused ? 0 : item.component.archive_bytes), 0) : 0;
+    for (const { component, cacheKey, cache, reused } of plan) {
       cacheKeys.push(cacheKey);
       let transferred = 0;
-      if (record !== cacheKey) {
-        if (record !== null) throw new Error(`组件缓存登记损坏: ${cache}`);
+      if (!reused) {
         const archives = readArchive ? await readArchive(component) : installedNpmComponent(release, component);
-        let [archive] = archives;
-        if (archives.length === 1) {
-          await verifyComponentArchive(archive, component);
-        } else {
-          archive = path.join(temporary, component.id + ".tar.gz");
-          async function* parts() {
-            for (const file of archives) yield* createReadStream(file);
-          }
-          await writeVerifiedComponentArchive(parts(), archive, component);
-        }
         transferred = readArchive ? component.archive_bytes : 0;
         const unpack = path.join(temporary, component.id);
         const payload = path.join(unpack, "payload");
-        await extractComponent(archive, payload, component, manifest.target);
+        await extractComponent(archives, payload, component, manifest.target);
         await writeFile(path.join(unpack, complete), cacheKey);
-        await mkdir(path.dirname(cache), { recursive: true, mode: 0o700 });
         await rename(unpack, cache);
+        created.push(cache);
       }
-      for (const entry of component.paths) {
-        const destination = path.join(stage, entry);
-        await mkdir(path.dirname(destination), { recursive: true });
-        await linkTree(path.join(cache, "payload", entry), destination);
-      }
-      await onComponent?.({ id: component.id, transferred, total, reused: record !== null });
+      await assembleComponent(installationRoot, path.join(cache, "payload"), stage, component, manifest.target, root);
+      await onComponent?.({ id: component.id, transferred, total, reused });
     }
     await writeFile(path.join(stage, npmSignedManifest), bytes, { flag: "wx" });
     await writeFile(path.join(stage, complete), JSON.stringify({
       digest, version: manifest.version, target: manifest.target, commit: manifest.commit, cacheKeys,
     }));
     await mkdir(path.dirname(root), { mode: 0o700, recursive: true });
+    await directDirectory(installationRoot, "generations");
     await rename(stage, root);
+  } catch (error) {
+    for (const object of created) await rm(object, { recursive: true });
+    throw error;
   } finally {
     if (temporary) await rm(temporary, { force: true, recursive: true });
   }

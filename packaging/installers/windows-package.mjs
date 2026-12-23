@@ -40,11 +40,18 @@ async function writePayload(packageRoot, directory, release, componentOutput, ed
       stage.push(`  File ${directory ? '/nonfatal /r ' : ''}"\${INPUTDIR}\\${input}"`);
       stage.push('  \${If} \${Errors}', `    !insertmacro Fail "" "无法解包 ${entry}，原程序未修改。"`, '  \${EndIf}');
     });
+    if (componentOutput && id === 'node') {
+      stage.push('  SetOutPath "$PLUGINSDIR"', '  StrCpy $LifecycleNode "$Incoming\\runtime\\node\\node.exe"',
+        '  nsExec::ExecToStack /TIMEOUT=300000 \'"$LifecycleNode" "$PLUGINSDIR\\extract.mjs" "$Incoming" "$PLUGINSDIR" --plan "$INSTDIR" "$InstallHome"\'',
+        '  Pop $4', '  Pop $1', '  Push "$1"', '  Call LogMessage', '  ${If} $4 != 0',
+        '    !insertmacro Fail "" "无法检查原安装组件（$4），原程序未修改。"', '  ${EndIf}');
+    }
     if (packed) {
       const input = path.join(componentOutput, archive).replaceAll('$', () => '$$');
       // NSIS 已计入 File 的归档大小，补足安装目录中展开文件所需的空间。
       const extraKiB = Math.max(0, Math.ceil((content_bytes - archive_bytes) / 1024));
-      stage.push('  SetOutPath "$PLUGINSDIR"', '  ClearErrors', '  SetCompress off',
+      stage.push('  ${IfNot} ${FileExists} "$PLUGINSDIR\\reuse-' + id + '"',
+        '  SetOutPath "$PLUGINSDIR"', '  ClearErrors', '  SetCompress off',
         `  File /oname=${id}.tar.gz "${input}"`, '  SetCompress auto', `  AddSize ${extraKiB}`,
         '  \${If} \${Errors}', `    !insertmacro Fail "" "无法暂存 ${id} 归档，原程序未修改。"`, '  \${EndIf}',
         '  StrCpy $LifecycleNode "$Incoming\\runtime\\node\\node.exe"',
@@ -52,7 +59,7 @@ async function writePayload(packageRoot, directory, release, componentOutput, ed
         '  Pop $4', '  Pop $1', '  \${If} $4 != 0',
         '    Push "$1"', '    Call LogMessage',
         `    !insertmacro Fail "" "组件 ${id} 解包失败（$4），原程序未修改。"`,
-        '  \${EndIf}', `  Delete "$PLUGINSDIR\\${id}.tar.gz"`);
+        '  \${EndIf}', `  Delete "$PLUGINSDIR\\${id}.tar.gz"`, '  ${EndIf}');
     }
   }
   const manifestPath = path.join(directory, 'components.ini');

@@ -132,7 +132,7 @@ Windows 完整桌面安装器提供自带后台的托盘入口。普通启动时
 
 Windows 完整 EXE 从当前用户的 64 位安装登记读取原目录与版本。首次安装拒绝覆盖未登记的程序资产。修复与升级沿用原目录，拒绝降级。旧布局缺少可核验来源时，保留原安装和 Home，提示使用支持该来源的完整维护包。旧系统级安装需先卸载再按用户安装，选回原 Home。
 
-Windows 的稳定入口和卸载程序位于安装根。Launcher 从 `installation.json`（协议 2）读取 Home、发行类别、已提交代、上一版及未完成操作。各代在本盘 `versions/<清单摘要>/` 组装，未变的只读文件可硬链接复用。完整 EXE 携带离线安装资产，NSIS 只负责完整包。在线操作从安装内的[更新入口](../../packaging/installers/windows-apply-update.mjs)校验发布签名、序号、身份和组件。下载前分盘检查空间，缓存与程序同盘时合计待下载归档、受保护副本和新增内容，已占用的版本及可复用缓存不重复扣减。准备完成后再申请退出。不再下载单独的安装执行器。
+Windows 的稳定入口和卸载程序位于安装根。Launcher 从 `installation.json`（协议 2）读取 Home、发行类别、已提交代、上一版及未完成操作。各代在本盘 `versions/<清单摘要>/` 组装。完整 EXE 携带离线安装资产，NSIS 只负责完整包。在线操作从安装内的[更新入口](../../packaging/installers/windows-apply-update.mjs)校验发布签名、序号、身份和组件。下载前分盘检查空间，缓存与程序同盘时合计待下载归档和新增展开内容，已占用的版本及可复用缓存不重复扣减。准备完成后再申请退出。不再下载单独的安装执行器。
 
 Windows 切换先请求桌面保存退出，再按实例身份停止后台并核对占用。候选用随包 Node 调用目标 Launcher 的 `--trial-state` 只读入口，核对待提交版本、清单和操作。隔离的 Electron 用户目录加载「软件更新」，受信页面从本机桥读取该状态，再交付与安装及进程绑定的回执。试启动不恢复标签、不请求发布源、不启动业务。提交前失败退出候选，恢复原选择。后台或迁移在提交后失败时保留更新能力和真实错误，用户可重试或安装修复版。卸载只删除程序资产，保留 Home 与工作区。
 
@@ -236,7 +236,11 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 开发试装使用 `bun run package:runtime --development` 或 `bun run package:desktop --development`。制品和摘要就绪后命令返回。`[package:ready]` 输出就绪耗时及结果文件的位置。桌面便携试装包使用 gzip 级别 3，写入时同步生成完整包摘要。需验收同一份后台制品时，运行 `bun packaging/runtime/verification/verify-posix.mjs --output-root <后台产物目录>` 或已有 Windows 验收命令。正式构建保留原生验收。
 
-Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件及待签名清单。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
+Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件及待签名清单。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，随包 Node 和清单先行释放。安装器在每个归档的 `File` 指令前判断复用，只释放缺失、损坏或变化的组件。健康同版维护仍修复稳定入口、快捷方式和登记。
+
+Windows 桌面与 npm 共用[组件装配](../../packages/launcher/src/configuration/component-roots.mjs)。布局 1 的 Python 依赖、Chromium 和工作台各占一个独立根。程序继续读取运行时清单中的相对路径。Windows 桌面以安装目录下的 `components/` 保存实际目录，npm 以 Home 下的 `installations/components/` 保存对象。Windows 用本机目录联接，Linux 用相对目录链接。解释器、启动器与 Electron 等需要相邻布局的文件仍按清单装配。修复生成新对象，回收保护已选用、上一版、已准备及仍在使用的对象。卸载保留 Home 和工作区。不要单独移动某个版本或目录联接。
+
+检查更新时仅比对本机登记和发行元数据。准备时核对复用内容，失效项重新计入下载量和空间。归档及分片按实际消费的字节校验，展开摘要在写入时计算。跨卷直接从缓存流入安装盘的私有暂存。切换与回退在停旧前复核实际目标，普通启动无需扫描全部文件。
 
 Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与开启公开 npm 发布的 Insiders 联合构建使用 `--skip-runtime-installer`，生成独立后台 npm、验收使用的便携 ZIP 和完整桌面 EXE。Windows 后台单独打包也支持此选项。
 

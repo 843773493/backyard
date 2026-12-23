@@ -2,11 +2,10 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { createReadStream } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkWindowsUpdateSpace, readWindowsComponentInstallation, validateWindowsUpdate } from '../../packages/launcher/src/configuration/windows-component-plan.mjs';
 import { prepareWindowsGeneration, readComponentUpdateSource } from '../../packages/launcher/src/configuration/component-installation.mjs';
-import { sha256File, writeVerifiedComponentArchive } from '../../packages/launcher/src/configuration/component-files.mjs';
+import { sha256File } from '../../packages/launcher/src/configuration/component-files.mjs';
 import { sha256 } from '../../packages/launcher/src/configuration/component-manifest.mjs';
 import { beginWindowsSwitch, cleanWindowsVersions, readWindowsInstallation, settleWindowsSwitch,
   readWindowsVersionManifest, verifyWindowsVersion, windowsVersionRoot } from '../../packages/launcher/src/configuration/windows-installation.mjs';
@@ -57,7 +56,7 @@ async function frozenPlan(descriptor, installation) {
   const frozen = JSON.parse(await readFile(await directFile(descriptor), 'utf8'));
   if (frozen.generation !== installation.installed.generation) throw new Error('准备期间安装代次已改变');
   const plan = await validateWindowsUpdate(installation, Buffer.from(frozen.index, 'base64'),
-    Buffer.from(frozen.manifest, 'base64'), { verifyReuse: false });
+    Buffer.from(frozen.manifest, 'base64'));
   if (plan.status !== 'available' || Date.parse(plan.index.expires_at) <= Date.now()) {
     throw new Error('准备好的更新计划已失效');
   }
@@ -90,21 +89,12 @@ async function prepare(descriptor, context) {
   const archives = new Map();
   for (const component of plan.required) {
     const file = await directFile(path.join(cache, component.archive_sha256 + '.tar.gz'), component.archive_bytes);
-    const protectedCopy = path.join(runRoot, component.archive_sha256 + '.tar.gz');
-    const copied = await lstat(protectedCopy).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-      return null;
-    });
-    if (!copied) await writeVerifiedComponentArchive(createReadStream(file), protectedCopy, component);
-    else if (copied.size !== component.archive_bytes || await sha256File(protectedCopy) !== component.archive_sha256) {
-      throw new Error(`受保护暂存组件损坏：${component.id}`);
-    }
-    archives.set(component.id, protectedCopy);
+    // 从实际消费的归档流验签到安装盘私有暂存目录，跨卷也不复制整份归档。
+    archives.set(component.id, file);
   }
   const versionRoot = windowsVersionRoot(root, { version: plan.manifest.version, manifest_sha256: digest });
   await prepareWindowsGeneration({ installationRoot: root, manifest: plan.manifest,
     digest, previousRoot: installation.versionRoot, archives });
-  for (const archive of archives.values()) await rm(archive);
   const releaseRecord = path.join(versionRoot, '.backyard-release.json');
   const signedBody = JSON.stringify(plan.manifest);
   const priorBody = await readFile(releaseRecord, 'utf8').catch(error => {
@@ -173,9 +163,9 @@ async function switchVersion(context, idle, rollback = false) {
   }
   const target = rollback ? state.previous :
     { version: plan.manifest.version, manifest_sha256: ready.digest, commit: plan.manifest.commit };
-  if (!rollback) await verifyWindowsVersion(root, target, state.edition);
+  if (rollback && (!target || target.manifest_sha256 !== ready.digest)) throw new Error('回退目标已变化');
+  await verifyWindowsVersion(root, target, state.edition);
   if (rollback) {
-    if (!target || target.manifest_sha256 !== ready.digest) throw new Error('回退目标已变化');
     const runtime = loadRuntimeManifest(path.join(windowsVersionRoot(root, target), 'runtime', 'runtime-manifest.json'));
     await verifyRollback(runtime, { ...process.env, BACKYARD_HOME: home });
   }
@@ -264,7 +254,6 @@ if (mode === '--trial-state') {
     const requested = /^([a-f0-9-]{36}):(\d+\.\d+\.\d+)$/.exec(arg);
     const previous = context.installation.state.previous;
     if (!requested || !previous || previous.version !== requested[2]) throw new Error('回退目标与上一版不一致');
-    await verifyWindowsVersion(context.root, previous, context.installation.state.edition);
     await mkdir(context.runRoot, { recursive: true });
     await copyFile(process.execPath, path.join(context.runRoot, 'node.exe'));
     await copyFile(process.argv[1], path.join(context.runRoot, 'worker.mjs'));

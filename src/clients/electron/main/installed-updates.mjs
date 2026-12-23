@@ -200,7 +200,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
 
   async function download(automatic = false) {
     if (changingSource || !plan || state.phase !== "available") return;
-    const { release } = state;
+    let { release } = state;
     const controller = new AbortController();
     operation = controller;
     const started = Date.now();
@@ -212,6 +212,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
         onProgress(progress) {
           const now = performance.now();
           if (controller.signal.aborted || (now < nextProgressAt && progress.received < progress.planned)) return;
+          release = { ...release, bytes: progress.planned + progress.reused };
           nextProgressAt = now + 100;
           publish({ phase: "downloading", release, progress, started });
         },

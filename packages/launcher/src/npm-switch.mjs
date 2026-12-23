@@ -229,9 +229,8 @@ export async function updateNpmRuntime({ backyardHome, entry, release, current, 
           throw new Error("上一版不属于当前运行安装");
         }
         await report({ version: rollback, stage: "preparing" });
-        const root = await verifyNpmGeneration(backyardHome, { ...release, ...previous });
+        const root = generationLocation(backyardHome, { ...release, ...previous });
         const runtime = discoverRuntime({ environment: { BACKYARD_RUNTIME_MANIFEST: path.join(root, "runtime-manifest.json") } });
-        await verifyRollback(runtime, environment);
         await report({ version: rollback, stage: "switching" });
         const url = await switchNpmRuntime(runtime, backyardHome, { ...environment, BACKYARD_NPM_ENTRY: entry }, {
           expectedToken: running.token, rollback: true, operation, release,
@@ -383,6 +382,11 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
     if (!running) return null;
     const oldRuntime = loadRuntimeManifest(old.manifest_path);
     assertRuntimeResources(oldRuntime);
+    const verified = await verifyNpmGeneration(backyardHome, {
+      ...release, version: runtime.version, manifest_sha256: path.basename(runtime.runtimeRoot),
+    });
+    if (verified !== runtime.runtimeRoot) throw new Error("npm 目标目录不属于当前安装");
+    if (rollback) await verifyRollback(runtime, environment);
     await assertCandidate?.();
     const maintenance = trial && (await connectLauncher({ backyardHome, instance: old, timeoutMs: 5000 })).maintenance === true;
     await writeInstallationRecord(file, {

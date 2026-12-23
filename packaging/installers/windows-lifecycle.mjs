@@ -315,13 +315,21 @@ if (!process.versions.electron && process.argv[1] && path.basename(process.argv[
       if (state.protocol !== 2 || state.home !== backyardHome || state.pending) {
         throw new Error('安装记录 Home 或事务状态不一致');
       }
-      const versions = path.join(root, 'versions');
-      for (const entry of await readdir(versions, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) {
-          throw new Error(`版本目录存在未登记资产：${entry.name}`);
+      const owned = [];
+      for (const [name, pattern] of Object.entries({ versions: /^[a-f0-9]{64}$/, components: /^[a-f0-9]{64}-[a-f0-9-]{36}$/ })) {
+        const directory = path.join(root, name);
+        const info = await lstat(directory).catch(error => {
+          if (name !== 'components' || error.code !== 'ENOENT') throw error;
+          return null;
+        });
+        if (!info) continue;
+        if (!info.isDirectory() || versionOccupants(directory)) throw new Error('目录被重定向或仍有进程占用：' + directory);
+        for (const entry of await readdir(directory, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !pattern.test(entry.name)) throw new Error('存在未登记资产：' + entry.name);
+          owned.push(path.join(directory, entry.name));
         }
-        await rm(path.join(versions, entry.name), { recursive: true });
       }
+      for (const directory of owned) await rm(directory, { recursive: true });
     } catch (error) {
       console.error(error);
       process.exitCode = 1;

@@ -1,10 +1,10 @@
-import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { rejectInstallation, selectInstallation, writeInstallationRecord } from './installation-selection.mjs';
 import { readComponentManifest, sha256 } from './component-manifest.mjs';
 import { refreshWindowsRegistration } from './windows-trial.mjs';
-import { inspectComponent } from './component-files.mjs';
+import { directDirectory, independentRoot, installedComponentMatches, referencedRoot } from './component-roots.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
@@ -30,8 +30,7 @@ export async function verifyWindowsVersion(root, selected, edition) {
   const versionRoot = windowsVersionRoot(root, selected);
   const manifest = await readWindowsVersionManifest(root, selected, edition);
   for (const component of manifest.components) {
-    const actual = await inspectComponent(versionRoot, component.paths, manifest.target);
-    if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+    if (!await installedComponentMatches(root, versionRoot, component, manifest.target)) {
       throw new Error(`Windows 已安装组件损坏：${component.id}`);
     }
   }
@@ -105,11 +104,25 @@ export async function settleWindowsSwitch(root, state, pending, receipt, { accep
 
 export async function cleanWindowsVersions(root, state, occupied) {
   if (typeof occupied !== 'function') throw new Error('清理 Windows 旧版本前必须核验进程占用');
-  const versions = path.join(root, 'versions');
-  const updates = path.join(root, '.backyard-updates');
+  const versions = await directDirectory(root, 'versions');
+  const updates = await directDirectory(root, '.backyard-updates');
+  const protectedDigests = new Set([state.current?.manifest_sha256, state.previous?.manifest_sha256,
+    state.pending?.target?.manifest_sha256]);
   for (const entry of await readdir(updates, { withFileTypes: true })) {
     if (!entry.isDirectory() || !/^[a-f0-9-]{36}$/.test(entry.name) || entry.name === state.pending?.id) continue;
     const run = path.join(updates, entry.name);
+    const plan = await readFile(path.join(run, 'receipt-plan.json'), 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (plan && entry.name !== state.committed_operation) {
+      const ready = JSON.parse(plan);
+      if (ready.id === entry.name && ready.home === state.home && ready.from === state.current?.manifest_sha256 &&
+          ready.digest !== state.skipped_digest && ready.expiresAt > Date.now()) {
+        protectedDigests.add(ready.digest);
+        continue;
+      }
+    }
     if (await occupied(run)) continue;
     // 仍持有安装互斥。保留最近一次提交的小回执，清掉已经退出的独立 worker 和失效暂存。
     if (entry.name === state.committed_operation) {
@@ -118,11 +131,35 @@ export async function cleanWindowsVersions(root, state, occupied) {
       await rm(run, { recursive: true });
     }
   }
-  const protectedDigests = new Set([state.current?.manifest_sha256, state.previous?.manifest_sha256,
-    state.pending?.target?.manifest_sha256]);
+  const store = path.join(root, 'components');
+  const exists = await lstat(store).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (exists) await directDirectory(root, 'components');
+  const referenced = new Set();
   for (const entry of await readdir(versions, { withFileTypes: true })) {
-    if (!entry.isDirectory() || (!digest.test(entry.name) && !/^\.preparing-[\da-zA-Z]{6}$/.test(entry.name)) || protectedDigests.has(entry.name)) continue;
+    if (!digest.test(entry.name) && !/^\.preparing-[\da-zA-Z]{6}$/.test(entry.name)) continue;
+    if (!entry.isDirectory()) throw new Error('版本目录被重定向：' + entry.name);
     const candidate = path.join(versions, entry.name);
-    if (!await occupied(candidate)) await rm(candidate, { recursive: true });
+    if (!protectedDigests.has(entry.name) && !await occupied(candidate)) {
+      await rm(candidate, { recursive: true });
+      continue;
+    }
+    if (!exists) continue;
+    // 未能证实仍在使用的代引用了哪些对象时，禁止猜测和回收。
+    const bytes = await readFile(path.join(candidate, '.backyard-release.json'), 'utf8');
+    if (sha256(bytes) !== entry.name) throw new Error('回收时安装代清单摘要不一致：' + entry.name);
+    const document = JSON.parse(bytes);
+    const manifest = readComponentManifest(document, 'windows-x64', document.version, state.edition);
+    for (const component of manifest.components) {
+      if (independentRoot(component)) referenced.add(path.basename(await referencedRoot(root, candidate, component, manifest.target)));
+    }
+  }
+  if (!exists) return;
+  for (const entry of await readdir(store, { withFileTypes: true })) {
+    if (referenced.has(entry.name) || !entry.isDirectory() || !/^[a-f0-9]{64}-[a-f0-9-]{36}$/.test(entry.name)) continue;
+    const object = path.join(store, entry.name);
+    if (!await occupied(object)) await rm(object, { recursive: true });
   }
 }

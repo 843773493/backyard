@@ -3,9 +3,10 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readComponentManifest, sha256 } from '../../packages/launcher/src/configuration/component-manifest.mjs';
+import { assembleComponent, directDirectory, installedComponentMatches, publishWindowsRoot } from '../../packages/launcher/src/configuration/component-roots.mjs';
 import { inspectComponent } from '../../packages/launcher/src/configuration/component-files.mjs';
 import { beginWindowsSwitch, cleanWindowsVersions, readWindowsInstallation,
-  settleWindowsSwitch } from '../../packages/launcher/src/configuration/windows-installation.mjs';
+  settleWindowsSwitch, windowsVersionRoot } from '../../packages/launcher/src/configuration/windows-installation.mjs';
 
 const [phase, root, incoming, metadataFile, home, edition, transactionId, extracted] = process.argv.slice(2);
 if (!['prepare', 'verify', 'commit', 'reject'].includes(phase) || !root || !incoming ||
@@ -52,55 +53,73 @@ if (phase === 'prepare') {
   if (old && (old.home !== home || old.edition !== edition || old.pending)) {
     throw new Error('安装 Home、发行类别或待结算事务不一致');
   }
-  for (const component of manifest.components) {
-    // 归档组件已在 extractComponent 内逐一校验展开内容。仅 Node 通过 NSIS 直接释放。
-    if (extracted === '--archives-verified' && component.id !== 'node') continue;
-    console.log('检查安装组件', component.id);
-    const actual = await inspectComponent(incoming, component.paths, manifest.target);
-    if (actual.digest !== component.content_sha256 ||
-        (component.content_bytes !== undefined && actual.bytes !== component.content_bytes)) {
-      throw new Error(`离线组件内容损坏：${component.id}`);
-    }
-  }
-  const versionRoot = path.join(root, 'versions', digest);
+  const packed = extracted === '--archives-verified';
+  const versionRoot = windowsVersionRoot(root, target);
   await mkdir(path.dirname(versionRoot), { recursive: true });
+  await directDirectory(root, 'versions');
   const replaced = path.join(root, '.backyard-updates', transactionId, 'replaced-version');
   const location = await lstat(versionRoot).catch(error => {
     if (error.code !== 'ENOENT') throw error;
     return null;
   });
-  if (location) {
-    if (!location.isDirectory() || location.isSymbolicLink()) throw new Error('版本目录不是普通目录');
-    let complete = true;
-    for (const component of manifest.components) {
-      console.log('检查已安装组件', component.id);
-      const actual = await inspectComponent(versionRoot, component.paths, manifest.target).catch(error => {
+  if (location && !location.isDirectory()) throw new Error('版本目录不是普通目录');
+  const same = old?.current?.manifest_sha256 === digest;
+  const reuse = new Set();
+  let complete = Boolean(location);
+  for (const component of manifest.components) {
+    if (packed && old) {
+      const source = await readFile(path.join(path.dirname(metadataFile), 'reuse-' + component.id), 'utf8').catch(error => {
         if (error.code !== 'ENOENT') throw error;
         return null;
       });
-      if (!actual || actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
-        complete = false;
-        break;
+      if (source !== null) {
+        if (old.current.manifest_sha256 !== source) throw new Error('组件检查后原安装代发生变化');
+        reuse.add(component.id);
       }
     }
-    if (complete) await rm(incoming, { recursive: true });
-    else {
-      if (old?.current?.manifest_sha256 !== digest) throw new Error('已存在的非当前版本目录损坏');
-      await mkdir(path.dirname(replaced), { recursive: true });
-      await rename(versionRoot, replaced);
-      await rename(incoming, versionRoot);
+    // 已逐流验证的归档不再读回。直接释放的引导和独立后台需要单独校验。
+    if (!packed || component.id === 'node') {
+      const actual = await inspectComponent(incoming, component.paths, manifest.target);
+      if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+        throw new Error('离线组件内容损坏：' + component.id);
+      }
     }
-  } else await rename(incoming, versionRoot);
+    if (complete) complete = packed && same ? reuse.has(component.id)
+      : await installedComponentMatches(root, versionRoot, component, manifest.target);
+  }
+  if (complete) {
+    await rm(incoming, { recursive: true });
+  } else {
+    if (location && !same) throw new Error('已存在的非当前版本目录损坏');
+    const created = [];
+    let moved = false;
+    try {
+      if (packed) {
+        for (const component of manifest.components) {
+          if (reuse.has(component.id) && component.id !== 'node') {
+            await assembleComponent(root, windowsVersionRoot(root, old.current), incoming, component, manifest.target, versionRoot);
+          } else await publishWindowsRoot(root, incoming, component, versionRoot, created);
+        }
+      }
+      await writeFile(path.join(incoming, '.backyard-release.json'), JSON.stringify(metadata), { flag: 'wx', mode: 0o600 });
+      if (location) {
+        await mkdir(path.dirname(replaced), { recursive: true });
+        await rename(versionRoot, replaced);
+        moved = true;
+      }
+      await rename(incoming, versionRoot);
+    } catch (error) {
+      if (moved) await rename(replaced, versionRoot);
+      await rm(incoming, { force: true, recursive: true });
+      for (const object of created) await rm(object, { recursive: true });
+      throw error;
+    }
+  }
   const state = old ?? { protocol: 2, edition, home, current: null, previous: null, pending: null,
     skipped_digest: null, committed_operation: null };
-  const releaseRecord = path.join(versionRoot, '.backyard-release.json');
-  const body = JSON.stringify(metadata);
-  const previousBody = await readFile(releaseRecord, 'utf8').catch(error => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-  if (previousBody === null) await writeFile(releaseRecord, body, { flag: 'wx', mode: 0o600 });
-  else if (previousBody !== body) throw new Error('同一版本目录的发行清单正文冲突');
+  if (complete && await readFile(path.join(versionRoot, '.backyard-release.json'), 'utf8') !== JSON.stringify(metadata)) {
+    throw new Error('同一版本目录的发行清单正文冲突');
+  }
   await beginWindowsSwitch(root, state, target, { id: transactionId });
 }
 async function verifyTrial(pending, timeout) {
@@ -188,9 +207,10 @@ if (phase === 'reject') {
     await rename(replaced, path.join(root, 'versions', digest));
   }
   await settleWindowsSwitch(root, state, state.pending, null, { accepted: false });
-  // 仅将没有安装引用的失败代交回安装器，由原回滚路径回收。
+  // 由 Node 删除目录联接本身，不能让 NSIS 递归进入共享组件。
   if (![state.current, state.previous].some(entry => entry?.manifest_sha256 === digest)) {
-    await rename(path.join(root, 'versions', digest), incoming);
+    await rm(path.join(root, 'versions', digest), { recursive: true });
   }
+  if (!manifest.runtime_only) await cleanWindowsVersions(root, { ...state, pending: null }, async candidate => Boolean(versionOccupants(candidate)));
   if (!state.current) await rm(recordFile);
 }

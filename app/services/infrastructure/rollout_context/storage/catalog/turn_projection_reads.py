@@ -98,6 +98,8 @@ class TurnProjectionReadMixin:
     def read_turn_projections(
         self, snapshot: RolloutReadSnapshot, view_id: str, turn_ids: Iterable[str], *,
         activity_before: int | None = None,
+        activity_after: int | None = None,
+        activity_around: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
         queued_turn_ids: frozenset[str] = frozenset(),
@@ -171,18 +173,24 @@ class TurnProjectionReadMixin:
         ).fetchall()
         # 相同轻索引一次产生整轮统计与本页坐标；分页及正文 include 不重算标题计数。
         activity_stats: dict[str, dict[str, object]] = {}
+        activity_bounds: dict[str, tuple[int | None, int | None]] = {}
         coordinates = []
         page_limit = min(activity_limit if activity_limit is not None else 256, 256)
-        for row in connection.execute(_ACTIVITY_COORDINATES_SQL, {
+        user_preview = include == {"user_preview"}
+        activity_coordinates = () if user_preview else connection.execute(_ACTIVITY_COORDINATES_SQL, {
             "view_id": view_id, "turn_ids": json.dumps(ids),
             "item_ids": json.dumps(item_ids) if item_ids is not None else None,
             "before_item": activity_before,
+            "after_item": activity_after,
+            "around_item": activity_around,
             "item_limit": page_limit + 1,
             "context_cutoff": context_cutoff,
             "commit_cutoff": commit_cutoff,
             "include_final": include is None or bool(include & {"final_response", "assistant", "activity_outline"}),
-        }):
+        })
+        for row in activity_coordinates:
             if row[0] is None:
+                activity_bounds[row[5]] = (row[10], row[11])
                 activity_stats[row[5]] = {
                     "duration_ms": None,
                     "item_count": strict_non_negative_int(row[6], field="activity_stats.item_count"),
@@ -387,7 +395,7 @@ class TurnProjectionReadMixin:
             projection["composer_operation_id"] = composer_operation_id
             # 历史 Turn 以旧应用类型名持久化；对外统一为持久任务语义。
             projection["task_trigger"] = normalize_task_trigger(task_trigger)
-            if model_requests and (status != "completed_empty" or not truncated):
+            if not user_preview and model_requests and (status != "completed_empty" or not truncated):
                 projection.update(json.loads(model_requests))
             started = _required_datetime(started_at, field="executions.started_at") if started_at is not None else None
             created = _required_datetime(created_at, field="turn_records.created_at")
@@ -546,7 +554,10 @@ class TurnProjectionReadMixin:
                 members.append(member)
             projection["activity_items"] = members
             projection["activity_has_more"] = has_more
-            if has_more and selected:
-                projection["activity_continuation"] = min(row[2] for row in selected.values())
+            if outline and selected:
+                lower, upper = activity_bounds[turn_id]
+                first = min(row[2] for row in selected.values())
+                last = max(row[2] for row in selected.values())
+                projection["activity_page_bounds"] = (first, last, lower, upper)
         _finalize_projections(result)
         return result

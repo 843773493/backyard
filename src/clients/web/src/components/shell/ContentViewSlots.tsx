@@ -14,7 +14,9 @@ import {
 } from "react";
 import BootstrapState from "./BootstrapState";
 import ChatPanel from "../panels/ChatPanel";
+import { showsConversation } from "../../state/contentViews";
 import { TranscriptVisibilityContext } from "../chat/TranscriptViewContext";
+import type { TranscriptViewportPosition } from "../chat/useTranscriptNavigation";
 import { FRONTEND_EVENT_QUEUE_LIMIT } from "../../state/traceEvents";
 import type { SessionTurnTimeline } from "../../state/session/turnTimeline";
 import type {
@@ -92,7 +94,9 @@ interface ContentViewSlotsProps extends Pick<
   onLoadOlderRequestLogs?: () => void;
   conversations: ConversationView[];
   activeTurnTimeline: SessionTurnTimeline | null;
+  historyWindowReady?: boolean;
   initialDisclosures?: DisclosureOverrides;
+  initialProcessAnchors?: TranscriptViewportPosition["processAnchors"];
 }
 
 function ContentViewSlot({
@@ -170,7 +174,9 @@ export default function ContentViewSlots({
   onLoadOlderRequestLogs,
   conversations,
   activeTurnTimeline,
+  historyWindowReady = true,
   initialDisclosures,
+  initialProcessAnchors,
   onLoadOlderMessages,
   onLoadNewerMessages,
   onLoadLatestMessages,
@@ -208,11 +214,7 @@ export default function ContentViewSlots({
     return <BootstrapState onRetry={onRetryGatewayState} />;
   }
 
-  const conversationVisible = ![
-    "agent",
-    "events",
-    "requests",
-  ].includes(contentView);
+  const conversationVisible = showsConversation(contentView);
   return (
     <>
       <ContentViewSlot visible={contentView === "agent"} mountAfterFirstVisit>
@@ -276,7 +278,7 @@ export default function ContentViewSlots({
           loadingNewerMessages={activeTurnTimeline?.loadingAfter ?? false}
           // 缓存可以先画，但只有本次历史 reader 校验并接管后才能消费定位意图。
           historyLoading={hasActiveSession && (
-            !activeTurnTimeline || activeTurnTimeline.generation === 0 || activeTurnTimeline.phase === "bootstrapping"
+            !historyWindowReady || !activeTurnTimeline || activeTurnTimeline.generation === 0 || activeTurnTimeline.phase === "bootstrapping"
           )}
           projectionState={activeTurnTimeline?.projectionState ?? "ready"}
           historyError={activeTurnTimeline?.error ?? null}
@@ -294,6 +296,7 @@ export default function ContentViewSlots({
           onOpenAttachment={onOpenAttachment}
           onForkConversation={onForkConversation}
           initialDisclosures={initialDisclosures}
+          initialProcessAnchors={initialProcessAnchors}
           onViewStateChange={onViewStateChange}
           onViewStateRestoreStatus={onViewStateRestoreStatus}
           onNavigationNoticeChange={onNavigationNoticeChange}

@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import { loadSessionHistory, StaleTurnCursorHttpError, type LoadTurnDetails } from "../../api/session/sessionTurnHistory";
-import { observeThreadHistory } from "../../api/session/sessions";
 import { t } from "../../../../shared/core/i18n/index.js";
+import { gatewayWorkspaceKey, workspaceOwnerFromKey } from "../../api/workspaceIdentity";
 import type { TurnHistoryPage } from "../../types/backend";
-import { compactInternalExecutionBodies } from "../../state/session/turnBodyRetention";
+import { compactInternalExecutionBodies, measureProcessBodies, releaseExecutionProcesses, releaseTurnProcess, type ProcessEviction } from "../../state/session/turnBodyRetention";
+import { threadHistoryCache } from "../../state/threadHistoryCache";
 import type { ExecutionItemReference } from "../../state/session/internalExecutionHistory";
 import { mergeChildThreadHistory, type ChildThreadHistoryPage } from "../../state/session/childThreadHistory";
 import { processDetailQuery, restoreExecutionItemBodies } from "./details";
 import { decideTurnProjectionEpoch } from "../../state/session/turnTimeline";
 import { errorMessage } from "../../utils/errorMessage";
+import { useWorkspaceObservationState, registerWorkspaceObservation } from "../workspace/workspaceObservationLifecycle";
+import { handoffTranscriptHistory, observeTranscript } from "../session/useSessionMessageStream";
+import { TERMINAL_TURN_STATUSES } from "../../state/conversations/conversationMerge";
+import { isTerminalStatus, type MessageStreamState } from "../../state/messageStream/index";
+import type { TranscriptHistoryVersion } from "../../api/stream/sessionMessageStream";
 
 export interface InlineTurnHistoryWindow {
   history: ChildThreadHistoryPage | null;
@@ -41,7 +47,7 @@ function sameHistoryRevision(previous: TurnHistoryPage | null, next: TurnHistory
 
 /** 内嵌阅读复用 Turn 读取规则，保有本地有界窗口。 */
 export function useInlineTurnHistory({
-  apiPort, enabled, workspaceId, sessionId, threadId, key, view, reportTurnId, reportKey,
+  apiPort, enabled: visible, workspaceId, sessionId, threadId, key, view, reportTurnId, reportKey,
   selectionToken, selectionTokenRef, activeKeyRef, latestRef, update, onReportRead,
 }: {
   apiPort: number; enabled: boolean; workspaceId: string | null; sessionId: string | null;
@@ -52,11 +58,48 @@ export function useInlineTurnHistory({
   update: (key: string, transform: (prior: InlineTurnHistoryWindow) => InlineTurnHistoryWindow) => void;
   onReportRead: () => void;
 }) {
+  const observationWorkspace = workspaceId ? gatewayWorkspaceKey(workspaceOwnerFromKey(workspaceId)) : null;
+  const observed = useWorkspaceObservationState(observationWorkspace);
+  const enabled = visible && !observed.paused;
+  const [live, setLive] = useState<{ token: string; stream: MessageStreamState }>();
+  const stream = enabled && view === "history" && live?.token === selectionToken ? live.stream : undefined;
   const readRef = useRef<AbortController | null>(null);
   const refreshAfterRead = useRef<(() => void) | null>(null);
   const snapshot = latestRef.current;
+  const bodyScope = JSON.stringify([workspaceId, sessionId, threadId]);
+  const retainProcess = useCallback((id: string, open: boolean, reading?: () => ReadonlySet<string>) => ({
+    dispose: threadHistoryCache.watchProcess(bodyScope, id, open, reading),
+    readingChanged: () => threadHistoryCache.readingChanged(bodyScope),
+  }), [bodyScope]);
+  const releaseProcesses = useCallback((keys?: ReadonlySet<string>, evicted?: ProcessEviction) => {
+    if (!key) return;
+    update(key, prior => {
+      const release = (page: ChildThreadHistoryPage | null) => {
+        if (!page) return page;
+        const items = page.items.map(turn => releaseTurnProcess(turn, keys, evicted));
+        const internal_executions = releaseExecutionProcesses(page.internal_executions ?? [], keys, evicted);
+        return items.every((turn, index) => turn === page.items[index])
+          && internal_executions.every((execution, index) => execution === page.internal_executions?.[index])
+          ? page : { ...page, items, internal_executions };
+      };
+      const history = release(prior.history), report = release(prior.report);
+      return history === prior.history && report === prior.report ? prior : { ...prior, history, report };
+    });
+  }, [key, update]);
+  useLayoutEffect(() => {
+    if (!key) return;
+    if (enabled) return threadHistoryCache.observeProcesses(bodyScope, releaseProcesses);
+    releaseProcesses();
+  }, [bodyScope, enabled, key, releaseProcesses]);
+  useEffect(() => {
+    if (!enabled || !key) return;
+    const pages = [snapshot.history, snapshot.report];
+    threadHistoryCache.measureProcesses(bodyScope, releaseProcesses, measureProcessBodies(
+      pages.flatMap(page => page?.items ?? []), pages.flatMap(page => page?.internal_executions ?? []),
+    ));
+  }, [bodyScope, enabled, key, releaseProcesses, snapshot.history, snapshot.report]);
   const read = useCallback(async function read(view: "history" | "report", older = false, silent = false): Promise<void> {
-    if (!sessionId || !threadId || !key || activeKeyRef.current !== key) return;
+    if (!enabled || !sessionId || !threadId || !key || activeKeyRef.current !== key) return;
     if (view === "report" && !reportTurnId) return;
     const previous = latestRef.current;
     const cursor = older ? previous[view]?.before_cursor : null;
@@ -119,19 +162,17 @@ export function useInlineTurnHistory({
       }
       update(key, (prior) => ({ ...prior, loading: false, error: errorMessage(error) }));
     }
-  }, [apiPort, activeKeyRef, key, latestRef, onReportRead, reportTurnId, reportKey, selectionToken, selectionTokenRef, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, activeKeyRef, enabled, key, latestRef, onReportRead, reportTurnId, reportKey, selectionToken, selectionTokenRef, sessionId, threadId, update, workspaceId]);
 
   useEffect(() => {
-    readRef.current?.abort();
-    if (enabled && threadId) void read(view);
-    return () => readRef.current?.abort();
-  }, [enabled, threadId, read, view]);
-
-  useEffect(() => {
-    if (!enabled || !sessionId || !threadId || !key) return;
+    setLive(undefined);
+    if (!enabled || view !== "history" || !sessionId || !threadId || !key) return;
     const controller = new AbortController();
+    const unregister = registerWorkspaceObservation(observationWorkspace, controller);
+    if (controller.signal.aborted) return unregister;
+    const current = () => !controller.signal.aborted && selectionTokenRef.current === selectionToken;
     let scheduled: ReturnType<typeof setTimeout> | undefined, reading = false, dirty = false;
-    let latestVersion: { projection_epoch: number; history_view_revision: number } | undefined;
+    let latestVersion: TranscriptHistoryVersion | undefined;
     const refresh = async () => {
       if (reading) { dirty = true; return; }
       reading = true;
@@ -156,16 +197,41 @@ export function useInlineTurnHistory({
       if (scheduled !== undefined) return;
       scheduled = setTimeout(() => { scheduled = undefined; void refresh(); }, 120);
     };
-    void observeThreadHistory(apiPort, workspaceId, sessionId, threadId, controller.signal, version => {
-      latestVersion = version;
-      schedule();
-    }).catch(error => { if (!controller.signal.aborted) update(key, prior => ({ ...prior, error: errorMessage(error) })); });
+    const release = observeTranscript(apiPort, { workspaceRequestKey: workspaceId, sessionId, threadId }, {
+      position: version => {
+        if (!current()) return;
+        const previous = latestVersion;
+        latestVersion = version;
+        if (!version.active_turn_stream_id || version.active_turn_stream_id !== previous?.active_turn_stream_id
+          || version.projection_epoch !== previous?.projection_epoch) schedule();
+      },
+      update: stream => { if (current()) setLive({ token: selectionToken, stream }); },
+      failure: error => { if (current()) update(key, prior => ({ ...prior, error })); },
+    });
+    controller.signal.addEventListener("abort", release, { once: true });
     return () => {
+      unregister();
       controller.abort();
       clearTimeout(scheduled);
       if (refreshAfterRead.current === schedule) refreshAfterRead.current = null;
     };
-  }, [apiPort, enabled, key, latestRef, read, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, enabled, key, latestRef, observationWorkspace, observed, read, selectionToken, selectionTokenRef, sessionId, threadId, update, view, workspaceId]);
+
+  useEffect(() => {
+    readRef.current?.abort();
+    if (enabled && threadId) void read(view);
+    return () => readRef.current?.abort();
+  }, [enabled, threadId, read, view]);
+
+  useEffect(() => {
+    if (!stream?.executionId || !sessionId || !threadId) return;
+    const settled = snapshot.history?.items.find(turn => turn.turn_id === stream.turnId && turn.execution_id === stream.executionId);
+    if (!settled?.source_view_id) return;
+    handoffTranscriptHistory(apiPort, { sessionId, threadId, workspaceRequestKey: workspaceId }, settled);
+    if (isTerminalStatus(stream.streamStatus) && TERMINAL_TURN_STATUSES.has(settled.status)) {
+      setLive(current => current?.stream === stream ? undefined : current);
+    }
+  }, [apiPort, sessionId, snapshot.history, stream, threadId, workspaceId]);
 
   useEffect(() => {
     if (snapshot.loading) return;
@@ -176,14 +242,14 @@ export function useInlineTurnHistory({
 
   const details = useMemo(() => ({
     controller: new AbortController(), pending: new Map<string, Promise<void>>(),
-  }), [apiPort, key, selectionToken, snapshot.view]);
-  useEffect(() => () => details.controller.abort(), [details]);
+  }), [apiPort, enabled, key, selectionToken, snapshot.view]);
+  useLayoutEffect(() => () => details.controller.abort(), [details]);
   const loadProcessDetails = useCallback<LoadTurnDetails>(async (turnIds, _identity, _refresh, include, _tools, selection, beforeApply) => {
     if (!selection || !key || !sessionId || !threadId || !workspaceId) throw new Error("子 Thread 详情缺少精确 owner");
     const token = selectionTokenRef.current;
     const view = latestRef.current.view;
     const signal = details.controller.signal;
-    if (signal.aborted || token !== selectionToken) return;
+    if (!enabled || signal.aborted || token !== selectionToken) return;
     const query = processDetailQuery(selection, turnIds, include);
     const identity = JSON.stringify(query);
     const previousRequest = details.pending.get(identity);
@@ -200,15 +266,17 @@ export function useInlineTurnHistory({
       }
       if (signal.aborted || selectionTokenRef.current !== token) return;
       const current = latestRef.current[view];
-      if (!current || current.source_view_id !== selection.sourceViewId
-        || current.source_view_revision !== selection.sourceViewRevision) return;
+      const matches = (page: typeof current) => page && (selection.committedItem
+        ? (response.source_view_revision ?? -1) >= Math.max(selection.sourceViewRevision, page.source_view_revision ?? 0)
+        : page.source_view_id === selection.sourceViewId && page.source_view_revision === selection.sourceViewRevision);
+      if (!current || !matches(current)) return;
       beforeApply?.();
       update(key, prior => {
         const current = prior[view];
-        if (!current || current.source_view_id !== selection.sourceViewId
-          || current.source_view_revision !== selection.sourceViewRevision) return prior;
+        if (!current || !matches(current)) return prior;
         return {...prior, [view]: retainPageBodies(
-          mergeChildThreadHistory(current, response, true, include?.includes("activity_outline")),
+          mergeChildThreadHistory(current, response, true, include?.includes("activity_outline") ? query.direction : undefined,
+            selection.committedItem ? selection.sourceViewRevision : undefined),
           prior.bodyWindow?.[view],
         )};
       });
@@ -216,10 +284,10 @@ export function useInlineTurnHistory({
     details.pending.set(identity, request);
     try { await request; }
     finally { details.pending.delete(identity); }
-  }, [apiPort, details, key, latestRef, read, selectionToken, selectionTokenRef, sessionId, threadId, update, workspaceId]);
+  }, [apiPort, details, enabled, key, latestRef, read, selectionToken, selectionTokenRef, sessionId, threadId, update, workspaceId]);
   const executionBodyWindow = useRef<readonly string[]>([]);
   const retainExecutionBodies = useCallback(async (_turnIds: string[], items: ExecutionItemReference[] = []) => {
-    if (!key || details.controller.signal.aborted || selectionTokenRef.current !== selectionToken) return;
+    if (!enabled || !key || details.controller.signal.aborted || selectionTokenRef.current !== selectionToken) return;
     const view = latestRef.current.view;
     const page = latestRef.current[view];
     const retainedIds = items.map(item => item.itemId);
@@ -228,11 +296,11 @@ export function useInlineTurnHistory({
       bodyWindow: { ...prior.bodyWindow, [view]: retainedIds } }));
     await restoreExecutionItemBodies(page?.internal_executions ?? [], items, () => executionBodyWindow.current,
       details.controller.signal, loadProcessDetails);
-  }, [details, key, latestRef, loadProcessDetails, selectionToken, selectionTokenRef, update]);
+  }, [details, enabled, key, latestRef, loadProcessDetails, selectionToken, selectionTokenRef, update]);
   const cancelRead = useCallback(() => readRef.current?.abort(), []);
   const reportHistoryError = useCallback((error: unknown) => {
     if (key) update(key, prior => ({ ...prior, error: errorMessage(error) }));
   }, [key, update]);
 
-  return { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError };
+  return { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, stream };
 }

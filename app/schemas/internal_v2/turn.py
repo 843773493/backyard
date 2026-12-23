@@ -41,6 +41,7 @@ TurnInclude = Literal[
 ]
 # 上限直接从闭集派生，避免闭集与计数两份清单漂移。
 MAX_TURN_INCLUDE_FIELDS = len(get_args(TurnInclude))
+TurnHistoryInclude = Literal[TurnInclude, "user_preview"]
 TurnCursorDirection = Literal["head", "tail", "before", "after", "around", "older"]
 TurnCursorQueryMode = Literal["tail", "linear", "window", "execution", "activity"]
 TurnProjectionState = Literal["ready", "partial"]
@@ -485,20 +486,41 @@ class TurnHistoryLoadRequest(BaseModel):
     anchor_item_id: str | None = Field(default=None, min_length=1, max_length=256)
     source_view_id: str | None = Field(default=None, min_length=1)
     source_view_revision: int | None = Field(default=None, ge=0)
+    committed_item_revision: int | None = Field(default=None, ge=0)
     # 只用于单个 Turn 内的 ToolRow 定点补载；不允许退化成整轮工具详情读取。
     tool_call_ids: list[str] | None = Field(default=None, min_length=1, max_length=4)
     turns: int | None = Field(default=None, ge=1, le=256)
     before_turns: int | None = Field(default=None, ge=0, le=256)
     after_turns: int | None = Field(default=None, ge=0, le=256)
-    include: list[TurnInclude] | None = Field(
+    include: list[TurnHistoryInclude] | None = Field(
         default=None,
         max_length=MAX_TURN_INCLUDE_FIELDS,
     )
+
+    def validate_user_preview_selection(self) -> None:
+        if (
+            (self.include is not None and self.include != ["user_preview"])
+            or self.direction not in {"tail", "before"}
+            or any(value is not None for value in (
+                self.context_cursor, self.anchor_context, self.anchor_turn_id,
+                self.anchor_message, self.anchor_tool_result, self.turn_ids,
+                self.execution_id, self.item_ids, self.anchor_item_id,
+                self.tool_call_ids, self.before_turns, self.after_turns,
+            ))
+        ):
+            raise ValueError("user_preview 只用于独立的 tail/before 大纲分页")
 
     @model_validator(mode="after")
     def validate_around_budget(self) -> TurnHistoryLoadRequest:
         if (self.source_view_id is None) != (self.source_view_revision is None):
             raise ValueError("历史来源 view/revision 必须成对提供")
+        if self.committed_item_revision is not None and (
+            self.item_ids is None or self.turn_ids is None or self.source_view_id is not None
+        ):
+            raise ValueError("提交水位仅用于从当前 Turn 定点补读已交接 Item")
+        if self.include is not None and "user_preview" in self.include:
+            self.validate_user_preview_selection()
+            return self
         outline = self.include is not None and "activity_outline" in self.include
         if self.anchor_context is not None and (
             any(value is not None for value in (
@@ -515,14 +537,22 @@ class TurnHistoryLoadRequest(BaseModel):
                 raise ValueError("过程详情要求一个 Turn 或 execution")
             if self.turn_ids is not None and len(self.turn_ids) != 1:
                 raise ValueError("过程详情只能选择一个 Turn")
-            if self.direction not in {"tail", "before"} or any(value is not None for value in (
-                self.context_cursor, self.anchor_turn_id, self.anchor_item_id,
+            directions = {"tail", "before", "after", "around"} if outline else {"tail"}
+            if self.direction not in directions or any(value is not None for value in (
+                self.context_cursor, self.anchor_turn_id,
                 self.anchor_message, self.anchor_tool_result, self.tool_call_ids,
                 self.turns, self.before_turns, self.after_turns,
             )):
                 raise ValueError("过程详情不能混用窗口或其它定位选择器")
-            if self.cursor is None and self.source_view_id is None:
-                raise ValueError("过程详情必须携带原 source_view_id/source_view_revision")
+            if outline and self.direction == "around":
+                if self.anchor_item_id is None or self.cursor is not None:
+                    raise ValueError("过程轮廓定位要求一个 canonical Item")
+            elif self.anchor_item_id is not None:
+                raise ValueError("过程锚点只用于 around")
+            if self.direction in {"before", "after"} and self.cursor is None:
+                raise ValueError("过程轮廓续读要求同方向游标")
+            if self.cursor is None and self.source_view_id is None and self.committed_item_revision is None:
+                raise ValueError("过程详情必须携带原 source_view_id/source_view_revision 或已提交 Item 水位")
             if self.execution_id is not None and self.include is not None and "internal" not in self.include:
                 raise ValueError("execution 详情必须包含 internal")
             if self.item_ids is not None:
@@ -746,7 +776,7 @@ class TurnCursorDTO(BaseModel):
     logical_item_read_upper_bound: int | None = Field(default=None, ge=0, strict=True)
     direction: Literal["before", "after"]
     query_mode: TurnCursorQueryMode
-    effective_include: tuple[TurnInclude, ...]
+    effective_include: tuple[TurnHistoryInclude, ...]
     anchor_turn_id: str | None = Field(default=None, min_length=1, max_length=256)
     window_before_turns: int | None = Field(default=None, ge=0, le=256, strict=True)
     window_after_turns: int | None = Field(default=None, ge=0, le=256, strict=True)

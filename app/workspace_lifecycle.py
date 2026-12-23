@@ -421,22 +421,26 @@ class WorkspaceLifespan:
             raise
 
     async def record_session_activity(self, event: Event) -> None:
-        if event.type not in {"job_completed", "job_failed", "job_cancelled"}:
+        if event.type not in {"job_started", "job_completed", "job_failed", "job_cancelled"}:
             return
         job = await self.container.job_service.get(event.job_id)
         status = {
+            "job_started": "running",
             "job_completed": "completed",
             "job_failed": "failed",
             "job_cancelled": "cancelled",
         }[event.type]
         summary = {
+            "running": "任务运行中",
             "completed": "任务完成",
             "failed": "任务失败",
             "cancelled": "任务已取消",
         }[status]
-        await self.container.workspace_activity_service.append(
+        self.container.workspace_activity_service.append(
             event_id=event.event_id,
             session_id=job.session_id,
+            thread_id=job.thread_id,
+            job_id=job.job_id,
             status=status,
             summary=summary,
             occurred_at=event.timestamp.isoformat(),

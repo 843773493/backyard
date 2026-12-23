@@ -581,15 +581,14 @@ async def test_thread_observer_rechecks_transitions_during_initial_history_read(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("after_seq", "snapshot_fits", "use_snapshot"),
-    [(0, True, True), (1, True, True), (2, True, False), (0, False, False)],
-    ids=["initial-snapshot", "long-gap", "short-gap", "snapshot-oversize"],
+    ("after_seq", "use_snapshot"),
+    [(0, True), (1, True), (2, False)],
+    ids=["initial-snapshot", "long-gap", "short-gap"],
 )
 async def test_thread_transcript_selects_snapshot_and_preserves_the_live_tail(
     message_stream_store: MessageStreamStoreCase,
     monkeypatch: pytest.MonkeyPatch,
     after_seq: int,
-    snapshot_fits: bool,
     use_snapshot: bool,
 ) -> None:
     store, resolver, session_id = message_stream_store
@@ -604,10 +603,15 @@ async def test_thread_transcript_selects_snapshot_and_preserves_the_live_tail(
     monkeypatch.setattr(store, "list_events", replay)
     appended = None
 
-    async def accepts_snapshot(_snapshot):
+    recover = store._recovery_snapshot
+
+    async def append_during_snapshot(stream_id):
         nonlocal appended
+        snapshot = await recover(stream_id)
         appended = await writer.commit("block.delta", {**delta, "text": "尾"})
-        return snapshot_fits
+        return snapshot
+
+    monkeypatch.setattr(store, "_recovery_snapshot", append_during_snapshot)
 
     version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
     read_version = AsyncMock(return_value=version)
@@ -615,7 +619,7 @@ async def test_thread_transcript_selects_snapshot_and_preserves_the_live_tail(
     async with asyncio.timeout(5), aclosing(store.thread_records(
         session_id=session_id, thread_id=thread_id,
         turn_stream_id=writer.turn_stream_id if after_seq else None, after_seq=after_seq,
-        read_history_version=read_version, accepts_snapshot=accepts_snapshot,
+        read_history_version=read_version,
     )) as records:
         assert await anext(records) == TranscriptPositionDTO(
             **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
@@ -730,6 +734,40 @@ async def test_thread_settled_follows_terminal_records_and_survives_resubscripti
         )
         opened = await anext(reconnected)
         assert isinstance(opened, dict) and opened["type"] == "stream.opened"
+
+
+@pytest.mark.asyncio
+async def test_history_only_observer_only_receives_versions_and_settlement_reports_reply(
+    message_stream_store: MessageStreamStoreCase,
+) -> None:
+    store, resolver, session_id = message_stream_store
+    thread_id = resolver.main_thread_id(session_id)
+    version = TranscriptHistoryVersionDTO(projection_epoch=1, history_view_revision=0)
+    records_version = AsyncMock(return_value=version)
+    records = store.thread_records(
+        session_id=session_id, thread_id=thread_id, turn_stream_id=None, after_seq=0,
+        read_history_version=records_version, history_only=True,
+    )
+    async with asyncio.timeout(5), aclosing(records):
+        assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        writer = await store.open(session_id=session_id, thread_id=thread_id, turn_id="reply-turn", job_id="reply-job")
+        assert await anext(records) == TranscriptPositionDTO(
+            **version.model_dump(), active_turn_stream_id=writer.turn_stream_id,
+        )
+        await writer.commit("block.delta", {
+            "block_id": "reply", "carrier_type": "text", "operation": "append", "text": "回复",
+        })
+        await writer.commit("stream.completed", {"status": "completed"})
+        assert await anext(records) == TranscriptPositionDTO(**version.model_dump(), active_turn_stream_id=None)
+        waiting = asyncio.create_task(anext(records))
+        await asyncio.sleep(0)
+        assert not waiting.done()
+        assert store.publish_thread_settled(session_id, thread_id, "reply-job", "reply-turn")
+        assert not store.publish_thread_settled(session_id, thread_id, "reply-job", "reply-turn")
+        next_version = version.model_copy(update={"history_view_revision": 1})
+        records_version.return_value = next_version
+        store.publish_history_changed(session_id, thread_id)
+        assert await waiting == TranscriptPositionDTO(**next_version.model_dump(), active_turn_stream_id=None)
 
 
 @pytest.mark.asyncio

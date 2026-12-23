@@ -680,6 +680,7 @@ export type TurnResponseSource = WorkspaceProtocol.TurnResponseSourceDTO & {
   fork_point?: { view_id: string; view_revision: number };
 };
 export type TurnResponseItem = Omit<WorkspaceProtocol.TurnResponseItemDTO, "kind" | "projection" | "status" | "source" | "carrier_type" | "tool_call_id" | "tool_name" | "arguments" | "result" | "context_cursor" | "tool_execution" | "tool_outcome" | "content"> & {
+  bodyEvicted?: true;
   content?: WorkspaceProtocol.TurnResponseItemDTO["content"] | null;
   tool_execution?: WorkspaceProtocol.ToolExecutionSummaryDTO | null;
   tool_outcome?: "success" | "failure" | "cancelled" | "unknown" | null;

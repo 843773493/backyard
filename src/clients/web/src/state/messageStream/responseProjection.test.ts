@@ -1,29 +1,60 @@
 import { describe, expect, test } from "bun:test";
 
 import { createMessageStreamState } from "./state";
-import { hasNewMessageStreamOutput, messageStreamToResponseItems } from "./responseProjection";
+import { messageStreamToResponseItems } from "./responseProjection";
 import { applyMessageStreamEvent } from "./eventReducer";
 import { applySnapshotState } from "./snapshotHydration";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
 import type { MessageStreamDataEvent } from "./types";
 
 describe("消息流响应投影排序", () => {
-  test("只有新出现的模型正文计入提醒，思考和同一块添字不计入", () => {
-    const owner = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
-    const start = createMessageStreamState(owner.session_id, owner.turn_id, owner.turn_stream_id, "workspace::ses_1", owner.thread_id);
-    const append = (state: typeof start, block_id: string, carrier_type: string, text: string) => applyMessageStreamEvent(state, {
-      ...owner, event_id: String(state.lastEventSeq + 1), event_seq: state.lastEventSeq + 1,
-      type: "block.delta", payload: { block_id, carrier_type, text, operation: "append" },
-    });
-    const thought = append(start, "think", "reasoning", "先想一想");
-    const blank = append(thought, "body", "text", "\n");
-    const reply = append(blank, "body", "text", "开始回答");
-    const continued = append(reply, "body", "text", "，仍是原来这一条");
-    expect(hasNewMessageStreamOutput(start, thought)).toBe(false);
-    expect(hasNewMessageStreamOutput(thought, blank)).toBe(false);
-    expect(hasNewMessageStreamOutput(blank, reply)).toBe(true);
-    expect(hasNewMessageStreamOutput(reply, continued)).toBe(false);
-    expect(hasNewMessageStreamOutput(continued, append(continued, "next", "text", "另一条回复"))).toBe(true);
+  test("工具参数和结果按各自提交点释放，保留正在运行工具的结果", () => {
+    const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
+    let state = createMessageStreamState("ses_1", "turn_1", "strm_1", "scope", "thr_1");
+    let sequence = 0;
+    const send = (type: MessageStreamDataEvent["type"], payload: Record<string, unknown>) => {
+      state = applyMessageStreamEvent(state, { ...identity, type, payload, event_seq: ++sequence, event_id: `tool-${sequence}` });
+    };
+    for (const id of ["one", "two"]) {
+      send("tool_call", { tool_call_id: id, tool_name: "read", arguments: { path: id }, arguments_complete: true });
+      send("tool.started", { tool_call_id: id, tool_execution_id: `exec-${id}`, tool_name: "read", result: "处理中" });
+    }
+    send("tool.completed", { tool_call_id: "one", tool_execution_id: "exec-one", tool_name: "read", status: "completed", result: "已完成" });
+    send("tool.items_committed", { view_id: "view", view_revision: 8, items: [
+      { tool_call_id: "one", item_id: "input-one", is_result: false },
+      { tool_call_id: "one", item_id: "output-one", is_result: true },
+    ] });
+    expect(state.toolCalls.one.arguments).toBeUndefined();
+    expect(state.toolCalls.two.arguments).toEqual({ path: "two" });
+    expect(state.toolExecutions.map(tool => [tool.tool_call_id, tool.result])).toEqual([["one", undefined], ["two", "处理中"]]);
+    const parts = messageStreamToResponseItems(state);
+    expect(parts.find(part => part.id === "one:result")).toMatchObject({ projection: "summary", source: {
+      item_id: "output-one", fork_point: { view_id: "view", view_revision: 8 },
+    } });
+  });
+
+  test("相同来源的已提交推理增量和冷快照都只保留原 Item 定位", () => {
+    const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "scope", "thr_1");
+    const block = { block_id: "thought", block_index: 0, model_call_id: "model", carrier_type: "thinking",
+      status: "completed" as const, text: "已提交的正文", items: [], redacted: false, projection: "streaming", partial: false };
+    const anchor = { view_id: "view", view_revision: 8, item_id: "thought-item" };
+    const state = { ...initial, blocks: [block, { ...block, block_id: "running", block_index: 1, status: "running" as const }] };
+    const updated = applyMessageStreamEvent(state, { ...identity, type: "block.items_committed", event_seq: 1,
+      event_id: "handoff", payload: { ...anchor, items: [
+        { ...anchor, block_id: "thought", block_index: 0, model_call_id: "model" },
+        { ...anchor, block_id: "running", block_index: 1, model_call_id: "model" },
+      ] } });
+    const hydrated = applySnapshotState(initial, { snapshot_seq: 1, stream_status: "open", agent_loop_status: "running",
+      current_attempt: 1, blocks: [{ ...block, text: undefined, history_anchor: anchor }, state.blocks[1]],
+      tool_executions: [], tool_calls: [], model_calls: [], activities: [], resource_refs: [], resumable: true }, identity);
+    for (const projection of [updated, hydrated]) {
+      expect(messageStreamToResponseItems(projection).find(part => part.id === "thought")).toMatchObject({ projection: "summary", text: "", source: {
+        item_id: "thought-item", fork_point: { view_id: "view", view_revision: 8 },
+      } });
+      expect(projection.blocks.find(item => item.block_id === "running")?.text).toBe(block.text);
+    }
+    expect(state.blocks[0].text).toBe(block.text);
   });
 
   test("媒体增量和快照保留原块，块完成不会冒充最终回答", () => {

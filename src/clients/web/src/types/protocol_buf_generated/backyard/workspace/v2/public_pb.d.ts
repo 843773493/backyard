@@ -16956,6 +16956,13 @@ export declare type TurnHistoryLoadRequest = Message<"backyard.workspace.v2.Turn
    * @generated from field: optional backyard.workspace.v2.ContextNoticeAnchorDTO anchor_context = 18;
    */
   anchorContext?: ContextNoticeAnchorDTO | undefined;
+
+  /**
+   * 活动流已交接的 Item 允许在达到此提交水位的当前历史中定点补读。
+   *
+   * @generated from field: optional int64 committed_item_revision = 19;
+   */
+  committedItemRevision?: bigint | undefined;
 };
 
 /**

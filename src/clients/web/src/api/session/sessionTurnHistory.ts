@@ -15,6 +15,8 @@ import {
 } from "../http";
 
 const SESSION_TURN_HISTORY_TIMEOUT_MS = 10_000;
+type FrozenHistoryRead = { controller: AbortController; promise: Promise<TurnHistoryPage>; readers: number };
+const frozenHistoryReads = new Map<string, FrozenHistoryRead>();
 
 export type TurnItemNavigation = ThreadItemLocationDTO;
 export type TurnNavigationTarget = TurnMessageMatchDTO | TurnToolResultDTO | TurnItemNavigation;
@@ -56,8 +58,12 @@ export interface ProcessDetailSelection {
   executionId?: string;
   itemIds?: string[];
   beforeCursor?: string;
+  afterCursor?: string;
+  anchorItemId?: string;
   sourceViewId: string;
   sourceViewRevision: number;
+  /** 提交事件已给出精确 Item，其最新归属由同一历史 owner 校验。 */
+  committedItem?: boolean;
 }
 
 export type LoadTurnDetails = (
@@ -71,7 +77,7 @@ export type LoadTurnDetails = (
 ) => Promise<void>;
 
 export type TurnHistoryLoadRequestPayload = Omit<TurnHistoryLoadRequest, "include"> & {
-  include?: TurnHistoryInclude[];
+  include?: TurnHistoryInclude[] | ["user_preview"];
 };
 
 export class StaleTurnCursorHttpError extends Error {
@@ -157,14 +163,40 @@ export async function loadSessionHistory(
   const path = threadId === undefined
     ? `${owner}/history`
     : `${owner}/threads/${encodeURIComponent(threadId)}/history`;
+  const body = JSON.stringify(request);
+  const read = async (requestSignal?: AbortSignal) => unwrapApiData(await requestJson<APIResponse<TurnHistoryPage>>(port, path, {
+    method: "POST", headers: workspaceHeader(workspaceId), body,
+    timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS, signal: requestSignal,
+  }));
   try {
-    return unwrapApiData(await requestJson<APIResponse<TurnHistoryPage>>(port, path, {
-      method: "POST",
-      headers: workspaceHeader(workspaceId),
-      body: JSON.stringify(request),
-      timeoutMs: SESSION_TURN_HISTORY_TIMEOUT_MS,
-      signal,
-    }));
+    if (!signal || !workspaceId || (request.committed_item_revision == null
+      && (request.source_view_revision == null || !request.source_view_id))) {
+      return await read(signal);
+    }
+    signal.throwIfAborted();
+    // 同一历史页或已提交 Item 可以由多个可见编辑器共同读取，每个调用方独立撤销。
+    const key = JSON.stringify([port, workspaceId, path, body]);
+    let active = frozenHistoryReads.get(key);
+    if (!active) {
+      const controller = new AbortController();
+      const pending = { controller, promise: read(controller.signal), readers: 0 };
+      active = pending;
+      frozenHistoryReads.set(key, pending);
+    }
+    const shared = active;
+    shared.readers++;
+    try {
+      return await new Promise<TurnHistoryPage>((resolve, reject) => {
+        const abort = () => reject(signal.reason);
+        signal.addEventListener("abort", abort, { once: true });
+        void shared.promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+      });
+    } finally {
+      if (--shared.readers === 0) {
+        frozenHistoryReads.delete(key);
+        shared.controller.abort();
+      }
+    }
   } catch (error) {
     mapTurnCursorError(error);
   }

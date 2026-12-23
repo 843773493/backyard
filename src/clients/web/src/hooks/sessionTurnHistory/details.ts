@@ -50,17 +50,18 @@ function detailRequestIds(turnIds: string[]): TurnDetailBatchRequest["turn_ids"]
 /** 编辑器与内嵌报告的过程详情都绑定同一冻结历史位置。 */
 export function processDetailQuery(
   selection: ProcessDetailSelection, turnIds: string[], include: TurnHistoryInclude[] | undefined,
-): TurnHistoryLoadRequestPayload {
+): TurnHistoryLoadRequestPayload & { direction: "tail" | "around" | "before" | "after" } {
   return {
-    direction: selection.beforeCursor ? "before" : "tail",
+    direction: selection.beforeCursor ? "before" : selection.afterCursor ? "after" : selection.anchorItemId ? "around" : "tail",
     ...(selection.executionId ? { execution_id: selection.executionId } : { turn_ids: turnIds }),
-    item_ids: selection.itemIds, cursor: selection.beforeCursor,
-    source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision,
+    item_ids: selection.itemIds, cursor: selection.beforeCursor ?? selection.afterCursor, anchor_item_id: selection.anchorItemId,
+    ...(selection.committedItem ? { committed_item_revision: selection.sourceViewRevision }
+      : { source_view_id: selection.sourceViewId, source_view_revision: selection.sourceViewRevision }),
     include,
   };
 }
 
-/** 可见 execution 正文回补使用冻结版本和固定窗口，滚出视野的 Item 无需再读。 */
+/** 可见的自动回补只取正文气泡。思考、工具详情由各自的展开控件读取。 */
 export async function restoreExecutionItemBodies(
   executions: readonly InternalExecutionRecord[], requested: ExecutionItemReference[],
   visibleItemIds: () => readonly string[], signal: AbortSignal, loadDetails: LoadTurnDetails,
@@ -68,7 +69,8 @@ export async function restoreExecutionItemBodies(
   const byExecution = new Map<string, Set<string>>();
   for (const { executionId, itemId } of requested) {
     const execution = executions.find(item => item.execution_id === executionId);
-    if (!execution?.response_items.some(part => part.source.item_id === itemId && part.bodyEvicted)) continue;
+    if (!execution?.response_items.some(part => part.source.item_id === itemId && part.bodyEvicted
+      && (part.kind === "text" || part.kind === "content" || part.kind === "final_text"))) continue;
     const ids = byExecution.get(executionId) ?? new Set<string>();
     ids.add(itemId);
     byExecution.set(executionId, ids);
@@ -81,7 +83,7 @@ export async function restoreExecutionItemBodies(
       if (signal.aborted) return;
       const selection = ids.slice(offset, offset + 4).filter(id => visibleItemIds().includes(id));
       if (!selection.length) continue;
-      await loadDetails([], null, false, ["internal", "assistant", "thinking", "tool_call", "tool_result"],
+      await loadDetails([], null, false, ["internal", "assistant"],
         undefined, {
           executionId, itemIds: selection, sourceViewId: execution.sourceViewId, sourceViewRevision: execution.sourceViewRevision,
         });
@@ -310,9 +312,10 @@ export function useTurnDetailLoader({
         beforeApply?.();
         setState(previous => {
           const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
-          if (timeline.generation !== targetGeneration) return previous;
+          if (requestSignal.aborted || timeline.generation !== targetGeneration) return previous;
           return { ...previous, turnTimelinesByThreadScope: writeTurnTimelineCache(previous.turnTimelinesByThreadScope,
-            sessionCacheKey, applyHistoryFragment(timeline, page, include?.includes("activity_outline"))) };
+            sessionCacheKey, applyHistoryFragment(timeline, page, include?.includes("activity_outline") ? query.direction : undefined,
+              selection.committedItem ? selection.sourceViewRevision : undefined)) };
         });
       })();
       inFlight.set(key, request);

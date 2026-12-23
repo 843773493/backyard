@@ -128,9 +128,10 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
     assert history.json()["data"]["items"] == [], "通知会话的执行状态必须由后续真实消息产生"
     port_block = integration_ports_for_file(Path(request.node.fspath))
     replay = browser_backend[2]
+    model_url = f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions"
     interactions = [build_cassette(
         asset_id=f"browser-view-background-notification-{stage}", model="e2e-stub-model",
-        url=f"http://127.0.0.1:{port_block.port(10)}/v1/chat/completions",
+        url=model_url,
         frames=chat_completion_frames(response_id=f"chatcmpl-browser-view-{stage}", model="e2e-stub-model",
             deltas=({"role": "assistant", "content": reply},), finish_reason="stop"),
     ).raw["interactions"][0] for stage, reply in (
@@ -163,6 +164,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
             "BACKYARD_BROWSER_OWNER": json.dumps(session_owner),
             "BACKYARD_BROWSER_NOTIFICATION_SESSION_ID": notification_session_id,
             "BACKYARD_BROWSER_NOTIFICATION_THREAD_ID": notification_thread_id,
+            "BACKYARD_BROWSER_MODEL_URL": model_url,
             "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
             "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
             "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
@@ -170,7 +172,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         with chromium_temporary_environment(scope.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary_environment:
             browser_result = await asyncio.to_thread(
                 subprocess.run, ["bun", "tests/integration/clients/web/browser_view_sessions.mjs"],
-                cwd=project_root, env=environment | temporary_environment, capture_output=True, text=True,
+                cwd=project_root, env=environment | temporary_environment | replay.control.environment, capture_output=True, text=True,
                 timeout=180, check=False,
             )
         (artifacts / "browser-process.json").write_text(json.dumps({"exit_code": browser_result.returncode}) + "\n", encoding="utf-8")
@@ -202,7 +204,7 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         if scenario == "cached-composer":
             return
         for key in ("localCredentialAccess", "viewRestoredAfterReload", "viewRestoredInNewPage", "browserContextsIsolated",
-                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionSilent",
+                    "historyCacheBeforeSync", "historyCacheContextsIsolated", "unopenedSessionUnread",
                     "backgroundReplyUnread", "unreadPagesIsolated",
                     "noPrivateActivityContent", "noServerViewWrites"):
             assert result[key] is True, key
@@ -215,7 +217,11 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
             assert proof["sessionId"] == notification_session_id
         assert read_proof["opened"]["threadId"] == notification_thread_id
         recordings = {path.stem: path for path in replay.artifacts.glob("*.json")}
-        assert set(recordings) == set(call_ids)
+        live = result["sharedBodyObservation"]
+        assert live["subscriptions"] == [1, 1]
+        assert live["cancellations"] == [1, 0]
+        assert live["restored"] is True
+        assert set(recordings) == {*call_ids, live["toolCallId"], live["callId"]}
         for call_id, content in zip(call_ids, ("未打开会话的保密正文", "已打开但在后台的测试消息"), strict=True):
             recorded = json.loads(recordings[call_id].read_text())
             assert recorded["identity"] == {

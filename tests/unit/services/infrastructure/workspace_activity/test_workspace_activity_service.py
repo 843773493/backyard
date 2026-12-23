@@ -32,7 +32,7 @@ async def test_workspace_activity_service_persists_and_streams_lightweight_event
     pending = asyncio.create_task(anext(stream))
     try:
         await asyncio.sleep(0)
-        await service.append(
+        service.append(
             event_id="event-1",
             session_id="session-1",
             status="completed",
@@ -231,7 +231,7 @@ async def test_workspace_activity_stream_emits_heartbeat_when_idle(workspace_act
 @pytest.mark.asyncio
 async def test_workspace_activity_stream_skips_events_already_replayed(workspace_activity_service):
     service = workspace_activity_service
-    first = await service.append(
+    first = service.append(
         event_id="event-1",
         session_id="session-1",
         status="completed",
@@ -241,14 +241,14 @@ async def test_workspace_activity_stream_skips_events_already_replayed(workspace
     try:
         assert (await anext(stream)).event_seq == first.event_seq
 
-        duplicate = await service.append(
+        duplicate = service.append(
             event_id="event-1",
             session_id="session-1",
             status="completed",
             summary="任务完成",
         )
         assert duplicate.event_seq == first.event_seq
-        second = await service.append(
+        second = service.append(
             event_id="event-2",
             session_id="session-2",
             status="failed",
@@ -264,10 +264,10 @@ async def test_workspace_activity_slow_reader_recovers_without_blocking_commits(
     service = workspace_activity_service
     stream = service.stream(after=0)
     try:
-        await service.append(event_id="event-0", session_id="session-1", status="completed", summary="完成")
+        service.append(event_id="event-0", session_id="session-1", status="completed", summary="完成")
         assert (await anext(stream)).event_seq == 1
         for index in range(1, 50):
-            await service.append(
+            service.append(
                 event_id=f"event-{index}", session_id="session-1", status="completed", summary="完成",
             )
         assert [record.event_seq for record in service.list()] == list(range(1, 51))
@@ -289,7 +289,7 @@ async def test_workspace_activity_lost_notification_catches_up_without_later_wri
 
         with monkeypatch.context() as patch:
             patch.setattr(service._changes, "publish", fail_publish)
-            expected = await service.append(
+            expected = service.append(
                 event_id="event-injected", session_id="session-1", status="completed", summary="已提交",
             )
         assert await asyncio.wait_for(anext(stream), timeout=1) == expected

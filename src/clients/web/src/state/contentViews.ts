@@ -1,6 +1,10 @@
 import { t } from "../../../shared/core/i18n/index.js";
 import type { ConversationContentView } from "../types/frontend";
 
+export function showsConversation(view: ConversationContentView): boolean {
+  return view !== "agent" && view !== "events" && view !== "requests";
+}
+
 export type ViewOption = {
   id: ConversationContentView;
   label: string;

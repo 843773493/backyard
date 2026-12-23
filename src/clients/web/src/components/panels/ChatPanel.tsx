@@ -30,6 +30,7 @@ import { chatTranscriptItems, type ChatTranscriptItem } from "../chat/transcript
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "../chat/useTranscriptNavigation";
 import { useTranscriptVirtualScroller, type TranscriptViewportController } from "../chat/useTranscriptVirtualScroller";
 import { useTurnBodyWindow } from "../chat/useTurnBodyWindow";
+import { loadProcessOutline } from "../chat/transcriptHistoryReading";
 import { errorDiagnostic } from "../../utils/errorMessage";
 import type { ChatTurnHandlers } from "../chat/turn/types";
 import type { LoadTurnDetails } from "../../api/session/sessionTurnHistory";
@@ -183,6 +184,7 @@ export default function ChatPanel({
   onOpenAttachment,
   onForkConversation,
   initialDisclosures,
+  initialProcessAnchors,
   onViewStateChange,
   onViewStateRestoreStatus,
   messageNavigation,
@@ -217,6 +219,7 @@ export default function ChatPanel({
   ) => Promise<string>;
   onOpenAttachment?: (sessionId: string, attachment: AttachmentRef) => void;
   initialDisclosures?: DisclosureOverrides;
+  initialProcessAnchors?: TranscriptViewportPosition["processAnchors"];
   onViewStateChange?: (payload: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onViewStateRestoreStatus?: (message: string) => void;
   messageNavigation?: TurnNavigationTarget;
@@ -227,7 +230,10 @@ export default function ChatPanel({
   const ownerScope = JSON.stringify([workspaceId, sessionId, threadId]);
   const viewportRef = React.useRef<TranscriptViewportController>();
   const capturePosition = React.useCallback(() => viewportRef.current?.capture(), []);
-  const {transcriptView, publishPosition} = useTranscriptView(ownerScope, initialDisclosures, onViewStateChange, capturePosition);
+  const restoreProcessAnchor = React.useCallback((anchor: NonNullable<TranscriptViewportPosition["reading_anchor"]>) =>
+    viewportRef.current?.navigate({ reading_anchor: anchor, follow_latest: false }, true), []);
+  const {transcriptView, publishPosition} = useTranscriptView(ownerScope, initialDisclosures, onViewStateChange,
+    capturePosition, initialProcessAnchors, restoreProcessAnchor);
   const connectViewport = React.useCallback((controller: TranscriptViewportController | undefined) => {
     viewportRef.current = controller; onViewportReady?.(controller);
   }, [onViewportReady]);
@@ -239,6 +245,24 @@ export default function ChatPanel({
     () => chatTranscriptItems(transcriptConversations, internalExecutions, true),
     [transcriptConversations, internalExecutions],
   );
+  const lastItem = transcriptItems.at(-1);
+  const latestTurn = lastItem?.kind === "turn" ? lastItem.conversation : undefined;
+  const latestExecution = lastItem?.kind === "execution_response"
+    ? internalExecutions.find(execution => execution.execution_id === lastItem.executionId) : undefined;
+  const latestProcess = latestTurn ?? latestExecution;
+  const latestParts = latestTurn?.responseItems ?? latestExecution?.response_items;
+  const hasNewerProcessItems = Boolean(onLoadTurnDetails && latestProcess?.activityOutline?.afterCursor
+    && latestProcess.sourceViewId && latestProcess.sourceViewRevision != null
+    && !latestParts?.some(part => part.final || part.kind === "final_text"));
+  const loadLatest = React.useCallback(() => {
+    if (hasNewerMessages || !hasNewerProcessItems || !onLoadTurnDetails
+      || !latestProcess?.sourceViewId || latestProcess.sourceViewRevision == null) return onLoadLatestMessages();
+    return loadProcessOutline(onLoadTurnDetails, latestTurn?.turnId ?? undefined, {
+      executionId: latestExecution?.execution_id,
+      sourceViewId: latestProcess.sourceViewId,
+      sourceViewRevision: latestProcess.sourceViewRevision,
+    });
+  }, [hasNewerMessages, hasNewerProcessItems, latestExecution, latestProcess, latestTurn, onLoadLatestMessages, onLoadTurnDetails]);
   const lastTurnKey = React.useMemo(() => {
     for (let index = transcriptItems.length - 1; index >= 0; index -= 1) {
       const item = transcriptItems[index];
@@ -269,10 +293,10 @@ export default function ChatPanel({
     items: transcriptItems,
     scopeKey,
     onLoadNewerMessages,
-  onLoadLatestMessages,
+    onLoadLatestMessages: loadLatest,
     onLoadOlderMessages,
     onLoadAroundTurn,
-    hasNewerMessages,
+    hasNewerMessages: hasNewerMessages || hasNewerProcessItems,
     hasOlderMessages,
     loadingNewerMessages,
     loadingOlderMessages,

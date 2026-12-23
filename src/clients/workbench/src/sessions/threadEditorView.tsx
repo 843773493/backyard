@@ -1,11 +1,12 @@
 import { workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { createWorkspaceBrowser } from '../../../web/src/api/workspaceResources.js';
 import { ForkOriginActions } from "../../../web/src/components/chat/ForkOriginActions.js";
-import { OpenHistoricalNoticeContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
+import { OpenHistoricalNoticeContext, TranscriptProcessRetentionContext, TranscriptVisibilityContext } from "../../../web/src/components/chat/TranscriptViewContext.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { t } from '../../../shared/core/i18n/index.js';
 import { useTraceNavigation } from '../../../web/src/hooks/runtime/useTraceNavigation.js';
 import { useRequestLogNavigation } from '../../../web/src/hooks/runtime/useRequestLogNavigation.js';
+import { readerAddress } from '../../../web/src/components/chat/transcriptItems.js';
 import type { TranscriptViewportController } from '../../../web/src/components/chat/useTranscriptVirtualScroller.js';
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from '../../../web/src/components/chat/useTranscriptNavigation.js';
 import { nodeKey, type TranscriptNodeKey, type DisclosureOverrides } from '../../../web/src/state/timeline/transcriptNodes.js';
@@ -23,7 +24,6 @@ import { useThreadSessionRuntime, type ThreadSessionSeed } from '../../../web/sr
 import { useSessionTeams } from '../../../web/src/hooks/session/useSessionTeams.js';
 import { useChildThreadLoader } from '../../../web/src/hooks/session/useChildThreadLoader.js';
 import { getSession } from '../../../web/src/api.js';
-import { getSessionTurnBootstrap } from '../../../web/src/api/session/sessionTurnHistory.js';
 import { browserGatewayId, getBrowserUiSettings } from '../../../web/src/hooks/settings/browserUiSettings.js';
 import type { GatewayWorkspace, Session, WebUiLayoutSettings } from '../../../web/src/types/backend.js';
 import { gateway } from '../workspace/agentApi.js';
@@ -63,14 +63,14 @@ export interface ThreadViewportController extends TranscriptViewportController {
   showConversation(preview?: boolean): void;
 }
 
-function ThreadConversation({ input, initialDisclosures, seed, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu, toolbar, selectedSystemNotice, clearSystemNotice }: {
-  input: ThreadInput; initialDisclosures?: DisclosureOverrides; seed: ThreadSessionSeed; active: boolean; editors: IEditorService; groupId: number; onUpdate: () => void;
+function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, seed, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu, toolbar, selectedSystemNotice, clearSystemNotice }: {
+  input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; seed: ThreadSessionSeed; active: boolean; editors: IEditorService; groupId: number; onUpdate: () => void;
   commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService;
   onPickModel(request: ModelPickerRequest): Promise<void>;
   showFileTreeMenu: ShowFileTreeMenu;
   onError: (message: string) => void;
   navigation?: SearchNavigation;
-  onViewportReady: (controller: ThreadViewportController | undefined) => void;
+  readViewportPosition: () => TranscriptViewportPosition | undefined; onViewportReady: (controller: ThreadViewportController | undefined, resumed?: boolean) => void;
   onDraftReady: (controller: ComposerEditorController | undefined) => void;
   onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void;
   onCloseNavigation: () => void;
@@ -114,7 +114,19 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     if (workspaceKey !== requestKey || session.workspace_id !== owner.workspaceId || !session.thread_id) throw new Error(t('thread.host.newSessionOwnerMismatch'));
     await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), threadOpenOptions(owner.gatewayConnectionId, { pinned: true, sourceGroup: groupId }));
   }, [owner, requestKey, editors, groupId]);
-  const runtime = useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError });
+  const requestNavigation = useRequestLogNavigation(0, requestKey, owner.sessionId, requestLogNavigation);
+  const traceLocation = useTraceNavigation(0, requestKey, owner.sessionId, owner.threadId, traceNavigation);
+  const [outlinePreview, setOutlinePreview] = useState(false);
+  const viewOverride = outlinePreview || messageNavigation ? 'default' : traceLocation ? 'events' : requestNavigation ? 'requests' : undefined;
+  const readInitialAnchor = useCallback(() => {
+    const position = readViewportPosition();
+    if (!position?.reading_anchor || position.follow_latest) return;
+    const address = readerAddress(position.reading_anchor.node_key);
+    if (address?.item) return { anchor_item_id: address.item.item_id };
+    if (address?.turnId) return { anchor_turn_id: address.turnId, anchor_context: address.context };
+  }, [readViewportPosition]);
+  const runtime = useThreadSessionRuntime({ owner, seed, active, viewOverride, readInitialAnchor,
+    conversationCovered: maximizingBrowser, onSessionCreated, onError });
   const reportResourceStatus = useResourceStatus(notifications);
   const persistFilePreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
   const [fileTreeReveal, setFileTreeReveal] = useState<WorkspaceFileTreeReveal>();
@@ -172,6 +184,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     setReplayFeedback(undefined);
   }, [accessDenied, clearSystemNotice]);
   const historyAvailability = threadHistoryAvailability({ cached: Boolean(timeline?.restoredFromCache),
+    initializing: runtime.transcriptVisible && !history.windowReady,
     error: timeline?.error, retry: history.refreshTurnHistory });
   const connection = availability.connection;
   const composerAvailability: ThreadStatusAvailability | undefined = archive ? {
@@ -215,10 +228,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     const subscription = mcp.observeAuthorization(requestKey, setMcpAuthorizationHref);
     return () => subscription.dispose();
   }, [mcp, observeMcpAuthorization, requestKey]);
-  const requestNavigation = useRequestLogNavigation(0, requestKey, owner.sessionId, requestLogNavigation);
-  const traceLocation = useTraceNavigation(0, requestKey, owner.sessionId, owner.threadId, traceNavigation);
-  const [outlinePreview, setOutlinePreview] = useState(false);
-  const contentView = outlinePreview || navigation?.kind === 'message' ? 'default' : traceLocation ? 'events' : requestNavigation ? 'requests' : state.contentView;
+  const contentView = viewOverride ?? state.contentView;
   const savePosition = useCallback((position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {
     if (contentView === 'default') onPositionChange(position, reason);
   }, [onPositionChange, contentView]);
@@ -227,14 +237,20 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     if (state.contentView !== 'default') void content.switchContentView('default').catch((error: unknown) => onError(String(error)));
     setOutlinePreview(false);
   }, [content.switchContentView, onError, state.contentView]);
+  const suspendedViewport = useRef(false);
+  useLayoutEffect(() => {
+    if (!runtime.transcriptVisible) suspendedViewport.current = true;
+  }, [runtime.transcriptVisible]);
   const connectViewport = useCallback((controller: TranscriptViewportController | undefined) => {
+    const resumed = Boolean(controller && runtime.transcriptVisible && suspendedViewport.current);
+    if (resumed) suspendedViewport.current = false;
     onViewportReady(controller ? { ...controller,
       // 隐藏聊天时不把零尺寸 DOM 当作阅读位置；仍保留 controller 供大纲临时预览。
       capture: () => contentView === 'default' ? controller.capture() : undefined,
       capturePresentation: () => () => setOutlinePreview(outlinePreview),
       showConversation,
-    } : undefined);
-  }, [contentView, onViewportReady, outlinePreview, showConversation]);
+    } : undefined, resumed);
+  }, [contentView, onViewportReady, outlinePreview, runtime.transcriptVisible, showConversation]);
   const fork = (source: SessionForkSourceSelection) => {
     void commands.executeCommand(sessionActionCommands.fork, { owner: { gatewayId: owner.gatewayId, workspaceId: owner.workspaceId, gatewayConnectionId: owner.gatewayConnectionId },
       sessionId: owner.sessionId, source }).catch(cause => onError(String(cause)));
@@ -294,6 +310,8 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
       {!accessDenied && !timeline?.restoredFromCache && (contentView === 'agent' || contentView === 'requests') ? <div className="native-inspection-scope" role="note">
         {t(contentView === 'agent' ? 'thread.host.mainContextScope' : 'thread.host.requestScope', state.currentSession?.title ?? owner.title)}
       </div> : null}
+      <TranscriptVisibilityContext.Provider value={runtime.transcriptVisible}>
+      <TranscriptProcessRetentionContext.Provider value={runtime.retainProcess}>
       {accessDenied ? null : timeline?.restoredFromCache ? <CachedThreadHistory owner={owner} timeline={timeline} />
         : <ContentViewSlots error={null} isBootstrapping={false} onRetryGatewayState={async () => { history.refreshTurnHistory(); }}
         contentView={contentView} apiPort={0} workspaceId={requestKey}
@@ -311,8 +329,8 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
         onLoadOlderRequestLogs={state.llmRequestLogsNextCursor ? () => {
           void content.refreshLLMRequestLogs(owner.sessionId, state.llmRequestLogsNextCursor!);
         } : undefined}
-        conversations={runtime.conversations} activeTurnTimeline={timeline}
-        initialDisclosures={initialDisclosures}
+        conversations={runtime.conversations} activeTurnTimeline={timeline} historyWindowReady={history.windowReady}
+        initialDisclosures={initialDisclosures} initialProcessAnchors={initialProcessAnchors}
         onLoadAroundTurn={history.loadAroundTurn} onLoadNewerMessages={history.loadNewerTurns} onLoadLatestMessages={history.loadLatestTurns} onLoadOlderMessages={history.loadOlderTurns}
         messageNavigation={messageNavigation}
         onCloseMessageNavigation={onCloseNavigation}
@@ -334,6 +352,8 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
           filePreview.setVisible(false);
           input.resourcesVisible = true; input.resourceTab = 'files'; onUpdate();
         }} />}
+      </TranscriptProcessRetentionContext.Provider>
+      </TranscriptVisibilityContext.Provider>
       <Composer accessDenied={accessDenied} historyReadBlocked={availability.history !== null} threadId={owner.threadId} onDraftReady={onDraftReady}
         predictionEvent={runtime.composerPredictionEvent} tabMovesFocus={() => TabFocus.getTabFocusMode()}
         onReplayTurn={availability.submit === null ? replayWithFeedback : undefined}
@@ -401,7 +421,7 @@ function ThreadConversation({ input, initialDisclosures, seed, active, editors, 
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
-export function ThreadEditorView({ input, initialDisclosures, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; onViewportReady: (controller: ThreadViewportController | undefined) => void; onDraftReady: (controller: ComposerEditorController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
+export function ThreadEditorView({ input, initialDisclosures, initialProcessAnchors, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; readViewportPosition: () => TranscriptViewportPosition | undefined; onViewportReady: (controller: ThreadViewportController | undefined, resumed?: boolean) => void; onDraftReady: (controller: ComposerEditorController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
   const owner = input.owner;
   const requestKey = workspaceRequestKey(owner);
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
@@ -440,13 +460,7 @@ export function ThreadEditorView({ input, initialDisclosures, initialSession, in
       return null;
     });
     const initialize = async () => {
-      // 历史首读与宿主初始化并行；沿原 seed 挂载 Composer，不等待历史响应才能输入。
-      const bootstrap = getSessionTurnBootstrap(0, owner.sessionId, requestKey, controller.signal, owner.threadId).then(value => {
-        if (value.session.session_id !== owner.sessionId || value.session.workspace_id !== owner.workspaceId
-          || value.thread_id !== owner.threadId) throw new Error(t('thread.host.initializeOwnerMismatch'));
-        return value;
-      });
-      const seed = Promise.all([
+      await Promise.all([
         // 目录点击的权威 Session 只用于首次初始化；URI、恢复和重试仍真实读取。
         attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, requestKey),
         // 首次复用所属 Pane 刚校验的真实目录；显式重试仍重读登记。
@@ -456,11 +470,9 @@ export function ThreadEditorView({ input, initialDisclosures, initialSession, in
         const history = await cacheLoad;
         if (!disposed) {
           input.rememberPresentation(session, browserViewScope);
-          setSeed({ session, bootstrap, workspaces, settings, browserViewScope, history });
+          setSeed({ session, workspaces, settings, browserViewScope, history });
         }
       });
-      // 首读可能先于挂载失败；原历史 owner 消费同一拒绝并保留只读缓存及重试出口。
-      await Promise.all([seed, bootstrap.catch(() => undefined)]);
     };
     void initialize().catch(async (cause: unknown) => {
       const denied = cause instanceof HttpRequestError && (cause.status === 401 || cause.status === 403);
@@ -502,7 +514,7 @@ export function ThreadEditorView({ input, initialDisclosures, initialSession, in
     </button>
   </header>;
   return <OpenHistoricalNoticeContext.Provider value={openHistoricalNotice}><div className="thread-history-host">
-    {seed ? <WarmConfirmProvider><ThreadConversation input={input} initialDisclosures={initialDisclosures} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} notifications={notifications} mcp={mcp} onPickModel={onPickModel} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError} navigation={navigation} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} onCloseItemMenu={onCloseItemMenu} toolbar={toolbar} selectedSystemNotice={selectedSystemNotice} clearSystemNotice={clearSystemNotice} /></WarmConfirmProvider>
+    {seed ? <WarmConfirmProvider><ThreadConversation input={input} initialDisclosures={initialDisclosures} initialProcessAnchors={initialProcessAnchors} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} notifications={notifications} mcp={mcp} onPickModel={onPickModel} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError} navigation={navigation} readViewportPosition={readViewportPosition} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} onCloseItemMenu={onCloseItemMenu} toolbar={toolbar} selectedSystemNotice={selectedSystemNotice} clearSystemNotice={clearSystemNotice} /></WarmConfirmProvider>
       : <div className="native-thread-conversation">{toolbar()}{!readDenied && cached && <CachedThreadHistory owner={owner} timeline={cached} />}
         <ThreadStatusBar conversations={[]} timeline={null} activeJobId={null} active={active} backendBlocked
           systemNotices={{ selected: readDenied ? undefined : selectedSystemNotice, onCloseHistoricalNotice: clearSystemNotice }}

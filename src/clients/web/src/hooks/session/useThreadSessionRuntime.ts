@@ -4,13 +4,16 @@ import { HttpRequestError } from "../../api/http";
 import type { ThreadArchiveRequest } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { threadHistoryCache } from "../../state/threadHistoryCache";
-import type { SessionTurnTimeline } from "../../state/session/turnTimeline";
-import type { GatewayWorkspace, Session, SessionTurnBootstrap, WebUiSettings } from "../../types/backend";
+import { writeTurnTimelineCache, type SessionTurnTimeline } from "../../state/session/turnTimeline";
+import { measureProcessBodies, releaseProcessBodies, type ProcessEviction } from "../../state/session/turnBodyRetention";
+import type { GatewayWorkspace, Session, WebUiSettings } from "../../types/backend";
+import { showsConversation } from "../../state/contentViews";
 import { AgentDirectory } from "../../state/agentDirectory";
 import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
 import { getConversationsForSession } from "../../state/conversations";
 import { useSessionTurnHistory } from "../sessionTurnHistory/useSessionTurnHistory";
+import type { InitialHistoryAnchor } from "../sessionTurnHistory/page";
 import { useSessionEventStream } from "../sessionEventStream/useSessionEventStream";
 import { useSessionMessageStream } from "./useSessionMessageStream";
 import { useSessionJobTurnLoader, useSessionTurnTimeline } from "./useSessionTurnTimeline";
@@ -25,7 +28,7 @@ import { useSessionTraceHistory } from "../sessionTraceHistory/useSessionTraceHi
 import { createSessionCatalogOutboxRuntime } from "./sessionCatalogOutboxRuntime";
 import { useComposerStateProjection } from "../composer/useComposerStateProjection";
 import { useUiSettingsController } from "../settings/useUiSettingsController";
-import type { AppState } from "../../types/frontend";
+import type { AppState, ConversationContentView } from "../../types/frontend";
 import { mergeThreadSelection, replaceSessionMetadata } from "../../state/session/sessions";
 
 export interface ThreadSessionOwner {
@@ -40,16 +43,18 @@ export interface ThreadSessionSeed {
   history?: SessionTurnTimeline | null;
   browserViewScope: string;
   session: Session;
-  bootstrap?: Promise<SessionTurnBootstrap>;
   workspaces: GatewayWorkspace[];
   settings: WebUiSettings;
 }
 
 /** 一个固定 owner 的会话实例；所有写入、历史与订阅均复用原 Web 链路。 */
-export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated, onError }: {
+export function useThreadSessionRuntime({ owner, seed, active, viewOverride, conversationCovered, readInitialAnchor, onSessionCreated, onError }: {
   owner: ThreadSessionOwner;
   seed: ThreadSessionSeed;
   active: boolean;
+  viewOverride?: ConversationContentView;
+  conversationCovered: boolean;
+  readInitialAnchor?: () => InitialHistoryAnchor | undefined;
   onSessionCreated: (session: Session, workspaceId: string | null) => Promise<void>;
   onError: (message: string) => void;
 }) {
@@ -149,17 +154,40 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     return () => { window.removeEventListener("pagehide", flush); flush(); };
   }, [cacheOwner]);
   const threadExists = !availability.deletion && !readDenied;
+  const transcriptVisible = active && threadExists && !conversationCovered
+    && showsConversation(viewOverride ?? state.contentView);
+  const bodyScope = JSON.stringify([requestKey, owner.sessionId, owner.threadId]);
+  const retainProcess = useCallback((key: string, open: boolean, reading?: () => ReadonlySet<string>) => ({
+    dispose: threadHistoryCache.watchProcess(bodyScope, key, open, reading),
+    readingChanged: () => threadHistoryCache.readingChanged(bodyScope),
+  }), [bodyScope]);
+  const releaseProcesses = useCallback((keys?: ReadonlySet<string>, items?: ProcessEviction) => {
+    setRuntimeState(previous => {
+      const current = previous.turnTimelinesByThreadScope.get(scopeKey);
+      if (!current) return previous;
+      const next = releaseProcessBodies(current, keys, items);
+      return next === current ? previous : { ...previous, turnTimelinesByThreadScope:
+        writeTurnTimelineCache(previous.turnTimelinesByThreadScope, scopeKey, next) };
+    });
+  }, [scopeKey]);
+  useLayoutEffect(() => {
+    if (transcriptVisible) return threadHistoryCache.observeProcesses(bodyScope, releaseProcesses);
+    releaseProcesses();
+  }, [bodyScope, releaseProcesses, transcriptVisible]);
+  useEffect(() => {
+    if (!transcriptVisible || !timeline) return;
+    const turns = new Set([...Object.values(timeline.turnsById), ...Object.values(timeline.summaryTurnsById), timeline.latestTurn]);
+    threadHistoryCache.measureProcesses(bodyScope, releaseProcesses, measureProcessBodies(turns, timeline.internalExecutions));
+  }, [bodyScope, releaseProcesses, timeline, transcriptVisible]);
   const history = useSessionTurnHistory({
-    initialBootstrap: seed.bootstrap,
-    resumeLoadedWindow: seed.history?.phase === "ready",
-    apiPort: threadExists ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    resumeLoadedWindow: true,
+    readInitialAnchor,
+    apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
     reloadNonce: state.sessionHistoryReloadNonce,
     reconcileOnReload: state.sessionHistoryReconcileNonce === state.sessionHistoryReloadNonce, setState,
   });
   const [streamReloadNonce, setStreamReloadNonce] = useState(0);
-  const hasHistory = useRef(false);
-  hasHistory.current ||= timeline?.phase === "ready" && timeline.projectionState === "ready";
   const loadTerminalJobTurn = useSessionJobTurnLoader({
     state, loadTurnDetails: history.loadTurnDetails, latestStateRef,
     sessionCacheKey: scopeKey, setState,
@@ -179,23 +207,28 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
     setStreamReloadNonce(value => value + 1);
   }, [history.refreshTurnHistory, execution.confirmExecutionSnapshot]);
   const { abortCurrentStream } = useSessionEventStream({
-    apiPort: active && threadExists ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, workspaceRequestTarget: null, sessionCacheKey: scopeKey,
-    timelineReady: timeline?.phase === "ready" && timeline.projectionState === "ready",
+    timelineReady: history.windowReady && timeline?.phase === "ready" && timeline.projectionState === "ready",
     initialEventCursor: timeline?.eventCursor ?? null, refreshTurnHistory: history.refreshTurnHistory,
     loadTerminalJobTurn, setState,
   });
   const composerPredictionEvent = useSessionMessageStream({
     reloadNonce: streamReloadNonce,
-    apiPort: active && threadExists && hasHistory.current ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
+    apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     reconcileHistory: history.reconcileTranscriptHistory,
+    historyReady: history.windowReady,
+    historyTimeline: timeline,
+    streams: state.messageStreamsByTurnStream,
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, setState,
   });
-  const wasActive = useRef(active);
-  useEffect(() => {
-    if (active && !wasActive.current && threadExists) history.refreshTurnHistory();
-    wasActive.current = active;
-  }, [active, history.refreshTurnHistory, threadExists]);
+  useLayoutEffect(() => {
+    if (transcriptVisible) return;
+    setRuntimeState(previous => {
+      if (!previous.messageStreamsByTurnStream?.size) return previous;
+      return { ...previous, messageStreamsByTurnStream: new Map() };
+    });
+  }, [transcriptVisible]);
   const content = useContentViewLoader({ apiPort: 0, currentSession: threadExists ? state.currentSession : null,
     currentSessionGatewayWorkspaceId: requestKey, setState });
   useContentViewEffects({ contentView: threadExists ? state.contentView : "default", sessionId: owner.sessionId,
@@ -240,7 +273,7 @@ export function useThreadSessionRuntime({ owner, seed, active, onSessionCreated,
   const requireWrite = useCallback(() => { availability.requireAction("write"); }, [availability.requireAction]);
   const requireSubmit = useCallback(() => { availability.requireAction("submit"); }, [availability.requireAction]);
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
-  return { state, availability, setArchived, acceptSession, setStatus, timeline, conversations, composerPredictionEvent,
+  return { state, availability, setArchived, acceptSession, setStatus, timeline, conversations, transcriptVisible, retainProcess, composerPredictionEvent,
     composerValue: { ...composerValue, threadWrite: { reason: availability.write, require: requireWrite, submitReason: availability.submit, requireSubmit } },
     history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
     persistentTasks: goal.persistentTasks };

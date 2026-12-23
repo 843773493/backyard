@@ -401,6 +401,63 @@ export declare type CommittedToolItems_Item = Message<"backyard.workspace.messag
 export declare const CommittedToolItems_ItemSchema: GenMessage<CommittedToolItems_Item>;
 
 /**
+ * @generated from message backyard.workspace.message.v1.CommittedBlockItems
+ */
+export declare type CommittedBlockItems = Message<"backyard.workspace.message.v1.CommittedBlockItems"> & {
+  /**
+   * @generated from field: string view_id = 1;
+   */
+  viewId: string;
+
+  /**
+   * @generated from field: int64 view_revision = 2;
+   */
+  viewRevision: bigint;
+
+  /**
+   * @generated from field: repeated backyard.workspace.message.v1.CommittedBlockItems.Item items = 3;
+   */
+  items: CommittedBlockItems_Item[];
+};
+
+/**
+ * Describes the message backyard.workspace.message.v1.CommittedBlockItems.
+ * Use `create(CommittedBlockItemsSchema)` to create a new message.
+ */
+export declare const CommittedBlockItemsSchema: GenMessage<CommittedBlockItems>;
+
+/**
+ * @generated from message backyard.workspace.message.v1.CommittedBlockItems.Item
+ */
+export declare type CommittedBlockItems_Item = Message<"backyard.workspace.message.v1.CommittedBlockItems.Item"> & {
+  /**
+   * @generated from field: string block_id = 1;
+   */
+  blockId: string;
+
+  /**
+   * @generated from field: string item_id = 2;
+   */
+  itemId: string;
+
+  /**
+   * @generated from field: string model_call_id = 3;
+   */
+  modelCallId: string;
+
+  /**
+   * @generated from field: optional int32 block_index = 4;
+   */
+  blockIndex?: number | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.message.v1.CommittedBlockItems.Item.
+ * Use `create(CommittedBlockItems_ItemSchema)` to create a new message.
+ */
+export declare const CommittedBlockItems_ItemSchema: GenMessage<CommittedBlockItems_Item>;
+
+/**
  * @generated from message backyard.workspace.message.v1.ToolCall
  */
 export declare type ToolCall = Message<"backyard.workspace.message.v1.ToolCall"> & {
@@ -974,6 +1031,11 @@ export declare type MessageBlockSnapshot = Message<"backyard.workspace.message.v
    * @generated from field: optional backyard.common.v1.ActivityTiming activity_timing = 18;
    */
   activityTiming?: ActivityTiming | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.message.v1.ToolItemAnchor history_anchor = 19;
+   */
+  historyAnchor?: ToolItemAnchor | undefined;
 };
 
 /**
@@ -1824,6 +1886,12 @@ export declare type MessageStreamEvent = Message<"backyard.workspace.message.v1.
      */
     value: CommittedToolItems;
     case: "toolItemsCommitted";
+  } | {
+    /**
+     * @generated from field: backyard.workspace.message.v1.CommittedBlockItems block_items_committed = 42;
+     */
+    value: CommittedBlockItems;
+    case: "blockItemsCommitted";
   } | { case: undefined; value?: undefined };
 };
 

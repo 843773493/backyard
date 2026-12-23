@@ -1,10 +1,11 @@
 import type { InternalExecutionHistory, TurnResponseItem } from "../../types/backend";
 import { compareInternalResponseItems, mergeCanonicalItem } from "../timeline/responseItems";
+import type { ActivityOutline } from "./turnBodyRetention";
 
 export type InternalExecutionRecord = Omit<InternalExecutionHistory, "response_items"> & {
   sourceViewId?: string; sourceViewRevision?: number;
-  activityOutline?: {beforeCursor: string | null};
-  response_items: Array<TurnResponseItem & { bodyEvicted?: true }>;
+  activityOutline?: ActivityOutline;
+  response_items: TurnResponseItem[];
 };
 export interface ExecutionItemReference { executionId: string; itemId: string }
 

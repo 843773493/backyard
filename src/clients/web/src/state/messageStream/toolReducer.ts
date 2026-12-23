@@ -4,6 +4,8 @@ import {
   MESSAGE_STREAM_TOOL_TEXT_MAX_CHARS,
   applyLifecycle,
   boundedMessageStreamText,
+  committedItemAnchor,
+  committedToolAnchor,
   defaultedTextValue,
   isRecord,
   lifecycleFromValue,
@@ -17,6 +19,36 @@ import type {
   MessageStreamState,
   MessageStreamToolExecution,
 } from "./types";
+
+/** 与正文快照一致：已有权威定位的已结束结果可按需读取。 */
+function releaseToolResult(execution: MessageStreamToolExecution): MessageStreamToolExecution {
+  if (execution.status === "running" || execution.tool_name === "workspace_file_transfer"
+    || (execution.result === undefined && execution.error === undefined)) return execution;
+  const { result: _result, error: _error, ...metadata } = execution;
+  return metadata;
+}
+
+export function commitToolItems(state: MessageStreamState, payload: Record<string, unknown>): void {
+  if (!Array.isArray(payload.items)) return;
+  const calls = { ...state.toolCalls };
+  const committedResults = new Set<string>();
+  for (const item of payload.items) {
+    if (!isRecord(item) || typeof item.tool_call_id !== "string") continue;
+    const call = calls[item.tool_call_id];
+    const anchor = committedItemAnchor({ ...payload, item_id: item.item_id });
+    if (!call || !anchor) continue;
+    if (item.is_result) {
+      calls[item.tool_call_id] = { ...call, result_anchor: anchor };
+      committedResults.add(item.tool_call_id);
+    } else {
+      const { arguments: _arguments, ...metadata } = call;
+      calls[item.tool_call_id] = { ...metadata, arguments_anchor: anchor };
+    }
+  }
+  state.toolCalls = calls;
+  if (committedResults.size) state.toolExecutions = state.toolExecutions.map(execution =>
+    committedResults.has(execution.tool_call_id) ? releaseToolResult(execution) : execution);
+}
 
 export function upsertTool(
   state: MessageStreamState,
@@ -33,9 +65,11 @@ export function upsertTool(
   applyLifecycle(execution, event, status !== "running");
   // 工具开始是源端观察；信封时间只记录镜像发布，不补造执行边界。
   execution.started_at = stringValue(payload.started_at) ?? existingExecution?.started_at;
+  const updated = committedToolAnchor(state.toolCalls[execution.tool_call_id], "result_anchor")
+    ? releaseToolResult(execution) : execution;
   state.toolExecutions = existingExecution
-    ? state.toolExecutions.map((item) => item === existingExecution ? execution : item)
-    : [...state.toolExecutions, execution];
+    ? state.toolExecutions.map((item) => item === existingExecution ? updated : item)
+    : [...state.toolExecutions, updated];
 }
 
 export function withToolIdentityFallback(
@@ -131,6 +165,7 @@ export function mergeToolCall(
     && hasArguments(previous.arguments) && !hasArguments(merged.arguments)) {
     merged.arguments = previous.arguments;
   }
+  if (committedToolAnchor(previous, "arguments_anchor")) delete merged.arguments;
   return merged;
 }
 

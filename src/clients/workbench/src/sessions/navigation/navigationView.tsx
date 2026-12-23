@@ -211,7 +211,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       name: current.name, connection_kind: current.connection_kind }, current.workspace_id);
   };
   useEffect(() => { if (state.status) console.info(t('navigation.statusPrefix'), state.status); }, [state.status]);
-  const openSession = useCallback(async (requestKey: string, sessionId: string, options = gesture.current) => {
+  const openSession = useCallback(async (requestKey: string, sessionId: string, options = gesture.current, acknowledge = false) => {
     const target = workspaceRequestTargetFromKey(requestKey);
     const workspaceKey = gatewayWorkspaceKey(target);
     const gatewayConnectionId = target.gateway_connection_id;
@@ -228,8 +228,10 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     if (session.session_id !== sessionId || !session.thread_id) throw new Error(t('workbench.session.mainThreadOwnerMismatch'));
     if (openRequests.current.get(group) !== request) return;
     const editorOptions: ThreadEditorOptions = { pinned: options.pinned, sourceGroup: group, backyardSession: session };
-    await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
-      sessionId, threadId: session.thread_id, title: session.title }), threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
+    const input = new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
+      sessionId, threadId: session.thread_id, title: session.title });
+    const pane = await editors.openEditor(input, threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
+    if (pane && acknowledge) threadAttention.acknowledge(input.resource.toString());
   }, [editors, groups, setActiveSession, selectionIntent]);
   const initialDeepLink = useRef<{ parsed: boolean; value: SessionDeepLink | null }>({ parsed: false, value: null });
   const deepLinkOpened = useRef(false);
@@ -291,7 +293,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     gatewayConnectionId: workspaceKey === state.currentSessionWorkspaceId ? currentSessionConnectionId : undefined,
   });
   const openNavigationSession = (workspaceKey: string, sessionId: string, options?: typeof gesture.current) =>
-    openSession(workspaceRequestKey(sessionActionOwner(workspaceKey)), sessionId, options);
+    openSession(workspaceRequestKey(sessionActionOwner(workspaceKey)), sessionId, options, true);
   const actions = useSessionCatalogActions({ apiPort: 0, activeGatewayWorkspaceId: state.activeGatewayWorkspaceId,
     activeSessionId: state.currentSession?.session_id ?? null,
     gatewayWorkspaces: state.gatewayWorkspaces, confirm, setStatus, onError: reportError, sessionCatalogOutboxRuntime: runtime.catalog, activateGatewayWorkspace: runtime.activateGatewayWorkspace,

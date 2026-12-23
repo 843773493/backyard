@@ -50,6 +50,7 @@ from app.schemas.internal_v2.message_stream import (
     MessageStreamSnapshotDTO,
     TranscriptPositionDTO,
     TranscriptSettledDTO,
+    TranscriptSnapshotReferenceDTO,
 )
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.turn import TranscriptContextNoticesDTO
@@ -161,10 +162,32 @@ def _event_frame(event: MessageStreamEventRecord) -> str:
     return encode_event(str(value["type"]), value, id=str(value["event_seq"]))
 
 
-def _bounded_snapshot_frame(event: MessageStreamEventRecord) -> bytes | None:
-    frame = _event_frame(event).encode("utf-8")
+def _bounded_snapshot_frame(event: MessageStreamEventRecord) -> bytes:
+    frame = _event_frame({**event, "payload": _transcript_snapshot_payload(event["payload"])}).encode("utf-8")
     # 长度含换行，原 Gateway 要求去掉换行后的 NDJSON 行严格小于上限。
-    return frame if len(frame) <= REALTIME_MAX_LINE_BYTES else None
+    if len(frame) <= REALTIME_MAX_LINE_BYTES:
+        return frame
+    reference = TranscriptSnapshotReferenceDTO.model_validate({
+        key: event[key] for key in ("turn_id", "turn_stream_id", "event_seq", "job_id") if key in event
+    })
+    return encode_event("transcript.snapshot_reference", reference, id=str(reference.event_seq)).encode("utf-8")
+
+
+def _transcript_snapshot_payload(snapshot: Mapping[str, object]) -> dict[str, object]:
+    """正文观察只传未交接正文与定位。原诊断快照仍暴露其完整流投影。"""
+    calls = snapshot.get("tool_calls", ())
+    result_ids = {call["tool_call_id"] for call in calls if call.get("result_anchor")}
+    return {
+        **snapshot,
+        "blocks": [{key: value for key, value in block.items() if key not in {"text", "items"}}
+                   if block.get("history_anchor") else block for block in snapshot.get("blocks", ())],
+        "tool_calls": [{key: value for key, value in call.items() if key != "arguments"}
+                       if call.get("arguments_anchor") else call for call in calls],
+        "tool_executions": [{key: value for key, value in execution.items() if key not in {"result", "error"}}
+                            if execution["tool_call_id"] in result_ids and execution["status"] != "running"
+                            and execution["tool_name"] != "workspace_file_transfer" else execution
+                            for execution in snapshot.get("tool_executions", ())],
+    }
 
 
 def _public_event_json(event: MessageStreamEventRecord) -> dict[str, object]:
@@ -245,7 +268,7 @@ async def _stream_message_events(
     *,
     request: Request,
     heartbeat_interval_seconds: float = EVENT_HEARTBEAT_INTERVAL_SECONDS,
-    prepared_snapshots: dict[str, bytes] | None = None,
+    bounded_transcript: bool = False,
 ) -> AsyncIterator[str | bytes]:
     """消息事件与结构化心跳共用取消和收尾。"""
     async with aclosing(
@@ -271,8 +294,7 @@ async def _stream_message_events(
                 continue
             # 恢复快照包含整轮正文，严格协议投影不能占住事件循环。
             if item.get("type") == "stream.snapshot":
-                prepared = prepared_snapshots.pop(str(item["event_id"]), None) if prepared_snapshots is not None else None
-                yield prepared if prepared is not None else await asyncio.to_thread(_event_frame, item)
+                yield await asyncio.to_thread(_bounded_snapshot_frame if bounded_transcript else _event_frame, item)
             else:
                 yield _event_frame(item)
 
@@ -282,6 +304,7 @@ async def _stream_message_events(
     responses=event_responses("Thread 正文、索引版本与调度收敛", {
         "transcript.history_version": TranscriptPositionDTO, "transcript.settled": TranscriptSettledDTO,
         "transcript.context_notices": TranscriptContextNoticesDTO,
+        "transcript.snapshot_reference": TranscriptSnapshotReferenceDTO,
     }),
 )
 async def thread_transcript_events(
@@ -300,23 +323,12 @@ async def thread_transcript_events(
     if after_seq and not turn_stream_id:
         raise HTTPException(400, detail="Thread 正文续点需要 turn_stream_id")
 
-    prepared_snapshots: dict[str, bytes] = {}
-
-    async def accepts_snapshot(event: MessageStreamEventRecord) -> bool:
-        frame = await asyncio.to_thread(_bounded_snapshot_frame, event)
-        if frame is None:
-            return False
-        # 选中的快照帧随后由同一响应交付，复用已完成的协议编码。
-        prepared_snapshots[str(event["event_id"])] = frame
-        return True
-
     return StreamingResponse(
         _stream_message_events(read_scope.observe(store.thread_records(
             session_id=session_id, thread_id=thread_id, turn_stream_id=turn_stream_id, after_seq=after_seq,
             read_history_version=partial(history.transcript_version, session_id, thread_id),
             read_context_notices=partial(history.transcript_context_notices, session_id, thread_id),
-            accepts_snapshot=accepts_snapshot,
-        )), request=request, prepared_snapshots=prepared_snapshots),
+        )), request=request, bounded_transcript=True),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,
     )
@@ -325,7 +337,9 @@ async def thread_transcript_events(
 @router.get(
     "/{session_id}/threads/{thread_id}/history/events",
     response_class=StreamingResponse,
-    responses=event_responses("Thread 已提交历史版本", {"transcript.history_version": TranscriptPositionDTO}),
+    responses=event_responses("Thread 已提交历史版本", {
+        "transcript.history_version": TranscriptPositionDTO,
+    }),
 )
 async def thread_history_events(
     session_id: CanonicalSessionId,
@@ -447,6 +461,7 @@ async def get_message_stream_snapshot(
     read_scope: MessageStreamReadScope,
     turn_stream_id: str | None = Query(default=None),
     execution_id: str | None = Query(default=None),
+    transcript: bool = Query(default=False),
     _: str = Depends(verify_local_token),
     request_id: str = Depends(get_request_id),
     thread_id: str = Depends(_message_stream_thread),
@@ -473,7 +488,7 @@ async def get_message_stream_snapshot(
             session_id=session_id,
             turn_id=turn_id,
             turn_stream_id=writer.turn_stream_id,
-            snapshot=snapshot,
+            snapshot=_transcript_snapshot_payload(snapshot) if transcript else snapshot,
         ),
         request_id=request_id,
     )

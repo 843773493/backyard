@@ -82,12 +82,13 @@ function panelProps(overrides: {
       selectedThread: null,
       owner: null,
       media: { apiPort: 0, workspaceId: "workspace" },
+      stream: undefined,
       selectionIntent: null,
       submissionRecovery: null,
       snapshot: { history: null, report: null, view: "history" as const, draft: "", loading: false, sending: false, error: null, accepted: null, paged: false },
       submitBlocked: null, selectThread: () => {}, selectThreadForOwner: () => {}, close: () => {}, setDraft: () => {},
     loadProcessDetails: async () => {}, refresh: async () => {}, refreshAfterSubmission: async () => {}, openReport: async () => {}, loadEarlier: async () => {}, send: async () => {}, isUnread: () => false,
-      retainExecutionBodies: async () => {}, reportHistoryError: () => {},
+      retainExecutionBodies: async () => {}, reportHistoryError: () => {}, retainProcess: () => ({ dispose() {}, readingChanged() {} }),
     },
   };
 }
@@ -95,7 +96,7 @@ function panelProps(overrides: {
 function openThreadMenu(renderer: ReactTestRenderer, threadId: string) {
   const row = renderer.root.findByProps({ "data-thread-id": threadId });
   const button = row.findAllByType("button").find(node => node.props.className.includes("child-thread-main"))!;
-  const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+  const source = { isConnected: true, closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
   button.props.onKeyDown({ key: "ContextMenu", target: source, currentTarget: source, preventDefault() {}, stopPropagation() {} });
 }
 
@@ -217,7 +218,7 @@ describe("子会话线程面板", () => {
           : typeof node.props["data-response-sources"] === "string"
             && JSON.parse(node.props["data-response-sources"])[0].source.item_id === kind
       ));
-      const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+      const source = { isConnected: true, closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
       node.props.onKeyDown({ key: "ContextMenu", target: source, currentTarget: source, preventDefault() {}, stopPropagation() {} });
       menu!.actions.find(action => action.id === "forkItem")!.run();
     };
@@ -230,6 +231,8 @@ describe("子会话线程面板", () => {
         addEventListener: () => {}, removeEventListener: () => {},
         getRootNode: () => ({}),
         getBoundingClientRect: () => ({ width: 400, height: 420 }),
+        querySelector: () => null,
+        closest: () => null,
       }) });
     });
     const html = JSON.stringify(renderer!.toJSON());
@@ -263,7 +266,7 @@ describe("子会话线程面板", () => {
     ]);
     act(() => {
       const item = renderer!.root.findByProps({ "data-chat-item-id": "child_after" });
-      const source = { closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
+      const source = { isConnected: true, closest: () => null, getRootNode: () => ({}), ownerDocument: { getSelection: () => null } };
       item.props.onKeyDown({ key: "ContextMenu", target: source, currentTarget: source, preventDefault() {}, stopPropagation() {} });
       menu!.actions.find(action => action.id === "forkItem")!.run();
     });

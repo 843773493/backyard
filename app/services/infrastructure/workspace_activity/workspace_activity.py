@@ -56,6 +56,8 @@ class WorkspaceActivityRecord:
     status: str
     summary: str
     occurred_at: str
+    thread_id: str | None = None
+    job_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,6 +85,8 @@ class WorkspaceActivityMixin:
         status: str,
         summary: str,
         occurred_at: str | None = None,
+        thread_id: str | None = None,
+        job_id: str | None = None,
     ) -> WorkspaceActivityRecord:
         connection = self._database.connection()
         try:
@@ -90,17 +94,17 @@ class WorkspaceActivityMixin:
             cursor = connection.execute(
                 """
                 INSERT INTO workspace_activity(
-                    event_id, session_id, status, summary, occurred_at
+                    event_id, session_id, status, summary, occurred_at, thread_id, job_id
                 )
-                SELECT ?, ?, ?, ?, ?
+                SELECT ?, ?, ?, ?, ?, ?, ?
                 WHERE NOT EXISTS (SELECT 1 FROM workspace_activity WHERE event_id = ?)
                 """,
-                (event_id, session_id, status, summary, timestamp, event_id),
+                (event_id, session_id, status, summary, timestamp, thread_id, job_id, event_id),
             )
             if cursor.rowcount == 0:
                 existing = connection.execute(
                     """
-                    SELECT event_seq, event_id, session_id, status, summary, occurred_at
+                    SELECT event_seq, event_id, session_id, status, summary, occurred_at, thread_id, job_id
                     FROM workspace_activity
                     WHERE event_id = ?
                     """,
@@ -116,6 +120,8 @@ class WorkspaceActivityMixin:
                 status=status,
                 summary=summary,
                 occurred_at=timestamp,
+                thread_id=thread_id,
+                job_id=job_id,
             )
         finally:
             connection.close()
@@ -145,7 +151,7 @@ class WorkspaceActivityMixin:
                     FROM workspace_activity
                 ),
                 page AS (
-                    SELECT event_seq, event_id, session_id, status, summary, occurred_at
+                    SELECT event_seq, event_id, session_id, status, summary, occurred_at, thread_id, job_id
                     FROM workspace_activity
                     WHERE event_seq > ?
                     ORDER BY event_seq ASC
@@ -158,6 +164,8 @@ class WorkspaceActivityMixin:
                     page.status,
                     page.summary,
                     page.occurred_at,
+                    page.thread_id,
+                    page.job_id,
                     bounds.first_retained_seq,
                     bounds.last_allocated_seq
                 FROM bounds
@@ -219,6 +227,8 @@ def _activity_record_from_row(
         status=str(row[3]),
         summary=str(row[4]),
         occurred_at=str(row[5]),
+        thread_id=str(row[6]) if row[6] is not None else None,
+        job_id=str(row[7]) if row[7] is not None else None,
     )
 
 
@@ -235,7 +245,7 @@ class WorkspaceActivityService:
         ))
         self._delivery_failures = 0
 
-    async def append(
+    def append(
         self,
         *,
         event_id: str,
@@ -243,6 +253,8 @@ class WorkspaceActivityService:
         status: str,
         summary: str,
         occurred_at: str | None = None,
+        thread_id: str | None = None,
+        job_id: str | None = None,
     ) -> WorkspaceActivityRecord:
         record = self.store.append_activity(
             event_id=event_id,
@@ -250,6 +262,8 @@ class WorkspaceActivityService:
             status=status,
             summary=summary,
             occurred_at=occurred_at,
+            thread_id=thread_id,
+            job_id=job_id,
         )
         try:
             self._changes.publish(record)

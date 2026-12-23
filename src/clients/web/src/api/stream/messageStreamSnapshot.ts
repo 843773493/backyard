@@ -16,8 +16,9 @@ type WireToolExecutionOutcome = "success" | "provider_error" | "execution_lost" 
 type WireActivityStatus = "running" | "waiting" | "stopping" | "completed" | "failed" | "unknown";
 type WireActivityOutcome = "success" | "user_interrupt" | "provider_error" | "execution_lost" | "outcome_unknown";
 
-type WireBlockSnapshot = Omit<Partial<MessageBlockSnapshot>, "block_id"> &
-  Pick<MessageBlockSnapshot, "block_id"> & { items: JsonObject[] };
+type WireBlockSnapshot = Omit<Partial<MessageBlockSnapshot>, "block_id" | "history_anchor"> &
+  Pick<MessageBlockSnapshot, "block_id"> & { items: JsonObject[];
+    history_anchor?: { item_id: string; view_id: string; view_revision: number } };
 type WireToolExecutionSnapshot = Omit<Partial<ToolExecutionSnapshot>, "tool_execution_id" | "tool_call_id" | "tool_name" | "status" | "outcome"> &
   Pick<ToolExecutionSnapshot, "tool_execution_id" | "tool_call_id" | "tool_name"> & {
     status: WireToolExecutionStatus;

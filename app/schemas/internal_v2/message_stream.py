@@ -58,6 +58,13 @@ class TranscriptSettledDTO(_MessageStreamDTO):
     prediction_event_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
 
 
+class TranscriptSnapshotReferenceDTO(_MessageStreamDTO):
+    turn_id: str = Field(min_length=1)
+    turn_stream_id: str = Field(min_length=1)
+    event_seq: int = Field(ge=0)
+    job_id: str | None = None
+
+
 class ComposerPredictionRequest(_MessageStreamDTO):
     event_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
@@ -75,6 +82,12 @@ class MessageStreamFailureDTO(_MessageStreamDTO):
     resumable: bool | None = None
     terminal_commit_id: int | None = Field(default=None, ge=1)
     terminal_outcome: str | None = None
+
+
+class MessageStreamItemAnchorDTO(_MessageStreamDTO):
+    item_id: str = Field(min_length=1)
+    view_id: str = Field(min_length=1)
+    view_revision: int = Field(ge=0)
 
 
 class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
@@ -96,6 +109,7 @@ class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):
     started_at: str | None = None
     updated_at: str | None = None
     completed_at: str | None = None
+    history_anchor: MessageStreamItemAnchorDTO | None = None
 
 
 class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
@@ -125,12 +139,6 @@ class MessageStreamToolExecutionSnapshotDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
 
 
-class MessageStreamToolItemAnchorDTO(_MessageStreamDTO):
-    item_id: str = Field(min_length=1)
-    view_id: str = Field(min_length=1)
-    view_revision: int = Field(ge=0)
-
-
 class MessageStreamToolCallDTO(_MessageStreamDTO):
     # tool_call_id 是对应模型调用作用域内的规范工具调用身份。
     tool_call_id: str = Field(min_length=1)
@@ -151,8 +159,8 @@ class MessageStreamToolCallDTO(_MessageStreamDTO):
     tool_attempt_id: str | None = None
     provider_call_index: int | None = Field(default=None, ge=0)
     model_call_id: str | None = Field(default=None, min_length=1)
-    arguments_anchor: MessageStreamToolItemAnchorDTO | None = None
-    result_anchor: MessageStreamToolItemAnchorDTO | None = None
+    arguments_anchor: MessageStreamItemAnchorDTO | None = None
+    result_anchor: MessageStreamItemAnchorDTO | None = None
 
 
 class MessageStreamModelCallSnapshotDTO(_MessageStreamDTO):

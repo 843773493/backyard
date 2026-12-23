@@ -4,6 +4,7 @@ import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { newOperationId } from "../../../support/operation_ids.mjs";
+import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
 function required(name) {
   const value = process.env[name];
@@ -29,11 +30,40 @@ const draftB = "仅浏览器 B 保存的草稿";
 const pageErrors = [];
 const serverViewWrites = [];
 const requests = [];
+const bodySubscriptions = [];
+const receivedEvents = [];
 const scrollMeasurements = [];
 const historyRecovery = [];
 const unreadReadProof = {};
 let pageA;
 let failure;
+
+function activeProjection(pane) {
+  return pane.evaluate(element => {
+    const shadow = element.querySelector('.backyard-react-surface').shadowRoot;
+    const mount = shadow.querySelector('.react-session-content');
+    const rootKey = Object.keys(mount).find(key => key.startsWith('__reactContainer$'));
+    const visit = fiber => {
+      if (!fiber) return;
+      for (let hook = fiber.memoizedState; hook && 'memoizedState' in hook; hook = hook.next) {
+        const state = hook.memoizedState;
+        if (state?.messageStreamsByTurnStream instanceof Map) return state.messageStreamsByTurnStream;
+      }
+      return visit(fiber.child) ?? visit(fiber.sibling);
+    };
+    const streams = visit(mount[rootKey].stateNode.current);
+    if (!streams) throw new Error('缺少实际消息流镜像');
+    const encoder = new TextEncoder();
+    const current = [...streams.values()];
+    const bytes = current.reduce((sum, stream) => sum + stream.blocks.reduce((size, block) => size + (block.historySource ? 0
+      : encoder.encode(block.text).byteLength + (block.items.length ? encoder.encode(JSON.stringify(block.items)).byteLength : 0)), 0), 0);
+    const tools = current.flatMap(stream => Object.entries(stream.toolCalls).map(([id, call]) => ({
+      id, resultItem: call.result_anchor?.item_id ?? null,
+      hasResultBody: stream.toolExecutions.some(execution => execution.tool_call_id === id && execution.result != null),
+    })));
+    return { bytes, tools };
+  });
+}
 
 async function api(page, pathname, init = {}) {
   return page.evaluate(async ({ pathname, init, workspaceId, gatewayId }) => {
@@ -73,6 +103,23 @@ function observe(page, name) {
       serverViewWrites.push({ page: name, path, method: request.method() });
     }
     if (path.startsWith("/api/")) requests.push({ page: name, path, method: request.method() });
+  });
+  page.on("websocket", socket => {
+    if (new URL(socket.url()).pathname !== "/api/gateway/realtime") return;
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const frame = JSON.parse(payload);
+      if (typeof frame.path === "string") requests.push({ page: name, path: frame.path.split("?")[0], method: "WS" });
+      if (frame.type === "subscribe" || frame.type === "unsubscribe") bodySubscriptions.push({ page: name, frame });
+    });
+    socket.on("framereceived", ({ payload }) => {
+      if (typeof payload !== "string") return;
+      const frame = JSON.parse(payload);
+      if (frame.type !== "headers" && frame.type !== "event") return;
+      receivedEvents.push({ page: name, subscriptionId: frame.subscription_id,
+        event: frame.event, sequence: frame.id, bytes: Buffer.byteLength(payload),
+        requestId: frame.headers?.["x-request-id"] });
+    });
   });
 }
 
@@ -126,18 +173,28 @@ async function assertRestored(thread, saved) {
   await expect(thread.getByRole("tab", { name: "任务", exact: true })).toHaveAttribute("aria-selected", "true");
   const scroller = thread.locator(".chat-virtual-list");
   assert.ok(saved.reading_anchor?.node_key);
-  await waitUntil(() => scroller.evaluate((element, anchor) => {
+  let measured;
+  try {
+    await waitUntil(async () => {
+      measured = await scroller.evaluate((element, anchor) => {
     const node = [...element.querySelectorAll('[data-transcript-node]')]
       .find(node => node.dataset.transcriptNode === JSON.stringify(anchor.node_key));
-    if (!node || !node.getBoundingClientRect().height) return false;
+    const turns = [...element.querySelectorAll('[data-turn-id]')].map(turn => turn.dataset.turnId);
+    if (!node || !node.getBoundingClientRect().height) return { turns, delta: null };
     const blocks = [...node.querySelectorAll('p, pre, li, blockquote, h1, h2, h3, h4, table, img')]
       .filter(block => block.closest('[data-transcript-node]') === node
         && !block.parentElement?.closest('p, pre, li, blockquote, h1, h2, h3, h4, table, img')?.closest('[data-transcript-node]')?.isSameNode(node));
     const target = blocks[anchor.content_position.block] ?? node;
     const box=target.getBoundingClientRect(), viewport=element.getBoundingClientRect();
     const point=box.top+Math.min(anchor.content_position.offset_px,box.height);
-    return Math.abs(point-viewport.top-anchor.viewport_offset_px)<5;
-  }, saved.reading_anchor), "真实展示节点和节点内位置恢复");
+    return { turns, delta: point-viewport.top-anchor.viewport_offset_px,
+      top: element.scrollTop, max: element.scrollHeight - element.clientHeight };
+      }, saved.reading_anchor);
+      return measured.delta !== null && Math.abs(measured.delta) < 5;
+    }, "真实展示节点和节点内位置恢复");
+  } finally {
+    scrollMeasurements.push({ phase: "restore", saved: saved.reading_anchor, ...measured });
+  }
 }
 
 /** 只暂停真实请求；新页面没有旧 JS 内存，先显内容只能来自浏览器持久缓存。 */
@@ -258,6 +315,8 @@ async function openWithColdHistory(context) {
   observe(page, "B");
   const thread = await verifyHistoryBootstrap(page, false, async () => {
     await initialize(page);
+    // 初次启动的欢迎页完成激活后，再从导航树打开 Thread。
+    await expect(page.locator('.gettingStartedContainer:visible')).toBeVisible({ timeout: 30_000 });
     await page.locator(`button[data-session-id="${owner.session_id}"]`).dblclick();
   });
   return { page, thread };
@@ -353,18 +412,18 @@ async function verifyUnreadReplies(pageB) {
   let event;
   await waitUntil(async () => {
     const activity = await api(pageB, "/api/v1/session-catalog/events?after=0&limit=100");
-    event = activity.items.find(item => item.session_id === notificationSessionId && item.status === "completed");
+    event = activity.items.find(item => item.session_id === notificationSessionId && item.status === "reply_ready");
     return Boolean(event);
   }, "取得未打开会话的完成事件");
   const activityText = JSON.stringify(event);
   for (const privateValue of [userContent, firstReply, "tool_call", "tool_result"]) assert.ok(!activityText.includes(privateValue));
   for (const page of [pageA, pageB]) {
-    await expect(notificationBadge(page)).toHaveCount(0);
+    await expect(notificationBadge(page)).toBeVisible();
     await expect(page.locator(selector)).toHaveCount(0);
   }
-  assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), []);
-  assert.deepEqual(await pageA.evaluate(() => globalThis.desktopReplyNotifications), []);
-  assert.deepEqual(await pageB.evaluate(() => globalThis.browserReplyNotifications), []);
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1]);
+  assert.equal(event.thread_id, notificationThreadId);
+  assert.ok(event.job_id);
   assert.ok(!requests.some(({ method, path }) => (path === notificationSessionPath || path.startsWith(`${notificationSessionPath}/`))
     && (path !== notificationMessagesPath || method !== "POST")),
     "未打开的会话不应随工作区活动事件读取详情或历史");
@@ -404,13 +463,20 @@ async function verifyUnreadReplies(pageB) {
     await expect(thread.getByTestId("composer-input")).toBeVisible({ timeout: 30_000 });
     await expect(thread.getByText(firstReply, { exact: true })).toBeVisible();
     await expect(notificationBadge(page)).toHaveCount(0);
-    // 切到另一个编辑器，同时保留目标 Thread 标签和实时订阅。
+    // 切到另一个编辑器，目标 Thread 保留标签并停止正文观察。
     await page.getByRole("tab", { name: owner.title, exact: true }).click();
     await expect(page.locator(threadSelector).getByTestId("composer-input")).toBeVisible();
     await expect(page.getByRole("tab", { name: notificationTitle, exact: true })).toHaveAttribute("aria-selected", "false");
   }
+  await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
+  await pageA.evaluate(() => { globalThis.taskbarBadgeUpdates.length = 0; globalThis.desktopReplyNotifications.length = 0; });
+  await pageB.evaluate(() => { globalThis.browserReplyNotifications.length = 0; });
+  const backgroundRequestStart = requests.length;
   // Headless Chromium 中只模拟窗口可见性，消息和浏览器通知仍走真实入口。
-  await pageB.evaluate(() => { Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" }); });
+  await pageB.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
   try {
     await completeNotificationJob(pageB, "已打开但在后台的测试消息");
     for (const page of [pageA, pageB]) {
@@ -423,8 +489,12 @@ async function verifyUnreadReplies(pageB) {
     await expect.poll(desktop).toEqual([{ title: "有新回复", body: notificationTitle, sound: false }]);
     await expect.poll(browser).toEqual([{ title: "有新回复", body: notificationTitle, silent: false }]);
     unreadReadProof.delivery = { browserVisibility: "emulated-hidden", desktop: await desktop(), browser: await browser() };
+    assert.ok(!requests.slice(backgroundRequestStart).some(({ path }) => path === `${notificationSessionPath}/threads/${notificationThreadId}/transcript/events`));
   } finally {
-    await pageB.evaluate(() => { delete document.visibilityState; });
+    await pageB.evaluate(() => {
+      delete document.visibilityState;
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
   }
   assert.deepEqual(await pageA.evaluate(() => globalThis.taskbarBadgeUpdates), [1]);
   await pageB.bringToFront();
@@ -443,6 +513,141 @@ async function verifyUnreadReplies(pageB) {
   await unreadTabA.click();
   await expect(notificationBadge(pageA)).toHaveCount(0);
   await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
+}
+
+async function verifySharedBodyObservation(pageB) {
+  const path = `${notificationSessionPath}/threads/${notificationThreadId}/transcript/events`;
+  const selector = `section.backyard-thread[data-thread-id="${notificationThreadId}"]:visible`;
+  const panes = pageA.locator(selector), independent = pageB.locator(selector);
+  const subscriptions = (name) => {
+    const active = new Set();
+    for (const {page, frame} of bodySubscriptions) {
+      if (page !== name) continue;
+      if (frame.type === "subscribe" && frame.path.split("?")[0] === path) active.add(frame.subscription_id);
+      if (frame.type === "unsubscribe") active.delete(frame.subscription_id);
+    }
+    return [...active];
+  };
+  await expect.poll(() => [subscriptions("A-reopened").length, subscriptions("B").length]).toEqual([1, 1]);
+  const first = subscriptions("A-reopened")[0], second = subscriptions("B")[0];
+  const frameStart = bodySubscriptions.length;
+  await pageA.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.splitEditorRight"));
+  await expect(panes).toHaveCount(2);
+  for (const pane of await panes.all()) await expect(pane.getByTestId("composer-input")).toBeEditable();
+
+  const toolIds = ["visible-read-first", "visible-read-held"];
+  const [toolCallId, callId] = await testControl({ action: "plan_chat", session_id: notificationSessionId, thread_id: notificationThreadId,
+    model: "e2e-stub-model", url: required("BACKYARD_BROWSER_MODEL_URL"),
+    responses: [{ response_id: "shared-visible-tools", deltas: [{ role: "assistant", tool_calls: toolIds.map((id, index) => ({
+      index, id, type: "function", function: { name: "read_file", arguments: JSON.stringify({path: index ? "test.md" : "README.md"}) },
+    })) }], finish_reason: "tool_calls" }, { response_id: "shared-visible-transcript", deltas: [
+      {role: "assistant", content: "两处可见正文。"}, {content: "第一个视图关闭后继续。"},
+      {content: "长正文。".repeat(12_000) + "最后一个视图关闭后，独立客户端继续。"},
+    ], finish_reason: "stop" }] });
+  const barrier = (index, action) => testControl({action, operation_id: callId, phase: `model.response_frame/${index}`, timeout: 45});
+  const heldResult = action => testControl({action, operation_id: `${toolCallId}:tool-call:${toolIds[1]}`,
+    phase: "agent.tool.before_invoke", timeout: 25});
+  for (const index of [1, 2, 3]) await barrier(index, "arm");
+  await heldResult("arm");
+  let resultHeld = true;
+  const blocked = new Set([1, 2, 3]);
+  const release = async index => { await barrier(index, "release"); blocked.delete(index); };
+  const completion = completeNotificationJob(pageB, "分屏可见性的实时验证");
+  void completion.catch(() => {});
+  try {
+    await heldResult("acknowledged");
+    const inspectTools = async () => (await activeProjection(independent)).tools;
+    await expect.poll(inspectTools).toEqual([
+      {id: expect.stringMatching(/visible-read-first$/), resultItem: expect.any(String), hasResultBody: false},
+      {id: expect.stringMatching(/visible-read-held$/), resultItem: null, hasResultBody: expect.any(Boolean)},
+    ]);
+    const parallelHandoff = await inspectTools();
+    const running = independent.locator('.chat-turn').filter({ hasText: '分屏可见性的实时验证' });
+    const processHeading = running.locator('.chat-process-header > .chat-thinking-toggle');
+    await expect(processHeading).toHaveAttribute('aria-expanded', 'true');
+    await running.locator('.chat-activity-group > .chat-thinking-toggle').first().click();
+    const selectedResult = parallelHandoff[0].resultItem;
+    const firstTool = running.locator(`.chat-tool-row[data-response-sources*=${JSON.stringify(selectedResult)}]`);
+    const detailResponse = pageB.waitForResponse(response => {
+      const request = response.request();
+      return request.method() === 'POST' && new URL(response.url()).pathname.endsWith('/history') &&
+        request.postDataJSON().item_ids?.includes(selectedResult);
+    });
+    await firstTool.locator('.chat-tool-summary').click();
+    const detail = await detailResponse;
+    const detailBody = await detail.json();
+    assert.equal(detail.status(), 200, JSON.stringify(detailBody));
+    const resultPart = detailBody.data.items[0].response_items.find(part => part.source.item_id === selectedResult);
+    assert.equal(resultPart?.projection, 'detail');
+    assert.equal(detailBody.request_id, detail.headers()['x-request-id']);
+    await expect(firstTool.locator('.chat-tool-summary')).not.toHaveAttribute('aria-busy', 'true');
+    await firstTool.locator('.chat-tool-summary').click();
+    await heldResult("release");
+    resultHeld = false;
+    await barrier(1, "acknowledged");
+    for (const pane of await panes.all()) await expect(pane).toContainText("两处可见正文。");
+    await expect(independent).toContainText("两处可见正文。");
+    await pageA.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeActiveEditor"));
+    await expect(panes).toHaveCount(1);
+    assert.deepEqual(subscriptions("A-reopened"), [first]);
+    await release(1);
+    await barrier(2, "acknowledged");
+    await expect(panes).toContainText("第一个视图关闭后继续。");
+    await expect(independent).toContainText("第一个视图关闭后继续。");
+    await panes.getByTestId("composer-input").focus();
+    await pageA.evaluate(uri => globalThis.workbench.commands.executeCommand('_workbench.open', uri),
+      `backyard-thread://${gatewayId}/${workspaceId}/${owner.session_id}/${owner.thread_id}`);
+    await expect(panes).toHaveCount(0);
+    await expect.poll(() => subscriptions("A-reopened")).toEqual([]);
+    assert.deepEqual(subscriptions("B"), [second]);
+    await release(2);
+    await barrier(3, "acknowledged");
+    await expect(independent).toContainText("最后一个视图关闭后，独立客户端继续。");
+    const active = await activeProjection(independent);
+    const activeBytes = active.bytes;
+    assert.ok(active.tools.length === 2 && active.tools.every(tool => tool.resultItem && !tool.hasResultBody));
+    assert.ok(activeBytes >= 140_000, `单项活动正文尚未载入: ${activeBytes}`);
+    await expect(processHeading).toHaveAttribute('aria-expanded', 'true');
+    await processHeading.click();
+    await expect(running.locator('.chat-turn-activity > .chat-thinking-body')).toHaveCount(0);
+    assert.equal((await activeProjection(independent)).bytes, activeBytes);
+    assert.deepEqual(subscriptions("B"), [second]);
+    await processHeading.click();
+    await expect(independent).toContainText("最后一个视图关闭后，独立客户端继续。");
+    const cancellations = [first, second].map((id, index) => bodySubscriptions.slice(frameStart).filter(({page, frame}) =>
+      page === ["A-reopened", "B"][index] && frame.type === "unsubscribe" && frame.subscription_id === id).length);
+    assert.deepEqual(cancellations, [1, 0]);
+    const receivedBeforeResume = receivedEvents.length;
+    const resumedAt = performance.now();
+    await pageA.getByRole("tab", { name: notificationTitle, exact: false }).first().click();
+    await expect(panes.getByTestId("composer-input")).toBeEditable();
+    await expect(panes).toContainText("最后一个视图关闭后，独立客户端继续。");
+    const [resumedSubscription] = subscriptions("A-reopened");
+    assert.ok(resumedSubscription);
+    assert.notEqual(resumedSubscription, first);
+    const activeResumeMs = performance.now() - resumedAt;
+    const resumedFrames = receivedEvents.slice(receivedBeforeResume).filter(frame => frame.page === "A-reopened"
+      && frame.subscriptionId === resumedSubscription);
+    const streamFrames = resumedFrames.filter(frame => !frame.event?.startsWith("transcript.") && frame.event);
+    assert.deepEqual(streamFrames.map(frame => frame.event), ["stream.snapshot"]);
+    const snapshot = streamFrames[0];
+    const requestId = resumedFrames.find(frame => frame.requestId)?.requestId;
+    assert.ok(requestId && Number(snapshot.sequence) > 0);
+    assert.ok(activeResumeMs <= 2000, JSON.stringify({ activeResumeMs, requestId, snapshot }));
+    await release(3);
+    await completion;
+    await expect.poll(() => activeProjection(independent)).toEqual({bytes: 0, tools: []});
+    await expect(panes).toContainText("最后一个视图关闭后，独立客户端继续。");
+    for (const pane of [panes, independent]) {
+      await expect(pane.getByText("同一调用存在多个结果", { exact: false })).toHaveCount(0);
+    }
+    return {callId, toolCallId, parallelHandoff, detailRequestId: detailBody.request_id, subscriptions: [1, 1], cancellations, restored: true, activeResumeMs, activeBytes, requestId, snapshot,
+      foldedWhileActive: true, settledActiveBytes: 0};
+  } finally {
+    if (resultHeld) await heldResult("release");
+    for (const index of blocked) await release(index);
+    await completion;
+  }
 }
 
 async function verifyBrowserViews(contextA, contextB, threadA) {
@@ -487,14 +692,15 @@ async function verifyBrowserViews(contextA, contextB, threadA) {
   await expect(threadB.locator("#input")).toHaveValue(draftB);
 
   await verifyUnreadReplies(pageB);
+  const sharedBodyObservation = await verifySharedBodyObservation(pageB);
   assert.deepEqual(serverViewWrites, [], "展示态不应写回 Gateway 的用户视图档案");
   assert.deepEqual(pageErrors, [], "浏览器出现页面异常");
   await writeFile(resultPath, JSON.stringify({ classification: "Integration", localCredentialAccess: true,
     viewRestoredAfterReload: true, viewRestoredInNewPage: true, browserContextsIsolated: true,
     historyCacheBeforeSync: true, historyCacheContextsIsolated: true,
-    unopenedSessionSilent: true, backgroundReplyUnread: true, unreadPagesIsolated: true,
+    unopenedSessionUnread: true, backgroundReplyUnread: true, unreadPagesIsolated: true,
     noPrivateActivityContent: true, noServerViewWrites: true,
-    owner, gatewayId, workspaceId, savedView: saved, historyRecovery, unreadReadProof, pageErrors, requests, scrollMeasurements }, null, 2));
+    owner, gatewayId, workspaceId, savedView: saved, historyRecovery, unreadReadProof, sharedBodyObservation, pageErrors, requests, scrollMeasurements }, null, 2));
 }
 
 try {
@@ -549,7 +755,7 @@ try {
     try {
       await pageA.screenshot({ path: screenshotPath, fullPage: true });
       await writeFile(resultPath.replace(/-result\.json$/, "-diagnostics.json"), JSON.stringify({ error: String(failure), pageErrors, serverViewWrites, requests, scrollMeasurements, historyRecovery, unreadReadProof,
-        text: await pageA.locator(threadSelector).locator(".native-thread-conversation").innerText() }, null, 2));
+        text: await pageA.locator("section.backyard-thread:visible").first().innerText({ timeout: 1500 }).catch(() => "") }, null, 2));
     } catch (error) { errors.push(error); }
   }
   try { await scope.close(); } catch (error) { errors.push(error); }

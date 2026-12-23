@@ -8,10 +8,12 @@ import {
 } from "./conversations/conversationMerge";
 import {
   applyMessageStreamProjection,
+  releaseHistoricalBlocks,
 } from "./conversations/messageStreamProjection";
 import { turnTimelineConversations } from "./conversations/turnProjection";
 
 export { sortConversationViews } from "./conversations/conversationMerge";
+export { applyMessageStreamProjection, releaseHistoricalBlocks };
 export { writePendingList } from "./conversations/pendingMap";
 export {
   completePendingForJob,

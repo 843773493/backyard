@@ -8,7 +8,9 @@ import type { ExecutionItemReference } from "../../../state/session/internalExec
 import type { ChildThreadHistoryPage } from "../../../state/session/childThreadHistory";
 import type { ChildThreadSummary, TurnDetail } from "../../../types/backend";
 import type { useInlineThreadConversation } from "../../../hooks/session/useInlineThreadConversation";
-import type { SessionForkSourceSelection } from "../../../types/frontend";
+import type { ConversationView, SessionForkSourceSelection } from "../../../types/frontend";
+import { applyMessageStreamProjection } from "../../../state/conversations";
+import type { MessageStreamState } from "../../../state/messageStream";
 import { conversationRequestUsage } from "../../../state/tokenUsage";
 import { conversationFromTurn } from "../../../state/conversations/turnProjection";
 import { buildRenderGroups, responseItemsForConversation } from "../../../state/timeline/chatResponseGroups";
@@ -17,8 +19,8 @@ import MessageSkillSnapshots from "../../chat/turn/MessageSkillSnapshots";
 import { nodeAttributes, type ReadingAnchor } from "../../../state/timeline/transcriptNodes";
 import { turnUserNode } from "../../chat/transcriptItems";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
-import { TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
-import { readEarlierProcessPage } from "../../chat/transcriptHistoryReading";
+import { TranscriptProcessRetentionContext, TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
+import { readProcessPage } from "../../chat/transcriptHistoryReading";
 import { anchorContentPoint, captureReadingAnchor, findTranscriptNode } from "../../chat/transcriptGeometry";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
 import PanelFeedback from "../../feedback/PanelFeedback";
@@ -51,11 +53,11 @@ function ChildUserMessage({ message, turn, conversation, onFork, media }: {
   </div>;
 }
 
-const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails, media }: {
+const ChildTurn = memo(function ChildTurn({ turn, conversation, threadId, onFork, loadDetails, media }: {
   turn: ChildThreadHistoryPage["items"][number]; threadId: string; onFork?: ForkPoint;
+  conversation: ConversationView;
   loadDetails: LoadTurnDetails; media: Conversation["media"];
 }) {
-  const conversation = conversationFromTurn(turn, threadId);
   const groups = buildRenderGroups(responseItemsForConversation(conversation), conversation);
   const sourceSnapshot = { sourceViewId: turn.source_view_id, sourceViewRevision: turn.source_view_revision };
   return (
@@ -82,7 +84,7 @@ const ChildTurn = memo(function ChildTurn({ turn, threadId, onFork, loadDetails,
 });
 
 const ChildConversationTimeline = memo(function ChildConversationTimeline({
-  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report, media,
+  page, threadId, loading, onFork, scopeKey, retainBodies, onError, loadDetails, report, media, stream,
 }: {
   page: ChildThreadHistoryPage | null;
   threadId: string;
@@ -94,28 +96,29 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   loadDetails: LoadTurnDetails;
   report: boolean;
   media: Conversation["media"];
+  stream?: MessageStreamState;
 }) {
   const {transcriptView} = useTranscriptView(scopeKey);
-  const items = useMemo(() => chatTranscriptItems(
-    (page?.items ?? []).map(turn => conversationFromTurn(turn, threadId)),
-    page?.internal_executions ?? [], true,
-  ), [page, threadId]);
+  const history = useMemo(() => (page?.items ?? []).map(turn => conversationFromTurn(turn, threadId)), [page, threadId]);
+  const items = useMemo(() => chatTranscriptItems(stream
+    ? applyMessageStreamProjection(history, new Map([[stream.turnStreamId, stream]]), stream.sessionCacheKey)
+    : history, page?.internal_executions ?? [], true), [history, page, stream]);
   const rendered = useCallback(() => {}, []);
   const { itemsRendered } = useTurnBodyWindow({ items, scopeKey,
     retain: (turnIds, items) => { void retainBodies(turnIds, items).catch(onError); }, onRendered: rendered });
   const scroll = useRef({top: 0, intentUntil: 0});
-  const prepend = useRef<{scroller: HTMLElement; anchor: ReadingAnchor; scope: string}>();
-  const pageEarlier = (scroller: HTMLElement, distance = 0) => {
-    if (readEarlierProcessPage(scroller, distance, edge => {
+  const pendingPosition = useRef<{scroller: HTMLElement; anchor: ReadingAnchor; scope: string}>();
+  const pageAtEdge = (scroller: HTMLElement, direction: "before" | "after", distance = 0) => {
+    if (readProcessPage(scroller, direction, distance, body => {
       if (!scroller.isConnected) return;
-      const anchor = captureReadingAnchor(scroller, edge) ?? captureReadingAnchor(scroller);
-      if (anchor) prepend.current = {scroller, anchor, scope: scopeKey};
+      const anchor = captureReadingAnchor(scroller, body) ?? captureReadingAnchor(scroller);
+      if (anchor) pendingPosition.current = {scroller, anchor, scope: scopeKey};
       scroll.current.intentUntil = 0;
     })) scroll.current.intentUntil = 0;
   };
   useLayoutEffect(() => {
-    const pending = prepend.current;
-    prepend.current = undefined;
+    const pending = pendingPosition.current;
+    pendingPosition.current = undefined;
     if (!pending || pending.scope !== scopeKey) return;
     const {scroller, anchor} = pending;
     const node = findTranscriptNode(scroller, anchor.node_key);
@@ -127,15 +130,19 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
   </div>;
   return <TranscriptViewContext.Provider value={transcriptView}><Virtuoso className="child-thread-conversation-history" style={{ height: 420 }}
     onWheel={event => {
-      scroll.current.intentUntil = event.deltaY < 0 ? performance.now() + 250 : 0;
-      if (event.deltaY < 0) pageEarlier(event.currentTarget);
+      if (!event.deltaY) return;
+      scroll.current.intentUntil = performance.now() + 250;
+      pageAtEdge(event.currentTarget, event.deltaY < 0 ? "before" : "after");
     }}
     onKeyDown={event => {
       if (event.defaultPrevented) return;
       if (["ArrowUp", "PageUp", "Home"].includes(event.key)) {
         scroll.current.intentUntil = performance.now() + 250;
-        pageEarlier(event.currentTarget);
-      } else if (["ArrowDown", "PageDown", "End"].includes(event.key)) scroll.current.intentUntil = 0;
+        pageAtEdge(event.currentTarget, "before");
+      } else if (["ArrowDown", "PageDown", "End"].includes(event.key)) {
+        scroll.current.intentUntil = performance.now() + 250;
+        pageAtEdge(event.currentTarget, "after");
+      }
     }}
     onTouchMove={() => { scroll.current.intentUntil = performance.now() + 250; }}
     onPointerMove={event => {
@@ -145,13 +152,15 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
       const top = event.currentTarget.scrollTop;
       const distance = scroll.current.top - top;
       scroll.current.top = top;
-      if (distance > 0 && performance.now() < scroll.current.intentUntil) pageEarlier(event.currentTarget, distance);
+      if (distance && performance.now() < scroll.current.intentUntil) {
+        pageAtEdge(event.currentTarget, distance > 0 ? "before" : "after", Math.abs(distance));
+      }
     }}
     data={items} initialItemCount={Math.min(items.length, 4)} computeItemKey={(_, item) => item.key} itemsRendered={itemsRendered}
     itemContent={(_, item) => {
       if (item.kind === "turn") {
         const turn = page?.items.find(turn => turn.turn_id === item.conversation.turnId);
-        return turn ? <ChildTurn turn={turn} threadId={threadId} onFork={onFork} loadDetails={loadDetails} media={media} /> : null;
+        return turn ? <ChildTurn turn={turn} conversation={item.conversation} threadId={threadId} onFork={onFork} loadDetails={loadDetails} media={media} /> : null;
       }
       if (item.kind === "context_event") return <ContextNotice notices={item.notices} />;
       const execution = page?.internal_executions?.find(execution => execution.execution_id === item.executionId);
@@ -193,12 +202,14 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>
       <ChatItemOwnerContext.Provider value={conversation.owner}>
-        <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={fork}
-          media={conversation.media}
-          report={snapshot.view === "report"}
-          scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}
-          loadDetails={conversation.loadProcessDetails}
-          onError={conversation.reportHistoryError} />
+        <TranscriptProcessRetentionContext.Provider value={conversation.retainProcess}>
+          <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={fork}
+            media={conversation.media} stream={conversation.stream}
+            report={snapshot.view === "report"}
+            scopeKey={JSON.stringify([conversation.owner, snapshot.view])} retainBodies={conversation.retainExecutionBodies}
+            loadDetails={conversation.loadProcessDetails}
+            onError={conversation.reportHistoryError} />
+        </TranscriptProcessRetentionContext.Provider>
       </ChatItemOwnerContext.Provider>
       {conversation.submissionRecovery && <MessageSubmissionRecovery {...conversation.submissionRecovery}
         onAccepted={() => { void conversation.refreshAfterSubmission(); }} />}

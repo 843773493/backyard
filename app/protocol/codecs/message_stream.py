@@ -26,6 +26,7 @@ _PAYLOAD_FIELDS = event_payload_fields(
         "tool_call_delta": ("tool_call.delta",),
         "tool_call_completed": ("tool_call.completed",),
         "tool_items_committed": ("tool.items_committed",),
+        "block_items_committed": ("block.items_committed",),
         "activity": ("activity.started", "activity.updated", "activity.completed", "activity.failed"),
     },
 )

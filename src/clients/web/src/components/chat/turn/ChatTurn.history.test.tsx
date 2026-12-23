@@ -7,7 +7,7 @@ import { TurnActivitySummary } from "./TurnActivitySummary";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
 import { TranscriptTestView } from "../../../tests/fixtures/transcriptView";
 import type { TurnResponseItem } from "../../../types/backend";
-import { readEarlierProcessPage } from "../transcriptHistoryReading";
+import { readProcessPage } from "../transcriptHistoryReading";
 import { MessageSearchLocationContext } from "../messageSearchLocation";
 import type { ThreadItemLocationDTO } from "../../../types/protocol_generated/backyard/workspace/v2/public";
 
@@ -96,7 +96,7 @@ describe("ChatTurn 历史的三层过程", () => {
       querySelectorAll: () => [edge]} as unknown as HTMLElement;
     const edge = {closest: () => scroller, getBoundingClientRect: () => ({top: edgeTop, bottom: 500})};
     const renderer = create(render(), {
-      createNodeMock: ({props}) => props.className === "chat-thinking-body" ? edge : null,
+      createNodeMock: ({props}) => props["data-process-history-edge"] === "before" ? edge : null,
     });
     const preserve = () => { preserved++; };
     let preserved = 0;
@@ -108,14 +108,14 @@ describe("ChatTurn 历史的三层过程", () => {
     value = {...value, activityOutline: {beforeCursor: "earlier-items"}};
     await act(async () => renderer.update(render()));
     expect(calls).toHaveLength(1);
-    expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(false);
+    expect(readProcessPage(scroller, "before", 0, preserve)).toBe(false);
     edgeTop = 8;
-    await act(async () => { expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(true); });
+    await act(async () => { expect(readProcessPage(scroller, "before", 0, preserve)).toBe(true); });
     expect(calls).toHaveLength(2);
     expect(calls[1]![5]?.beforeCursor).toBe("earlier-items");
     expect(preserved).toBe(1);
     await click(processButton(renderer));
-    expect(readEarlierProcessPage(scroller, 0, preserve)).toBe(false);
+    expect(readProcessPage(scroller, "before", 0, preserve)).toBe(false);
     expect(renderer.root.findAllByProps(label)).toHaveLength(0);
     expect(calls).toHaveLength(2);
     renderer.unmount();
@@ -154,7 +154,9 @@ describe("ChatTurn 历史的三层过程", () => {
     expect(renderer.root.findAllByProps({className:"chat-activity-group"})).toHaveLength(0);
     await click(processButton(renderer));
     expect(renderer.root.findAllByProps({className:"chat-activity-item"})).toHaveLength(0);
-    await click(renderer.root.findByProps({className:"chat-activity-group"}).findByType("button"));
+    const group = renderer.root.findByProps({className:"chat-activity-group"});
+    expect(group.findByProps({className:"chat-activity-summary"}).children).toEqual(["思考 1"]);
+    await click(group.findByType("button"));
     expect(JSON.stringify(renderer.toJSON())).not.toContain("正文 item_reasoning");
     const item = renderer.root.findByProps({className:"chat-activity-item"});
     await click(item.findByType("button"));
@@ -163,6 +165,53 @@ describe("ChatTurn 历史的三层过程", () => {
     value = {...value,responseItems:[{...value.responseItems![0],text:"迟到的正文"},...value.responseItems!.slice(1)]};
     await act(async () => renderer.update(render()));
     expect(JSON.stringify(renderer.toJSON())).not.toContain("迟到的正文");
+    renderer.unmount();
+  });
+
+  test("轻量历史补齐轮廓后合计思考正文和摘要，工具组保留原顺序", async () => {
+    let value = conversation("done");
+    const final = value.responseItems![0];
+    const thought = reasoning("thought", 2);
+    const summaryItem = reasoning("summary", 3);
+    const summary: TurnResponseItem = {...summaryItem, kind:"reasoning_summary", projection:"summary", text:"摘要可见",
+      source:{...summaryItem.source, activity_group_item_id:thought.id}};
+    const call: TurnResponseItem = {id:"call", kind:"tool_call", projection:"summary", status:"completed",
+      tool_name:"read_file", tool_call_id:"tool_1", source:{item_id:"call", message_sequence:4,
+        logical_item_ordinal:4, activity_group_item_id:thought.id}};
+    const middle: TurnResponseItem = {...reasoning("middle", 5), kind:"text", text:"工具之间的正文"};
+    const laterCall: TurnResponseItem = {...call, id:"later", tool_call_id:"tool_2", source:{item_id:"later",
+      message_sequence:6, logical_item_ordinal:6, activity_group_item_id:"later"}};
+    value = {...value, activityOutline:undefined, responseItems:[summary, call, middle, laterCall, final]};
+    const calls: Parameters<NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]>>[] = [];
+    const loadDetails: NonNullable<ReturnType<typeof chatTurnProps>["onLoadTurnDetails"]> = async (...args) => { calls.push(args); };
+    const render = () => <TranscriptTestView><ChatTurn {...chatTurnProps(value)} onLoadTurnDetails={loadDetails} /></TranscriptTestView>;
+    const renderer = create(render());
+    const groups = () => renderer.root.findAllByProps({className:"chat-activity-group"});
+    const labels = () => groups().map(group => group.findAllByProps({className:"chat-activity-summary"})[0].children.join(""));
+    await click(processButton(renderer));
+    expect(labels()).toEqual(["工具 1", "工具 1"]);
+    expect(calls.map(args => args[3])).toEqual([["activity_outline", "assistant_text"]]);
+
+    value = {...value, activityOutline:{beforeCursor:null}, responseItems:[
+      {...thought, projection:"summary", text:"", source:{...thought.source, activity_group_item_id:thought.id}},
+      summary, call, middle, laterCall, final,
+    ]};
+    await act(async () => renderer.update(render()));
+    expect(labels()).toEqual(["思考 2 · 工具 1", "工具 1"]);
+    const html = JSON.stringify(renderer.toJSON());
+    expect(html.indexOf("工具之间的正文")).toBeGreaterThan(html.indexOf("思考 2 · 工具 1"));
+    expect(html.indexOf("工具之间的正文")).toBeLessThan(html.lastIndexOf('"工具 1"'));
+    await click(groups()[0].findByType("button"));
+    const thinkingItems = () => groups()[0].findAll(node => node.type === "section" && node.props.className === "chat-activity-item");
+    expect(thinkingItems()).toHaveLength(2);
+    await click(thinkingItems()[1].findByType("button"));
+    expect(calls[1]?.[5]?.itemIds).toEqual([summary.id]);
+    value = {...value, responseItems:value.responseItems!.map(part => part.id === summary.id
+      ? {...summary, projection:"detail"} : part)};
+    await act(async () => renderer.update(render()));
+    expect(thinkingItems()).toHaveLength(2);
+    expect(JSON.stringify(renderer.toJSON())).toContain("摘要可见");
+    expect(calls).toHaveLength(2);
     renderer.unmount();
   });
 

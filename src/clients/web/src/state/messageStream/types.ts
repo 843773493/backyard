@@ -18,6 +18,7 @@ export type MessageStreamEventType =
   | "tool.started"
   | "tool.completed"
   | "tool.items_committed"
+  | "block.items_committed"
   | "activity.started"
   | "activity.updated"
   | "activity.completed"
@@ -82,6 +83,7 @@ export interface MessageStreamBlock extends MessageStreamLifecycle {
   projection: string;
   completion_reason?: string;
   partial?: boolean;
+  historySource?: TurnResponseItem["source"];
 }
 
 export interface MessageStreamToolExecution extends MessageStreamLifecycle {

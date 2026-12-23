@@ -14,6 +14,50 @@ function history(scopeKey = 'scope-a') {
 }
 
 describe('独立于 Tab 的会话历史镜像', () => {
+  test('两个视图最后一次收起才开始宽限，到期后记住待交接过程', () => {
+    const cache = new ThreadHistoryCache();
+    const onExpiry = [[], []] as string[][];
+    const expireViews = onExpiry.map(items => (keys: ReadonlySet<string>) => { items.push(...keys); });
+    const releaseViews = expireViews.map(expire => cache.observeProcesses('route', expire));
+    let now = 0;
+    let scheduled: (() => void) | undefined;
+    const time = spyOn(performance, 'now').mockImplementation(() => now);
+    const timer = spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void) => {
+      scheduled = callback;
+      return 1;
+    }) as typeof setTimeout);
+    try {
+      const key = 'turn:1';
+      const closeFirst = cache.watchProcess('route', key, true);
+      const closeSecond = cache.watchProcess('route', key, true);
+      closeFirst();
+      expect(scheduled).toBeUndefined();
+      now = 30_000;
+      closeSecond();
+      const reopen = cache.watchProcess('route', key, true);
+      now = 90_000;
+      scheduled?.();
+      expect(onExpiry).toEqual([[], []]);
+      reopen();
+      now = 149_999;
+      scheduled?.();
+      expect(onExpiry).toEqual([[], []]);
+      now = 150_000;
+      scheduled?.();
+      expect(onExpiry).toEqual([[key], [key]]);
+      const lateBody = new Map([[key, new Map([['part', { item: 'canonical', bytes: 20 }]])]]);
+      cache.measureProcesses('route', expireViews[0], lateBody);
+      expect(onExpiry).toEqual([[key, key], [key]]);
+      cache.watchProcess('route', key, true)();
+      cache.measureProcesses('route', expireViews[0], lateBody);
+      expect(onExpiry).toEqual([[key, key], [key]]);
+    } finally {
+      for (const release of releaseViews) release();
+      timer.mockRestore();
+      time.mockRestore();
+    }
+  });
+
   test('查看固定 Thread 的用量只读取原索引，不加载正文、不提交待写镜像', async () => {
     const target = owner('history-inspect'), other = { ...target, threadId: 'other-thread' };
     const cache = new ThreadHistoryCache();
@@ -38,6 +82,33 @@ describe('独立于 Tab 的会话历史镜像', () => {
       expect((await cache.inspect(other)).persisted?.bytes).toBeGreaterThan(0);
       expect(await cache.read(other, 'unchanged')).not.toBeNull();
     } finally { get.mockRestore(); }
+  });
+
+  test('分屏合并正文预算，先回收折叠过程，再淘汰离两个阅读位置最远的正文', () => {
+    const cache = new ThreadHistoryCache();
+    const evictFirst = (() => {}) as Parameters<typeof cache.observeProcesses>[1];
+    const evictSecond = (keys: ReadonlySet<string>, items?: ReadonlyMap<string, ReadonlySet<string>>) => {
+      expect([...keys]).toEqual(['turn:folded']);
+      expect([...items?.get('turn:open') ?? []]).toEqual(['far']);
+      evicted = true;
+    };
+    let evicted = false;
+    const stopFirst = cache.observeProcesses('route', evictFirst);
+    const stopSecond = cache.observeProcesses('route', evictSecond);
+    const dismissFirst = cache.watchProcess('route', 'turn:open', true, () => new Set(['first']));
+    const dismissSecond = cache.watchProcess('route', 'turn:open', true, () => new Set(['second']));
+    const part = (item: string, ordinal: number, mib: number) => ({item, itemId: item, ordinal, bytes: mib * 1024 * 1024});
+    try {
+      cache.measureProcesses('route', evictFirst, new Map([['turn:open', new Map([
+        ['first', part('first', 20, 3)], ['far', part('far', 0, 2)],
+      ])], ['turn:folded', new Map([['folded', part('folded', 0, 1)]])]]));
+      cache.measureProcesses('route', evictSecond, new Map([['turn:open', new Map([
+        ['first', part('first', 20, 3)], ['second', part('second', 23, 3)], ['near', part('near', 22, 2)],
+      ])]]));
+      expect(evicted).toBe(true);
+    } finally {
+      dismissFirst(); dismissSecond(); stopFirst(); stopSecond();
+    }
   });
 
   test('释放后可从数据库恢复正文、详情与真实分页窗口，但不能复活实时游标和活动 Job', async () => {

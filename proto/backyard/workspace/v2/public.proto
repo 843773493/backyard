@@ -3908,6 +3908,8 @@ message TurnHistoryLoadRequest {
   optional int64 source_view_revision = 17;
   // 在原过程窗口内定点读取上下文标记元数据，不扫描 context_cursor。
   optional ContextNoticeAnchorDTO anchor_context = 18;
+  // 活动流已交接的 Item 允许在达到此提交水位的当前历史中定点补读。
+  optional int64 committed_item_revision = 19;
 }
 
 message ContextNoticeBatchDTO {

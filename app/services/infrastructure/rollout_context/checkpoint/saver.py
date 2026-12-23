@@ -387,39 +387,55 @@ class RolloutCheckpointSaver(
     def transcript_history_version(self, session_id: str, thread_id: str) -> TranscriptHistoryVersionDTO:
         return self._history_reader.transcript_version(session_id, thread_id)
 
-    def transcript_tool_anchors(
+    def transcript_item_anchors(
         self, session_id: str, thread_id: str, items: Sequence[CanonicalItemRecord],
         *, checkpoint_ns: str,
-    ) -> dict[str, object] | None:
-        """只为已提交且被实际来源 view 选中的工具 Item 发布定位。"""
-        tools = {}
+    ) -> dict[str, dict[str, object]]:
+        """只为已提交且被实际来源 view 选中的 Item 发布定位。"""
+        candidates: dict[str, tuple[str, dict[str, object]]] = {}
+        block_ids: dict[object, int] = {}
+        calls_with_tools = {identity.model_call_id for item in items
+                            if item.semantic_kind == "tool_call" and item.status == "completed"
+                            and (identity := item.projection_identity) is not None}
         for item in items:
-            if item.status != "completed" or item.tool_call_id is None:
+            if item.status != "completed":
                 continue
             identity = item.projection_identity
-            call_id = item.tool_call_id
-            if identity is not None and identity.model_call_id is not None:
-                call_id = scoped_tool_call_id(identity.model_call_id, provider_tool_call_id(identity, call_id))
-            tools[item.item_id] = {
-                "item_id": item.item_id, "tool_call_id": call_id,
-                "is_result": item.semantic_kind == "tool_result",
-            }
-        if not tools:
-            return None
+            if (call_id := item.tool_call_id) is not None:
+                if identity is not None and identity.model_call_id is not None:
+                    call_id = scoped_tool_call_id(identity.model_call_id, provider_tool_call_id(identity, call_id))
+                candidates[item.item_id] = ("tool.items_committed", {
+                    "item_id": item.item_id, "tool_call_id": call_id,
+                    "is_result": item.semantic_kind == "tool_result",
+                })
+            elif (item.turn_id is not None and identity is not None and identity.block_id is not None
+                  and (item.semantic_kind == "reasoning" or item.semantic_kind == "assistant_output"
+                       and identity.model_call_id in calls_with_tools)):
+                # 同批工具声明确认这是过程输出。其它可能成为最终回复的正文等 Turn 终态交接。
+                block_ids[identity.block_id] = block_ids.get(identity.block_id, 0) + 1
+                candidates[item.item_id] = ("block.items_committed", {
+                    "item_id": item.item_id, "block_id": identity.block_id,
+                    "model_call_id": identity.model_call_id, "block_index": identity.block_index,
+                })
+        if not candidates:
+            return {}
         with self._context_reader.open_snapshot(session_id, thread_id, checkpoint_ns) as snapshot:
             view_id = self._context_reader.active_view_id(snapshot)
             selected = snapshot.connection.execute(
-                "SELECT requested.value FROM json_each(?) requested "
+                "SELECT DISTINCT requested.value FROM json_each(?) requested "
                 "CROSS JOIN context_membership_item_ids item ON item.item_id=requested.value "
                 "CROSS JOIN context_view_item_blocks ref USING(block_id) "
                 "WHERE ref.view_id=? AND item.visible=1 AND item.context_selected=1",
-                (json.dumps(tuple(tools)), view_id),
+                (json.dumps(tuple(candidates)), view_id),
             )
-            anchors = [tools[item_id] for (item_id,) in selected]
-            if not anchors:
-                return None
-            return {"view_id": view_id, "view_revision": snapshot.manifest.history_view_revision,
-                    "items": anchors}
+            anchors: dict[str, list[dict[str, object]]] = {}
+            for (item_id,) in selected:
+                event, item = candidates[item_id]
+                if event == "block.items_committed" and block_ids[item["block_id"]] != 1:
+                    continue
+                anchors.setdefault(event, []).append(item)
+            return {event: {"view_id": view_id, "view_revision": snapshot.manifest.history_view_revision,
+                            "items": records} for event, records in anchors.items()}
 
     def transcript_context_notices(
         self, session_id: str, thread_id: str, *, execution_id: str,

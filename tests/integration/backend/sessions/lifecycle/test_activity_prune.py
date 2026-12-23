@@ -132,11 +132,11 @@ async def test_periodic_prune_wait_keeps_original_task_and_dependencies(
         with workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="活动裁剪等待"))
         locator = selected.session_catalog.resolver.resolve_session_node(session.session_id)
-        old = await activity.append(
+        old = activity.append(
             event_id="expired", session_id=session.session_id, status="completed", summary="应裁剪",
             occurred_at=(datetime.now(UTC) - timedelta(days=40)).isoformat(),
         )
-        retained = await activity.append(
+        retained = activity.append(
             event_id="retained", session_id=session.session_id, status="completed", summary="应保留",
         )
         monkeypatch.setattr(activity.store, "prune_activity", prune)

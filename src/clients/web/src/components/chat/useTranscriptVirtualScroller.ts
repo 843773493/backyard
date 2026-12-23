@@ -10,7 +10,7 @@ import {
 import { persistentTranscriptAnchor, type ChatTranscriptItem } from "./transcriptItems";
 import { errorMessage } from "../../utils/errorMessage";
 import { useTranscriptNavigation, type TranscriptViewportPosition, type TranscriptViewportChangeReason } from "./useTranscriptNavigation";
-import { readEarlierProcessPage } from "./transcriptHistoryReading";
+import { readProcessPage } from "./transcriptHistoryReading";
 
 const SCROLL_POSITION_CHANGE_TOLERANCE_PX = 0.5;
 const NATIVE_SCROLLBAR_HIT_WIDTH_PX = 24;
@@ -261,18 +261,27 @@ export function useTranscriptVirtualScroller({
     let previousTop = scroller.scrollTop;
     const atPageEnd = () => scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
     // Virtuoso 的 endReached 表示尾行已渲染（可能仍在 overscan），不是用户实际读到本页末尾。
-    const pageForwardAtEdge = () => {
-      if (!userRequestedNewerRef.current || anchorRef.current || !atPageEnd()) return;
+    const preserveProcess = (body: HTMLElement) => {
+      if (scrollerRef.current === scroller && virtualIndexRef.current?.scopeKey === scopeKey &&
+        !nativeScrollbarDragRef.current) {
+        followsLatestRef.current = false;
+        preserveViewport(body);
+      }
+    };
+    const pageForwardAtEdge = (distance = 0) => {
+      if (!userRequestedNewerRef.current || anchorRef.current) return;
+      if (readProcessPage(scroller, "after", distance, preserveProcess)) {
+        userRequestedNewerRef.current = false;
+        return;
+      }
+      if (!atPageEnd()) return;
       void loadNewerMessagesRef.current().catch((error: unknown) => {
         onViewStateRestoreStatus?.(t("chat.history.loadNewerFailed", errorMessage(error)));
       });
     };
     const pageBackwardAtEdge = (distance = 0) => {
       if (!userRequestedOlderRef.current || anchorRef.current) return;
-      if (readEarlierProcessPage(scroller, distance, edge => {
-        if (scrollerRef.current === scroller && virtualIndexRef.current?.scopeKey === scopeKey &&
-          !nativeScrollbarDragRef.current) preserveViewport(edge);
-      })) {
+      if (readProcessPage(scroller, "before", distance, preserveProcess)) {
         userRequestedOlderRef.current = false;
         return;
       }
@@ -296,12 +305,23 @@ export function useTranscriptVirtualScroller({
       }
     };
     scroller.addEventListener("wheel", handleUserWheel, { passive: true });
+    const settleReading = () => {
+      if (!userScrollingRef.current || nativeScrollbarDragRef.current) return;
+      if (viewStateTimerRef.current !== null) window.clearTimeout(viewStateTimerRef.current);
+      viewStateTimerRef.current = null;
+      userScrollingRef.current = false;
+      if (virtualIndexRef.current?.scopeKey !== scopeKey || anchorRef.current || previewRef.current) return;
+      const position = captureViewport();
+      if (!olderRequestActiveRef.current && !newerRequestActiveRef.current) preserveViewport();
+      if (position) onViewStateChange?.(position, "scroll");
+    };
     const handleScrollEnd = () => {
       if (nativeScrollbarDragRef.current) {
         if (pointerButtonsRef.current === 0) {
           finishNativeScrollbarDragRef.current();
         }
       }
+      settleReading();
     };
     scroller.addEventListener("scrollend", handleScrollEnd);
     let clientHeight = scroller.clientHeight;
@@ -314,6 +334,8 @@ export function useTranscriptVirtualScroller({
     resize?.observe(scroller);
     scrollerCleanupRef.current = () => {
       resize?.disconnect();
+      if (viewStateTimerRef.current !== null) window.clearTimeout(viewStateTimerRef.current);
+      viewStateTimerRef.current = null;
       scroller.removeEventListener("wheel", handleUserWheel);
       scroller.removeEventListener("scrollend", handleScrollEnd);
     };
@@ -322,9 +344,10 @@ export function useTranscriptVirtualScroller({
       if (userScrollingRef.current && !anchorRef.current && top !== previousTop) {
         // 实际滚动后立刻允许宿主抓取新位置，不等防抖写入 IndexedDB。
         retainedPosition.current = undefined;
-        if (top > previousTop && userRequestedNewerRef.current && atPageEnd()) {
-          if (!nativeScrollbarDragRef.current && !viewportState.current.hasNewerMessages) followsLatestRef.current = true;
-          pageForwardAtEdge();
+        followsLatestRef.current = top > previousTop && atPageEnd()
+          && !nativeScrollbarDragRef.current && !viewportState.current.hasNewerMessages;
+        if (top > previousTop && userRequestedNewerRef.current) {
+          pageForwardAtEdge(top - previousTop);
         } else if (top < previousTop) pageBackwardAtEdge(previousTop - top);
       }
       previousTop = top;
@@ -339,16 +362,11 @@ export function useTranscriptVirtualScroller({
       if (
         typeof window === "undefined"
         || !userScrollingRef.current
-        || !onViewStateChange
         || viewStateTimerRef.current !== null
       ) return;
       viewStateTimerRef.current = window.setTimeout(() => {
         viewStateTimerRef.current = null;
-        userScrollingRef.current = false;
-        if (virtualIndexRef.current?.scopeKey !== scopeKey || anchorRef.current || previewRef.current) return;
-        const position = captureViewport();
-        if (position) onViewStateChange(position, "scroll");
-        if (!olderRequestActiveRef.current && !newerRequestActiveRef.current && !nativeScrollbarDragRef.current) preserveViewport();
+        settleReading();
       }, 250);
     };
     scroller.ontouchstart = () => {

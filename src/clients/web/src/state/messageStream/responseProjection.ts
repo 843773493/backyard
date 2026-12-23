@@ -2,6 +2,7 @@
 import type { TurnResponseItem } from "../../types/backend";
 import {
   compareLifecycleEntities,
+  committedToolAnchor,
   isRecord,
   stringValue,
 } from "./state";
@@ -55,26 +56,6 @@ function responseBlockKind(block: MessageStreamBlock): TurnResponseItem["kind"] 
         ? "reasoning_summary"
         : ["reasoning", "reasoning_content", "thinking"].includes(block.carrier_type)
           ? "reasoning" : "content";
-}
-
-/** 只计入刚变得可见的模型正文；同一块后续添字不再产生提醒。 */
-export function hasNewMessageStreamOutput(
-  previous: MessageStreamState | null,
-  current: MessageStreamState,
-): boolean {
-  const prior = previous?.turnStreamId === current.turnStreamId ? previous.blocks : undefined;
-  if (prior === current.blocks) return false;
-  const visible = (block: MessageStreamBlock) => {
-    if (block.projection === "intermediate" || block.projection === "superseded") return false;
-    const kind = responseBlockKind(block);
-    return (kind === "text" || kind === "content") && (/\S/.test(block.text) || block.items.length > 0);
-  };
-  return current.blocks.some((block, index) => {
-    const sameSlot = prior?.[index];
-    if (block === sameSlot || !visible(block)) return false;
-    const old = sameSlot?.block_id === block.block_id ? sameSlot : prior?.find(candidate => candidate.block_id === block.block_id);
-    return !old || !visible(old);
-  });
 }
 
 /**
@@ -179,17 +160,18 @@ export function messageStreamToResponseItems(
         .filter(Boolean)
         .join("\n");
       const text = block.redacted ? "" : block.text || structuredText;
-      if (text || block.redacted || block.items.length > 0 || kind.startsWith("reasoning") && block.status === "running") {
+      if (block.historySource || text || block.redacted || block.items.length > 0 || kind.startsWith("reasoning") && block.status === "running") {
         parts.push({
           started_at: block.started_at,
           activity_timing: block.activity_timing,
           id: block.block_id,
           kind,
-          projection: "streaming",
+          projection: block.historySource ? "summary" : "streaming",
+          ...(block.historySource && !text && !block.items.length ? { bodyEvicted: true } : {}),
           status: block.status === "completed" || block.status === "running"
             ? block.status
             : "failed",
-          source: {
+          source: block.historySource ?? {
             message_sequence: 0,
             content_block_index: block.block_index,
             model_call_id: block.model_call_id ?? undefined,
@@ -215,7 +197,7 @@ export function messageStreamToResponseItems(
       parts.push({
         id: execution.tool_call_id,
         kind: "tool_call",
-        projection: "streaming",
+        projection: inputProjection(toolCall),
         status,
         source: toolItemSource(toolCall, "arguments_anchor"),
         text: "",
@@ -238,7 +220,8 @@ export function messageStreamToResponseItems(
         parts.push({
           id: `${execution.tool_call_id}:result`,
           kind: "tool_result",
-          projection: "streaming",
+          projection: execution.tool_name !== "workspace_file_transfer" && committedToolAnchor(toolCall, "result_anchor")
+            ? "summary" : "streaming",
           status,
           source: toolItemSource(toolCall, "result_anchor"),
           text: execution.result ?? execution.error ?? "",
@@ -260,7 +243,7 @@ export function messageStreamToResponseItems(
     parts.push({
       id: toolCallId,
       kind: "tool_call",
-      projection: "streaming",
+      projection: inputProjection(toolCall),
       status: callStatus === "cancelled" ? "cancelled"
         : callStatus === "incomplete" ? "failed"
           : toolCall.arguments_complete === true ? "pending" : "running",
@@ -278,11 +261,14 @@ export function messageStreamToResponseItems(
   return parts;
 }
 
+function inputProjection(call: Record<string, unknown> | undefined) {
+  return committedToolAnchor(call, "arguments_anchor") ? "summary" : "streaming";
+}
+
 function toolItemSource(toolCall: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor"): TurnResponseItem["source"] {
-  const anchor = toolCall?.[field];
+  const anchor = committedToolAnchor(toolCall, field);
   const part = { message_sequence: 0, model_call_id: stringValue(toolCall?.model_call_id) ?? undefined };
-  return isRecord(anchor) && typeof anchor.item_id === "string"
-    && typeof anchor.view_id === "string" && typeof anchor.view_revision === "number"
+  return anchor
     ? { ...part, item_id: anchor.item_id, fork_point: { view_id: anchor.view_id, view_revision: anchor.view_revision } }
     : part;
 }

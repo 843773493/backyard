@@ -86,7 +86,7 @@ async def test_activity_close_wait_preserves_owner_and_dependencies(
         with workspace_context(selected.workspace_id, selected.workspace_root, session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="活动库关闭"))
         activity = selected.workspace_activity_service
-        record = await activity.append(
+        record = activity.append(
             event_id="activity-shutdown", session_id=session.session_id,
             status="completed", summary="保留原活动记录",
         )
@@ -295,7 +295,7 @@ async def test_failed_periodic_prune_is_reported_and_recovers_independently(
             )
             accept_queued_message(selected.message_service, message)
         now[0] += timedelta(hours=25)
-        record = await activity.append(
+        record = activity.append(
             event_id="periodic-prune-failure", session_id=session.session_id,
             status="completed", summary="原清理失败不丢失活动事实",
             occurred_at=(datetime.now(UTC) - timedelta(days=40)).isoformat(),

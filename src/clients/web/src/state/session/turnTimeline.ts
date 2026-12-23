@@ -10,9 +10,9 @@ import type {
   TurnResponseItem,
 } from "../../types/backend";
 import { mergeInternalExecutions, type InternalExecutionRecord } from "./internalExecutionHistory";
-import { compactTurnBodies } from "./turnBodyRetention";
+import { compactTurnBodies, keepActivityWindow, type ActivityOutline, type ActivityPageDirection } from "./turnBodyRetention";
 
-export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: {beforeCursor: string | null} };
+export type TurnRecord = (TurnSummary | TurnDetail) & { bodyEvicted?: true; activityOutline?: ActivityOutline };
 export type TurnTimelinePhase = "idle" | "bootstrapping" | "ready" | "error";
 export type TurnProjectionState = NonNullable<
   SessionTurnBootstrap["projection_state"]
@@ -954,19 +954,30 @@ export function writeTurnTimelineCache(
 }
 
 /** 同一 canonical owner 的轮廓页/Item 片段只丰富成员，不覆盖整轮字段或主分页游标。 */
-export function applyHistoryFragment(timeline: SessionTurnTimeline, page: import("../../types/backend").TurnHistoryPage, outline = false): SessionTurnTimeline {
-  if (page.projection_epoch !== timeline.projectionEpoch || page.source_view_revision !== timeline.historyViewRevision) return timeline;
-  const items = page.items.flatMap(detail => {
+export function applyHistoryFragment(timeline: SessionTurnTimeline, page: TurnHistoryPage,
+  direction?: ActivityPageDirection, committedAt?: number): SessionTurnTimeline {
+  if (page.projection_epoch !== timeline.projectionEpoch
+    || (committedAt === undefined ? page.source_view_revision !== timeline.historyViewRevision
+      : (page.source_view_revision ?? -1) < Math.max(committedAt, timeline.historyViewRevision ?? 0))) return timeline;
+  let turnsById = timeline.turnsById;
+  for (const detail of page.items) {
     const current = timeline.turnsById[detail.turn_id];
-    if (!current || current.source_view_id !== page.source_view_id || current.source_view_revision !== page.source_view_revision) return [];
-    return [{ ...current, response_items: mergeCanonicalItems(current.response_items ?? [], detail.response_items ?? []),
-      ...(outline ? {activityOutline: {beforeCursor: page.before_cursor ?? null}} : {}) }];
-  });
+    if (!current || (committedAt === undefined
+      ? current.source_view_id !== page.source_view_id || current.source_view_revision !== page.source_view_revision
+      : !current.execution_id || current.execution_id !== detail.execution_id)) continue;
+    const parts = detail.response_items ?? [];
+    const combined = mergeCanonicalItems(current.response_items ?? [], parts);
+    if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
+    turnsById[detail.turn_id] = { ...current, ...(direction ? keepActivityWindow(current.activityOutline, page, direction, parts, combined)
+      : { response_items: combined }) };
+  }
   const executions = (page.internal_executions ?? []).filter(execution => timeline.internalExecutions.some(current =>
     current.execution_id === execution.execution_id && current.sourceViewId === page.source_view_id && current.sourceViewRevision === page.source_view_revision));
-  return { ...upsertTurns(timeline, items), internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution =>
-    outline && executions.some(incoming => incoming.execution_id === execution.execution_id)
-      ? {...execution, activityOutline: {beforeCursor: page.before_cursor ?? null}} : execution) };
+  return { ...timeline, turnsById, internalExecutions: mergeInternalExecutions(timeline.internalExecutions, executions, page).map(execution => {
+    const incoming = direction && executions.find(item => item.execution_id === execution.execution_id);
+    return direction && incoming ? { ...execution, ...keepActivityWindow(execution.activityOutline, page, direction,
+      incoming.response_items, execution.response_items) } : execution;
+  }) };
 }
 
 /** 首次读取登记活动 Turn；之后只更新用户成员和已派发的上下文标记。 */

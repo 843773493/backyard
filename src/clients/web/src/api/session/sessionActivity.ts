@@ -23,6 +23,8 @@ export class SessionActivityCursorGoneError extends Error {
   }
 }
 
+export type ActiveThreadActivity = { session_id: string; thread_id: string; job_id: string };
+
 export async function listSessionActivity(
   port: number,
   workspaceTarget: GatewayWorkspaceRequestTarget,
@@ -54,19 +56,23 @@ export async function streamSessionActivity(
   options: {
     after?: number;
     signal?: AbortSignal;
-    onReady?: (cursor: number) => void;
+    onReady?: (cursor: number, active: readonly ActiveThreadActivity[]) => void;
     onEvent?: (event: SessionActivity & { session?: Session | null }, cursor: number) => void;
     onActivity?: () => void;
     onDisconnected?: (error: unknown) => void;
   } = {},
 ): Promise<void> {
   let after = options.after;
+  const initial: ActiveThreadActivity[] = [];
   try {
     await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/session-catalog/events/stream${after === undefined ? "" : `?after=${after}`}`, headers: gatewayWorkspaceRequestHeaders(workspaceTarget) }), {
       signal: options.signal,
       idleTimeoutMs: REALTIME_IDLE_TIMEOUT_MS,
       onActivity: options.onActivity,
-      onDisconnected: options.onDisconnected,
+      onDisconnected: error => {
+        initial.length = 0;
+        options.onDisconnected?.(error);
+      },
       events: {
         ready: defineRealtimeEvent(data => {
           const cursor = (data as { cursor?: number } | null)?.cursor;
@@ -76,8 +82,16 @@ export async function streamSessionActivity(
           return cursor;
         }, cursor => {
           after = cursor;
-          options.onReady?.(cursor);
+          options.onReady?.(cursor, initial.splice(0));
         }),
+        active_thread: defineRealtimeEvent(data => {
+          const thread = data as Partial<ActiveThreadActivity> | null;
+          if (!thread || !thread.session_id || !thread.thread_id || !thread.job_id
+            || [thread.session_id, thread.thread_id, thread.job_id].some(id => typeof id !== "string")) {
+            throw new Error("Workspace 会话活动流的运行 Thread 身份无效");
+          }
+          return thread as ActiveThreadActivity;
+        }, thread => { initial.push(thread); }),
         session_activity: defineRealtimeEvent(
           (data, frame) => {
             if (!frame.id) throw new Error("Workspace 会话活动流缺少 id 行");

@@ -1,7 +1,6 @@
-import type { TranscriptHistoryVersion } from "../stream/sessionMessageStream";
 import { consumeRealtimeSubscription } from "../stream/realtime";
 import {  defineRealtimeEvent, RealtimeProtocolError } from "../../../../../shared/realtime.js";
-import { validateThreadCompactionStatusDTO, validateTranscriptPositionDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { validateThreadCompactionStatusDTO, validateWorkspaceResourceChangesDTO } from "../../../../../shared/sseRuntimeValidators.js";
 import type { ThreadCompactionStatusDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type {
   APIResponse,
@@ -365,17 +364,6 @@ export async function observeSessionControl(port: number, workspaceId: string | 
       session_changed: defineRealtimeEvent((data, frame) => {
         const value = data;
         if (!validateWorkspaceResourceChangesDTO(value)) throw new RealtimeProtocolError('会话控制通知格式无效');
-      }, changed),
-    } });
-}
-
-export async function observeThreadHistory(port: number, workspaceId: string | null, sessionId: string, threadId: string,
-  signal: AbortSignal, changed: (position: TranscriptHistoryVersion) => void): Promise<void> {
-  await consumeRealtimeSubscription(port, () => ({ path: `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/history/events`,
-    headers: workspaceHeader(workspaceId) }), { signal, events: {
-      "transcript.history_version": defineRealtimeEvent((data): TranscriptHistoryVersion => {
-        if (!validateTranscriptPositionDTO(data)) throw new RealtimeProtocolError('历史版本格式无效');
-        return data as TranscriptHistoryVersion;
       }, changed),
     } });
 }

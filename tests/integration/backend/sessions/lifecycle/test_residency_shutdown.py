@@ -106,7 +106,7 @@ async def test_residency_shutdown_keeps_owner_and_dependencies_until_original_sc
         with workspace_context(selected.workspace_id, selected.workspace_root,
                                session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="驻留扫描关闭"))
-        record = await selected.workspace_activity_service.append(
+        record = selected.workspace_activity_service.append(
             event_id="residency-shutdown", session_id=session.session_id,
             status="completed", summary="原驻留扫描结算前保留关闭依赖",
         )

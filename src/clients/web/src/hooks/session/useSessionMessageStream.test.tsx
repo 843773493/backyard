@@ -45,7 +45,7 @@ test("团队目录订阅终止后刷新会重开观察并清除已恢复的错�
     .mockImplementation((_port, _workspace, _session, signal, callback) => {
       changed = callback;
       callback();
-      return new Promise(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     });
   const read = spyOn(teamsApi, "listSessionTeams").mockResolvedValue(data);
   let snapshot!: ReturnType<typeof useSessionTeams>;
@@ -457,7 +457,7 @@ describe("useSessionMessageStream 有界重连", () => {
       return null;
     }
     let renderer!: ReactTestRenderer;
-    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, { newOutput: () => {} });
+    const releaseTab = observeTranscript(49_760, { sessionId, threadId, workspaceRequestKey: WORKSPACE_KEY }, { update: () => {} });
     try {
       await act(async () => { renderer = create(<Harness reloadNonce={0} />); await new Promise(resolve => setTimeout(resolve, 150)); });
       expect(signals).toHaveLength(1);

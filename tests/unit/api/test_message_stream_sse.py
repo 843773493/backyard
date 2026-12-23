@@ -9,6 +9,7 @@ import pytest
 
 from app.api import message_stream as message_stream_api
 from app.api.message_stream import _stream_message_events
+from app.domain.message_stream.projection import apply_event
 
 SESSION_ID = "ses_019bef80066f7038ae8e88ccb2e5e2ea"
 THREAD_ID = "thr_019bef80066f7038ae8e88ccb2e5e2ea"
@@ -39,6 +40,34 @@ class _IdleRecords:
 
     async def aclose(self) -> None:
         self.closed = True
+
+
+def test_transcript_snapshot_only_omits_reasoning_with_exact_committed_anchor() -> None:
+    blocks = [
+        {"block_id": "committed", "block_index": 0, "model_call_id": "model", "status": "completed", "text": "committed reasoning"},
+        {"block_id": "running", "block_index": 1, "model_call_id": "model", "status": "running", "text": "live reasoning"},
+        {"block_id": "partial", "block_index": 2, "model_call_id": "model", "status": "completed", "partial": True, "text": "partial reasoning"},
+    ]
+    event = {"event_id": "anchor", "session_id": SESSION_ID, "thread_id": THREAD_ID,
+             "turn_id": "turn", "turn_stream_id": "stream", "event_seq": 12, "type": "block.items_committed",
+             "payload": {"view_id": "view", "view_revision": 3, "items": [
+                 {"block_id": block["block_id"], "item_id": f"item-{index}", "block_index": index, "model_call_id": "model"}
+                 for index, block in enumerate(blocks)
+             ]}}
+    wire = message_stream_api._public_event_json(event)
+    assert wire["payload"] == event["payload"]
+    state = apply_event({"blocks": blocks}, event)
+    snapshot = dict(state, thread_id=THREAD_ID, snapshot_seq=12, current_attempt=0,
+                    resumable=True, stream_status="open", agent_loop_status="running")
+    transcript = message_stream_api._transcript_snapshot_payload(snapshot)
+    body = message_stream_api._public_snapshot(
+        session_id=SESSION_ID, turn_id="turn", turn_stream_id="stream", snapshot=transcript,
+    )
+    assert body.blocks[0].text is None
+    assert body.blocks[0].history_anchor.item_id == "item-0"
+    assert body.blocks[1].text == "live reasoning"
+    assert body.blocks[2].text == "partial reasoning"
+    assert state["blocks"][0]["text"] == "committed reasoning"
 
 
 def test_public_snapshot_event_reuses_protobuf_json_projection(
@@ -135,6 +164,39 @@ def test_http_and_sse_snapshot_projections_share_exact_integer_values(sequence: 
     assert snapshot["blocks"][0]["items"] == [dynamic]
     assert snapshot["interrupt_state"] == {"request_id": "interrupt_1", "status": "confirmed"}
     assert event == original
+
+
+@pytest.mark.asyncio
+async def test_transcript_oversized_snapshot_references_http_body_before_next_delta() -> None:
+    text = "甲" * 200_000
+    event = {
+        "event_id": "evt_snapshot", "session_id": SESSION_ID, "thread_id": THREAD_ID,
+        "turn_id": "job_snapshot", "turn_stream_id": "str_snapshot", "event_seq": 17, "job_id": "job_snapshot",
+        "type": "stream.snapshot",
+        "payload": {
+            "thread_id": THREAD_ID, "snapshot_seq": 17, "current_attempt": 0,
+            "resumable": True, "stream_status": "open", "agent_loop_status": "running",
+            "blocks": [{"block_id": f"block_{index}", "text": text} for index in range(40)],
+        },
+    }
+
+    async def records() -> AsyncIterator[dict]:
+        yield event
+        yield {**event, "event_id": "evt_delta", "type": "block.delta", "event_seq": 18,
+               "payload": {"block_id": "block_39", "operation": "append", "text": "尾"}}
+
+    reference, delta = [
+        json.loads(frame) async for frame in _stream_message_events(records(), request=_Request(), bounded_transcript=True)
+    ]
+    assert reference == {"type": "event", "event": "transcript.snapshot_reference", "id": "17", "data": {
+        "turn_id": "job_snapshot", "turn_stream_id": "str_snapshot", "event_seq": 17, "job_id": "job_snapshot",
+    }}
+    assert delta["event"] == "block.delta" and delta["id"] == "18"
+    assert delta["data"]["payload"]["text"] == "尾"
+    snapshot = message_stream_api._public_snapshot(
+        session_id=SESSION_ID, turn_id="job_snapshot", turn_stream_id="str_snapshot", snapshot=event["payload"],
+    )
+    assert snapshot.snapshot_seq == 17 and snapshot.blocks[-1].text == text
 
 
 @pytest.mark.asyncio

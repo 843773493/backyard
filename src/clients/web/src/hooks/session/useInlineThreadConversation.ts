@@ -39,7 +39,7 @@ export interface ChildThreadSelectionIntent {
   reportExecutionId?: string;
 }
 
-/** 子线程对话只读取精确 owner 的冷历史；缓存与草稿属于展示态。 */
+/** 子线程对话消费精确 owner 的共享正文；缓存与草稿属于展示态。 */
 export function useInlineThreadConversation({
   apiPort, workspaceId, sessionId, threads, enabled,
 }: {
@@ -89,7 +89,11 @@ export function useInlineThreadConversation({
   }, [key]);
 
   const update = useCallback((targetKey: string, transform: (prior: ChildThreadConversationSnapshot) => ChildThreadConversationSnapshot) => {
-    setSnapshots((prior) => ({ ...prior, [targetKey]: transform(prior[targetKey] ?? EMPTY) }));
+    setSnapshots(prior => {
+      const current = prior[targetKey] ?? EMPTY;
+      const next = transform(current);
+      return next === current ? prior : { ...prior, [targetKey]: next };
+    });
   }, []);
 
   const onSelectionError = useCallback((error: string) => {
@@ -112,9 +116,12 @@ export function useInlineThreadConversation({
     }
   }, [apiPort, scope, threadId, reportTurnId, selectionIntent?.reportExecutionId]);
   const updateHistory = useCallback((key: string, transform: (prior: InlineTurnHistoryWindow) => InlineTurnHistoryWindow) => {
-    update(key, prior => ({ ...prior, ...transform(prior) }));
+    update(key, prior => {
+      const next = transform(prior);
+      return next === prior ? prior : { ...prior, ...next };
+    });
   }, [update]);
-  const { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError } = useInlineTurnHistory({
+  const { read, cancelRead, loadProcessDetails, retainExecutionBodies, reportHistoryError, retainProcess, stream } = useInlineTurnHistory({
     apiPort, enabled, workspaceId, sessionId, threadId, key, view, reportTurnId, reportKey, selectionToken,
     selectionTokenRef, activeKeyRef, latestRef, update: updateHistory, onReportRead,
   });
@@ -194,8 +201,8 @@ export function useInlineThreadConversation({
   }, [cancelRead]);
 
   return {
-    selectedThread, selectionIntent, snapshot, submitBlocked, retainExecutionBodies, reportHistoryError, loadProcessDetails,
-    media,
+    selectedThread, selectionIntent, snapshot, submitBlocked, retainExecutionBodies, reportHistoryError, loadProcessDetails, retainProcess,
+    media, stream,
     owner: sessionId && threadId ? { sessionId, threadId } : null,
     submissionRecovery: enabled && workspaceId && sessionId && threadId
       ? { port: apiPort, owner: { workspaceKey: workspaceId, sessionId, threadId },

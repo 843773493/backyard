@@ -1,7 +1,7 @@
 import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
 import { observeThreadExecution } from '../../../web/src/api/jobs.js';
 import { subscribeUserQuestionSummary } from '../../../web/src/api/userQuestions.js';
-import { observeTranscript } from '../../../web/src/hooks/session/useSessionMessageStream.js';
+import type { SessionActivity } from '../../../web/src/types/backend.js';
 import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { sessionScopeKey } from '../../../web/src/state/session/sessionScope.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
@@ -9,13 +9,14 @@ import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 import { ThreadCatalog } from './threadCatalog.js';
 
-// 未读是当前工作台中已打开的 Thread 的阅读态，不写会话、磁盘或后端。
+// 未读保留为本工作台的阅读态；新回复事实来自工作区活动游标。
 const unread = new Map<string, string>();
 const questions = new Map<string, { sessionKey: string; count: number }>();
 const running = new Map<string, string>();
+const background = new Map<string, { route: string; sessionKey: string; jobId: string }>();
 const changed = new Emitter<void>();
 const activityChanged = new Emitter<void>();
-const sessionBecameUnread = new Emitter<string>();
+const sessionBecameUnread = new Emitter<{ key: string; title?: string }>();
 const catalogs = new Map<string, ThreadCatalog>();
 let activity: { unread: ReadonlySet<string>; attention: ReadonlySet<string>; running: ReadonlySet<string> } = {
   unread: new Set(), attention: new Set(), running: new Set(),
@@ -40,6 +41,12 @@ function setQuestions(key: string, sessionKey: string, count: number) {
   publishUnread();
 }
 
+function publishRunning() {
+  activity = { ...activity, running: new Set([...running.values(), ...Array.from(background.values(), value => value.sessionKey)]) };
+  changed.fire();
+  activityChanged.fire();
+}
+
 function setRunning(key: string, sessionKey: string | null) {
   if (sessionKey === null) {
     if (!running.delete(key)) return;
@@ -47,9 +54,7 @@ function setRunning(key: string, sessionKey: string | null) {
     if (running.get(key) === sessionKey) return;
     running.set(key, sessionKey);
   }
-  activity = { ...activity, running: new Set(running.values()) };
-  changed.fire();
-  activityChanged.fire();
+  publishRunning();
 }
 
 const tabKeyPrefix = 'backyard-thread-key-';
@@ -62,6 +67,31 @@ export const threadAttention = {
     return () => registration.dispose();
   },
   activity: () => activity,
+  acceptActivity(route: string, workspace: string, key: string, event: Pick<SessionActivity, 'session_id' | 'status' | 'job_id'>, isFocused: boolean, title?: string): void {
+    const sessionKey = sessionScopeKey(workspace, event.session_id);
+    if (event.status === 'running' && event.job_id) {
+      if (background.get(key)?.jobId !== event.job_id) {
+        background.set(key, { route, sessionKey, jobId: event.job_id });
+        publishRunning();
+      }
+    } else {
+      const current = background.get(key);
+      if (current && event.job_id === current.jobId) {
+        background.delete(key);
+        publishRunning();
+      }
+    }
+    if (event.status !== 'reply_ready' || isFocused || unread.has(key)) return;
+    const firstUnread = !activity.unread.has(sessionKey);
+    unread.set(key, sessionKey);
+    publishUnread();
+    if (firstUnread) sessionBecameUnread.fire({ key, title });
+  },
+  clearActivity(route: string): void {
+    let removed = false;
+    for (const [key, value] of background) if (value.route === route) removed = background.delete(key) || removed;
+    if (removed) publishRunning();
+  },
   setCatalogTargets(owners: readonly ThreadOwner[], onError: (route: string, error: unknown) => void): void {
     const targets = new Map<string, Set<string>>();
     for (const owner of owners) {
@@ -102,7 +132,7 @@ export const threadAttention = {
       }
     }
     return { hasChildren, unread: unread.has(key), questions: questions.get(key)?.count ?? 0,
-      running: running.has(key), descendantUnread, descendantRunning };
+      running: running.has(key) || background.has(key), descendantUnread, descendantRunning };
   },
   acknowledge(key: string): void {
     if (unread.delete(key)) publishUnread();
@@ -118,12 +148,11 @@ export const threadAttention = {
     const token = label && Array.from(label.classList).find(name => name.startsWith(tabKeyPrefix));
     if (token) this.acknowledge(decodeURIComponent(token.slice(tabKeyPrefix.length)));
   },
-  observe(key: string, owner: ThreadOwner, isFocused: () => boolean,
+  observe(key: string, owner: ThreadOwner,
     onError: (message: string) => void, onQuestionError: (message: string) => void): () => void {
     const workspaceKey = gatewayWorkspaceKey(owner);
     const sessionKey = sessionScopeKey(workspaceKey, owner.sessionId);
     const requestKey = workspaceRequestKey(owner);
-    let hasNewOutput = false;
     let stop: (() => void) | undefined;
     const sync = () => {
       if (readWorkspaceObservationState(workspaceKey).paused) {
@@ -131,32 +160,14 @@ export const threadAttention = {
         return;
       }
       if (stop) return;
-      const stopTranscript = observeTranscript(0, {
-        workspaceRequestKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
-      }, {
-        newOutput: () => {
-          hasNewOutput = true;
-        },
-        settled: () => {
-          const producedOutput = hasNewOutput;
-          hasNewOutput = false;
-          if (!producedOutput || isFocused() || unread.has(key)) return;
-          const firstUnread = !activity.unread.has(sessionKey);
-          unread.set(key, sessionKey);
-          publishUnread();
-          if (firstUnread) sessionBecameUnread.fire(key);
-        },
-        failure: onError,
-      });
+      const controller = new AbortController();
       const stopQuestions = subscribeUserQuestionSummary({
         port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId,
       }, {
         summary: value => setQuestions(key, sessionKey, value.count),
         error: error => onQuestionError(errorMessage(error)),
       });
-      const controller = new AbortController();
       stop = () => {
-        stopTranscript();
         stopQuestions();
         controller.abort();
         setRunning(key, null);

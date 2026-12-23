@@ -6558,7 +6558,7 @@ class ContextNoticeAnchorDTO(_message.Message):
     def __init__(self, model_call_id: _Optional[str] = ..., anchor: _Optional[str] = ...) -> None: ...
 
 class TurnHistoryLoadRequest(_message.Message):
-    __slots__ = ("direction", "cursor", "anchor_turn_id", "turn_ids", "turns", "before_turns", "after_turns", "include", "execution_id", "tool_call_ids", "anchor_message", "anchor_tool_result", "context_cursor", "item_ids", "anchor_item_id", "source_view_id", "source_view_revision", "anchor_context")
+    __slots__ = ("direction", "cursor", "anchor_turn_id", "turn_ids", "turns", "before_turns", "after_turns", "include", "execution_id", "tool_call_ids", "anchor_message", "anchor_tool_result", "context_cursor", "item_ids", "anchor_item_id", "source_view_id", "source_view_revision", "anchor_context", "committed_item_revision")
     DIRECTION_FIELD_NUMBER: _ClassVar[int]
     CURSOR_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_TURN_ID_FIELD_NUMBER: _ClassVar[int]
@@ -6577,6 +6577,7 @@ class TurnHistoryLoadRequest(_message.Message):
     SOURCE_VIEW_ID_FIELD_NUMBER: _ClassVar[int]
     SOURCE_VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
     ANCHOR_CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    COMMITTED_ITEM_REVISION_FIELD_NUMBER: _ClassVar[int]
     direction: str
     cursor: str
     anchor_turn_id: str
@@ -6595,7 +6596,8 @@ class TurnHistoryLoadRequest(_message.Message):
     source_view_id: str
     source_view_revision: int
     anchor_context: ContextNoticeAnchorDTO
-    def __init__(self, direction: _Optional[str] = ..., cursor: _Optional[str] = ..., anchor_turn_id: _Optional[str] = ..., turn_ids: _Optional[_Iterable[str]] = ..., turns: _Optional[int] = ..., before_turns: _Optional[int] = ..., after_turns: _Optional[int] = ..., include: _Optional[_Iterable[str]] = ..., execution_id: _Optional[str] = ..., tool_call_ids: _Optional[_Iterable[str]] = ..., anchor_message: _Optional[_Union[TurnMessageReferenceDTO, _Mapping]] = ..., anchor_tool_result: _Optional[str] = ..., context_cursor: _Optional[str] = ..., item_ids: _Optional[_Iterable[str]] = ..., anchor_item_id: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_context: _Optional[_Union[ContextNoticeAnchorDTO, _Mapping]] = ...) -> None: ...
+    committed_item_revision: int
+    def __init__(self, direction: _Optional[str] = ..., cursor: _Optional[str] = ..., anchor_turn_id: _Optional[str] = ..., turn_ids: _Optional[_Iterable[str]] = ..., turns: _Optional[int] = ..., before_turns: _Optional[int] = ..., after_turns: _Optional[int] = ..., include: _Optional[_Iterable[str]] = ..., execution_id: _Optional[str] = ..., tool_call_ids: _Optional[_Iterable[str]] = ..., anchor_message: _Optional[_Union[TurnMessageReferenceDTO, _Mapping]] = ..., anchor_tool_result: _Optional[str] = ..., context_cursor: _Optional[str] = ..., item_ids: _Optional[_Iterable[str]] = ..., anchor_item_id: _Optional[str] = ..., source_view_id: _Optional[str] = ..., source_view_revision: _Optional[int] = ..., anchor_context: _Optional[_Union[ContextNoticeAnchorDTO, _Mapping]] = ..., committed_item_revision: _Optional[int] = ...) -> None: ...
 
 class ContextNoticeBatchDTO(_message.Message):
     __slots__ = ("owner_id", "owner_kind", "items")

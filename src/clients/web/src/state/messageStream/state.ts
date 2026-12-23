@@ -6,7 +6,9 @@ import type {
   MessageStreamLifecycle,
   MessageStreamState,
   MessageStreamToolExecution,
+  MessageStreamEventType,
 } from "./types";
+import type { TurnResponseItem } from "../../types/backend";
 import { isRecord } from "../../utils/jsonDisplay";
 
 export const MESSAGE_STREAM_PENDING_EVENT_LIMIT = 256;
@@ -53,6 +55,47 @@ export function writeMessageStreamCache(
     }
   }
   return next;
+}
+
+export function committedItemAnchor(point: unknown) {
+  if (isRecord(point) && typeof point.item_id === "string" && point.item_id
+    && typeof point.view_id === "string" && point.view_id
+    && typeof point.view_revision === "number" && Number.isSafeInteger(point.view_revision) && point.view_revision >= 0) {
+    return { item_id: point.item_id, view_id: point.view_id, view_revision: point.view_revision };
+  }
+}
+
+export function committedToolAnchor(call: Record<string, unknown> | undefined, field: "arguments_anchor" | "result_anchor") {
+  return committedItemAnchor(call?.[field]);
+}
+
+export function committedBlockSource(block: Pick<MessageStreamBlock, "block_index" | "model_call_id">,
+  point: ReturnType<typeof committedItemAnchor>): TurnResponseItem["source"] | undefined {
+  return point && { message_sequence: 0, model_call_id: block.model_call_id ?? undefined,
+    content_block_index: block.block_index, item_id: point.item_id,
+    fork_point: { view_id: point.view_id, view_revision: point.view_revision } };
+}
+
+/** 已提交的工具正文可由历史按 Item 重读。仍在运行的结果继续使用实时镜像。 */
+export function releaseCommittedToolBodies(state: MessageStreamState, eventType: MessageStreamEventType): MessageStreamState {
+  if (eventType !== "tool.items_committed" && eventType !== "tool.completed" && eventType !== "stream.snapshot") return state;
+  let toolCalls = state.toolCalls;
+  for (const [id, call] of Object.entries(state.toolCalls)) {
+    if (!committedToolAnchor(call, "arguments_anchor") || call.arguments === undefined) continue;
+    if (toolCalls === state.toolCalls) toolCalls = { ...toolCalls };
+    const { arguments: _arguments, ...metadata } = call;
+    toolCalls[id] = metadata;
+  }
+  let changed = toolCalls !== state.toolCalls;
+  const toolExecutions = state.toolExecutions.map(execution => {
+    if (execution.status === "running" || execution.tool_name === "workspace_file_transfer"
+      || execution.result === undefined && execution.error === undefined
+      || !committedToolAnchor(toolCalls[execution.tool_call_id], "result_anchor")) return execution;
+    const { result: _result, error: _error, ...metadata } = execution;
+    changed = true;
+    return metadata;
+  });
+  return changed ? { ...state, toolCalls, toolExecutions } : state;
 }
 
 export function createMessageStreamState(

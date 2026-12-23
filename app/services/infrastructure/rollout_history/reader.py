@@ -27,9 +27,9 @@ from app.schemas.internal_v2.turn import (
     InternalExecutionHistoryDTO,
     TranscriptContextNoticesDTO,
     TurnDetailDTO,
+    TurnHistoryInclude,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
-    TurnInclude,
     TurnResponseItemDTO,
     TurnSummaryDTO,
 )
@@ -362,17 +362,19 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                     items=[], projection_epoch=view.projection_epoch
                 )
 
-            if request.source_view_id is not None:
-                if request.source_view_revision != view.revision:
-                    raise StaleTurnCursorError(
-                        session_id=session_id,
-                        cursor_epoch=view.projection_epoch,
-                        current_epoch=view.projection_epoch,
-                        cursor_history_view_revision=request.source_view_revision,
-                        current_history_view_revision=view.revision,
-                    )
-                if request.source_view_id != view.view_id:
-                    raise InvalidTurnCursorError("详情来源不属于当前 context view")
+            committed_revision = request.committed_item_revision
+            source_revision = request.source_view_revision
+            if (committed_revision is not None and view.revision < committed_revision
+                or source_revision is not None and view.revision != source_revision):
+                raise StaleTurnCursorError(
+                    session_id=session_id,
+                    cursor_epoch=view.projection_epoch,
+                    current_epoch=view.projection_epoch,
+                    cursor_history_view_revision=source_revision if source_revision is not None else committed_revision,
+                    current_history_view_revision=view.revision,
+                )
+            if request.source_view_id is not None and request.source_view_id != view.view_id:
+                raise InvalidTurnCursorError("详情来源不属于当前 context view")
             located_item = None
             located_item_position = None
             for item_id in (
@@ -395,6 +397,11 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 ):
                     raise InvalidTurnCursorError("所选 Item 不属于请求过程")
                 if request.anchor_item_id:
+                    if "activity_outline" in (request.include or ()) and (
+                        request.turn_ids is not None and location.turn_id != request.turn_ids[0]
+                        or request.execution_id is not None and location.execution_id != request.execution_id
+                    ):
+                        raise InvalidTurnCursorError("所定位 Item 不属于请求过程")
                     located_item = location
                     located_item_position = view.item_position(part, item_id)
             if request.context_cursor is not None:
@@ -621,7 +628,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             final_sequence, bool
         )
         if message_type == "human":
-            return "user" in fields or "internal" in fields
+            return bool(fields & {"user", "internal", "user_preview"})
         if message_type == "tool":
             return load_tool_payload
         if message_type == "ai":
@@ -659,6 +666,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         segment: int | None = None,
     ) -> tuple[list[TurnDetailDTO], list[TurnSummaryDTO], list[InternalExecutionHistoryDTO]]:
         include_fields = set(include)
+        user_preview = "user_preview" in include_fields
         load_tool_payload = (
             "tool_call" in include_fields or "tool_result" in include_fields
         )
@@ -673,7 +681,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         )
         record_roles = (
             {"user"}
-            if "user" in include_fields or "internal" in include_fields
+            if include_fields & {"user", "internal", "user_preview"}
             else set()
         )
         if "activity_outline" not in include_fields and not include_fields.isdisjoint(_ASSISTANT_HISTORY_FIELDS):
@@ -737,7 +745,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
             records_by_turn = {}
         items: list[TurnDetailDTO] = []
         summaries: list[TurnSummaryDTO] = []
-        notices = {} if item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
+        notices = {} if user_preview or item_ids is not None else read_notice_parts(self._context_reader, snapshot, chain,
             turn_ids=[context_turn_id] if context_turn_id else [span.turn_id for span in spans],
             execution_ids=[] if context_turn_id else list(dict.fromkeys(entry.execution_id for entry in internal_entries)),
             anchor_context=anchor_context, target=target, segment=segment)
@@ -755,6 +763,9 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 include=include,
                 tool_call_ids=selected_tool_call_ids,
             )
+            if user_preview:
+                summaries.append(summary(detail))
+                continue
             if projections[span.turn_id].get("activity_has_more") is True:
                 detail.detail_truncated = True
             if item_ids is not None:
@@ -785,7 +796,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
         view: HistoryReadView,
         spans: list[IndexedTurnSpan],
         *,
-        include: tuple[TurnInclude, ...],
+        include: tuple[TurnHistoryInclude, ...],
         next_cursor: str | None,
         has_more: bool,
         projection_epoch: int,
@@ -862,7 +873,7 @@ class RolloutHistoryReader(HistoryPageReadMixin):
                 self._place_response_items(execution.response_items, part.item_offset)
                 executions.append(execution)
         return TurnHistoryPageDTO(
-            items=[items[span.turn_id] for span in spans],
+            items=[] if "user_preview" in include else [items[span.turn_id] for span in spans],
             summaries=[
                 summaries[span.turn_id] for span in spans if span.turn_id in summaries
             ],

@@ -41,14 +41,19 @@ export function compareInternalResponseItems(
     || left.id.localeCompare(right.id);
 }
 
+export function modelToolAssociationKey(part: TurnResponseItem): string | undefined {
+  const modelCall = part.source.model_call_id;
+  if (!modelCall || !part.tool_call_id) return undefined;
+  const prefix = `${modelCall}:tool-call:`;
+  const callId = part.tool_call_id.startsWith(prefix) ? part.tool_call_id.slice(prefix.length) : part.tool_call_id;
+  return JSON.stringify(["model", modelCall, callId]);
+}
+
 function toolAssociationKeys(part: TurnResponseItem): string[] {
   const keys: string[] = [];
-  const modelCall = part.source.model_call_id;
-  if (modelCall && part.tool_call_id) {
-    const prefix = `${modelCall}:tool-call:`;
-    const callId = part.tool_call_id.startsWith(prefix) ? part.tool_call_id.slice(prefix.length) : part.tool_call_id;
-    keys.push(JSON.stringify(["model", modelCall, callId]));
-  } else if (part.source.assistant_message_sequence != null && part.tool_call_id) {
+  const modelKey = modelToolAssociationKey(part);
+  if (modelKey) keys.push(modelKey);
+  else if (part.source.assistant_message_sequence != null && part.tool_call_id) {
     // 只接受明确的原 assistant 归属，普通 message_sequence 不是调用身份。
     keys.push(JSON.stringify(["assistant", part.source.assistant_message_sequence, part.tool_call_id]));
   }
@@ -149,7 +154,8 @@ export function responseItemsToTimelineItems(
   for (const part of parts) {
     const text = part.text ?? "";
     if (part.kind === "text" || part.kind === "final_text" || part.kind === "content") {
-      if (!text && part.kind !== "content" && !(part.projection === "summary" && (part.final || part.kind === "final_text"))) continue;
+      const bodyEvicted = part.bodyEvicted || (part.projection === "summary" && part.truncated && !text) || undefined;
+      if (!text && part.kind !== "content" && !bodyEvicted && !(part.projection === "summary" && (part.final || part.kind === "final_text"))) continue;
       items.push({
         kind: "aggregated_text",
         id: part.id,
@@ -161,7 +167,7 @@ export function responseItemsToTimelineItems(
         timestamp: null,
         eventCount: 1,
         rawEvents: [],
-        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection, final: part.final, tool_call_id: part.tool_call_id }],
+        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection, final: part.final, tool_call_id: part.tool_call_id, bodyEvicted }],
       });
       continue;
     }
@@ -296,9 +302,20 @@ export function mergeCanonicalItem(previous: TurnResponseItem | undefined, incom
   const tool_execution = execution && { ...execution,
     started_at: execution.started_at ?? before?.started_at ?? after?.started_at,
     execution_completed_at: execution.execution_completed_at ?? before?.execution_completed_at ?? after?.execution_completed_at };
-  const merged = previous.projection === "detail" && incoming.projection === "summary"
-    ? { ...previous, ...incoming, projection: "detail" as const, text: previous.text, content: previous.content,
-      arguments: previous.arguments, result: previous.result, truncated: previous.truncated }
+  const preferDetail = previous.projection === "detail" && incoming.projection === "summary";
+  let keepBody = preferDetail;
+  if (previous.kind === incoming.kind && (incoming.kind === "text" || incoming.kind === "final_text")
+    && previous.projection !== "streaming" && incoming.projection !== "streaming") {
+    // 轮廓可以交付完整普通正文。优先采用实际读到的正文及其截断状态。
+    if (!previous.text || !incoming.text) {
+      keepBody = Boolean(previous.text) || (!incoming.text && preferDetail);
+    } else if (previous.truncated || incoming.truncated) {
+      keepBody = !previous.truncated || (incoming.truncated === true && previous.text.length >= incoming.text.length);
+    }
+  }
+  const merged = keepBody
+    ? { ...previous, ...incoming, kind: previous.kind, projection: previous.projection, text: previous.text,
+      content: previous.content, arguments: previous.arguments, result: previous.result, truncated: previous.truncated }
     : incoming;
   const tool_outcome = previous.tool_outcome != null && (incoming.tool_outcome == null
     || previous.tool_outcome !== "unknown" && incoming.tool_outcome === "unknown")

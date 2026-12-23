@@ -4,8 +4,9 @@ import { responseItemsToTimelineItems } from "../../state/timeline/responseItems
 import type { TurnResponseItem } from "../../types/backend";
 import type { InternalExecutionRecord } from "../../state/session/internalExecutionHistory";
 import { activityGroupNode, contextAnchorReference, contextNode, encodeNode, itemPresentationNode,
-  nodeKey, processHeading, readingAnchorAt, responseNode, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
-import { buildRenderGroups, responseItemsForConversation } from "../../state/timeline/chatResponseGroups";
+  nodeKey, processHeading, readingAnchorAt, responseNode, responseNodeMembers, type ReadingAnchor, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import { buildRenderGroups, responseItemsForConversation, type RenderGroup } from "../../state/timeline/chatResponseGroups";
+import type { TimelineItem } from "../../state/timeline/timelineTypes";
 import type { TurnItemNavigation } from "../../api/session/sessionTurnHistory";
 
 export type ChatTranscriptItem =
@@ -41,6 +42,18 @@ function transcriptParts(item: ChatTranscriptItem) {
 export function turnUserNode(conversation: ConversationView): TranscriptNodeKey {
   return nodeKey(conversation.turnId ? {kind:"turn",id:conversation.turnId}
     : {kind:"stream",id:conversation.conversationId}, "user");
+}
+
+/** 过程虚拟行与原折叠成员共用同一组身份。 */
+export function workItemMembers(item: TimelineItem): TranscriptNodeKey[] {
+  return item.responseSources?.flatMap(responseNodeMembers) ?? [itemPresentationNode(item)];
+}
+
+export function processGroupMembers(group: RenderGroup): TranscriptNodeKey[] {
+  if (group.kind === "supplemental") return [nodeKey({ kind: "item", id: group.id })];
+  if (group.kind === "work") return [activityGroupNode(group), ...group.items.flatMap(workItemMembers)];
+  if (group.item.kind === "context_event") return [contextNode(group.item.position)];
+  return workItemMembers(group.item);
 }
 
 function transcriptRowNode(item: ChatTranscriptItem, key: TranscriptNodeKey): TranscriptNodeKey | undefined {

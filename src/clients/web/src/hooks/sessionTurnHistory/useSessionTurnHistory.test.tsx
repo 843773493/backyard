@@ -100,6 +100,8 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     response_items: Array.from({ length: 6 }, (_, index) => ({ id: `response-${index}`, kind: "text" as const,
       projection: "detail" as const, text: `report-${index}`, source: { message_sequence: index + 1,
         item_id: `execution-item-${index}`, item_sequence: index + 1, logical_item_ordinal: index } })) };
+  const toolPart = { id: "tool-result", kind: "tool_result", projection: "detail", result: "large tool output",
+    source: { message_sequence: 7, item_id: "tool-result", item_sequence: 7, logical_item_ordinal: 6 } } as const;
   const retainedIds = (page: typeof execution, ids: string[] | undefined) => ids
     ? page.response_items.filter(part => ids.includes(part.source.item_id)) : page.response_items;
   globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
@@ -113,6 +115,8 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     if (ids) {
       expect(request.execution_id).toBe(execution.execution_id);
       expect(request.cursor).toBeUndefined();
+      expect(request.include).toEqual(["internal", "assistant"]);
+      expect(ids).not.toContain(toolPart.source.item_id);
       batches.push(ids);
       if (bodyUnavailable) return Response.json({ detail: "execution 正文暂时不可读" }, { status: 500 });
       if (request.source_view_revision !== pageRevision) {
@@ -124,7 +128,7 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     }
     return Response.json({ code: 0, message: "ok", request_id: "body-history", data: { thread_id: THREAD_ID, ...HISTORY_SOURCE_BINDING,
       source_view_revision: pageRevision, projection_epoch: 1, items: [], internal_executions: [{ ...execution,
-        response_items: retainedIds(execution, ids) }],
+        response_items: ids ? retainedIds(execution, ids) : [...execution.response_items, toolPart] }],
       before_cursor: ids ? null : "frozen-older", has_before: !ids } });
   }, { preconnect: originalFetch.preconnect });
   const getTimeline = () => current.turnTimelinesByThreadScope.get(SCOPE_KEY) ?? null;
@@ -141,12 +145,13 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     await act(async () => { renderer = create(<Harness />); await wait(60); });
     await act(async () => { await history.retainTurnBodies([], []); });
     expect(current.turnTimelinesByThreadScope.get(SCOPE_KEY)!.internalExecutions[0].response_items.every(part => part.bodyEvicted)).toBe(true);
-    await act(async () => { await history.retainTurnBodies([], execution.response_items.map(part => ({
+    await act(async () => { await history.retainTurnBodies([], [...execution.response_items, toolPart].map(part => ({
       executionId: execution.execution_id, itemId: part.source.item_id }))); });
     expect(batches.map(ids => ids.length)).toEqual([4, 2]);
     const timeline = current.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
     expect(timeline.beforeCursor).toBe("frozen-older");
-    expect(timeline.internalExecutions[0].response_items.map(part => part.text)).toEqual(execution.response_items.map(part => part.text));
+    expect(timeline.internalExecutions[0].response_items.filter(part => part.kind === "text").map(part => part.text)).toEqual(execution.response_items.map(part => part.text));
+    expect(timeline.internalExecutions[0].response_items.find(part => part.id === toolPart.id)?.result).toBeUndefined();
     await act(async () => { await history.retainTurnBodies([], []); });
     pageRevision = 2;
     const window = execution.response_items.map(part => ({ executionId: execution.execution_id, itemId: part.source.item_id }));
@@ -158,7 +163,7 @@ test("execution 正文按最多四项补读，旧绑定从同一 execution 恢�
     expect(refreshed.historyViewRevision).toBe(2);
     expect(refreshed.beforeCursor).toBe("frozen-older");
     expect(refreshed.error).toBeNull();
-    expect(refreshed.internalExecutions[0].response_items.map(part => part.text)).toEqual(execution.response_items.map(part => part.text));
+    expect(refreshed.internalExecutions[0].response_items.filter(part => part.kind === "text").map(part => part.text)).toEqual(execution.response_items.map(part => part.text));
     await act(async () => { await history.retainTurnBodies([], []); });
     bodyUnavailable = true;
     await act(async () => { await history.retainTurnBodies([], window); });

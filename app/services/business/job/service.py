@@ -894,6 +894,12 @@ class JobService:
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:
         return await self._control_service.snapshot(session_id, thread_id)
 
+    def running_thread_jobs(self) -> tuple[tuple[str, str, str], ...]:
+        """只读取当前运行槽，用于工作区活动观察的冷启动。"""
+        return tuple((session_id, thread_id, job_id)
+                     for (session_id, thread_id), job_id in self._thread_current_job.items()
+                     if not self._is_terminal_status(self._jobs[job_id].status))
+
     def stream_thread_control(
         self, session_id: str, thread_id: str, *,
         admit: Callable[[], AbstractAsyncContextManager[None]],

@@ -76,7 +76,7 @@ function useResponseBody(item: PresentableText, disclosureOpen: boolean | undefi
   const { watchDetailFailure } = React.useContext(MessageSearchLocationContext);
   const key = itemPresentationNode(item);
   const pending = item.responseSources?.some(source => source.projection === "summary"
-    && (item.partKind !== "markdown" || source.final || source.kind === "final_text")) === true;
+    && (item.partKind !== "markdown" || source.final || source.kind === "final_text" || source.bodyEvicted)) === true;
   const report = pending ? watchDetailFailure?.([key]) : undefined;
   const read = async () => {
     if (!load || inFlight.current) return;

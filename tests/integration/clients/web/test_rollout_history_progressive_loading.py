@@ -17,7 +17,7 @@ from langchain_core.messages import HumanMessage
 
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
 from app.core.execution_admission_context import execution_admission_scope
-from app.core.path_utils import get_session_path_resolver
+from app.core.path_utils import get_session_creation_service, get_session_path_resolver
 from app.core.session_control_store import ThreadGraphBindingRecord
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import read_workspace_id
@@ -74,7 +74,7 @@ from tests.support.workspaces import prepare_test_workspace
 
 STATIC_LONG_SESSION_ID = "ses_019be55bdf8d715d8efbb8419fbc7cd7"
 INTERNAL_SESSION_ID = "ses_019be55bdf8d715d8efbb8419fbc7cd8"
-FORK_SOURCE_SESSION_ID = "ses_019be55bdf8d715d8efbb8419fbc7cd9"
+LONG_TURN_SESSION_ID = "ses_019be55bdf8d715d8efbb8419fbc7cd9"
 LONG_SESSION_TOOL_CALL_ID = "call_chat_reasoning_tool"
 LONG_SESSION_TOOL_NAME = "invoke_extension_tool"
 LONG_SESSION_FINAL_TEXT = "工具调用完成"
@@ -205,7 +205,7 @@ def _reasoning_items(turn_id: str, *, has_result: bool) -> tuple[CanonicalItemRe
     return tuple(items)
 
 
-def seed_long_rollout_history(workspace_root: Path) -> None:
+async def seed_long_rollout_history(workspace_root: Path) -> str:
     """只为展示准备128轮；本测试不据此证明执行、fork或恢复。"""
     sessions_dir = workspace_root / ".bkyd/sessions"
     manifest = json.loads((workspace_root / "rollout-fixture.json").read_text())
@@ -279,21 +279,26 @@ def seed_long_rollout_history(workspace_root: Path) -> None:
 
     # 长历史含刻意未闭合的中断工具，只用于展示；fork 使用完整闭合的单轮来源。
     # fork 经正式接口重建绑定，不能使用播种器默认的单元测试 graph selector。
-    seed_catalog_session_bundle(
-        sessions_dir, FORK_SOURCE_SESSION_ID, title="独立会话分屏来源",
+    creation = get_session_creation_service(sessions_dir)
+    record = await creation.prepare(
+        idempotency_key="progressive-history-fork-source", title="独立会话分屏来源", parent_node_id=None,
         graph_binding=ThreadGraphBindingRecord(*DEEP_AGENT_GRAPH_BINDING.selector_fields()),
+        session_metadata={"kind": "normal", "delegation": None, "current_agent_id": "default",
+                          "current_model_plan_id": "default", "context_source_session_id": None},
     )
-    fork_owner = saver.forks.source.resolve_main_thread_owner(FORK_SOURCE_SESSION_ID)
+    await creation.publish_prepared(record)
+    fork_source_id = record.session_id
+    fork_owner = saver.forks.source.resolve_main_thread_owner(fork_source_id)
     turn_id, _, items, _, final_id = pending[-1]
     accepted = saver.accept_turn(
-        FORK_SOURCE_SESSION_ID, thread_id=fork_owner.thread_id,
+        fork_source_id, thread_id=fork_owner.thread_id,
         accepted_ingress_id="fork-source-ingress", acceptance_idempotency_key="fork-source-acceptance",
         job_id="fork-source-job", admission_idempotency_key="fork-source-admission",
         payload="完整闭合的工具调用与长结果，用于独立会话展示。", payload_kind=PayloadKind.TEXT,
         turn_id=turn_id, root_item_id="fork-source-user", initial_execution_id="fork-source-execution",
     )
     execution_id = str(accepted["initial_execution_id"])
-    admission = saver.execution_admission(FORK_SOURCE_SESSION_ID, thread_id=fork_owner.thread_id, execution_id=execution_id)
+    admission = saver.execution_admission(fork_source_id, thread_id=fork_owner.thread_id, execution_id=execution_id)
     with (session_thread_owner_scope(fork_owner, langgraph_thread_id=fork_owner.thread_id),
           execution_admission_scope(admission, langgraph_thread_id=fork_owner.thread_id)):
         assembly = prepare(saver, key="fork-source-display")
@@ -320,7 +325,7 @@ def seed_long_rollout_history(workspace_root: Path) -> None:
             else fork_result if item.semantic_kind == SemanticKind.TOOL_RESULT else item.payload,
     ) for item in items)
     saver.converge_execution(
-        FORK_SOURCE_SESSION_ID, thread_id=fork_owner.thread_id, turn_id=turn_id,
+        fork_source_id, thread_id=fork_owner.thread_id, turn_id=turn_id,
         execution_id=execution_id, items=fork_items,
         assembly_id=assembly.assembly_id, outcome="completed", turn_status="completed", final_item_id=final_id,
     )
@@ -340,7 +345,7 @@ def seed_long_rollout_history(workspace_root: Path) -> None:
         payload_kind=PayloadKind.TEXT,status=CanonicalItemStatus.COMPLETED,payload=f"内部执行思考正文 {index}",
         producer_ref={"producer_kind":"runtime","producer_id":"browser-fixture","invocation_id":execution_id},
         projection_identity=ItemProjectionIdentity(projection_message_id=f"internal-browser-message-{index}",model_call_id="internal-browser-model",block_id=f"internal-browser-block-{index}",block_index=index))
-        for index in range(260))
+        for index in range(10_000))
     saver.converge_execution(INTERNAL_SESSION_ID,thread_id=internal_owner.thread_id,turn_id=None,execution_id=execution_id,
         outcome="completed",turn_status=None,items=items)
     # 复现正式 canonical sink：终态提交和可见历史发布是两个 owner 操作。
@@ -348,9 +353,40 @@ def seed_long_rollout_history(workspace_root: Path) -> None:
           execution_admission_scope(admission, langgraph_thread_id=internal_owner.thread_id)):
         saver.append_items(INTERNAL_SESSION_ID, items, thread_id=internal_owner.thread_id)
 
+    # 普通 Turn 的摘要、用户气泡、最终答复与过程分页来自不同的历史投影。
+    seed_catalog_session_bundle(sessions_dir, LONG_TURN_SESSION_ID, title="单轮跨页过程")
+    long_turn = "long-process-turn"
+    long_owner = saver.forks.source.resolve_main_thread_owner(LONG_TURN_SESSION_ID)
+    accepted = saver.accept_turn(
+        LONG_TURN_SESSION_ID, thread_id=long_owner.thread_id, turn_id=long_turn,
+        accepted_ingress_id="long-process-ingress", acceptance_idempotency_key="long-process-acceptance",
+        job_id="long-process-job", admission_idempotency_key="long-process-admission",
+        payload="单轮跨页用户消息", payload_kind=PayloadKind.TEXT,
+        root_item_id="long-process-user", initial_execution_id="long-process-execution",
+    )
+    execution_id = str(accepted["initial_execution_id"])
+    admission = saver.execution_admission(LONG_TURN_SESSION_ID, thread_id=long_owner.thread_id, execution_id=execution_id)
+    with (session_thread_owner_scope(long_owner, langgraph_thread_id=long_owner.thread_id),
+          execution_admission_scope(admission, langgraph_thread_id=long_owner.thread_id)):
+        assembly = prepare(saver, key="long-process-turn-display")
+    reasoning_items = tuple(boundary_item(
+        item_id=f"long-process-{index}", semantic_kind=SemanticKind.REASONING, payload_kind=PayloadKind.TEXT,
+        status=CanonicalItemStatus.COMPLETED, payload=f"单轮思考正文 {index}", turn_id=long_turn,
+        projection_identity=ItemProjectionIdentity(model_call_id=assembly.model_call_id,
+            block_id=f"long-process-block-{index}", block_index=index),
+    ) for index in range(350))
+    final = boundary_item(item_id="long-process-final", semantic_kind=SemanticKind.ASSISTANT_OUTPUT,
+        payload_kind=PayloadKind.TEXT, status=CanonicalItemStatus.COMPLETED, payload="单轮跨页最终答复", turn_id=long_turn)
+    saver.converge_execution(
+        LONG_TURN_SESSION_ID, thread_id=long_owner.thread_id, turn_id=long_turn, execution_id=execution_id,
+        items=(*reasoning_items, final), assembly_id=assembly.assembly_id, outcome="completed", turn_status="completed",
+        final_item_id=final.item_id,
+    )
+    return fork_source_id
+
 
 @pytest.fixture(scope="module")
-def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
+def seeded_history_workspace(request: pytest.FixtureRequest) -> tuple[str, str]:
     project_root = Path.cwd().resolve()
     output_root = output_root_for_test(
         Path(request.node.fspath),
@@ -367,14 +403,21 @@ def integration_workspace_root_path(request: pytest.FixtureRequest) -> str:
     )
     # 为长历史浏览器场景在副本上生成逐轮工具调用数据。
     with fixture_catalog_scope():
-        seed_long_rollout_history(workspace_root)
-    return str(workspace_root)
+        fork_source_id = asyncio.run(seed_long_rollout_history(workspace_root))
+    return str(workspace_root), fork_source_id
 
 
 @pytest.fixture(scope="module")
-def history_backyard_home(request: pytest.FixtureRequest) -> Path:
+def integration_workspace_root_path(seeded_history_workspace: tuple[str, str]) -> str:
+    return seeded_history_workspace[0]
+
+
+@pytest.fixture(scope="module")
+def history_backyard_home(request: pytest.FixtureRequest, prepared_developer_tools_package: Path) -> Path:
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
-    return context.backyard_home_for_node(request.node.nodeid)
+    home = context.backyard_home_for_node(request.node.nodeid)
+    seed_developer_tools_package(prepared_developer_tools_package, home)
+    return home
 
 
 @pytest.fixture(scope="module")
@@ -424,6 +467,7 @@ async def browser_backend_client(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["progressive-history", "long-process-window"])
 async def test_rollout_history_around_loading_real_web_chain(
     request: pytest.FixtureRequest,
     browser_backend: tuple[str, Path, ModelStreamReplay],
@@ -432,6 +476,8 @@ async def test_rollout_history_around_loading_real_web_chain(
     web_workbench_assets: Path,
     history_backyard_home: Path,
     prepared_developer_tools_package: Path,
+    scenario: str,
+    seeded_history_workspace: tuple[str, str],
 ) -> None:
     project_root = Path.cwd().resolve()
     chromium_path = (
@@ -445,6 +491,7 @@ async def test_rollout_history_around_loading_real_web_chain(
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     session_id = STATIC_LONG_SESSION_ID
+    _, fork_source_id = seeded_history_workspace
     sessions_dir = Path(integration_workspace_root_path) / ".bkyd" / "sessions"
     resolver = get_session_path_resolver(sessions_dir)
     static_rollout_root = (
@@ -513,7 +560,6 @@ async def test_rollout_history_around_loading_real_web_chain(
     )
     assert session_response.status_code == 200, session_response.text
     port_block = integration_ports_for_file(Path(request.node.fspath))
-    seed_developer_tools_package(prepared_developer_tools_package, history_backyard_home)
     gateway = start_gateway_process(
         workspace_root=Path(browser_backend[1]),
         default_backend_url=browser_backend[0],
@@ -531,12 +577,15 @@ async def test_rollout_history_around_loading_real_web_chain(
         "src/clients/web/src/components/chat/useTranscriptNavigation.ts",
         "src/clients/web/src/components/chat/useTranscriptVirtualScroller.ts",
         "src/clients/web/src/components/chat/turn/TurnActivitySummary.tsx",
+        "src/clients/web/src/components/panels/ChatPanel.tsx",
         "tests/integration/clients/web/rollout_history_progressive_loading.mjs",
+        "tests/integration/clients/web/rollout_process_window.mjs",
     )
     (artifacts / "scenario-source.json").write_text(json.dumps({
         "model_mode":"canonical_history_fixture_without_model_requests",
         "asset_source":"tests/fixtures/workspaces/default_test_workspace + _seed_long_session canonical writer",
         "turns":128,
+        "internal_execution_items": 10_000,
         "sources":{name:hashlib.sha256((project_root / name).read_bytes()).hexdigest() for name in sources},
     }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     result_path = artifacts / "rollout-history-progressive-result.json"
@@ -555,16 +604,17 @@ async def test_rollout_history_around_loading_real_web_chain(
             workspace_id = owner["workspace_id"]
             gateway_id = owner["gateway_id"]
             assert workspace_id == read_workspace_id(browser_backend[1])
-            # Fork 来源同时枚举终端和浏览器资源，复用完整的真实插件装具。
-            await enable_developer_tools_plugins(
-                client, gateway_id=gateway_id, workspace_id=workspace_id,
-                package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
-            )
-            source_point = await client.get(
-                f"/api/v1/sessions/{FORK_SOURCE_SESSION_ID}/fork-source-point",
-                headers={"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id},
-            )
-            assert source_point.status_code == 200, source_point.text
+            if scenario == "progressive-history":
+                # Fork 来源同时枚举终端和浏览器资源，复用完整的真实插件装具。
+                await enable_developer_tools_plugins(
+                    client, gateway_id=gateway_id, workspace_id=workspace_id,
+                    package_version=prepared_developer_tools_package.name, plugin_ids=("terminal", "browser"),
+                )
+                source_point = await client.get(
+                    f"/api/v1/sessions/{fork_source_id}/fork-source-point",
+                    headers={"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id},
+                )
+                assert source_point.status_code == 200, source_point.text
             internal_page = await client.post(
                 f"/api/v1/sessions/{INTERNAL_SESSION_ID}/threads/{resolver.main_thread_id(INTERNAL_SESSION_ID)}/history",
                 headers={"X-Backyard-Target-Gateway-Id": gateway_id, "X-Backyard-Workspace-Id": workspace_id},
@@ -584,13 +634,17 @@ async def test_rollout_history_around_loading_real_web_chain(
                 "BACKYARD_BROWSER_WORKSPACE_ID": workspace_id,
                 "BACKYARD_BROWSER_SESSION_ID": session_id,
                 "BACKYARD_BROWSER_INTERNAL_OWNER": json.dumps({"sessionId":INTERNAL_SESSION_ID,"threadId":resolver.main_thread_id(INTERNAL_SESSION_ID)}),
-                "BACKYARD_BROWSER_FORK_OWNER": json.dumps({"sessionId":FORK_SOURCE_SESSION_ID,"threadId":resolver.main_thread_id(FORK_SOURCE_SESSION_ID)}),
+                "BACKYARD_BROWSER_LONG_TURN_OWNER": json.dumps({
+                    "sessionId": LONG_TURN_SESSION_ID, "threadId": resolver.main_thread_id(LONG_TURN_SESSION_ID),
+                }),
+                "BACKYARD_BROWSER_FORK_OWNER": json.dumps({"sessionId":fork_source_id,"threadId":resolver.main_thread_id(fork_source_id)}),
                 "BACKYARD_BROWSER_OWNER": json.dumps({
                     "workspaceId": workspace_id, "gatewayId": gateway_id,
                     "sessionId": session_id, "threadId": resolver.main_thread_id(session_id),
                 }),
                 "BACKYARD_BROWSER_RESULT_PATH": str(result_path),
                 "BACKYARD_BROWSER_SCREENSHOT_PATH": str(screenshot_path),
+                "BACKYARD_BROWSER_CDP_PORT": str(integration_ports_for_file(context.test_file).port("contrast-cdp")),
                 "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium_path,
             }
         )
@@ -600,7 +654,10 @@ async def test_rollout_history_around_loading_real_web_chain(
                 subprocess.run,
                 [
                     "bun",
-                    "tests/integration/clients/web/rollout_history_progressive_loading.mjs",
+                    "tests/integration/clients/web/" + (
+                        "rollout_process_window.mjs" if scenario == "long-process-window"
+                        else "rollout_history_progressive_loading.mjs"
+                    ),
                 ],
                 cwd=project_root,
                 env=environment,
@@ -619,6 +676,10 @@ async def test_rollout_history_around_loading_real_web_chain(
             f"结果: {result_path}\n截图: {screenshot_path}"
         )
         result = json.loads(result_path.read_text(encoding="utf-8"))
+        if scenario == "long-process-window":
+            assert result["stage"] == "long-process-complete"
+            assert result["pageErrors"] == []
+            return
         assert result["defaultProjectionSafe"] is True
         assert result["detailProjectionSafe"] is True
         assert result["canonicalMixedMessageRestored"] is True

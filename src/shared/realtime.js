@@ -381,7 +381,8 @@ export async function consumeRealtimeEvents(subscription, options) {
       const definition = Object.hasOwn(options.events, value.event)
         ? options.events[value.event] : options.events["*"];
       if (!definition) throw new RealtimeProtocolError(`未注册的实时事件类型: ${value.event}`);
-      definition.handle(definition.decode(value.data, value), value);
+      const handling = definition.handle(definition.decode(value.data, value), value);
+      if (handling) await handling;
       if (options.yieldBetweenEvents) {
         await Promise.resolve();
         if (performance.now() >= deadline) {

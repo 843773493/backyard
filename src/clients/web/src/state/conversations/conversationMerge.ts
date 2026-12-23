@@ -164,9 +164,7 @@ export function mergeConversation(
       || (pending.turnId && persisted.turnId !== pending.turnId)) {
       throw new Error("当前 Turn 投影与 live 对话的 Session/Job/Turn 归属不一致");
     }
-    const priorItems = (persisted.responseItems ?? []).filter(part => part.kind === "context_notice"
-      || part.source?.execution_id && pending.executionId && part.source.execution_id !== pending.executionId);
-    // 已结算的旧执行和上下文标记沿原历史锚点进入当前 Turn。
+    // 已可读成员与仍在生成的正文在消息流投影处按来源交接。
     return {
       ...pending,
       userMessage,
@@ -180,11 +178,11 @@ export function mergeConversation(
       turnItemsView: persisted.turnItemsView,
       sourceViewId: persisted.sourceViewId,
       sourceViewRevision: persisted.sourceViewRevision,
+      activityOutline: persisted.activityOutline,
+      activityStats: persisted.activityStats,
       supplementalInputs: persisted.supplementalInputs,
       rootLogicalItemOrdinal: persisted.rootLogicalItemOrdinal,
-      responseItems: priorItems.length
-        ? priorItems
-        : pending.responseItems,
+      responseItems: persisted.responseItems ?? pending.responseItems,
       turnStatus: TERMINAL_TURN_STATUSES.has(pending.turnStatus ?? "")
         ? pending.turnStatus : persisted.turnStatus,
     };

@@ -22,7 +22,9 @@ import { IConfigurationService } from '../../upstream/src/vs/platform/configurat
 import { toDisposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 import { EditorsOrder, GroupModelChangeKind } from '../../upstream/src/vs/workbench/common/editor.js';
 import { ILogService } from '../../upstream/src/vs/platform/log/common/log.js';
-import { gatewayWorkspaceKey, workspaceRequestKey } from '../../../web/src/api/workspaceIdentity.js';
+import { gatewayWorkspaceKey, workspaceRequestKey, workspaceRequestTargetFromKey } from '../../../web/src/api/workspaceIdentity.js';
+import { observeWorkspaceSessionActivity } from '../../../web/src/hooks/workspace/useWorkspaceSessionActivity.js';
+import { readWorkspaceObservationState, subscribeWorkspaceObservation } from '../../../web/src/hooks/workspace/workspaceObservationLifecycle.js';
 import { workspaceContext } from '../workspace/workspaceContext.js';
 import { threadAttention } from './threadAttention.js';
 import { observeReplyNotifications } from '../notifications/replyNotifications.js';
@@ -52,22 +54,73 @@ class ThreadEditorContribution extends Disposable {
 registerWorkbenchContribution2('backyard.threadEditor', ThreadEditorContribution, WorkbenchPhase.BlockRestore);
 registerWorkbenchContribution2('backyard.threadOutline', ThreadOutlineCreator, WorkbenchPhase.BlockRestore);
 
-/** 编辑器切走时 Pane 会卸载，打开的 Tab 继续复用原正文观察；分屏不增加观察。 */
+/** 工作区活动包含未打开的 Thread。打开的 Tab 另订阅准确的执行与留言摘要。 */
 class ThreadAttentionContribution extends Disposable {
   constructor(@IEditorService editors: IEditorService, @ILogService log: ILogService,
     @IConfigurationService configuration: IConfigurationService) {
     super();
     const observations = new Map<string, { editor: ThreadInput; route: string; stop: () => void }>();
+    const activityStops = new Map<string, () => void>();
     this._register(observeReplyNotifications(configuration, log, key => observations.get(key)?.editor.getName()));
     const sync = () => {
-      const ready = new Set(workspaceContext.getSnapshot().workspaces
-        .filter(workspace => workspace.status === 'ready').map(gatewayWorkspaceKey));
+      const readyWorkspaces = workspaceContext.getSnapshot().workspaces.filter(workspace => workspace.status === 'ready');
+      const ready = new Set(readyWorkspaces.map(gatewayWorkspaceKey));
+      const routes = new Set(readyWorkspaces.map(workspaceRequestKey));
       const open = new Map<string, ThreadInput>();
       for (const { editor } of editors.getEditors(EditorsOrder.SEQUENTIAL)) {
         if (editor instanceof ThreadInput) {
           const key = editor.resource.toString();
           if (!open.has(key) || (editor.owner.gatewayConnectionId && editor === editors.activeEditor)) open.set(key, editor);
+          if (editor.owner.gatewayConnectionId) routes.add(workspaceRequestKey(editor.owner));
         }
+      }
+      for (const [route, stop] of activityStops) {
+        if (routes.has(route)) continue;
+        stop();
+        activityStops.delete(route);
+      }
+      for (const route of routes) {
+        if (activityStops.has(route)) continue;
+        const target = workspaceRequestTargetFromKey(route);
+        const workspaceKey = gatewayWorkspaceKey(target);
+        let release: (() => void) | undefined;
+        const stop = () => {
+          release?.();
+          release = undefined;
+          threadAttention.clearActivity(route);
+        };
+        const observe = () => {
+          if (readWorkspaceObservationState(workspaceKey).paused) {
+            stop();
+            return;
+          }
+          release ??= observeWorkspaceSessionActivity(0, target, {
+            reset: () => threadAttention.clearActivity(route),
+            status: message => log.warn('[工作区会话活动]', route, message),
+            activeThread(thread) {
+              const key = ThreadInput.resourceForOwner({
+                gatewayId: target.gateway_id, workspaceId: target.workspace_id,
+                sessionId: thread.session_id, threadId: thread.thread_id,
+              }).toString();
+              threadAttention.acceptActivity(route, workspaceKey, key, { ...thread, status: 'running' }, false);
+            },
+            event(event) {
+              if (!event.thread_id || !event.session) return;
+              const key = ThreadInput.resourceForOwner({
+                gatewayId: target.gateway_id, workspaceId: target.workspace_id,
+                sessionId: event.session_id, threadId: event.thread_id,
+              }).toString();
+              const active = editors.activeEditor;
+              const document = getActiveDocument();
+              const focused = document.visibilityState === 'visible' && document.hasFocus()
+                && active instanceof ThreadInput && active.resource.toString() === key;
+              threadAttention.acceptActivity(route, workspaceKey, key, event, focused, event.session.title);
+            },
+          });
+        };
+        const unsubscribe = subscribeWorkspaceObservation(workspaceKey, observe);
+        activityStops.set(route, () => { unsubscribe(); stop(); });
+        observe();
       }
       for (const [key, observation] of observations) {
         const editor = open.get(key);
@@ -81,12 +134,8 @@ class ThreadAttentionContribution extends Disposable {
       }
       for (const [key, editor] of open) {
         if (observations.has(key) || (!editor.owner.gatewayConnectionId && !ready.has(gatewayWorkspaceKey(editor.owner)))) continue;
-        const stop = threadAttention.observe(key, editor.owner, () => {
-          const active = editors.activeEditor;
-          const document = getActiveDocument();
-          return document.visibilityState === 'visible' && document.hasFocus()
-            && active instanceof ThreadInput && active.resource.toString() === key;
-        }, message => log.warn('[Thread 正文提醒]', key, message),
+        const stop = threadAttention.observe(key, editor.owner,
+        message => log.warn('[Thread 执行摘要]', key, message),
         message => log.warn('[Thread 留言摘要]', key, message));
         observations.set(key, { editor, route: workspaceRequestKey(editor.owner), stop });
       }
@@ -101,6 +150,7 @@ class ThreadAttentionContribution extends Disposable {
       if (event.kind === GroupModelChangeKind.EDITOR_OPEN || event.kind === GroupModelChangeKind.EDITOR_CLOSE) sync();
     }));
     this._register(toDisposable(() => {
+      for (const stop of activityStops.values()) stop();
       for (const [key, { stop }] of observations) { stop(); threadAttention.acknowledge(key); }
       threadAttention.setCatalogTargets([], () => {});
     }));

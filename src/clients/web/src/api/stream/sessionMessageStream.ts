@@ -1,6 +1,7 @@
-import { defineRealtimeEvent } from "../../../../../shared/realtime.js";
-import { validateTranscriptContextNoticesDTO, validateTranscriptPositionDTO, validateTranscriptSettledDTO } from "../../../../../shared/sseRuntimeValidators.js";
-import { workspaceHeader } from "../http";
+import { defineRealtimeEvent, RealtimeDisconnectedError } from "../../../../../shared/realtime.js";
+import { validateTranscriptContextNoticesDTO, validateTranscriptPositionDTO, validateTranscriptSettledDTO, validateTranscriptSnapshotReferenceDTO } from "../../../../../shared/sseRuntimeValidators.js";
+import { HttpRequestError, isTransientNetworkError, requestJson, unwrapApiData, workspaceHeader } from "../http";
+import type { APIResponse } from "../../types/backend";
 import type { MessageStreamEvent, MessageStreamEventType } from "../../state/messageStream/index";
 import { stringValue } from "../../state/messageStream/state";
 import { isRecord } from "../../utils/jsonDisplay";
@@ -70,6 +71,43 @@ export async function streamThreadTranscript(
       }, data => data.prediction_event_id
         ? options.onSettled(data.job_id, data.prediction_event_id)
         : options.onSettled(data.job_id)),
+      "transcript.snapshot_reference": defineRealtimeEvent((data, frame) => {
+        const ref = data as { turn_id: string; turn_stream_id: string; event_seq: number; job_id?: string | null };
+        if (!validateTranscriptSnapshotReferenceDTO(data) || !Number.isSafeInteger(ref.event_seq)
+          || frame.id !== String(ref.event_seq)) throw new Error("Thread 正文快照引用无效");
+        return ref;
+      }, async ref => {
+        const notices = pendingNotices;
+        pendingNotices = undefined;
+        if (notices && (notices.turn_id !== ref.turn_id || notices.turn_stream_id !== ref.turn_stream_id
+          || notices.event_seq !== ref.event_seq)) throw new Error("Thread 上下文标记与正文快照引用不一致");
+        const query = new URLSearchParams({ thread_id: owner.threadId, turn_stream_id: ref.turn_stream_id, transcript: "true" });
+        const path = `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/turns/${encodeURIComponent(ref.turn_id)}/message-stream/snapshot?${query}`;
+        let data: Record<string, unknown>;
+        try {
+          data = unwrapApiData(await requestJson<APIResponse<Record<string, unknown>>>(port, path, {
+            headers: workspaceHeader(owner.workspaceRequestKey), signal: options.signal,
+          }));
+        } catch (error) {
+          if (isTransientNetworkError(error) || error instanceof HttpRequestError && (error.status === 404 || error.status === 410)) {
+            throw new RealtimeDisconnectedError("Thread 正文快照已失效或暂不可达，需要重新确认当前流", { cause: error, path });
+          }
+          throw error;
+        }
+        if (options.signal.aborted) return;
+        const { session_id, thread_id, turn_id, turn_stream_id, ...payload } = data;
+        if (session_id !== owner.sessionId || thread_id !== owner.threadId
+          || turn_id !== ref.turn_id || turn_stream_id !== ref.turn_stream_id
+          || typeof payload.snapshot_seq !== "number" || payload.snapshot_seq < ref.event_seq) {
+          throw new Error("Thread 正文快照与已观测的流身份或水位不一致");
+        }
+        const snapshot = validateMessageStreamSnapshotPayload(payload);
+        options.onEvent({
+          type: "stream.snapshot", event_id: `snapshot_${ref.turn_stream_id}_${snapshot.snapshot_seq}`,
+          session_id, thread_id, turn_id, turn_stream_id, event_seq: snapshot.snapshot_seq,
+          job_id: ref.job_id ?? undefined, workspace_id: snapshot.workspace_id, execution_id: snapshot.execution_id, payload: snapshot,
+        }, notices);
+      }),
       "*": defineRealtimeEvent((data, frame) => {
         const event = validateMessageStreamEvent(data);
         if (event.session_id !== owner.sessionId || event.thread_id !== owner.threadId
@@ -169,6 +207,7 @@ const MESSAGE_STREAM_EVENT_TYPES = [
     "block.started",
     "block.delta",
     "block.completed",
+    "block.items_committed",
     "tool_call",
     "tool_call.delta",
     "tool_call.completed",

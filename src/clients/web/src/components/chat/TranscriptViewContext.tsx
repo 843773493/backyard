@@ -1,11 +1,14 @@
 import React from "react";
 import type { ThreadSystemNotice } from "../../state/threadStatus";
 import type { TranscriptViewportPosition, TranscriptViewportChangeReason } from "./useTranscriptNavigation";
-import type { DisclosureOverrides, TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
+import type { DisclosureOverrides, ReadingAnchor, TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 import { disclosureKey } from "../../state/timeline/transcriptNodes";
 
 /** Workbench 编辑器的可见性；只控制本地阅读 UI 的后台开销。 */
 export const TranscriptVisibilityContext = React.createContext(true);
+export const TranscriptProcessRetentionContext = React.createContext<
+  ((key: string, open: boolean, reading?: () => ReadonlySet<string>) => { dispose(): void; readingChanged(): void }) | null
+>(null);
 
 /** 当前 Thread 编辑器接收历史过程提示，实时和缓存 Transcript 使用同一个入口。 */
 export const OpenHistoricalNoticeContext = React.createContext<((notice: ThreadSystemNotice) => void) | null>(null);
@@ -18,6 +21,9 @@ export const TranscriptInsertionContext = React.createContext<
 export interface TranscriptView {
   disclosures: DisclosureOverrides;
   setDisclosure: (key: string, value: boolean, defaultValue: boolean) => void;
+  readProcessAnchor: (key: string) => ReadingAnchor | undefined;
+  rememberProcessAnchor: (key: string, anchor: ReadingAnchor) => void;
+  restoreProcessAnchor?: (anchor: ReadingAnchor) => void;
 }
 export const TranscriptViewContext = React.createContext<TranscriptView | null>(null);
 
@@ -35,19 +41,31 @@ export function useTranscriptDisclosure(key: TranscriptNodeKey, defaultValue = f
 /** 当前编辑器的单一展示态 owner；预览也复用此入口，但不写持久默认位置。 */
 export function useTranscriptView(scope: string, initialDisclosures?: DisclosureOverrides,
   onViewStateChange?: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void,
-  capture?: () => TranscriptViewportPosition | undefined) {
+  capture?: () => TranscriptViewportPosition | undefined,
+  initialProcessAnchors?: TranscriptViewportPosition["processAnchors"], restoreProcessAnchor?: TranscriptView["restoreProcessAnchor"]) {
   const [disclosureState, setDisclosureState] = React.useState({scope, values: initialDisclosures ?? {}});
   const lastPosition = React.useRef<TranscriptViewportPosition>({reading_anchor: null, follow_latest: true});
   const disclosures = disclosureState.scope === scope ? disclosureState.values : initialDisclosures ?? {};
   const valuesRef = React.useRef(disclosures);
+  const processAnchors = React.useRef(new Map(Object.entries(initialProcessAnchors ?? {})));
   valuesRef.current = disclosures;
   React.useLayoutEffect(() => {
     lastPosition.current = {reading_anchor: null, follow_latest: true};
     setDisclosureState(previous => previous.scope === scope ? previous : {scope, values: initialDisclosures ?? {}});
   }, [scope, initialDisclosures]);
+  React.useLayoutEffect(() => {
+    processAnchors.current = new Map(Object.entries(initialProcessAnchors ?? {}));
+  }, [scope, initialProcessAnchors]);
+  const readProcessAnchor = React.useCallback((key: string) => processAnchors.current.get(key), []);
+  const rememberProcessAnchor = React.useCallback((key: string, anchor: ReadingAnchor) => {
+    const anchors = processAnchors.current;
+    anchors.delete(key);
+    anchors.set(key, anchor);
+    if (anchors.size > 64) anchors.delete(anchors.keys().next().value!);
+  }, []);
   const publishPosition = React.useCallback((position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {
     lastPosition.current = position;
-    onViewStateChange?.({...position, disclosures: valuesRef.current}, reason);
+    onViewStateChange?.({...position, disclosures: valuesRef.current, processAnchors: Object.fromEntries(processAnchors.current)}, reason);
   }, [onViewStateChange]);
   const setDisclosure = React.useCallback((key: string, value: boolean, defaultValue: boolean) => {
     if ((valuesRef.current[key] ?? defaultValue) === value) return;
@@ -55,9 +73,10 @@ export function useTranscriptView(scope: string, initialDisclosures?: Disclosure
     if (value === defaultValue) delete next[key]; else next[key] = value;
     valuesRef.current = next;
     setDisclosureState({scope, values: next});
-    onViewStateChange?.({...capture?.() ?? lastPosition.current, disclosures: next}, "disclosure");
-  }, [scope, onViewStateChange, capture]);
-  const transcriptView = React.useMemo(() => ({disclosures, setDisclosure}), [disclosures, setDisclosure]);
+    publishPosition(capture?.() ?? lastPosition.current, "disclosure");
+  }, [scope, publishPosition, capture]);
+  const transcriptView = React.useMemo(() => ({disclosures, setDisclosure, readProcessAnchor, rememberProcessAnchor, restoreProcessAnchor}),
+    [disclosures, setDisclosure, readProcessAnchor, rememberProcessAnchor, restoreProcessAnchor]);
   return {transcriptView, publishPosition};
 }
 

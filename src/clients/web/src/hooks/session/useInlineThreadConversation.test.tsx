@@ -40,7 +40,7 @@ const reportPage = (threadId: string, turnId: string) => ({
 function installSessionApiFetchMock(handler: SessionApiFetchHandler) {
   installFetchMock(request => {
     if (!request.path.endsWith("/events")) return handler(request);
-    if (request.path.endsWith("/history/events")) {
+    if (request.path.endsWith("/transcript/events")) {
       if (provideHistoryEvents) return handler(request);
       return new Response(new ReadableStream(), { headers: { "Content-Type": "application/x-ndjson" } });
     }
@@ -244,7 +244,7 @@ test("历史变化通知先确认版本，失败恢复和手动刷新读取完�
       has_before: direction === "tail", before_cursor: direction === "tail" ? "history-cursor" : undefined } : {}),
   });
   installSessionApiFetchMock(({ path, init }) => {
-    if (path.endsWith("/history/events")) return new Response(new ReadableStream({
+    if (path.endsWith("/transcript/events")) return new Response(new ReadableStream({
       start(controller) { events = controller; },
     }), { headers: { "Content-Type": "application/x-ndjson" } });
     const query = JSON.parse(String(init?.body));

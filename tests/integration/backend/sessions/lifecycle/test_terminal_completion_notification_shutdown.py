@@ -101,7 +101,7 @@ async def test_terminal_monitor_failure_blocks_dependencies_then_retries_same_wo
         with workspace_context(selected.workspace_id, selected.workspace_root,
                                session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="终端监控关闭"))
-        record = await selected.workspace_activity_service.append(
+        record = selected.workspace_activity_service.append(
             event_id="terminal-monitor-close", session_id=session.session_id,
             status="completed", summary="原监控失败仍保留活动事实",
         )
@@ -176,7 +176,7 @@ async def test_terminal_monitor_default_deadline_preserves_workspace_until_origi
         with workspace_context(selected.workspace_id, selected.workspace_root,
                                session_catalog=selected.session_catalog):
             session = await selected.session_service.create(SessionCreateRequest(title="终端监控关闭期限"))
-        record = await selected.workspace_activity_service.append(
+        record = selected.workspace_activity_service.append(
             event_id="terminal-monitor-deadline", session_id=session.session_id,
             status="completed", summary="监控到期仍保留原存储与定位",
         )

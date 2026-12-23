@@ -7,13 +7,15 @@ import {
 import {
   applyMessageStreamEvent,
   createMessageStreamState,
-  hasNewMessageStreamOutput,
+  isTerminalStatus,
+  releaseCommittedToolBodies,
   writeMessageStreamCache,
   type MessageStreamState,
 } from "../../state/messageStream/index";
-import { isTerminalStatus } from "../../state/messageStream/state";
+import type { SessionTurnTimeline, TurnRecord } from "../../state/session/turnTimeline";
+import { TERMINAL_TURN_STATUSES } from "../../state/conversations/conversationMerge";
 import { cloneMaps } from "../../state/appStateMaps";
-import { completePendingForJob } from "../../state/conversations";
+import { completePendingForJob, releaseHistoricalBlocks } from "../../state/conversations";
 import { hasSessionOwner } from "../../state/session/sessions";
 import type { SetAppState } from "../contentViewLoaderTypes";
 import {
@@ -26,8 +28,6 @@ type TranscriptListener = {
   update?: (state: MessageStreamState, jobId: string | undefined) => void;
   position?: (position: TranscriptHistoryVersion) => void;
   failure?: (message: string) => void;
-  newOutput?: () => void;
-  settled?: () => void;
   prediction?: (eventId?: string) => void;
 };
 
@@ -38,15 +38,22 @@ type TranscriptOwner = {
 };
 
 // 一个页面对同一目标 Thread 只保留一份实时投影和续点；阅读状态仍属于各个视图。
+const transcriptKey = (port: number, owner: TranscriptOwner) =>
+  JSON.stringify([port, owner.workspaceRequestKey, owner.sessionId, owner.threadId]);
 const observations = new Map<string, {
   add: (listener: TranscriptListener) => () => void;
   restart: () => void;
+  handoff: (turn: TurnRecord) => void;
 }>();
+
+export function handoffTranscriptHistory(port: number, owner: TranscriptOwner, turn: TurnRecord): void {
+  observations.get(transcriptKey(port, owner))?.handoff(turn);
+}
 
 export function observeTranscript(
   port: number, owner: TranscriptOwner, listener: TranscriptListener, reload = false,
 ): () => void {
-  const key = JSON.stringify([port, owner.workspaceRequestKey, owner.sessionId, owner.threadId]);
+  const key = transcriptKey(port, owner);
   const existing = observations.get(key);
   if (existing) {
     if (reload) existing.restart();
@@ -59,7 +66,6 @@ export function observeTranscript(
   let jobId: string | undefined;
   let position: TranscriptHistoryVersion | null = null;
   let failure: string | null = null;
-  let settledJobId: string | undefined;
 
   const publish = (state: MessageStreamState) => {
     current = state;
@@ -97,12 +103,14 @@ export function observeTranscript(
         ? { turnStreamId: current.turnStreamId, afterSeq: current.lastEventSeq }
         : null,
       onDisconnected: error => {
+        if (controller.signal.aborted) return;
         for (const subscriber of listeners) subscriber.prediction?.();
         if (current && !isTerminalStatus(current.streamStatus)) {
           publish({ ...current, connectionStatus: "disconnected", protocolError: errorMessage(error) });
         }
       },
       onHistoryVersion: next => {
+        if (controller.signal.aborted) return;
         position = next;
         if (current && !isTerminalStatus(current.streamStatus)) {
           if (next.active_turn_stream_id === current.turnStreamId) {
@@ -116,15 +124,12 @@ export function observeTranscript(
           subscriber.position?.(next);
         }
       },
-      onSettled: (nextJobId, predictionEventId) => {
-        const newSettlement = settledJobId !== nextJobId;
-        settledJobId = nextJobId;
-        for (const subscriber of listeners) {
-          if (newSettlement) subscriber.settled?.();
-          subscriber.prediction?.(predictionEventId);
-        }
+      onSettled: (_jobId, predictionEventId) => {
+        if (controller.signal.aborted) return;
+        for (const subscriber of listeners) subscriber.prediction?.(predictionEventId);
       },
       onEvent: (event, notices) => {
+        if (controller.signal.aborted) return;
         let source = current;
         if (source?.turnStreamId !== event.turn_stream_id) {
           // 旧流的迟到终态不能结算后继流；只有发布入口或原流快照可以建立新投影。
@@ -147,19 +152,13 @@ export function observeTranscript(
         const contextNotices = missingNotices?.length
           ? [...(priorNotices ?? []), ...missingNotices] : priorNotices;
         if (next === source && contextNotices === source.contextNotices) return;
-        // 新订阅第一次收到的快照只是基线；恢复原订阅时则同已有投影比较。
-        if (source.blocks !== next.blocks && (event.type !== "stream.snapshot" || current)
-          && Array.from(listeners).some(subscriber => subscriber.newOutput)
-          && hasNewMessageStreamOutput(current, next)) {
-          for (const subscriber of listeners) subscriber.newOutput?.();
-        }
         jobId = event.job_id ?? jobId;
-        publish({
+        publish(releaseCommittedToolBodies({
           ...next,
           contextNotices,
           lastEventReceivedAt: (event.type === "tool.started" || event.type === "block.started")
             ? performance.now() : undefined,
-        });
+        }, event.type));
       },
     }).catch(error => {
       if (controller.signal.aborted) return;
@@ -171,13 +170,22 @@ export function observeTranscript(
       for (const subscriber of listeners) subscriber.failure?.(failure);
     });
   }
-  observations.set(key, { add, restart });
+  observations.set(key, { add, restart, handoff(turn) {
+    if (!current?.executionId || !turn.source_view_id || current.turnId !== turn.turn_id || current.executionId !== turn.execution_id) return;
+    if (isTerminalStatus(current.streamStatus) && TERMINAL_TURN_STATUSES.has(turn.status)) {
+      current = null;
+    } else {
+      const next = releaseHistoricalBlocks(current, turn);
+      if (next !== current) publish(next);
+    }
+  } });
   restart();
   return add(listener);
 }
 
 export function useSessionMessageStream({
-  apiPort, sessionId, threadId, workspaceId, observationWorkspaceId = workspaceId, sessionCacheKey, setState, reconcileHistory, reloadNonce = 0,
+  apiPort, sessionId, threadId, workspaceId, observationWorkspaceId = workspaceId, sessionCacheKey, setState, reconcileHistory,
+  historyReady = true, historyTimeline, streams, reloadNonce = 0,
 }: {
   apiPort: number | null;
   sessionId: string | null;
@@ -187,13 +195,40 @@ export function useSessionMessageStream({
   sessionCacheKey: string | null;
   setState: SetAppState;
   reconcileHistory: (position: TranscriptHistoryVersion) => Promise<void>;
+  historyReady?: boolean;
+  historyTimeline?: SessionTurnTimeline | null;
+  streams?: ReadonlyMap<string, MessageStreamState>;
   reloadNonce?: number;
 }) {
   const observationState = useWorkspaceObservationState(observationWorkspaceId);
   const reconcileHistoryRef = useRef(reconcileHistory);
+  const historyReadyRef = useRef(historyReady);
+  const flushHistoryRef = useRef<() => void>();
+  historyReadyRef.current = historyReady;
+  useEffect(() => {
+    if (historyReady) flushHistoryRef.current?.();
+  }, [historyReady]);
   const lastReload = useRef(reloadNonce);
   const [prediction, setPrediction] = useState<{ scope: string; eventId: string }>();
   reconcileHistoryRef.current = reconcileHistory;
+  useEffect(() => {
+    if (apiPort === null || !sessionId || !threadId || !historyReady || !historyTimeline || !streams) return;
+    const owner = { sessionId, threadId, workspaceRequestKey: workspaceId };
+    const settled = [...streams].filter(([, stream]) => {
+      if (stream.sessionCacheKey !== sessionCacheKey || !stream.executionId) return false;
+      const turn = historyTimeline.turnsById[stream.turnId];
+      if (!turn?.source_view_id || turn.execution_id !== stream.executionId) return false;
+      handoffTranscriptHistory(apiPort, owner, turn);
+      return isTerminalStatus(stream.streamStatus) && TERMINAL_TURN_STATUSES.has(turn.status);
+    });
+    if (!settled.length) return;
+    setState(previous => {
+      if (!previous.messageStreamsByTurnStream) return previous;
+      const next = new Map(previous.messageStreamsByTurnStream);
+      for (const [key, stream] of settled) if (next.get(key) === stream) next.delete(key);
+      return next.size === previous.messageStreamsByTurnStream.size ? previous : { ...previous, messageStreamsByTurnStream: next };
+    });
+  }, [apiPort, historyReady, historyTimeline, sessionCacheKey, sessionId, setState, streams, threadId, workspaceId]);
   useEffect(() => {
     setPrediction(undefined);
     if (apiPort === null || !sessionId || !threadId || !sessionCacheKey || observationState.paused) return;
@@ -210,10 +245,10 @@ export function useSessionMessageStream({
         ? previous : { ...previous, status: "Thread 正文未确认：" + message });
     }
     async function reconcile() {
-      if (reconciling) return;
+      if (reconciling || !historyReadyRef.current) return;
       reconciling = true;
       try {
-        while (pendingPosition && !controller.signal.aborted) {
+        while (pendingPosition && historyReadyRef.current && !controller.signal.aborted) {
           const position = pendingPosition;
           pendingPosition = null;
           try {
@@ -226,6 +261,7 @@ export function useSessionMessageStream({
         reconciling = false;
       }
     }
+    flushHistoryRef.current = () => { void reconcile(); };
 
     const release = observeTranscript(apiPort, owner, {
       failure: displayFailure,
@@ -271,6 +307,7 @@ export function useSessionMessageStream({
     }, reload);
     controller.signal.addEventListener("abort", release, { once: true });
     return () => {
+      flushHistoryRef.current = undefined;
       unregister();
       controller.abort();
     };

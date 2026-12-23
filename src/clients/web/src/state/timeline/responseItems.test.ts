@@ -38,6 +38,19 @@ describe("responseItemsToTimelineItems", () => {
       responseSources: [{id: "card", final: true}]});
   });
 
+  it("同一思考 Item 的摘要不会把已经读到的详细思考标为摘要", () => {
+    const detail: TurnResponseItem = {
+      id: "thought", kind: "reasoning", projection: "detail", text: "完整思考",
+      source: { item_id: "thought", message_sequence: 1 },
+    };
+    const summary: TurnResponseItem = {
+      ...detail, kind: "reasoning_summary", projection: "summary", text: "供展示的简述",
+    };
+    const merged = mergeCanonicalItems([detail], [summary]);
+    expect(merged[0]).toMatchObject({ kind: "reasoning", projection: "detail", text: "完整思考" });
+    expect(responseItemsToTimelineItems(merged)[0]).toMatchObject({ partKind: "reasoning", text: "完整思考" });
+  });
+
   it.each(["provider_id", "scoped_id"])("跨思考的 %s 工具结果合入原调用并保留独立来源", (carrier) => {
     const parts: TurnResponseItem[] = [
       {
@@ -78,7 +91,7 @@ describe("responseItemsToTimelineItems", () => {
 
     expect(items.map((item) => item.id)).toEqual([parts[0]!.id, parts[1]!.id, parts[3]!.id]);
     expect(items[0]?.responseSources).toEqual(
-      [parts[0]!, parts[2]!].map(({ id, kind, source, projection, tool_call_id }) => ({ id, kind, source, projection, tool_call_id })),
+      [parts[0]!, parts[2]!].map(({ id, kind, source, projection, tool_call_id, status }) => ({ id, kind, source, projection, tool_call_id, status })),
     );
     expect(items[1]?.responseSources?.[0]?.id).toBe(parts[1]!.id);
     expect(parts.map(part => part.id)).toEqual([

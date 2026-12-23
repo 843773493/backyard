@@ -78,11 +78,11 @@ async def activity_client(
         yield client
 
 
-async def _run_message(
+async def _submit_message(
     client: httpx.AsyncClient,
     session_id: str,
     message: str,
-) -> dict[str, object]:
+) -> str:
     response = await client.post(
         f"/api/v1/sessions/{session_id}/messages",
         json=with_message_run_operation_id({
@@ -91,7 +91,7 @@ async def _run_message(
         }),
     )
     assert response.status_code == 200, response.text
-    return await _wait_for_job_terminal(client, str(response.json()["data"]["job_id"]))
+    return str(response.json()["data"]["job_id"])
 
 
 async def _wait_for_job_terminal(
@@ -135,11 +135,21 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
         ),
     )
     (call_id,) = activity_replay.control.plan_model_calls(completed_session_id, thread_id, cassette.raw["interactions"])
-    completed_job = await _run_message(
-        activity_client,
-        completed_session_id,
-        "ACTIVITY_COMPLETE_PRIVATE_MESSAGE",
-    )
+    activity_replay.control.arm(call_id, "model.response_ready")
+    try:
+        job_id = await _submit_message(activity_client, completed_session_id, "ACTIVITY_COMPLETE_PRIVATE_MESSAGE")
+        await asyncio.to_thread(activity_replay.control.acknowledged, call_id, "model.response_ready", 30)
+        async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream") as response:
+            assert response.status_code == 200
+            frames = response.aiter_lines()
+            active = json.loads(await anext(frames))
+            assert active["event"] == "active_thread"
+            assert active["data"] == {"session_id": completed_session_id, "thread_id": thread_id, "job_id": job_id}
+            ready = json.loads(await anext(frames))
+            assert ready["event"] == "ready"
+    finally:
+        activity_replay.control.release(call_id, "model.response_ready")
+    completed_job = await _wait_for_job_terminal(activity_client, job_id)
     assert completed_job["status"] in {"completed", "succeeded"}
     recorded = json.loads((activity_replay.artifacts / f"{call_id}.json").read_text(encoding="utf-8"))
     assert recorded["identity"]["session_id"] == completed_session_id
@@ -176,9 +186,9 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
         failed_session_id,
     } <= {str(event["session_id"]) for event in events}
 
-    by_session = {str(event["session_id"]): event for event in events}
-    assert by_session[completed_session_id]["status"] == "completed"
-    assert by_session[failed_session_id]["status"] in {"failed", "cancelled"}
+    assert any(event["status"] == "completed" and event["session_id"] == completed_session_id for event in events)
+    failed = next(event for event in events if event["session_id"] == failed_session_id)
+    assert failed["status"] in {"failed", "cancelled"}
     for event in events:
         encoded = json.dumps(event, ensure_ascii=False)
         assert "PRIVATE_MESSAGE" not in encoded
@@ -191,6 +201,8 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
             "status",
             "summary",
             "occurred_at",
+            "thread_id",
+            "job_id",
         }
 
     first_cursor = int(events[0]["event_seq"])
@@ -201,7 +213,8 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
     assert recovered.status_code == 200, recovered.text
     assert all(int(event["event_seq"]) > first_cursor for event in recovered.json()["data"]["items"])
 
-    async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream", params={"after": first_cursor}) as response:
+    before_failure = max(int(event["event_seq"]) for event in events if event["event_seq"] < failed["event_seq"])
+    async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream", params={"after": before_failure}) as response:
         assert response.status_code == 200
         frame = json.loads(await anext(response.aiter_lines()))
         assert frame["event"] == "session_activity"

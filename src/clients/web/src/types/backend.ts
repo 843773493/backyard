@@ -307,6 +307,8 @@ export interface SessionActivity {
   event_seq: number;
   event_id: string;
   session_id: string;
+  thread_id?: string | null;
+  job_id?: string | null;
   status: "completed" | "failed" | "cancelled" | string;
   summary: string;
   occurred_at: string;

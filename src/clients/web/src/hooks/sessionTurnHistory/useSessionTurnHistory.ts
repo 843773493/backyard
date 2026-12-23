@@ -27,11 +27,13 @@ import {
   useInitialTurnLoader,
   useNewerTurnLoader,
   useOlderTurnLoader,
+  type InitialHistoryAnchor,
 } from "./page";
 
 export function useSessionTurnHistory({
   initialBootstrap,
   resumeLoadedWindow,
+  readInitialAnchor,
   apiPort,
   sessionId,
   threadId,
@@ -44,6 +46,7 @@ export function useSessionTurnHistory({
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
   resumeLoadedWindow?: boolean;
+  readInitialAnchor?: () => InitialHistoryAnchor | undefined;
   apiPort: number | null;
   sessionId: string | null;
   threadId?: string;
@@ -98,6 +101,8 @@ export function useSessionTurnHistory({
     () => () => requestScopeController.abort(),
     [requestScopeController],
   );
+  const [confirmedWindow, confirmWindow] = useState<AbortSignal>();
+  const windowReady = apiPort !== null && confirmedWindow === requestScopeController.signal;
   const refreshExecution = useCallback(async (executionId: string) => {
     if (apiPort === null || !sessionId || !sessionCacheKey || requestScopeController.signal.aborted) return;
     const generation = generationRef.current;
@@ -133,6 +138,8 @@ export function useSessionTurnHistory({
       await refreshExecution(position.internal_execution_id);
       return;
     }
+    // 活动帧交付已提交 Item 的精确身份，普通 revision 推进不触发整页读取。
+    if (position.active_turn_stream_id) return;
 
     const anchorTurnId = timeline.hasAfter
       ? timeline.bodyWindowTurnIds?.at(-1) ?? timeline.orderedTurnIds.at(-1)
@@ -230,6 +237,9 @@ export function useSessionTurnHistory({
   useTurnBootstrap({
     initialBootstrap,
     resumeLoadedWindow,
+    readInitialAnchor,
+    requestSignal: requestScopeController.signal,
+    confirmWindow,
     apiPort,
     sessionId,
     threadId,
@@ -280,6 +290,7 @@ export function useSessionTurnHistory({
   const loadMoreContext = useContextNoticeLoader({ apiPort, sessionId, threadId, workspaceId, sessionCacheKey,
     getCurrentTimeline, generationRef, requestSignal: requestScopeController.signal, setState, refreshTurnHistory });
   return {
+    windowReady,
     reconcileTranscriptHistory,
     refreshExecution,
     retainTurnBodies,

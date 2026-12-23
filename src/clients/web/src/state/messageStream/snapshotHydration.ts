@@ -6,6 +6,8 @@ import {
   activityStatusValue,
   blockStatusValue,
   boundedMessageStreamText,
+  committedBlockSource,
+  committedItemAnchor,
   createMessageStreamState,
   defaultedTextValue,
   failureFromValue,
@@ -100,7 +102,7 @@ function lifecycleFromSnapshot(value: MessageStreamLifecycle): MessageStreamLife
 }
 
 function blockFromSnapshot(value: SnapshotBlock): MessageStreamBlock {
-  return {
+  const block: MessageStreamBlock = {
     block_id: value.block_id,
     model_call_id: optionalTextValue(value.model_call_id) ?? null,
     block_index: value.block_index ?? 0,
@@ -116,6 +118,8 @@ function blockFromSnapshot(value: SnapshotBlock): MessageStreamBlock {
     partial: value.partial ?? false,
     ...lifecycleFromSnapshot(value),
   };
+  const historySource = committedBlockSource(block, committedItemAnchor(value.history_anchor));
+  return historySource ? { ...block, text: "", items: [], historySource } : block;
 }
 
 /**

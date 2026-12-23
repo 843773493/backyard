@@ -337,12 +337,14 @@ class RolloutContextReader:
         snapshot: RolloutReadSnapshot,
         chain: ContextChain,
         turn_ids: Iterable[str], *, activity_before: int | None = None,
+        activity_after: int | None = None, activity_around: int | None = None,
         activity_limit: int | None = None, item_ids: tuple[str, ...] | None = None,
         outline: bool = False, include: frozenset[str] | None = None,
         queued_turn_ids: frozenset[str] = frozenset(),
     ) -> dict[str, dict[str, object]]:
         return self._storage.storage.read_turn_projections(
             snapshot, self.context_view_id(chain), turn_ids, activity_before=activity_before,
+            activity_after=activity_after, activity_around=activity_around,
             activity_limit=activity_limit, item_ids=item_ids, outline=outline, include=include,
             queued_turn_ids=queued_turn_ids, frozen_segment=chain.frozen_segment,
         )

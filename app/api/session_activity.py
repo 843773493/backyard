@@ -8,7 +8,9 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
+from app.abstractions.job_service import JobServiceProtocol
 from app.api.deps import (
+    get_job_service,
     get_session_service,
     get_workspace_activity_service,
     verify_local_token,
@@ -18,7 +20,7 @@ from app.protocol.event_stream import (
     EVENT_NO_CACHE_HEADERS,
     encode_event,
 )
-from app.schemas.canonical_params import CanonicalSessionId
+from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
 from app.schemas.internal_v2.session import SessionDTO
 from app.services.business.session_service import SessionService
@@ -36,6 +38,8 @@ class SessionActivityDTO(BaseModel):
     status: str
     summary: str
     occurred_at: str
+    thread_id: CanonicalThreadId | None = None
+    job_id: str | None = None
 
 
 class SessionActivityEventDTO(SessionActivityDTO):
@@ -53,6 +57,8 @@ def _dto(record: WorkspaceActivityRecord) -> SessionActivityDTO:
         status=record.status,
         summary=record.summary,
         occurred_at=record.occurred_at,
+        thread_id=record.thread_id,
+        job_id=record.job_id,
     )
 
 
@@ -85,20 +91,24 @@ async def stream_session_activity(
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[WorkspaceActivityService, Depends(get_workspace_activity_service)],
     sessions: Annotated[SessionService, Depends(get_session_service)],
+    jobs: Annotated[JobServiceProtocol, Depends(get_job_service)],
     after: int | None = Query(default=None, ge=0),
 ):
     return StreamingResponse(
-        _stream_session_activity_events(service, sessions, after=after),
+        _stream_session_activity_events(service, sessions, jobs, after=after),
         media_type="application/x-ndjson",
         headers=EVENT_NO_CACHE_HEADERS,
     )
 
 
 async def _stream_session_activity_events(
-    service: WorkspaceActivityService, sessions: SessionService, *, after: int | None,
+    service: WorkspaceActivityService, sessions: SessionService, jobs: JobServiceProtocol, *, after: int | None,
 ):
     if after is None:
         after = service.latest_cursor()
+        active = jobs.running_thread_jobs()
+        for session_id, thread_id, job_id in active:
+            yield encode_event("active_thread", {"session_id": session_id, "thread_id": thread_id, "job_id": job_id})
         yield encode_event("ready", {"cursor": after})
     async with aclosing(service.stream(after=after)) as stream:
         try:

@@ -62,6 +62,7 @@ from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.rollout.fixture_output import commit_fixture_output
 from tests.support.rollout.view_mutations import mutate_view_members
+from tests.support.workspaces import install_test_workspace_config
 
 
 @pytest.fixture(scope="module")
@@ -354,6 +355,12 @@ async def test_workspace_history_policy_applies_to_all_routes_and_freezes_anchor
 
     sibling_root = origin.workspace.parent / "history-policy-sibling"
     sibling_root.mkdir(exist_ok=True)
+    project_root = Path.cwd()
+    install_test_workspace_config(
+        workspace_root=sibling_root,
+        config_path=project_root / "configs/tests/workspace/default.jsonc",
+        schema_path=project_root / "configs/workspace_schema.jsonc",
+    )
     response = await origin.client.post("/api/gateway/managed-workspaces", json={"root_path": str(sibling_root)})
     response.raise_for_status()
     sibling_id = read_workspace_id(sibling_root)
@@ -626,12 +633,21 @@ async def test_history_user_projection_keeps_canonical_preview_out_of_display_co
             "name": "preview.png",
             "content_type": "image/png",
             "availability": "unavailable",
+            "directory_uri": None,
         }
     ]
     assert "attachments" not in user_payload["metadata"]
     assert "image_url" not in serialized
     assert "data:image" not in serialized
     assert "history-preview-only" not in serialized
+
+    preview = await _load_history(
+        integration_client, session_id, {"include": ["user_preview"], "turns": 1},
+    )
+    assert preview["items"] == []
+    assert preview["summaries"][0]["user_messages"] == page["summaries"][0]["user_messages"]
+    assert preview["summaries"][0]["response_preview"] == ""
+    assert preview["summaries"][0]["response_items"] == []
 
     with session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id):
         checkpoint = await saver.aget_tuple(
@@ -889,7 +905,7 @@ async def test_history_deduplicates_final_checkpoint_reasoning_by_part_ref(
         reasoning_manifest = replace(reasoning_manifest, projection_identity=replace(
             reasoning_manifest.projection_identity,
             model_call_id=model_call_id,
-            block_id="part-shared-reasoning",
+            block_id=f"{model_call_id}:block:part-shared-reasoning",
             block_index=0,
         ))
         history_catalog_copy.execute(
@@ -1013,6 +1029,24 @@ async def test_rollout_history_cursor_windows_are_complete_and_unique(
         {"direction": "after", "cursor": head["next_cursor"], "turns": 4},
     )
     assert [item["ordinal"] for item in after["items"]] == [5, 6, 7, 8]
+
+    outline = await _load_history(
+        integration_client, session_id, {"turns": 20, "include": ["user_preview"]},
+    )
+    assert [item["ordinal"] for item in outline["summaries"]] == list(range(5, 25))
+    assert outline["items"] == []
+    older_outline = await _load_history(
+        integration_client, session_id, {"direction": "before", "cursor": outline["before_cursor"], "turns": 20},
+    )
+    assert [item["ordinal"] for item in older_outline["summaries"]] == [1, 2, 3, 4]
+    assert older_outline["items"] == []
+    assert not older_outline["has_before"]
+    for request_body, expected in (
+        ({"include": ["user_preview", "user"]}, 422),
+        ({"direction": "before", "cursor": outline["before_cursor"], "include": ["user"]}, 400),
+    ):
+        response = await integration_client.post(f"/api/v1/sessions/{session_id}/history", json=request_body)
+        assert response.status_code == expected, response.text
 
 
 @pytest.mark.asyncio
@@ -1427,10 +1461,22 @@ async def test_internal_leading_messages_do_not_create_empty_indexed_turn(
     assert internal_outline["before_cursor"]
     tail_ids = {part["source"]["item_id"] for entry in internal_outline["internal_executions"] for part in entry["response_items"]}
     assert internal_items[0].item_id not in tail_ids
-    earlier_outline = await _load_history(integration_client, session_id, {"direction":"before", "cursor":internal_outline["before_cursor"]})
-    early_ids = {part["source"]["item_id"] for entry in earlier_outline["internal_executions"] for part in entry["response_items"]}
-    assert not early_ids & tail_ids
-    assert {item.item_id for item in internal_items} <= early_ids | tail_ids
+    assert len(tail_ids) <= 100
+    seen_ids = set(tail_ids)
+    page = internal_outline
+    # 独立执行的输入及加入消息也沿同一游标交付。
+    for _ in range(4):
+        if not page["before_cursor"]:
+            break
+        page = await _load_history(integration_client, session_id, {"direction":"before", "cursor":page["before_cursor"]})
+        page_ids = {part["source"]["item_id"] for entry in page["internal_executions"] for part in entry["response_items"]}
+        assert len(page_ids) <= 100
+        # 最前面的内部输入可能只用于模型上下文，没有可展示的 response part。
+        assert page_ids or page["before_cursor"] is None
+        assert not page_ids & seen_ids
+        seen_ids.update(page_ids)
+    assert page["before_cursor"] is None
+    assert {item.item_id for item in internal_items} <= seen_ids
     around_item = await _load_history(integration_client, session_id, {
         "direction":"around", "anchor_item_id":internal_items[1].item_id, "include":["metadata", "internal"],
     })
@@ -1573,7 +1619,7 @@ async def test_history_tool_summary_truncates_long_turn_without_response_400(
         Path(integration_workspace_root_path),
         session_id,
         count=1,
-        tool_count=33,
+        tool_count=60,
     )
 
     summary = await _load_history(
@@ -1597,7 +1643,39 @@ async def test_history_tool_summary_truncates_long_turn_without_response_400(
     assert len(detail_item["tool_summary"]) == 64
     assert detail_item["tool_summary_truncated"] is True
     assert detail_item["detail_truncated"] is True
-    assert len(detail_item["items"]) == 66
+    assert len(detail_item["items"]) == 120
+
+    outline_request = {
+        "turn_ids": ["job-0001"],
+        "include": ["activity_outline", "assistant_text"],
+        "source_view_id": summary["source_view_id"],
+        "source_view_revision": summary["source_view_revision"],
+    }
+
+    def ordinals(page: dict) -> set[int]:
+        parts = page["items"][0]["response_items"]
+        assert len(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode()) <= 512 * 1024
+        positions = {part["source"]["logical_item_ordinal"] for part in parts}
+        assert len(positions) <= 100
+        return positions
+
+    tail = await _load_history(integration_client, session_id, outline_request)
+    assert tail["before_cursor"] and tail["after_cursor"] is None
+    older = await _load_history(integration_client, session_id, {
+        **outline_request, "direction": "before", "cursor": tail["before_cursor"],
+    })
+    assert older["before_cursor"] is None and older["after_cursor"]
+    assert max(ordinals(older)) < min(ordinals(tail))
+    newer = await _load_history(integration_client, session_id, {
+        **outline_request, "direction": "after", "cursor": older["after_cursor"],
+    })
+    assert ordinals(newer) == ordinals(tail)
+    anchor = tail["items"][0]["response_items"][40]
+    around = await _load_history(integration_client, session_id, {
+        **outline_request, "direction": "around", "anchor_item_id": anchor["source"]["item_id"],
+    })
+    assert anchor["source"]["logical_item_ordinal"] in ordinals(around)
+    assert around["before_cursor"] and around["after_cursor"]
 
 
 @pytest.mark.asyncio
@@ -1741,7 +1819,7 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
             history_catalog_copy.execute(
                 "UPDATE turns SET final_message_sequence = 2, final_message_id = 'assistant-tool-0001'"
             )
-            error = "所选 view final 指针与 canonical Turn 不一致"
+            error = "final projection 与 canonical Turn/item 指针不一致"
         else:
             mutate_view_members(history_catalog_copy,
                 "DELETE FROM context_view_items WHERE view_id=? AND item_id IN (SELECT final_item_id FROM turn_records)",
@@ -1759,8 +1837,8 @@ async def test_history_bounded_final_rejects_mismatched_canonical_pointer(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mutation,error", [
     ("UPDATE turn_records SET last_execution_id='missing-execution'", "Turn 与 last execution owner/identity 不一致"),
-    ("UPDATE turn_records SET session_id='foreign-session'", "turns projection 缺少 canonical TurnRecord"),
-    ("UPDATE turn_records SET thread_id='foreign-thread'", "turns projection 缺少 canonical TurnRecord"),
+    ("UPDATE turn_records SET session_id='foreign-session'", "Turn 与 last execution owner/identity 不一致"),
+    ("UPDATE turn_records SET thread_id='foreign-thread'", "Turn 与 last execution owner/identity 不一致"),
     ("UPDATE executions SET session_id='foreign-session'", "Turn 与 last execution owner/identity 不一致"),
     ("UPDATE executions SET thread_id='foreign-thread'", "Turn 与 last execution owner/identity 不一致"),
     ("UPDATE executions SET turn_id='foreign-turn'", "Turn 与 last execution owner/identity 不一致"),
@@ -1816,7 +1894,9 @@ async def test_item_navigation_and_process_details_share_http_snapshot(
     assert {name: outline[name] for name in binding} == binding
     parts = outline["items"][0]["response_items"]
     assert parts
-    assert all(part["projection"] == "summary" for part in parts)
+    assert all(part["projection"] == "summary" for part in parts if not part.get("final"))
+    final, = (part for part in parts if part.get("final"))
+    assert final["projection"] == "detail" and final["text"] and not final.get("truncated")
     assert all(not (part.get("text") or part.get("arguments") or part.get("result"))
                for part in parts if part["kind"] in {"reasoning", "tool_call", "tool_result"})
     ids = list(dict.fromkeys(part["source"]["item_id"] for part in parts))
@@ -1828,6 +1908,19 @@ async def test_item_navigation_and_process_details_share_http_snapshot(
     })
     assert {part["source"]["item_id"] for part in point["items"][0]["response_items"]} == set(selected)
     assert point["next_cursor"] is None and point["before_cursor"] is None and point["after_cursor"] is None
+    exact = {"turn_ids": ["job-0008"], "item_ids": selected,
+             "include": ["text", "reasoning_detail", "tool_call", "tool_result"]}
+    committed = await _load_history(integration_client, session_id, {
+        **exact, "committed_item_revision": binding["source_view_revision"],
+    })
+    assert committed["items"][0]["response_items"] == point["items"][0]["response_items"]
+    future_commit = await integration_client.post(path, json={
+        **exact, "committed_item_revision": binding["source_view_revision"] + 1,
+    })
+    assert future_commit.status_code == 409, future_commit.text
+    for invalid in (exact, {**exact, **binding, "committed_item_revision": binding["source_view_revision"]}):
+        invalid_response = await integration_client.post(path, json=invalid)
+        assert invalid_response.status_code == 422, invalid_response.text
     around = await _load_history(integration_client, session_id, {
         "direction": "around", "anchor_item_id": ids[0], "before_turns": 0, "after_turns": 0,
         "include": ["user", "metadata", "final_response", "internal"],

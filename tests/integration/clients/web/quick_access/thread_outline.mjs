@@ -39,7 +39,30 @@ try {
       const response = await request.response(), body = await response.json(), header = response.headers()['x-request-id'];
       expect(body.request_id).toBeTruthy(); expect(body.request_id).toBe(header);
       read.receipt = { status: response.status(), requestId: body.request_id, header };
+      if (read.body.include?.join(',') === 'user_preview' && response.ok()) {
+        expect(body.data.items ?? []).toEqual([]);
+        expect(body.data.internal_executions ?? []).toEqual([]);
+        expect(body.data.context_notices ?? []).toEqual([]);
+        expect(body.data.summaries.length).toBeLessThanOrEqual(20);
+        for (const summary of body.data.summaries) {
+          expect(summary.response_items ?? []).toEqual([]);
+          expect(summary.response_preview ?? '').toBe('');
+          expect(summary.tool_summary ?? []).toEqual([]);
+          for (const message of summary.user_messages ?? []) {
+            expect([...message.preview].length).toBeLessThanOrEqual(500);
+            expect(message).not.toHaveProperty('content');
+            expect(message).not.toHaveProperty('metadata');
+          }
+        }
+      }
     })().catch(error => responseErrors.push(String(error))));
+  });
+  page.on('requestfailed', request => {
+    const read = historyReads.get(request);
+    if (!read) return;
+    const failure = request.failure()?.errorText;
+    if (failure === 'net::ERR_ABORTED') read.cancelled = true;
+    else responseErrors.push(`${read.path}: ${failure}`);
   });
   const api = async (path, owner, body) => {
     const response = await page.evaluate(async ({ path, owner, body }) => {
@@ -74,7 +97,9 @@ try {
   await command('_workbench.open', resourceUri(empty.session_id, emptyThread));
   await expect(page.locator(threadSelector(empty.session_id, emptyThread)).locator('textarea')).toBeEnabled({ timeout: 30_000 });
   await command('workbench.action.quickOpen', '@');
-  await expect(quick).toContainText(/无匹配项|No matching entries/);
+  await expect.poll(() => result.history.some(read => read.path.endsWith(`/threads/${emptyThread}/history`)
+    && read.body.include?.join(',') === 'user_preview' && read.receipt?.status === 200)).toBe(true);
+  await expect(quick.getByRole('option')).toHaveCount(0);
   await page.keyboard.press('Escape');
   result.emptyThreadOutline = true;
   const session = await api('/api/v1/sessions', owner, { title: '大纲分页验收' });
@@ -119,54 +144,29 @@ try {
   const viewport = pane => pane.locator('[data-virtuoso-scroller]');
   const position = pane => viewport(pane).evaluate(element => {
     const anchor = [...element.querySelectorAll('[data-turn-id]')].find(item => item.getBoundingClientRect().bottom > element.getBoundingClientRect().top);
-    return { top: element.scrollTop, height: element.scrollHeight, anchor: anchor?.dataset.turnId,
+    return { top: element.scrollTop, bottomGap: element.scrollHeight - element.clientHeight - element.scrollTop, anchor: anchor?.dataset.turnId,
       offset: anchor ? element.getBoundingClientRect().top - anchor.getBoundingClientRect().top : 0 };
   });
-  // 只读原持久视图；位置必须由真实滚轮产生，预览不得覆写它。
-  const storedPosition = () => page.evaluate(async key => {
-    if (!(await indexedDB.databases()).some(database => database.name === 'backyard-browser-views')) return null;
-    return new Promise((resolve, reject) => {
-      const opening = indexedDB.open('backyard-browser-views');
-      opening.onerror = () => reject(opening.error);
-      opening.onsuccess = () => {
-        const database = opening.result, transaction = database.transaction('views', 'readonly');
-        const request = transaction.objectStore('views').get(key);
-        transaction.oncomplete = () => { database.close(); resolve(request.result ?? null); };
-        transaction.onabort = () => { database.close(); reject(transaction.error); };
-      };
-    });
-  }, JSON.stringify([owner.gateway_id, 'session', JSON.stringify([owner.gateway_id, owner.workspace_id]), session.session_id, child]));
-  await expect.poll(async () => (await position(secondPane)).top).toBeGreaterThan(100);
-  const originalFirst = await position(firstPane), secondBottom = await position(secondPane);
-  await viewport(secondPane).hover(); await page.mouse.wheel(0, -420);
-  await expect.poll(async () => (await position(secondPane)).top).toBeLessThan(secondBottom.top - 100);
-  const originalSecond = await position(secondPane);
+  // 使用真实滚轮建立原生编辑器位置，稍后切换标签验证 memento 恢复。
+  await viewport(secondPane).hover();
   await expect.poll(async () => {
-    const record = await storedPosition();
-    if (!record?.reading_anchor || record.follow_latest) return false;
-    return viewport(secondPane).evaluate((scroller, anchor) => {
-      const element = [...scroller.querySelectorAll('[data-transcript-node]')]
-        .find(node => node.dataset.transcriptNode === JSON.stringify(anchor.node_key));
-      if (!element) return false;
-      const selector = 'p, pre, li, blockquote, h1, h2, h3, h4, table, img';
-      const blocks = [...element.querySelectorAll(selector)].filter(block => block.closest('[data-transcript-node]') === element
-        && !block.parentElement?.closest(selector)?.closest('[data-transcript-node]')?.isSameNode(element));
-      const bounds = element.getBoundingClientRect(), view = scroller.getBoundingClientRect();
-      const block = (blocks[anchor.content_position.block] ?? element).getBoundingClientRect();
-      const point = block.top + Math.min(anchor.content_position.offset_px,block.height);
-      return bounds.bottom > view.top && bounds.top < view.bottom
-        && Math.abs(point-view.top-anchor.viewport_offset_px) < 2;
-    },record.reading_anchor);
+    const current = await position(secondPane);
+    return current.top > 100 && Math.abs(current.bottomGap) < 2;
   }).toBe(true);
-  const storedBefore = await storedPosition();
-  expect(storedBefore.follow_latest).toBe(false);
+  const originalFirst = await position(firstPane);
+  await expect(async () => {
+    if ((await position(secondPane)).bottomGap <= 100) await page.mouse.wheel(0, -420);
+    await expect.poll(async () => (await position(secondPane)).bottomGap, { timeout: 1000 }).toBeGreaterThan(100);
+  }).toPass({ timeout: 8000 });
+  const originalSecond = await position(secondPane);
+  expect(originalSecond.anchor).toBeTruthy();
   result.phase = 'outline-page-preview';
   const before = result.history.length, writes = result.viewWrites.length;
   await command('workbench.action.quickOpen', '@');
   await expect(quick).toContainText('已载入 20 轮，更早历史未载入');
   await expect(quick).not.toContainText('共同起点');
   await expect(quick).not.toContainText('仅 main 可见');
-  const outlineReads = () => result.history.slice(before).filter(read => read.body.include?.join(',') === 'user,metadata');
+  const outlineReads = () => result.history.slice(before).filter(read => read.body.include?.join(',') === 'user_preview');
   expect(outlineReads()).toHaveLength(1);
   await input.fill('@共同起点');
   await expect(quick).toContainText('加载更早轮次');
@@ -199,13 +199,17 @@ try {
   expect(preview.anchor).not.toBe(originalSecond.anchor);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
   expect(result.viewWrites.length).toBe(writes);
-  expect(await storedPosition()).toEqual(storedBefore);
   await page.keyboard.press('Escape');
   await expect(quick).not.toBeVisible();
   await expect.poll(async () => (await position(secondPane)).anchor).toBe(originalSecond.anchor);
   await expect.poll(async () => Math.abs((await position(secondPane)).offset - originalSecond.offset)).toBeLessThan(2);
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
-  expect(await storedPosition()).toEqual(storedBefore);
+  await command('workbench.action.files.newUntitledFile');
+  await expect(secondPane).not.toBeVisible();
+  await command('_workbench.open', uri);
+  await expect(secondPane.locator('textarea')).toBeEnabled();
+  await expect.poll(async () => (await position(secondPane)).anchor).toBe(originalSecond.anchor);
+  await expect.poll(async () => Math.abs((await position(secondPane)).offset - originalSecond.offset)).toBeLessThan(2);
   result.previewNotPersisted = true;
   result.previewRestored = result.groupsIsolated = true;
 
@@ -223,13 +227,13 @@ try {
   expect((await position(firstPane)).anchor).toBe(originalFirst.anchor);
   result.unloadedTurnAccepted = true;
   result.noBusinessSearch = result.searches.length === 0;
-  await expect.poll(() => responseReads.length).toBe(historyReads.size);
+  await expect.poll(() => responseReads.length + result.history.filter(read => read.cancelled).length).toBe(historyReads.size);
   await Promise.all(responseReads);
   expect(responseErrors).toEqual([]);
   for (const read of result.workspaceRequests) expect(read.targetOwner).toEqual(owner);
   result.preciseChildHistory = result.history.slice(before).every(read => read.path.includes(`/threads/${child}/history`)
     && read.targetOwner.gateway_id === owner.gateway_id && read.targetOwner.workspace_id === owner.workspace_id
-    && read.receipt.requestId === read.receipt.header);
+    && (read.cancelled || read.receipt?.requestId && read.receipt.requestId === read.receipt.header));
   result.threads = { sessionId: session.session_id, main, child };
   result.resourceUri = uri;
 

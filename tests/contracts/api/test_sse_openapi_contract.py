@@ -105,7 +105,7 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "NodeDebugStateDTO", "NodeDebugThreadSummaryDTO", "NodeDebugConfigurationDTO", "NodeDebugConfigurationsSnapshotDTO",
         "ToolTestRunDTO", "ToolTestUnconfirmedDTO",
-        "TranscriptPositionDTO", "TranscriptSettledDTO", "WorkspaceCopyProgress",
+        "TranscriptPositionDTO", "TranscriptSettledDTO", "TranscriptSnapshotReferenceDTO", "WorkspaceCopyProgress",
     }
 
     runtime_schema_path = (

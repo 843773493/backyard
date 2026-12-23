@@ -115,7 +115,7 @@ export interface ConversationView {
     first_item_sequence?: number | null;
     last_item_sequence?: number | null;
   };
-  activityOutline?: {beforeCursor: string | null};
+  activityOutline?: import("../state/session/turnBodyRetention").ActivityOutline;
   /** 原历史详情受预算限制；轮廓补读仍沿同一个 Item 游标。 */
   historyTruncated?: boolean;
   sessionId: string;

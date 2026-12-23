@@ -7,11 +7,17 @@ import type { VirtuosoHandle } from "react-virtuoso";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { errorMessage } from "../../utils/errorMessage";
 import { TranscriptVisibilityContext } from "./TranscriptViewContext";
+import { revealProcessRow } from "./TranscriptProcessRows";
 import { committedTranscriptAnchor, locatedItemNode, persistentTranscriptAnchor, readerAddress, resolveTranscriptNode, transcriptSlotUnavailable, type ChatTranscriptItem } from "./transcriptItems";
 import type { TurnToolResultDTO, TurnMessageLocationDTO, TurnMessageReferenceDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { nodeKey, encodeNode, contextAnchorReference, readingAnchorAt, type ReadingAnchor, type DisclosureOverrides, type TranscriptNodeKey } from "../../state/timeline/transcriptNodes";
 
-export interface TranscriptViewportPosition { reading_anchor: ReadingAnchor | null; follow_latest: boolean; disclosures?: DisclosureOverrides }
+export interface TranscriptViewportPosition {
+  reading_anchor: ReadingAnchor | null;
+  follow_latest: boolean;
+  disclosures?: DisclosureOverrides;
+  processAnchors?: Readonly<Record<string, ReadingAnchor>>;
+}
 export function transcriptNodePosition(node_key: TranscriptNodeKey): TranscriptViewportPosition {
   return { follow_latest: false, reading_anchor: { node_key, content_position: { block: 0, offset_px: 0 }, viewport_offset_px: 0 } };
 }
@@ -151,6 +157,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
       return;
     }
     if (node && "pending" in node && node.pending) node = undefined;
+    if ((!node || node.ancestor) && resolved && revealProcessRow(scroller, anchor.node_key)) return;
     if (!node || node.ancestor && exact) {
       setNavigation(previous => previous?.phase === "loading"
         ? {...previous,phase:"positioning",message:t("chat.turnNavigation.positioning")} : previous);
@@ -254,16 +261,16 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     anchorRef.current=task;setViewportAnchored(true);
   },[followsLatestRef,scrollerRef]);
   React.useLayoutEffect(scheduleAnchorAlignment,[items,navigation,visible,scheduleAnchorAlignment]);
-  React.useEffect(()=>{
+  React.useLayoutEffect(()=>{
     const scroller=scrollerRef.current;
-    if(!scroller||!anchorRef.current||typeof ResizeObserver==="undefined")return;
+    if(!scroller||!visible||typeof ResizeObserver==="undefined")return;
     const observer=new ResizeObserver(scheduleAnchorAlignment);
     observer.observe(scroller);
     scroller.querySelectorAll<HTMLElement>(".chat-virtual-item").forEach(element=>observer.observe(element));
     const mutations=new MutationObserver(scheduleAnchorAlignment);
     mutations.observe(scroller,{childList:true,subtree:true,attributeFilter:["data-transcript-pending"]});
     return()=>{observer.disconnect();mutations.disconnect();};
-  },[items,viewportAnchored,scrollerRef,scheduleAnchorAlignment]);
+  },[items,visible,scrollerRef,scheduleAnchorAlignment]);
   React.useEffect(() => {
     const task = anchorRef.current;
     if (!visible || !task) return;

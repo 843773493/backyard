@@ -40,6 +40,7 @@ from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
+    TranscriptSnapshotReferenceDTO,
 )
 from app.schemas.internal_v2.node_debug import (
     NodeDebugConfigurationDTO,
@@ -97,6 +98,7 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         TranscriptContextNoticesDTO,
         TranscriptPositionDTO,
         TranscriptSettledDTO,
+        TranscriptSnapshotReferenceDTO,
         NavigationSnapshotDTO,
         WorkspaceCopyProgress,
         WorkspaceResourceChangesDTO,

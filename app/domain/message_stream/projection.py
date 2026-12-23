@@ -101,6 +101,17 @@ def apply_event(
             {**call, **anchors} if (anchors := anchors_by_call.get(call["tool_call_id"])) else call
             for call in state.get("tool_calls", ())
         ]
+    elif event_type == "block.items_committed":
+        next_state = dict(state)
+        view = {"view_id": payload["view_id"], "view_revision": payload["view_revision"]}
+        anchors = {(item["block_id"], item["model_call_id"], item["block_index"]): item["item_id"]
+                   for item in payload["items"]}
+        next_state["blocks"] = [
+            {**block, "history_anchor": {**view, "item_id": item_id}}
+            if block["status"] == "completed" and not block.get("partial") and (item_id := anchors.get((
+                block["block_id"], block.get("model_call_id"), block.get("block_index"),
+            ))) else block for block in state.get("blocks", ())
+        ]
     else:
         next_state = _clone_json_tree(dict(source_state))
     if event_type == "stream.opened":

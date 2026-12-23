@@ -75,10 +75,10 @@ export function observeReplyNotifications(
     publish();
   }
 
-  subscriptions.add(threadAttention.onDidSessionBecomeUnread(key => {
+  subscriptions.add(threadAttention.onDidSessionBecomeUnread(({ key, title: sessionTitle }) => {
     const { enabled, sound } = readReplyNotifications(configuration);
     if (!enabled) return;
-    const body = titleForThread(key);
+    const body = titleForThread(key) ?? sessionTitle;
     if (!body) return;
     const title = t('navigation.activity.replyReady');
     if (desktop) {

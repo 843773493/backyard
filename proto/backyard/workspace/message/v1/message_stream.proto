@@ -156,6 +156,19 @@ message CommittedToolItems {
   repeated Item items = 3;
 }
 
+message CommittedBlockItems {
+  message Item {
+    string block_id = 1;
+    string item_id = 2;
+    string model_call_id = 3;
+    optional int32 block_index = 4;
+  }
+
+  string view_id = 1;
+  int64 view_revision = 2;
+  repeated Item items = 3;
+}
+
 message ToolCall {
   string tool_call_id = 1;
   string tool_name = 2;
@@ -281,6 +294,7 @@ message MessageBlockSnapshot {
   google.protobuf.Timestamp updated_at = 16;
   google.protobuf.Timestamp completed_at = 17;
   optional backyard.common.v1.ActivityTiming activity_timing = 18;
+  optional ToolItemAnchor history_anchor = 19;
 }
 
 message ToolExecutionSnapshot {
@@ -454,5 +468,6 @@ message MessageStreamEvent {
     Activity activity = 39;
     ModelUsage model_usage = 40;
     CommittedToolItems tool_items_committed = 41;
+    CommittedBlockItems block_items_committed = 42;
   }
 }

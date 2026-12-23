@@ -1,6 +1,98 @@
 import type { SessionTurnTimeline, TurnRecord } from "./turnTimeline";
 import type { InternalExecutionRecord } from "./internalExecutionHistory";
 import { TERMINAL_TURN_STATUSES } from "../conversations/conversationMerge";
+import type { TurnHistoryPage, TurnResponseItem } from "../../types/backend";
+
+const bodyEncoder = new TextEncoder();
+const bodyBytesByPart = new WeakMap<object, number>();
+export type ProcessPart = { item: string; bytes: number; itemId?: string; ordinal?: number };
+export type ProcessUsage = ReadonlyMap<string, ReadonlyMap<string, ProcessPart>>;
+export type ProcessEviction = ReadonlyMap<string, ReadonlySet<string>>;
+
+function bodyIdentity(view: string, revision: number, itemId: string): string {
+  return JSON.stringify([view, revision, itemId]);
+}
+
+/** 只计量已确认可读的正文。流式块及尚无 canonical ID 的载体仍由活动投影持有。 */
+export function measureProcessBodies(turns: Iterable<TurnRecord | null | undefined>,
+  executions: readonly InternalExecutionRecord[]): ProcessUsage {
+  const usage = new Map<string, Map<string, ProcessPart>>();
+  const measure = (process: string, part: Omit<ProcessPart, "bytes">, id: string, source: object, body: readonly unknown[]) => {
+    if (body.every(value => value == null || value === "")) return;
+    let measured = usage.get(process);
+    if (!measured) usage.set(process, measured = new Map());
+    let bytes = bodyBytesByPart.get(source);
+    if (bytes === undefined) {
+      bytes = bodyEncoder.encode(JSON.stringify(body)).byteLength;
+      bodyBytesByPart.set(source, bytes);
+    }
+    if ((measured.get(id)?.bytes ?? -1) < bytes) measured.set(id, { ...part, bytes });
+  };
+  const record = (process: string, view: string, revision: number, parts: readonly (TurnResponseItem & { bodyEvicted?: true })[]) => {
+    for (const part of parts) {
+      const itemId = part.source.item_id;
+      if (!itemId || part.bodyEvicted || part.kind === "context_notice") continue;
+      const item = bodyIdentity(view, revision, itemId);
+      measure(part.final || part.kind === "final_text" ? "fixed" : process,
+        { item, itemId, ordinal: part.source.logical_item_ordinal ?? undefined }, part.id, part,
+        [part.text, part.content, part.arguments, part.result]);
+    }
+  };
+  for (const turn of turns) {
+    if (!turn?.source_view_id || turn.source_view_revision == null) continue;
+    const key = `turn:${turn.turn_id}`;
+    record(key, turn.source_view_id, turn.source_view_revision, turn.response_items ?? []);
+    for (const user of turn.user_messages ?? []) {
+      const item = JSON.stringify([turn.source_view_id, turn.source_view_revision, user.supplement_item_id ?? user.message_id]);
+      measure("fixed", { item }, user.message_id, user, "content" in user ? [user.content, user.attachments] : [user.preview]);
+    }
+    if ("items" in turn) for (const event of turn.items ?? []) {
+      const item = JSON.stringify([turn.source_view_id, turn.source_view_revision, event.event_id]);
+      measure(key, { item }, event.event_id, event, [event]);
+    }
+  }
+  for (const execution of executions) {
+    if (!execution.sourceViewId || execution.sourceViewRevision == null) continue;
+    record(`execution:${execution.execution_id}`, execution.sourceViewId, execution.sourceViewRevision, execution.response_items);
+  }
+  return usage;
+}
+
+export type ActivityPageDirection = "tail" | "around" | "before" | "after";
+type OutlineSlice = { first: number; last: number; before: string | null; after: string | null };
+export type ActivityOutline = {
+  beforeCursor: string | null;
+  afterCursor?: string | null;
+  slices?: OutlineSlice[];
+};
+
+/** 过程窗口以相邻两页为限，使用保留页自身的双向游标。 */
+export function keepActivityWindow<Part extends TurnResponseItem>(
+  current: ActivityOutline | undefined, page: TurnHistoryPage, direction: ActivityPageDirection,
+  incoming: readonly TurnResponseItem[], combined: Part[],
+): { activityOutline: ActivityOutline; response_items: Part[] } {
+  const positions = incoming.flatMap(part => part.kind !== "context_notice" && part.source.logical_item_ordinal != null
+    ? [part.source.logical_item_ordinal] : []);
+  const before = page.before_cursor ?? null, after = page.after_cursor ?? null;
+  if (!positions.length) {
+    const activityOutline = current
+      ? { ...current, ...(direction === "after" ? { afterCursor: after } : { beforeCursor: before }) }
+      : { beforeCursor: before, ...(after ? { afterCursor: after } : {}) };
+    return { activityOutline, response_items: combined };
+  }
+  const slice = { first: Math.min(...positions), last: Math.max(...positions), before, after };
+  const previous = current?.slices ?? [];
+  const slices = direction === "before" ? [slice, ...previous].slice(0, 2)
+    : direction === "after" ? [...previous, slice].slice(-2) : [slice];
+  const first = slices[0], last = slices[slices.length - 1];
+  const discardOutside = direction === "around" || direction === "tail" && before !== null || previous.length >= 2;
+  const response_items = !discardOutside ? combined : combined.filter(part => {
+    const ordinal = part.source.logical_item_ordinal;
+    return part.kind === "context_notice" || part.final || part.kind === "final_text" || ordinal == null
+      || first.first <= ordinal && ordinal <= last.last;
+  });
+  return { activityOutline: { beforeCursor: first.before, afterCursor: last.after, slices }, response_items };
+}
 
 /** 这是前端正文占位记录，不是后端摘要；身份、版本和排序坐标仍来自实际读取。 */
 function withoutBody(turn: TurnRecord): TurnRecord {
@@ -40,13 +132,92 @@ export function compactTurnBodies(timeline: SessionTurnTimeline): SessionTurnTim
     detailAccessOrder: timeline.detailAccessOrder.filter(id => !evicted.has(id)) } : timeline;
 }
 
+/** 过程已由历史 owner 提交时，只回收可从该来源重读的成员。 */
+export function releaseTurnProcess<Turn extends TurnRecord>(turn: Turn, processKeys?: ReadonlySet<string>, items?: ProcessEviction): Turn {
+  if (!turn.source_view_id || turn.bodyEvicted) return turn;
+  const key = `turn:${turn.turn_id}`;
+  const parts = turn.response_items ?? [];
+  const releaseAll = !items && (!processKeys || processKeys.has(key)) || processKeys?.has(key);
+  const selected = items?.get(key);
+  if (!releaseAll && !selected) return turn;
+  const kept = releaseAll
+    ? parts.filter(part => !part.source.item_id || part.kind === "context_notice" || part.final || part.kind === "final_text")
+    : evictProcessParts(parts, turn.source_view_id, turn.source_view_revision, selected!);
+  if (!releaseAll && kept === parts) return turn;
+  if (releaseAll && !turn.activityOutline && kept.length === parts.length && !turn.thinking_blocks?.length
+    && !("assistant_text" in turn && turn.assistant_text?.length)
+    && !("items" in turn && turn.items?.length)) return turn;
+  return { ...turn, response_items: kept, ...(releaseAll ? { activityOutline: undefined } : {}), thinking_blocks: [],
+    ...("assistant_text" in turn ? { assistant_text: [] } : {}), ...("items" in turn ? { items: [] } : {}) };
+}
+
+export function releaseExecutionProcesses(executions: readonly InternalExecutionRecord[],
+  processKeys?: ReadonlySet<string>, items?: ProcessEviction): InternalExecutionRecord[] {
+  return executions.map(execution => {
+    const key = `execution:${execution.execution_id}`;
+    if (!items && !processKeys || processKeys?.has(key)) return compactInternalExecutionBodies([execution], [], new Set(), false)[0];
+    const selected = items?.get(key);
+    if (!selected) return execution;
+    const response_items = evictProcessParts(execution.response_items, execution.sourceViewId, execution.sourceViewRevision, selected);
+    return response_items === execution.response_items ? execution : { ...execution, response_items };
+  });
+}
+
+export function releaseProcessBodies(timeline: SessionTurnTimeline, processKeys?: ReadonlySet<string>, items?: ProcessEviction): SessionTurnTimeline {
+  let turnsById = timeline.turnsById;
+  let summaryTurnsById = timeline.summaryTurnsById;
+  for (const id of timeline.orderedTurnIds) {
+    const current = turnsById[id];
+    const next = releaseTurnProcess(current, processKeys, items);
+    if (next !== current) {
+      if (turnsById === timeline.turnsById) turnsById = { ...turnsById };
+      turnsById[id] = next;
+    }
+    const summary = summaryTurnsById[id];
+    if (summary) {
+      const nextSummary = summary === current ? next : releaseTurnProcess(summary, processKeys, items);
+      if (nextSummary !== summary) {
+        if (summaryTurnsById === timeline.summaryTurnsById) summaryTurnsById = { ...summaryTurnsById };
+        summaryTurnsById[id] = nextSummary;
+      }
+    }
+  }
+  const internalExecutions = releaseExecutionProcesses(timeline.internalExecutions, processKeys, items);
+  const latestTurn = timeline.latestTurn && releaseTurnProcess(timeline.latestTurn, processKeys, items);
+  if (turnsById === timeline.turnsById && summaryTurnsById === timeline.summaryTurnsById && latestTurn === timeline.latestTurn
+    && internalExecutions.every((execution, index) => execution === timeline.internalExecutions[index])) return timeline;
+  return { ...timeline, turnsById, summaryTurnsById, latestTurn, internalExecutions };
+}
+
+function evictProcessParts(parts: TurnResponseItem[], view: string | undefined, revision: number | undefined,
+  selected: ReadonlySet<string>): TurnResponseItem[] {
+  if (!view || revision == null) return parts;
+  let changed = false;
+  const next = parts.map(part => {
+    const id = part.source.item_id;
+    if (!id || part.bodyEvicted || part.final || part.kind === "final_text" || part.kind === "context_notice"
+      || !selected.has(bodyIdentity(view, revision, id))) return part;
+    changed = true;
+    return withoutItemPayload(part);
+  });
+  return changed ? next : parts;
+}
+
+function withoutItemPayload(part: TurnResponseItem): TurnResponseItem {
+  const { text: _text, content: _content, arguments: _arguments, result: _result, ...metadata } = part;
+  return { ...metadata, projection: "summary", bodyEvicted: true };
+}
+
 /** item 是无 Turn 执行的正文释放单位；同 execution 的其它 item 不因可见一项而驻留。 */
 export function compactInternalExecutionBodies(executions: readonly InternalExecutionRecord[],
-  retainedItemIds: readonly string[], activeJobs: ReadonlySet<string> = new Set()): InternalExecutionRecord[] {
+  retainedItemIds: readonly string[], activeJobs: ReadonlySet<string> = new Set(),
+  retainLiveTail = true): InternalExecutionRecord[] {
   const retainedItems = new Set(retainedItemIds);
   return executions.map(execution => {
+    // 合页先于虚拟列表上报新范围。已分页的过程由自己的窗口、共享预算和折叠期限回收。
+    if (retainLiveTail && execution.activityOutline) return execution;
     let retained = retainedItems;
-    if (execution.status === "unknown" || activeJobs.has(execution.job_id)) {
+    if (retainLiveTail && (execution.status === "unknown" || activeJobs.has(execution.job_id))) {
       // 这里全部是已提交且不可变的 canonical item；活动执行也只保留最近两项，
       // 不让一个仍在执行的 job 把数千个已完成 item 的正文全部钉在内存里。
       const recent: Array<{ id: string; ordinal: number }> = [];
@@ -64,12 +235,14 @@ export function compactInternalExecutionBodies(executions: readonly InternalExec
     let changed = false;
     const response_items = execution.response_items.map(part => {
       // context notice 本来就只有来源 metadata；正文始终由 inspect 按需读取。
-      if (part.kind === "context_notice" || part.bodyEvicted || retained.has(part.source.item_id ?? "")) return part;
+      if (part.kind === "context_notice" || part.bodyEvicted || retained.has(part.source.item_id ?? "")
+        || !retainLiveTail && (!part.source.item_id || part.final || part.kind === "final_text")) return part;
       changed = true;
       // 只释放正文，结果、终态和来源仍是工具行与阅读定位所需的真实事实。
-      const { text: _text, content: _content, arguments: _arguments, result: _result, ...metadata } = part;
-      return { ...metadata, projection: "summary" as const, bodyEvicted: true as const };
+      return withoutItemPayload(part);
     });
-    return changed ? { ...execution, activityOutline: undefined, response_items } : execution;
+    return changed || execution.activityOutline
+      ? { ...execution, activityOutline: undefined, response_items }
+      : execution;
   });
 }

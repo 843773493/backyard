@@ -25,6 +25,7 @@ import {
   writeTurnTimelineCache,
 } from "./turnTimeline";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
+import { releaseProcessBodies } from "./turnBodyRetention";
 
 const SESSION_ID = "ses_turns";
 const THREAD_ID = "thr_018f0000000070008000000000000001";
@@ -43,11 +44,47 @@ test("Item 片段与迟到轮廓保留其它正文和主游标，旧快照不能
   const enriched = applyHistoryFragment(timeline, {...page, before_cursor:null, after_cursor:null,
     items:[{...original,response_items:[part(2,"detail")]}]});
   const outlined = applyHistoryFragment(enriched,{...page,before_cursor:"outline-before",
-    items:[{...original,response_items:[part(1,"summary"),part(2,"summary")]}]},true);
+    items:[{...original,response_items:[part(1,"summary"),part(2,"summary")]}]},"tail");
   expect(outlined.turnsById.process.response_items).toEqual([part(1,"detail"),part(2,"detail")]);
-  expect(outlined.turnsById.process.activityOutline).toEqual({beforeCursor:"outline-before"});
+  expect(outlined.turnsById.process.activityOutline).toMatchObject({beforeCursor:"outline-before"});
   expect([outlined.beforeCursor,outlined.afterCursor]).toEqual(["main-before","main-after"]);
   expect(applyHistoryFragment(outlined,{...page,source_view_revision:0})).toBe(outlined);
+});
+
+test("轮廓补回首读因预算截空的工具间正文，后续历史页保留正文和原顺序", () => {
+  const source = (ordinal: number) => ({
+    item_id: `item-${ordinal}`, message_sequence: ordinal, logical_item_ordinal: ordinal,
+  });
+  const tool = (ordinal: number): TurnResponseItem => ({
+    id: `item-${ordinal}`, kind: "tool_call", projection: "summary", tool_call_id: `tool-${ordinal}`,
+    tool_name: "read_file", source: source(ordinal),
+  });
+  const clipped: TurnResponseItem = {
+    id: "item-2", kind: "text", projection: "detail", text: "", truncated: true, final: false, source: source(2),
+  };
+  const turn = { ...detail("process", 1), response_items: [tool(1), clipped, tool(3)] };
+  const page = { thread_id: THREAD_ID, source_view_id: turn.source_view_id,
+    source_view_revision: turn.source_view_revision, projection_epoch: 1, items: [turn],
+    before_cursor: "main-before", has_before: true };
+  const initial = applyTurnHistoryPage(createSessionTurnTimeline(SCOPE_KEY), page, "around");
+  const rows = (timeline: typeof initial) =>
+    responseItemsToTimelineItems(timeline.turnsById.process.response_items ?? []);
+  expect(rows(initial).map(item => item.kind)).toEqual(["aggregated_tool", "aggregated_tool"]);
+
+  const text = "端到端测试已经通过。";
+  const full = { ...clipped, projection: "summary" as const, text, truncated: false };
+  const outline = { ...page, items: [{ ...turn, response_items: [full] }], before_cursor: null };
+  const enriched = applyHistoryFragment(initial, outline, "tail");
+  const delayed = applyHistoryFragment(enriched, {
+    ...outline, items: [{ ...turn, response_items: [{ ...full, text: "" }] }],
+  }, "tail");
+  const refreshed = applyTurnHistoryPage(delayed, page, "details");
+  for (const timeline of [enriched, delayed, refreshed]) {
+    expect(rows(timeline).map(item => item.kind)).toEqual(["aggregated_tool", "aggregated_text", "aggregated_tool"]);
+    expect(rows(timeline)[1]).toMatchObject({ text });
+    expect(timeline.turnsById.process.response_items?.[1]).toEqual(full);
+    expect(timeline.beforeCursor).toBe("main-before");
+  }
 });
 
 test("正文窗口释放远处摘要和详情，保留身份与游标；同版本补读可恢复正文", () => {
@@ -117,6 +154,17 @@ test("同一 execution 按 item 释放正文，定点补读只恢复可视 item 
   expect(stale.error).toContain("正文补读未应用");
   expect(stale.loadingBefore && stale.loadingAfter).toBe(true);
   expect(stale.internalExecutions).toBe(compacted.internalExecutions);
+
+  const outline = (items: TurnResponseItem[], before_cursor: string, after_cursor: string | null) => ({
+    ...page, before_cursor, after_cursor, internal_executions: [{ ...execution, response_items: items }],
+  });
+  const tail = store(applyHistoryFragment(compacted, outline(execution.response_items.slice(8), "before-tail", null), "tail"));
+  const before = store(applyHistoryFragment(tail, outline(execution.response_items.slice(4, 8), "before-page", "after-page"), "before"));
+  expect(before.internalExecutions[0].activityOutline).toMatchObject({ beforeCursor: "before-page", afterCursor: null });
+  expect(before.internalExecutions[0].response_items.find(part => part.id === "part-4")).toEqual(execution.response_items[4]);
+  const folded = store(releaseProcessBodies(before, new Set(["execution:execution-body"])));
+  expect(folded.internalExecutions[0].activityOutline).toBeUndefined();
+  expect(folded.internalExecutions[0].response_items.every(part => part.bodyEvicted)).toBe(true);
 });
 
 function summary(

@@ -83,7 +83,7 @@ class ThreadOutline extends Disposable implements IOutline<ThreadOutlineEntry> {
       const { owner } = this.target.input;
       const page = await loadSessionHistory(0, owner.sessionId, {
         direction: this.cursor && !this.restart ? 'before' : 'tail',
-        cursor: this.restart ? undefined : this.cursor, turns: PAGE_TURNS, include: ['user', 'metadata'],
+        cursor: this.restart ? undefined : this.cursor, turns: PAGE_TURNS, include: ['user_preview'],
       }, owner.workspaceKey, this.controller.signal, owner.threadId);
       if (!this.isCurrent()) return;
       if (page.thread_id !== owner.threadId) throw new Error(t('quickAccess.outline.ownerMismatch'));

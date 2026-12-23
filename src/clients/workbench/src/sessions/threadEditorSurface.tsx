@@ -62,6 +62,8 @@ export class ThreadEditorSurface {
   private previewGeneration = 0;
   private disclosures?: DisclosureOverrides;
   captureDisclosures(): DisclosureOverrides | undefined { return this.disclosures; }
+  private processAnchors?: TranscriptViewportPosition['processAnchors'];
+  captureProcessAnchors(): TranscriptViewportPosition['processAnchors'] { return this.processAnchors; }
   private previewPosition?: TranscriptViewportPosition;
   private pendingNavigation?: { position: TranscriptViewportPosition; preview: boolean };
   constructor(container: HTMLElement, private readonly input: ThreadInput, private readonly editors: IEditorService, visible: boolean,
@@ -75,8 +77,10 @@ export class ThreadEditorSurface {
     private readonly onSelectionChange: (reason: EditorPaneSelectionChangeReason) => void,
     private readonly initialSession?: Session,
     private readonly presentation?: ReturnType<ThreadInput['getPresentation']>,
-    private readonly initialDisclosures?: DisclosureOverrides) {
+    private readonly initialDisclosures?: DisclosureOverrides,
+    private readonly initialProcessAnchors?: TranscriptViewportPosition['processAnchors']) {
     this.disclosures = initialDisclosures;
+    this.processAnchors = initialProcessAnchors;
     const mcp = instantiation.invokeFunction(accessor => accessor.get(IMcpService));
     if (!(mcp instanceof WorkspaceMcpService)) throw new Error(t('workbench.mcp.sharedOwnerRequired'));
     this.mcp = mcp;
@@ -91,6 +95,10 @@ export class ThreadEditorSurface {
     this.itemActions = instantiation.createInstance(ChatItemActions);
     const layout = instantiation.invokeFunction(accessor => accessor.get(ILayoutService));
     this.surface = new ReactSurface(container, [...productStyles, viewStyle], message => this.log.error(message), layout);
+    const document = container.ownerDocument;
+    const visibilityChanged = () => this.render();
+    document.addEventListener('visibilitychange', visibilityChanged);
+    this.bindings.add(toDisposable(() => document.removeEventListener('visibilitychange', visibilityChanged)));
     this.bindings.add(bindComposerTextMenu(instantiation, this.surface.content, () => this.draft?.recallRecent));
     this.active = visible; this.render();
   }
@@ -107,6 +115,8 @@ export class ThreadEditorSurface {
       ? { kind: 'viewport', position: { ...this.location?.position, ...position } }
       : this.location;
   }
+  private readonly readViewportPosition = () => this.pendingNavigation?.position ?? this.previewPosition
+    ?? (this.location?.kind === 'viewport' ? this.location.position : undefined);
   revealLocation(location: ThreadLocation, reason = EditorPaneSelectionChangeReason.NAVIGATION): void {
     this.clearFindMatch();
     // 在真正跳转前刷新来源位置；预览期间使用已捕获的原位置。
@@ -153,7 +163,15 @@ export class ThreadEditorSurface {
     if (position) this.onPositionChange(position, 'layout');
     this.render();
   };
-  setVisible(visible: boolean): void { if (!visible) { this.itemMenu.hide(); this.modelPicker.hide(); } this.active = visible; this.render(); }
+  setVisible(visible: boolean): void {
+    if (!visible && this.active) {
+      this.location = this.captureLocation();
+      this.itemMenu.hide();
+      this.modelPicker.hide();
+    }
+    this.active = visible;
+    this.render();
+  }
   captureViewState(): IDisposable {
     const position = this.requireViewport().capture();
     this.previewPosition = position;
@@ -190,7 +208,7 @@ export class ThreadEditorSurface {
     this.draft = controller;
     if (controller && this.configurationControl) this.focusConfigurationControl(this.configurationControl);
   };
-  private readonly onViewportReady = (controller: ThreadViewportController | undefined) => {
+  private readonly onViewportReady = (controller: ThreadViewportController | undefined, resumed?: boolean) => {
     this.viewport = controller;
     if (!controller) return;
     if (this.pendingNavigation) {
@@ -198,6 +216,7 @@ export class ThreadEditorSurface {
       if (!preview) controller.showConversation();
       controller.navigate(position, preview);
     } else if (this.findMatch || this.location?.kind === 'message') controller.showConversation();
+    else if (resumed && this.location?.kind === 'viewport') controller.navigate(this.location.position, true);
     else if (!this.location) {
       const position = controller.capture();
       if (position) this.onPositionChange(position, 'layout');
@@ -205,6 +224,7 @@ export class ThreadEditorSurface {
   };
   private readonly onPositionChange = (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => {
     if (position.disclosures) this.disclosures = position.disclosures;
+    if (position.processAnchors) this.processAnchors = position.processAnchors;
     // 定位完成和布局保持不覆盖精确 Item／日志引用；普通滚动只更新原历史当前项。
     if (reason !== 'scroll' && this.location && this.location.kind !== 'viewport') return;
     const wasNavigation = this.location && this.location.kind !== 'viewport';
@@ -242,6 +262,7 @@ export class ThreadEditorSurface {
     this.itemActions.openModelRequest(this.input.owner, this.groupId, target);
   private readonly openForkSource = (uri: string, label?: string) => this.itemActions.openForkSource(uri, this.groupId, label);
   private render(): void {
+    const visible = this.active && this.surface.content.ownerDocument.visibilityState === 'visible';
     const navigation: SearchNavigation | undefined = this.findMatch ? { kind: 'message', match: this.findMatch }
       : this.location?.kind === 'viewport' ? undefined : this.location;
     this.surface.render(<ComposerUserPreferencesContext.Provider value={{
@@ -250,7 +271,7 @@ export class ThreadEditorSurface {
       setDefaultStopAction: this.setDefaultStopAction,
       setDefaultEnterAction: this.setDefaultEnterAction,
     }}>
-      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={this.active}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} initialDisclosures={this.initialDisclosures} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={this.active} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
+      <OpenForkSourceContext.Provider value={this.openForkSource}><TranscriptVisibilityContext.Provider value={visible}><ChatHoverContext.Provider value={this.itemMenu.bindHover}><OpenModelRequestContext.Provider value={this.openModelRequest}><ChatItemMenuContext.Provider value={this.showItemMenu}><OpenChatItemContentContext.Provider value={this.openItemContent}><ComposerDiagnosticsContext.Provider value={this.reportComposerDiagnostic}><WorkspaceCodePreviewContext.Provider value={this.renderCodePreview}><ThreadEditorView input={this.input} initialDisclosures={this.initialDisclosures} initialProcessAnchors={this.initialProcessAnchors} initialSession={this.initialSession} initialWorkspaces={this.initialWorkspaces} presentation={this.presentation} editors={this.editors} groupId={this.groupId} commands={this.commands} notifications={this.notifications} mcp={this.mcp} onPickModel={this.onPickModel} active={visible} onUpdate={this.onUpdate} showFileTreeMenu={this.showFileTreeMenu} onError={this.onError} onChooseThread={this.onChooseThread} navigation={navigation} readViewportPosition={this.readViewportPosition} onViewportReady={this.onViewportReady} onDraftReady={this.onDraftReady} onPositionChange={this.onPositionChange} onCloseNavigation={this.onCloseNavigation} onLocateSystemNotice={this.onLocateSystemNotice} onCloseItemMenu={this.closeItemMenu} /></WorkspaceCodePreviewContext.Provider></ComposerDiagnosticsContext.Provider></OpenChatItemContentContext.Provider></ChatItemMenuContext.Provider></OpenModelRequestContext.Provider></ChatHoverContext.Provider></TranscriptVisibilityContext.Provider></OpenForkSourceContext.Provider>
     </ComposerUserPreferencesContext.Provider>);
   }
 }

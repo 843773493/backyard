@@ -199,7 +199,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     {deleteFeedback}
   </>;
   const childConversation = useInlineThreadConversation({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
-    threads: children.threads, enabled: threadsVisible });
+    threads: children.threads, enabled: threadsVisible && !showDirectory });
   useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'connections', workspaceRequestKey: requestKey,
     sessionId: owner.sessionId, refresh: refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {

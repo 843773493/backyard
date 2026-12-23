@@ -57,7 +57,11 @@ export type ThreadLocation =
   | { kind: 'trace'; match: TraceMatchDTO; recordOnly?: boolean }
   | { kind: 'viewport'; position: TranscriptViewportPosition };
 
-type ThreadPaneViewState = ReturnType<ThreadInput['getViewState']> & { threadLocation?: ThreadLocation; disclosures?: DisclosureOverrides };
+type ThreadPaneViewState = ReturnType<ThreadInput['getViewState']> & {
+  threadLocation?: ThreadLocation;
+  disclosures?: DisclosureOverrides;
+  processAnchors?: TranscriptViewportPosition['processAnchors'];
+};
 
 /** 只持有定位引用；历史栈和前进／后退仍由原 HistoryService 管理。 */
 class ThreadEditorSelection implements IEditorPaneSelection {
@@ -96,7 +100,8 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
   }
   protected override computeEditorViewState(resource: URI): ThreadPaneViewState | undefined {
     return this.current?.resource.toString() === resource.toString()
-      ? { ...this.current.getViewState(), threadLocation: this.conversation?.captureLocation(), disclosures: this.conversation?.captureDisclosures() } : undefined;
+      ? { ...this.current.getViewState(), threadLocation: this.conversation?.captureLocation(), disclosures: this.conversation?.captureDisclosures(),
+          processAnchors: this.conversation?.captureProcessAnchors() } : undefined;
   }
   protected override tracksEditorViewState(input: EditorInput): boolean { return input instanceof ThreadInput && input.restorable; }
   protected override toEditorViewStateResource(input: EditorInput): URI | undefined { return input.resource; }
@@ -166,7 +171,7 @@ export class ThreadPane extends AbstractEditorWithViewState<ThreadPaneViewState>
     this.root.dataset.workspaceId = input.owner.workspaceId;
     this.conversation = new ThreadEditorSurface(this.root, input, this.editorService, this.isVisible(), request => showFileTreeMenu(request, input.owner,
       this.menus, this.editorService, this.editorGroupService, this.instantiationService, this.group), this.notifications, this.commands, workspaces, this.instantiationService, this.group.id,
-      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.backyardSession, presentation, viewState.disclosures);
+      (anchor, browse) => this.chooseThread(input, anchor, browse), this.onSelectionChange, options?.backyardSession, presentation, viewState.disclosures, viewState.processAnchors);
     this.applyLocation({ ...options, viewState });
   }
   openThreadQuickPick(): void {

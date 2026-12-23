@@ -8,14 +8,18 @@ from app.core.history_loading import (
 )
 from app.schemas.internal_v2.turn import (
     TurnCursorDTO,
+    TurnHistoryInclude,
     TurnHistoryLoadRequest,
     TurnHistoryPageDTO,
-    TurnInclude,
+    TurnResponseItemDTO,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (
     InternalExecutionHistoryPage,
 )
-from app.services.infrastructure.rollout_history.cursor import HistoryCursorMixin
+from app.services.infrastructure.rollout_history.cursor import (
+    HistoryCursorBinding,
+    HistoryCursorMixin,
+)
 from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
     StaleTurnReferenceError,
@@ -26,6 +30,62 @@ from app.services.infrastructure.rollout_history.snapshot import (
 )
 
 _INTERNAL_HISTORY_PAGE_LIMIT = 256
+_ACTIVITY_OUTLINE_ITEM_LIMIT = 100
+_ACTIVITY_OUTLINE_BYTE_LIMIT = 512 * 1024
+
+
+def _bound_activity_outline(
+    page: TurnHistoryPageDTO, *, direction: str, anchor: int | None,
+) -> tuple[TurnHistoryPageDTO, tuple[int, int] | None]:
+    """按 JSON UTF-8 投影截断本页，保留可从原 Item 点读的超长单项。"""
+    parts_by_ordinal: dict[int, list[TurnResponseItemDTO]] = {}
+    for record in (*page.items, *page.internal_executions):
+        for part in record.response_items:
+            ordinal = part.source.logical_item_ordinal
+            if ordinal is not None:
+                parts_by_ordinal.setdefault(ordinal, []).append(part)
+    if not parts_by_ordinal:
+        return page, None
+
+    remaining = _ACTIVITY_OUTLINE_BYTE_LIMIT
+    retained: dict[int, dict[str, TurnResponseItemDTO]] = {}
+    order = sorted(parts_by_ordinal, key=lambda ordinal:
+        abs(ordinal - anchor) if anchor is not None else ordinal if direction == "after" else -ordinal)
+    clipped = False
+    for ordinal in order:
+        parts = parts_by_ordinal[ordinal]
+        size = sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
+        if retained and size > remaining:
+            break
+        if size > remaining:
+            parts = [part.model_copy(update={
+                "text": "", "content": None, "arguments": None, "result": None,
+                "projection": "summary", "truncated": True,
+            }) for part in parts]
+            size = sum(len(part.model_dump_json().encode("utf-8")) + 1 for part in parts)
+            if size > remaining:
+                raise InvalidTurnCursorError("单个过程 Item 的轮廓元数据超过页预算")
+            clipped = True
+        remaining -= size
+        retained[ordinal] = {part.id: part for part in parts}
+
+    bounds = min(retained), max(retained)
+    if not clipped and len(retained) == len(parts_by_ordinal):
+        return page, bounds
+
+    def outline(record):
+        return record.model_copy(update={
+            "response_items": [
+                part if part.source.logical_item_ordinal is None else retained[part.source.logical_item_ordinal][part.id]
+                for part in record.response_items
+                if part.source.logical_item_ordinal is None or part.source.logical_item_ordinal in retained
+            ],
+        })
+
+    return page.model_copy(update={
+        "items": [outline(turn) for turn in page.items],
+        "internal_executions": [outline(execution) for execution in page.internal_executions],
+    }), bounds
 
 
 class HistoryPageReadMixin(HistoryCursorMixin):
@@ -85,6 +145,9 @@ class HistoryPageReadMixin(HistoryCursorMixin):
             )
         include = binding.effective_include
 
+        direction = request.direction
+        continuation = decoded_cursor.logical_item_ordinal if decoded_cursor else None
+        activity_anchor = located_item_position[0] if direction == "around" and located_item_position else None
         if binding.query_mode == "activity" and binding.activity_turn_id is not None:
             rows = indexed.turn_ids([binding.activity_turn_id])
             if not rows:
@@ -93,15 +156,16 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 )
             part = next(part for part in indexed.slices if part.owns_turn(rows[0][3]))
             history = part.history
+            offset = part.item_offset
             projections = self._context_reader.read_turn_projections(
                 history.snapshot,
                 history.chain,
                 [binding.activity_turn_id],
                 outline=True,
-                activity_limit=_INTERNAL_HISTORY_PAGE_LIMIT,
-                activity_before=decoded_cursor.logical_item_ordinal - part.item_offset
-                if decoded_cursor
-                else None,
+                activity_limit=_ACTIVITY_OUTLINE_ITEM_LIMIT,
+                activity_before=continuation - offset if continuation is not None and direction != "after" else None,
+                activity_after=continuation - offset if continuation is not None and direction == "after" else None,
+                activity_around=activity_anchor - offset if activity_anchor is not None else None,
             )
             page = self._project_page(
                 session_id,
@@ -111,72 +175,64 @@ class HistoryPageReadMixin(HistoryCursorMixin):
                 next_cursor=None,
                 has_more=False,
                 projection_epoch=projection_epoch,
-                activity_limit=_INTERNAL_HISTORY_PAGE_LIMIT,
+                activity_limit=_ACTIVITY_OUTLINE_ITEM_LIMIT,
                 projections=projections,
             )
-            continuation = projections[binding.activity_turn_id].get(
-                "activity_continuation"
+            coordinates = projections[binding.activity_turn_id].get("activity_page_bounds")
+            if coordinates is None:
+                return page
+            first, last, lower, upper = coordinates
+            page, bounds = _bound_activity_outline(page, direction=direction, anchor=activity_anchor)
+            first, last = bounds or (first + offset, last + offset)
+            return self._with_process_cursors(
+                session_id, indexed, binding, page,
+                before=first if lower is not None and first > lower + offset else None,
+                after=last if upper is not None and last < upper + offset else None,
+                stage=decoded_cursor.stage + 1 if decoded_cursor else 1,
             )
-            if continuation is not None:
-                cursor = self._indexed_before_cursor(
-                    session_id,
-                    indexed,
-                    binding=binding,
-                    stage=decoded_cursor.stage + 1 if decoded_cursor else 1,
-                    turn_ordinal=None,
-                    logical_item_ordinal=continuation + part.item_offset,
-                )
-                return page.model_copy(
-                    update={
-                        "before_cursor": cursor,
-                        "has_before": True,
-                        "next_cursor": cursor,
-                        "has_more": True,
-                    }
-                )
-            return page
 
         if binding.execution_id is not None:
             item_ids = tuple(request.item_ids) if request.item_ids is not None else None
-            internal_page = self._read_internal_page(
-                indexed,
-                include=include,
-                direction="before",
-                anchor_logical_item_ordinal=decoded_cursor.logical_item_ordinal
-                if decoded_cursor
-                else None,
-                lower_logical_item_ordinal=None,
-                upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
-                snapshot_upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
-                execution_id=binding.execution_id,
-                item_ids=item_ids,
-            )
-            before_cursor = (
-                self._indexed_before_cursor(
-                    session_id,
-                    indexed,
-                    binding=binding,
-                    stage=0,
-                    turn_ordinal=None,
-                    logical_item_ordinal=internal_page.entries[0].logical_item_ordinal
-                    + indexed.local_item_offset,
+            is_outline = binding.query_mode == "activity"
+
+            def read_internal(direction: str, anchor: int | None, limit: int) -> InternalExecutionHistoryPage:
+                return self._read_internal_page(
+                    indexed, include=include, direction=direction, anchor_logical_item_ordinal=anchor,
+                    lower_logical_item_ordinal=None, upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
+                    snapshot_upper_logical_item_ordinal=binding.logical_item_read_upper_bound,
+                    execution_id=binding.execution_id, item_ids=item_ids, limit=limit,
                 )
-                if internal_page.has_more
-                else None
-            )
-            return self._project_page(
-                session_id,
-                indexed,
-                [],
-                include=include,
-                next_cursor=before_cursor,
-                has_more=internal_page.has_more,
-                before_cursor=before_cursor,
-                has_before=internal_page.has_more,
-                projection_epoch=projection_epoch,
-                internal_entries=internal_page.entries,
-                item_ids=item_ids,
+
+            if is_outline and activity_anchor is not None:
+                older = read_internal("before", activity_anchor + 1, _ACTIVITY_OUTLINE_ITEM_LIMIT // 2)
+                newer = read_internal("after", activity_anchor, _ACTIVITY_OUTLINE_ITEM_LIMIT // 2)
+                entries = older.entries + newer.entries
+                has_before, has_after = older.has_more, newer.has_more
+            else:
+                forward = is_outline and direction == "after"
+                internal_page = read_internal("after" if forward else "before", continuation,
+                    _ACTIVITY_OUTLINE_ITEM_LIMIT if is_outline else _INTERNAL_HISTORY_PAGE_LIMIT)
+                entries = internal_page.entries
+                has_before = continuation is not None if forward else internal_page.has_more
+                has_after = internal_page.has_more if forward else bool(is_outline and continuation is not None)
+            page = self._project_page(
+                session_id, indexed, [], include=include, next_cursor=None, has_more=False,
+                projection_epoch=projection_epoch, internal_entries=entries, item_ids=item_ids,
                 anchor_context=request.anchor_context,
+            )
+            if not entries:
+                return page
+            first = entries[0].logical_item_ordinal + indexed.local_item_offset
+            last = entries[-1].logical_item_ordinal + indexed.local_item_offset
+            if is_outline:
+                page, bounds = _bound_activity_outline(page, direction=direction, anchor=activity_anchor)
+                if bounds:
+                    has_before |= bounds[0] > first
+                    has_after |= bounds[1] < last
+                    first, last = bounds
+            return self._with_process_cursors(
+                session_id, indexed, binding, page,
+                before=first if has_before else None, after=last if has_after else None,
             )
 
         if request.turn_ids is not None:
@@ -640,11 +696,26 @@ class HistoryPageReadMixin(HistoryCursorMixin):
 
         raise InvalidTurnCursorError(f"不支持的历史方向: {request.direction}")
 
+    def _with_process_cursors(
+        self, session_id: str, indexed: HistoryReadView, binding: HistoryCursorBinding,
+        page: TurnHistoryPageDTO, *, before: int | None, after: int | None, stage: int = 0,
+    ) -> TurnHistoryPageDTO:
+        before_cursor = self._indexed_before_cursor(
+            session_id, indexed, binding=binding, stage=stage, turn_ordinal=None, logical_item_ordinal=before,
+        )
+        after_cursor = self._indexed_after_cursor(
+            session_id, indexed, binding=binding, stage=stage, turn_ordinal=None, logical_item_ordinal=after,
+        )
+        return page.model_copy(update={
+            "before_cursor": before_cursor, "after_cursor": after_cursor, "has_before": before is not None,
+            "has_after": after is not None, "next_cursor": before_cursor, "has_more": before is not None,
+        })
+
     def _read_internal_page(
         self,
         indexed: HistoryReadView,
         *,
-        include: tuple[TurnInclude, ...],
+        include: tuple[TurnHistoryInclude, ...],
         direction: str,
         anchor_logical_item_ordinal: int | None,
         lower_logical_item_ordinal: int | None,

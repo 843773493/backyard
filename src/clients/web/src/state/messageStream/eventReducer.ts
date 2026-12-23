@@ -17,6 +17,8 @@ import {
   blockStatusValue,
   booleanValue,
   boundedMessageStreamText,
+  committedBlockSource,
+  committedItemAnchor,
   defaultedTextValue,
   failureFromValue,
   findBlock,
@@ -29,6 +31,7 @@ import {
   toolExecutionStatusValue,
 } from "./state";
 import {
+  commitToolItems,
   finishRunningToolCalls,
   markRunningToolsUnknown,
   mergeToolCall,
@@ -266,18 +269,20 @@ export function applyMessageStreamEvent(
       }
       break;
     }
+    case "block.items_committed": {
+      if (!Array.isArray(payload.items)) break;
+      const anchors = new Map(payload.items.filter(isRecord).map(item => [item.block_id, item]));
+      state.blocks = state.blocks.map(block => {
+        const item = anchors.get(block.block_id);
+        if (block.status !== "completed" || block.partial || !item
+          || item.model_call_id !== block.model_call_id || item.block_index !== block.block_index) return block;
+        const historySource = committedBlockSource(block, committedItemAnchor({ ...payload, item_id: item.item_id }));
+        return historySource ? { ...block, text: "", items: [], historySource } : block;
+      });
+      break;
+    }
     case "tool.items_committed": {
-      const items = payload.items;
-      if (!Array.isArray(items)) break;
-      const toolCalls = { ...state.toolCalls };
-      for (const item of items) {
-        if (!isRecord(item) || typeof item.tool_call_id !== "string" || !toolCalls[item.tool_call_id]) continue;
-        const field = item.is_result ? "result_anchor" : "arguments_anchor";
-        toolCalls[item.tool_call_id] = { ...toolCalls[item.tool_call_id], [field]: {
-          item_id: item.item_id, view_id: payload.view_id, view_revision: payload.view_revision,
-        } };
-      }
-      state.toolCalls = toolCalls;
+      commitToolItems(state, payload);
       break;
     }
     case "tool_call.completed": {

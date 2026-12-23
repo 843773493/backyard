@@ -21,6 +21,7 @@ import type { SetAppState } from "../contentViewLoaderTypes";
 import type { SessionTurnBootstrap } from "../../types/backend";
 import { errorMessage } from "../../utils/errorMessage";
 import { timelineForScope } from "./turnLoadSupport";
+import type { InitialHistoryAnchor } from "./page";
 
 const PARTIAL_BOOTSTRAP_POLL_BASE_DELAY_MS = 250;
 const PARTIAL_BOOTSTRAP_POLL_MAX_DELAY_MS = 2_000;
@@ -39,6 +40,9 @@ export function partialBootstrapPollDelay(attempt: number): number {
 export function useTurnBootstrap({
   initialBootstrap,
   resumeLoadedWindow,
+  readInitialAnchor,
+  requestSignal,
+  confirmWindow,
   apiPort,
   sessionId,
   threadId,
@@ -55,6 +59,9 @@ export function useTurnBootstrap({
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
   resumeLoadedWindow?: boolean;
+  readInitialAnchor?: () => InitialHistoryAnchor | undefined;
+  requestSignal: AbortSignal;
+  confirmWindow: (signal: AbortSignal) => void;
   apiPort: number | null;
   sessionId: string | null;
   threadId?: string;
@@ -67,23 +74,28 @@ export function useTurnBootstrap({
   generationRef: MutableRefObject<number>;
   invalidatedTurnIdsRef: MutableRefObject<Set<string>>;
   setState: SetAppState;
-  loadInitialTurns: (latestTurnId?: string) => Promise<void>;
+  loadInitialTurns: (latestTurnId?: string, readingAnchor?: InitialHistoryAnchor) => Promise<void>;
 }): void {
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const lastProjectionEpochRef = useRef<number | null>(null);
   const lastScopeKeyRef = useRef<string | null>(null);
+  const suspendedRef = useRef(false);
   const visitedScopeKeysRef = useRef(new Set<string>());
   const lastReloadNonceByScopeRef = useRef(new Map<string, number>());
   const lastManualReloadNonceByScopeRef = useRef(new Map<string, number>());
+  const readers = useRef({ readInitialAnchor, getCurrentTimeline, setState, loadInitialTurns });
+  readers.current = { readInitialAnchor, getCurrentTimeline, setState, loadInitialTurns };
 
   useEffect(() => {
     if (apiPort === null || !sessionId || !sessionCacheKey) {
       bootstrapAbortRef.current?.abort();
+      suspendedRef.current = true;
       return;
     }
     bootstrapAbortRef.current?.abort();
     const controller = new AbortController();
     bootstrapAbortRef.current = controller;
+    const { readInitialAnchor, getCurrentTimeline, setState, loadInitialTurns } = readers.current;
     const isNewScope = lastScopeKeyRef.current !== sessionCacheKey;
     const hasVisitedScope = visitedScopeKeysRef.current.has(sessionCacheKey);
     const previousReloadNonce = lastReloadNonceByScopeRef.current.get(sessionCacheKey);
@@ -91,6 +103,9 @@ export function useTurnBootstrap({
       sessionCacheKey,
     );
     const isInitialScope = lastScopeKeyRef.current === null;
+    const resumed = suspendedRef.current;
+    suspendedRef.current = false;
+    const readingAnchor = isInitialScope || resumed ? readInitialAnchor?.() : undefined;
     const cachedTimeline = getCurrentTimeline();
     const hasReadyCachedTimeline = cachedTimeline?.scopeKey === sessionCacheKey
       && cachedTimeline.phase === "ready"
@@ -101,10 +116,11 @@ export function useTurnBootstrap({
       && previousManualReloadNonce !== manualReloadNonce
     );
     const shouldLoadInitialHistory = !hasReadyCachedTimeline || reloadRequested;
-    const reconcilingWindow = isInitialScope && resumeLoadedWindow && hasReadyCachedTimeline;
+    const reconcilingWindow = (isInitialScope || resumed) && resumeLoadedWindow && hasReadyCachedTimeline;
     const checkingCurrentWindow = reconcileOnReload && automaticReload && !isNewScope && hasReadyCachedTimeline;
     const canReuseCachedTimeline = isNewScope
       && !isInitialScope
+      && !reconcilingWindow
       && hasReadyCachedTimeline
       && !reloadRequested;
     lastReloadNonceByScopeRef.current.set(sessionCacheKey, reloadNonce);
@@ -121,6 +137,7 @@ export function useTurnBootstrap({
     generationRef.current = targetGeneration;
     let pollTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
     let initialHistoryIdentity: string | null = null;
+    let initialHistoryLoad: Promise<void> | undefined;
     let pendingSnapshotIdentity: string | null = null;
 
     setState((previous) => {
@@ -186,6 +203,9 @@ export function useTurnBootstrap({
         }
         const projectionState = bootstrap.projection_state ?? "ready";
         const reuseWindow = (reconcilingWindow || checkingCurrentWindow)
+          && (!readingAnchor || Boolean(readingAnchor.anchor_turn_id && !readingAnchor.anchor_context
+            && cachedTimeline.turnsById[readingAnchor.anchor_turn_id]
+            && !cachedTimeline.turnsById[readingAnchor.anchor_turn_id].bodyEvicted))
           && cachedTimeline.projectionEpoch === bootstrap.projection_epoch
           && (bootstrap.latest_turn
             ? cachedTimeline.historyViewRevision === bootstrap.latest_turn.source_view_revision
@@ -203,7 +223,7 @@ export function useTurnBootstrap({
         const activeJobId = bootstrap.active_job_id ?? null;
         setState((previous) => {
           if (
-            previous.currentSession?.session_id !== sessionId
+            controller.signal.aborted || previous.currentSession?.session_id !== sessionId
             || (workspaceId && previous.currentSessionWorkspaceId !== workspaceId)
           ) {
             return previous;
@@ -232,7 +252,7 @@ export function useTurnBootstrap({
             next.turnTimelinesByThreadScope,
             sessionCacheKey,
             // 版本相同的历史窗口可能停在较早的位置，不把最新摘要插入窗口中间。
-            applyTurnBootstrap(timeline, targetGeneration, bootstrap, reuseWindow),
+            applyTurnBootstrap(timeline, targetGeneration, bootstrap, reuseWindow || Boolean(reconcilingWindow && cachedTimeline.hasAfter)),
           );
           if (activeJobId) {
             next.activeJobIdsByThreadScope.set(sessionCacheKey, activeJobId);
@@ -334,7 +354,11 @@ export function useTurnBootstrap({
             : [bootstrap.projection_epoch, "tail"].join(":");
           if (initialHistoryRequestIdentity !== initialHistoryIdentity) {
             initialHistoryIdentity = initialHistoryRequestIdentity;
-            void loadInitialTurns(bootstrap.latest_turn?.turn_id).catch((error: unknown) => {
+            const cachedAnchor = reconcilingWindow && cachedTimeline.hasAfter
+              ? cachedTimeline.bodyWindowTurnIds?.[0] ?? cachedTimeline.orderedTurnIds[0] : undefined;
+            initialHistoryLoad = loadInitialTurns(bootstrap.latest_turn?.turn_id,
+              readingAnchor ?? (cachedAnchor ? { anchor_turn_id: cachedAnchor } : undefined),
+            ).catch((error: unknown) => {
               if (controller.signal.aborted || generationRef.current !== targetGeneration) {
                 return;
               }
@@ -347,6 +371,10 @@ export function useTurnBootstrap({
               }));
             });
           }
+        }
+        if (projectionState === "ready") {
+          await initialHistoryLoad;
+          if (!controller.signal.aborted && generationRef.current === targetGeneration) confirmWindow(requestSignal);
         }
         if (projectionState === "partial") {
           pollTimer = globalThis.setTimeout(() => {
@@ -404,6 +432,7 @@ export function useTurnBootstrap({
     };
 
     if (canReuseCachedTimeline) {
+      confirmWindow(requestSignal);
       return () => {
         if (pollTimer !== null) globalThis.clearTimeout(pollTimer);
         controller.abort();
@@ -417,19 +446,18 @@ export function useTurnBootstrap({
     };
   }, [
     apiPort,
+    confirmWindow,
+    requestSignal,
     initialBootstrap,
     generationRef,
     invalidatedTurnIdsRef,
-    loadInitialTurns,
     manualReloadNonce,
     resumeLoadedWindow,
-    getCurrentTimeline,
     reloadNonce,
     reconcileOnReload,
     sessionCacheKey,
     sessionId,
     threadId,
-    setState,
     workspaceId,
   ]);
 }

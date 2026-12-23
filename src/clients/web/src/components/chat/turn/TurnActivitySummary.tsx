@@ -9,10 +9,13 @@ import { buildRenderGroups, turnBoundaryStatus } from "../../../state/timeline/c
 import { responseItemsToTimelineItems } from "../../../state/timeline/responseItems";
 import { executionStatusLabel } from "./executionStatusLabel";
 import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
-import type { ChatTranscriptItem } from "../transcriptItems";
-import { nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, contextNode, processHeading, type ProcessRef, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
-import { OpenHistoricalNoticeContext, TranscriptVisibilityContext, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
-import { useProcessHistoryEdge, useVisibleHistoryRead } from "../transcriptHistoryReading";
+import type { ActivityOutline } from "../../../state/session/turnBodyRetention";
+import { processGroupMembers, workItemMembers, type ChatTranscriptItem } from "../transcriptItems";
+import { encodeNode, nodeKey, nodeAttributes, itemPresentationNode, activityGroupNode, responseNodeMembers, processHeading, type ProcessRef, type ReadingAnchor, type TranscriptNodeKey } from "../../../state/timeline/transcriptNodes";
+import { OpenHistoricalNoticeContext, TranscriptProcessRetentionContext, TranscriptViewContext, TranscriptVisibilityContext, useTranscriptDisclosure, useDisclosureFocus } from "../TranscriptViewContext";
+import { loadProcessOutline, useProcessHistoryEdge, useVisibleHistoryRead } from "../transcriptHistoryReading";
+import { captureReadingAnchor, readingProcessItems } from "../transcriptGeometry";
+import { renderProcessRows, transcriptScrollerSelector } from "../TranscriptProcessRows";
 import MarkdownContent from "../MarkdownContent";
 import ContextNotice from "../ContextNotice";
 import ToolRow from "../ToolRow";
@@ -171,14 +174,15 @@ function ActivityDetails({ items, showRawDetails, onForkItem, parent, load }: {
   items: WorkItem[]; showRawDetails: boolean;
   onForkItem?: ForkItem; parent: TranscriptNodeKey; load?: (item: WorkItem) => Promise<void>;
 }): React.ReactNode {
-  return <>{items.map(item => item.kind === "aggregated_tool"
-    ? <ToolActivityItem key={item.id} item={item} showRawDetails={showRawDetails}
+  return renderProcessRows(items, workItemMembers, item => item.kind === "aggregated_tool"
+    ? <ToolActivityItem item={item} showRawDetails={showRawDetails}
       load={load} parent={parent} onForkItem={onForkItem} />
-    : <ActivityItem key={item.id} item={item} parent={parent} load={load} onForkItem={onForkItem} />)}</>;
+    : <ActivityItem item={item} parent={parent} load={load} onForkItem={onForkItem} />);
 }
 
-function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline }: {
+function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, activeItem, itemRunning, itemStatus, baseline, showThinkingCount }: {
   group: Extract<RenderGroup, {kind: "work"}>; parent: TranscriptNodeKey; showRawDetails: boolean;
+  showThinkingCount: boolean;
   activeItem?: LiveActivityItem; itemRunning: boolean; itemStatus?: string;
   baseline?: React.MutableRefObject<ItemElapsedBaseline | undefined>;
   load?: (item: WorkItem) => Promise<void>; onForkItem?: ForkItem;
@@ -193,6 +197,13 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
   const thinking = group.items.filter(item => item.kind === "aggregated_text").length;
   const tools = group.items.length - thinking;
+  let label = t("chat.process.thinking");
+  if (thinking && showThinkingCount) {
+    label = tools ? t("chat.process.group", formatNumber(thinking), formatNumber(tools))
+      : t("chat.process.thinkingCount", formatNumber(thinking));
+  } else if (tools) {
+    label = t("chat.process.toolCount", formatNumber(tools));
+  }
   const menu = useChatItemMenu(() => {
     if (!onForkItem) return [];
     return (["tool_call", "tool_result"] as const).flatMap(kind => {
@@ -215,9 +226,9 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
     });
   }, Boolean(onForkItem) && tools > 1);
   return <section ref={focus.root} className="chat-activity-group">
-    <button {...menu} ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(item => item.responseSources?.flatMap(responseNodeMembers) ?? [itemPresentationNode(item)]))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
+    <button {...menu} ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(workItemMembers))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
-      <span className="chat-activity-summary">{t("chat.process.group", formatNumber(thinking), formatNumber(tools))}</span>
+      <span className="chat-activity-summary">{label}</span>
       <LiveActivityLabel item={activeItem} running={itemRunning} status={itemStatus} baseline={baseline} />
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
@@ -231,13 +242,15 @@ function isFinalResponse(group: RenderGroup | undefined): boolean {
 }
 
 /** 普通 Turn 与内部 execution 使用同一过程展示；阶段只取所属过程的真实状态。 */
-export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, activityItems = [], itemRunning = false, itemStatus, terminalActivities = [], defaultOpen = !settled, renderSupplemental }: {
-  process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean; stats?: ConversationView["activityStats"]; startedAt?: string; sourceLabel?: string;
+export function ProcessActivity({ process, groups, settled, stats, startedAt, sourceLabel, usage, status, systemNotice, binding, loadDetails, showRawDetails, onForkItem, segment, outline, truncated, showTiming = true, history = settled, activityItems = [], itemRunning = false, itemStatus, terminalActivities = [], defaultOpen = !settled, renderSupplemental }: {
+  process: ProcessRef | {kind: "stream"; id: string}; groups: RenderGroup[]; settled: boolean;
+  stats?: {duration_ms: number | null; item_count?: number}; startedAt?: string; sourceLabel?: string;
   usage?: ResponseUsageProps; status?: {title:string;detail?:string;icon:string;kind?:string;role?:"status"|"alert"} | null; showRawDetails: boolean;
   systemNotice?: ThreadSystemNotice | null;
   binding?: { sourceViewId: string; sourceViewRevision: number }; loadDetails?: LoadTurnDetails;
   onForkItem?: ForkItem; segment?: string;
-  outline?: {beforeCursor: string | null};
+  outline?: ActivityOutline;
+  history?: boolean;
   activityItems?: LiveActivityItem[]; itemRunning?: boolean; itemStatus?: string;
   terminalActivities?: readonly MessageStreamActivity[];
   truncated?: boolean;
@@ -254,60 +267,108 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const requestActive = React.useRef(false);
-  const lastRead = React.useRef<string>();
+  const transcriptView = React.useContext(TranscriptViewContext);
+  const processReadingKey = JSON.stringify([process.kind, process.id, segment]);
+  const restoreOnOpen = React.useRef<ReadingAnchor>();
+  const processAnchor = transcriptView?.readProcessAnchor(processReadingKey);
+  const anchorSource = processAnchor?.node_key?.source_ref;
+  const anchorItemId = anchorSource?.kind === "item" ? anchorSource.id : undefined;
   const visible = React.useContext(TranscriptVisibilityContext);
+  const retainProcess = React.useContext(TranscriptProcessRetentionContext);
   const { item, tool, message, close } = React.useContext(MessageSearchLocationContext);
   const navigationTarget = item ?? tool ?? message;
   const target = item?.item_id ?? tool?.item_id ?? message?.reference?.item_id;
+  const targetRef = React.useRef(target);
+  targetRef.current = target;
+  React.useLayoutEffect(() => {
+    if (!visible || !retainProcess || process.kind === "stream") return;
+    const root = focus.root.current;
+    const scroller = root?.closest<HTMLElement>(transcriptScrollerSelector);
+    const { dispose, readingChanged } = retainProcess(`${process.kind}:${process.id}`, open, () => {
+      const ids = root && scroller ? readingProcessItems(scroller, root) : new Set<string>();
+      if (targetRef.current) ids.add(targetRef.current);
+      return ids;
+    });
+    if (!open || !root || !scroller) return dispose;
+    scroller.addEventListener("scrollend", readingChanged);
+    root.addEventListener("focusout", readingChanged);
+    root.ownerDocument.addEventListener("selectionchange", readingChanged);
+    return () => {
+      dispose();
+      scroller.removeEventListener("scrollend", readingChanged);
+      root.removeEventListener("focusout", readingChanged);
+      root.ownerDocument.removeEventListener("selectionchange", readingChanged);
+    };
+  }, [visible, retainProcess, process.kind, process.id, open, focus.root]);
   // 只把连续位于末尾的最终响应留在折叠外，避免把中途正文挪过后续活动。
   let finalStart = groups.length;
   while (finalStart > 0 && isFinalResponse(groups[finalStart - 1])) finalStart--;
   const processGroups = groups.slice(0, finalStart);
-  const itemCount = stats
+  const itemCount = stats?.item_count != null
     ? stats.item_count + processGroups.filter(group => group.kind === "supplemental").length
     : undefined;
-  const memberNodes = processGroups.flatMap(group => group.kind === "supplemental"
-    ? [nodeKey({ kind: "item", id: group.id })]
-    : [
-        ...(group.kind === "work" ? [activityGroupNode(group)] : []),
-        ...(group.kind === "work" ? group.items : [group.item]).flatMap(item => item.kind === "context_event"
-          ? [contextNode(item.position)]
-          : item.responseSources?.flatMap(responseNodeMembers) ?? []),
-      ]);
+  const memberNodes = processGroups.flatMap(processGroupMembers);
   const containsTarget = Boolean(target && memberNodes.some(node => node.source_ref.kind === "item" && node.source_ref.id === target));
   React.useEffect(() => {
     if (containsTarget) setOpen(true);
   }, [navigationTarget, containsTarget, setOpen]);
-  const fetchOutline = async (cursor?: string, beforeApply?: () => void) => {
+  React.useLayoutEffect(() => {
+    const anchor = restoreOnOpen.current;
+    if (!visible || !open || !anchor) return;
+    const key = encodeNode(anchor.node_key);
+    if (!memberNodes.some(node => encodeNode(node) === key)) return;
+    restoreOnOpen.current = undefined;
+    transcriptView?.restoreProcessAnchor?.(anchor);
+  });
+  const fetchOutline = async (selection: { beforeCursor?: string; afterCursor?: string; anchorItemId?: string } = {}, beforeApply?: () => void) => {
     if (!loadDetails || !binding || requestActive.current || process.kind === "stream") return;
-    const readKey = JSON.stringify([binding.sourceViewId, binding.sourceViewRevision, process.id, cursor]);
-    if (lastRead.current === readKey) return;
     requestActive.current = true;
     setLoading(true); setError(null);
     try {
-      await loadDetails(process.kind === "turn" ? [process.id] : [], `outline:${process.id}:${cursor ?? "tail"}`, false,
-        process.kind === "execution" ? ["internal", "activity_outline", "assistant_text"] : ["activity_outline", "assistant_text"], undefined,
-        { ...binding, executionId: process.kind === "execution" ? process.id : undefined, beforeCursor: cursor }, beforeApply);
-      lastRead.current = readKey;
+      await loadProcessOutline(loadDetails, process.kind === "turn" ? process.id : undefined,
+        { ...binding, ...selection, executionId: process.kind === "execution" ? process.id : undefined }, beforeApply);
     } catch (cause) { setError(errorMessage(cause)); }
     finally { requestActive.current = false; setLoading(false); }
   };
   React.useEffect(() => {
-    if (visible && open && settled && !outline && !error && !target
-      && (process.kind !== "execution" || showTiming && groups.length > 0)) void fetchOutline();
-  }, [visible, open, settled, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
+    if (visible && open && (settled || anchorItemId) && !outline && !error && !target
+      && (process.kind !== "execution" || showTiming && groups.length > 0)) {
+      void fetchOutline({ anchorItemId });
+    }
+  }, [visible, open, settled, anchorItemId, outline, error, target, binding?.sourceViewId, binding?.sourceViewRevision]);
   const load = React.useCallback(async (entry: WorkItem, itemId?: string) => {
-    if (!loadDetails || !binding) return;
+    if (!loadDetails) return;
     const ids = itemId ? [itemId] : [...new Set(entry.responseSources?.flatMap(part => part.source.item_id ? [part.source.item_id] : []) ?? [])];
-    if (!ids.length) return;
+    const committed = entry.responseSources?.reduce<NonNullable<WorkItem["responseSources"]>[number]["source"]["fork_point"]>((latest, part) => {
+      const point = part.source.fork_point;
+      return point && (!latest || point.view_revision > latest.view_revision) ? point : latest;
+    }, undefined);
+    const source = committed && !settled && process.kind === "turn"
+      ? { sourceViewId: committed.view_id, sourceViewRevision: committed.view_revision, committedItem: true } : binding;
+    if (!ids.length || !source) return;
     await loadDetails(process.kind === "turn" ? [process.id] : [], `items:${ids.join(",")}`, false,
       ["text", "reasoning_detail", "reasoning_summary", "encrypted_reasoning_meta", "tool_call", "tool_result",
         ...(entry.responseSources?.some(part => part.final || part.kind === "final_text") ? ["final_response" as const] : []),
         ...(process.kind === "execution" ? ["internal" as const] : [])], undefined,
-      { ...binding, executionId: process.kind === "execution" ? process.id : undefined, itemIds: ids });
-  }, [loadDetails, binding?.sourceViewId, binding?.sourceViewRevision, process.kind, process.id]);
+      { ...source, executionId: process.kind === "execution" ? process.id : undefined, itemIds: ids });
+  }, [loadDetails, binding?.sourceViewId, binding?.sourceViewRevision, process.kind, process.id, settled]);
   const hasContents = processGroups.length > 0 || (stats?.item_count ?? 0) > 0 || terminalActivities.length > 0;
-  const toggle = () => { if (open && containsTarget) close(); if (!open) setError(null); setOpen(!open); };
+  const toggle = () => {
+    if (open) {
+      restoreOnOpen.current = undefined;
+      if (containsTarget) close();
+      const root = focus.root.current;
+      const body = root?.querySelector<HTMLElement>(":scope > .chat-thinking-body");
+      const scroller = root?.closest<HTMLElement>(transcriptScrollerSelector);
+      const anchor = body && scroller ? captureReadingAnchor(scroller, body) : undefined;
+      if (anchor?.node_key.source_ref.kind === "item") transcriptView?.rememberProcessAnchor(processReadingKey, anchor);
+    } else {
+      // 缓存仍驻留时也需恢复阅读位置，折叠期间正文 DOM 已卸载。
+      if (processAnchor?.node_key && transcriptView?.restoreProcessAnchor) restoreOnOpen.current = processAnchor;
+      setError(null);
+    }
+    setOpen(!open);
+  };
   const elapsed = useProcessDuration(settled, stats?.duration_ms, startedAt);
   const duration = !showTiming ? undefined : elapsed == null
     ? (!settled ? t("chat.activity.running") : undefined) : formatActivityDuration(elapsed);
@@ -334,9 +395,14 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   ], undefined, requestAction);
   const bindHeader = React.useCallback((element: HTMLButtonElement | null) => { focus.header.current = element; hover(element); }, [hover]);
   const canRead = Boolean(loadDetails && binding && process.kind !== "stream");
-  const cursor = outline?.beforeCursor;
-  const edgeRef = useProcessHistoryEdge(canRead && cursor
-    ? beforeApply => { void fetchOutline(cursor, beforeApply); } : undefined);
+  const beforeCursor = showTiming ? outline?.beforeCursor : undefined;
+  const afterCursor = showTiming ? outline?.afterCursor : undefined;
+  // 轻量历史可能省略思考正文 Item，加载轮廓后再显示思考数量。
+  const showThinkingCount = !history || !canRead || Boolean(outline);
+  const beforeEdge = useProcessHistoryEdge(canRead && beforeCursor && !loading
+    ? beforeApply => { void fetchOutline({ beforeCursor }, beforeApply); } : undefined);
+  const afterEdge = useProcessHistoryEdge(canRead && afterCursor && !loading
+    ? beforeApply => { void fetchOutline({ afterCursor }, beforeApply); } : undefined);
   const finalGroups = groups.slice(finalStart);
   // 有来源的正文占位由 ResponsePart 定点补读。只有缺少过程页且标记了截断时才读末页。
   const needsTail = canRead && settled && !hasContents && !outline && truncated && !target
@@ -379,25 +445,27 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
         </summary>
         <div className="chat-process-failure-detail" {...statusMenu}>{errorMessage(detail)}</div>
       </details> : null}
-      {open && hasContents ? <div className="chat-thinking-body" ref={edgeRef} data-process-history-edge={canRead && cursor ? "" : undefined}>
+      {open && hasContents ? <div className="chat-thinking-body">
+        {canRead && beforeCursor ? <div ref={beforeEdge} data-process-history-edge="before" style={{ height: 1 }} aria-hidden="true" /> : null}
         {historyError}
-        {processGroups.map(group => {
-          if (group.kind === "supplemental") return <React.Fragment key={group.id}>{renderSupplemental?.(group.input, header)}</React.Fragment>;
-          if (group.kind === "response") return <ResponsePart key={group.id} item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
+        {renderProcessRows(processGroups, processGroupMembers, group => {
+          if (group.kind === "supplemental") return renderSupplemental?.(group.input, header);
+          if (group.kind === "response") return <ResponsePart item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
           const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
-          return <ActivityGroup key={group.id} group={group} activeItem={member}
+          return <ActivityGroup group={group} activeItem={member}
             baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
             itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
-            showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />;
+            showThinkingCount={showThinkingCount} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />;
         })}
         {terminalActivities.length > 0 && <ActivityHistory activities={terminalActivities} />}
+        {canRead && afterCursor ? <div ref={afterEdge} data-process-history-edge="after" style={{ height: 1 }} aria-hidden="true" /> : null}
       </div> : null}
     </section> : null}
     {finalResponses.length ? <div className="chat-final-responses" ref={element => {
       finalRef.current = element;
-      if (!hasContents) edgeRef(element);
-    }} data-process-history-edge={!hasContents && canRead && cursor ? "" : undefined} aria-busy={!hasContents && loading || undefined}>
-      {!hasContents && error ? <PanelFeedback message={error} summary={failureSummary(error)} retry={() => fetchOutline(cursor ?? undefined)} /> : null}
+      if (!hasContents) beforeEdge(element);
+    }} data-process-history-edge={!hasContents && canRead && beforeCursor ? "before" : undefined} aria-busy={!hasContents && loading || undefined}>
+      {!hasContents && error ? <PanelFeedback message={error} summary={failureSummary(error)} retry={() => fetchOutline(beforeCursor ? { beforeCursor } : {})} /> : null}
       {finalResponses}
     </div> : hasContents ? null : historyError}
   </>;
@@ -419,10 +487,8 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
   const duration = first
     ? (settled ? Date.parse(execution.updated_at) : Date.now()) - Date.parse(execution.created_at)
     : null;
-  const stats = {
-    duration_ms: duration !== null && Number.isFinite(duration) ? Math.max(0, duration) : null,
-    item_count: new Set(parts.map(part => part.source.item_id)).size,
-  };
+  // 独立执行的分页只交付当前页成员，不能从这一页推断整段活动数量。
+  const durationMs = duration !== null && Number.isFinite(duration) ? Math.max(0, duration) : null;
   return <ProcessActivity process={{kind: "execution", id: execution.execution_id}} settled={settled}
     defaultOpen={report || !settled}
     segment={item.kind === "execution_response" ? item.itemId : undefined}
@@ -430,10 +496,10 @@ export function InternalExecutionActivity({ execution, item, loadDetails, showRa
       terminalFailure: settled && !interrupted && (failed || uncertain),
       terminalCancellation: settled && interrupted,
     }))}
-    showTiming={first} stats={stats} showRawDetails={showRawDetails} loadDetails={loadDetails}
+    showTiming={first} stats={{duration_ms: durationMs}} showRawDetails={showRawDetails} loadDetails={loadDetails}
     systemNotice={first && execution.failure ? { ...execution.failure, id: execution.execution_id, kind: "execution", location:
       processHeading({ kind: "execution", id: execution.execution_id }, item.kind === "execution_response" ? item.itemId : undefined) } : null}
-    outline={first ? execution.activityOutline : undefined}
+    outline={execution.activityOutline}
     status={first ? {
       title: settled ? t("chat.process.backgroundStatus", executionStatusLabel(execution.status)) : t("chat.process.background"),
       detail: execution.failure?.message,
@@ -489,7 +555,7 @@ export function TurnActivitySummary({ conversation, groups, usage, showRawDetail
     status={boundaryStatus ?? (systemNotice?.recovery
       ? { title: t("chat.status.turnFailed"), icon: "codicon-error", kind: "turn-failed" } : null)}
     systemNotice={systemNotice} usage={usage}
-    outline={conversation.activityOutline}
+    outline={conversation.activityOutline} history={conversation.displayMode === "history"}
     truncated={conversation.historyTruncated}
     renderSupplemental={(input, parent) => <SupplementalUserMessage input={input} parent={parent}
       sessionId={conversation.sessionId} media={supplementalMedia}

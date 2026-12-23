@@ -311,8 +311,9 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 "completed_at",
             },
         ),
-        source_message_ids=detail.source_message_ids,
+        source_message_ids=detail.source_message_ids[:32],
         source_message_count=len(detail.source_message_ids),
+        sources_truncated=len(detail.source_message_ids) > 32,
         user_messages=[
             TurnUserMessageSummaryDTO(
                 message_id=item.message_id,
@@ -325,9 +326,10 @@ def summary(detail: TurnDetailDTO) -> TurnSummaryDTO:
                 attachment_count=len(item.attachments),
                 created_at=item.created_at,
             )
-            for item in detail.user_messages
+            for item in detail.user_messages[:8]
         ],
         user_message_count=len(detail.user_messages),
+        user_messages_truncated=len(detail.user_messages) > 8,
         response_preview=detail.response_preview,
         preview_truncated=detail.preview_truncated,
         item_count=detail.activity_stats.item_count,

@@ -6,6 +6,7 @@ import {
   StaleTurnReferenceHttpError,
   type LoadAroundTurn,
   type LoadDirectionalTurnPage,
+  type TurnHistoryLoadRequestPayload,
 } from "../../api/session/sessionTurnHistory";
 import {
   applyTurnHistoryPage,
@@ -27,6 +28,7 @@ import {
 } from "./turnLoadSupport";
 
 type TurnPageDirection = "before" | "after";
+export type InitialHistoryAnchor = Pick<TurnHistoryLoadRequestPayload, "anchor_turn_id" | "anchor_item_id" | "anchor_context">;
 
 const INITIAL_HISTORY_TURNS = 5;
 const CURSOR_HISTORY_TURNS = 3;
@@ -84,9 +86,9 @@ export function useInitialTurnLoader({
   requestSignal,
   setState,
   onMissingTurn,
-}: TurnScopeLoaderProps): (latestTurnId?: string) => Promise<void> {
-  return useCallback(async (latestTurnId?: string) => {
-    if (apiPort === null || !sessionId || !sessionCacheKey) return;
+}: TurnScopeLoaderProps) {
+  return useCallback(async (latestTurnId?: string, readingAnchor?: InitialHistoryAnchor) => {
+    if (apiPort === null || !sessionId || !sessionCacheKey || requestSignal.aborted) return;
     const targetGeneration = generationRef.current;
     setState((previous) => {
       const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
@@ -116,11 +118,10 @@ export function useInitialTurnLoader({
           page = await loadSessionHistory(
             apiPort,
             sessionId,
-            {
-              // 首次加载不知道历史长度，直接从尾部取固定窗口，不伪造 cursor。
-              direction: "tail",
-              turns: INITIAL_HISTORY_TURNS,
-            },
+            readingAnchor
+              // 恢复范围须容纳尾部首读能展示的后续内容，避免锚点被短窗口的底部钳住。
+              ? { direction: "around", ...readingAnchor, before_turns: CURSOR_HISTORY_TURNS, after_turns: INITIAL_HISTORY_TURNS }
+              : { direction: "tail", turns: INITIAL_HISTORY_TURNS },
             workspaceId,
             requestSignal,
             threadId,
@@ -146,7 +147,7 @@ export function useInitialTurnLoader({
       if (requestSignal.aborted || generationRef.current !== targetGeneration) return;
       setState((previous) => {
         const timeline = timelineForScope(previous.turnTimelinesByThreadScope, sessionCacheKey);
-        if (timeline.generation !== targetGeneration) return previous;
+        if (requestSignal.aborted || timeline.generation !== targetGeneration) return previous;
         const epochDecision = decideTurnProjectionEpoch(
           timeline.projectionEpoch,
           page.projection_epoch,

@@ -176,6 +176,7 @@ INTERRUPTING_ALLOWED_EVENT_TYPES = frozenset(
         "tool_call.completed",
         "tool.completed",
         "tool.items_committed",
+        "block.items_committed",
         "stream.interrupted",
         "stream.failed",
         "stream.snapshot",
@@ -454,6 +455,7 @@ class MessageStreamStore:
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
         self._settled_threads: OrderedDict[tuple[str, str], _RecentThreadSettlement] = OrderedDict()
+        self._thread_replies: set[tuple[str, str]] = set()
         self._event_ids: dict[str, dict[str, dict[str, Any]]] = {}
         self._event_ids_loaded: set[str] = set()
         # 仅索引仍在保留窗口内的事件，正文与幂等缓存共享；归档幂等事实不能用于续播。
@@ -1881,6 +1883,16 @@ class MessageStreamStore:
         if self._is_terminal_event(event):
             thread_key = (session_id, str(state["thread_id"]))
             if self._active_thread_streams.get(thread_key) == turn_stream_id:
+                if any(
+                    not block.get("redacted")
+                    and block.get("projection") not in {"intermediate", "superseded"}
+                    and block.get("carrier_type") not in {
+                        "redacted_thinking", "reasoning", "reasoning_content", "thinking", "reasoning_items",
+                    }
+                    and (str(block.get("text") or "").strip() or block.get("items"))
+                    for block in next_state["blocks"]
+                ):
+                    self._thread_replies.add(thread_key)
                 self._set_active_thread_stream(*thread_key, None)
         subscribers = self._subscriptions.get(turn_stream_id, set())
         overflowed: list[MessageStreamSubscription] = []
@@ -2506,6 +2518,7 @@ class MessageStreamStore:
                 raise MessageStreamError(f"Thread 删除缺少已登记的流身份: {thread_id}")
             self._set_active_thread_stream(session_id, thread_id, None)
             self._settled_threads.pop((session_id, thread_id), None)
+            self._thread_replies.discard((session_id, thread_id))
             for stream_id in sorted(streams):
                 if task := self._snapshot_tasks.get(stream_id):
                     await asyncio.shield(task)
@@ -2652,7 +2665,7 @@ class MessageStreamStore:
             for observer in observation.listeners:
                 observer.set()
 
-    def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str, turn_id: str | None = None) -> None:
+    def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str, turn_id: str | None = None) -> bool:
         key = (session_id, thread_id)
         observation = self._thread_observers.get(key)
         prediction = None
@@ -2661,6 +2674,8 @@ class MessageStreamStore:
                 event_id=uuid4().hex, job_id=job_id, turn_id=turn_id,
                 expires_at=monotonic() + COMPOSER_PREDICTION_EVENT_SECONDS,
             )
+        reply_available = key in self._thread_replies
+        self._thread_replies.discard(key)
         self._settled_threads[key] = _RecentThreadSettlement(job_id, prediction)
         self._settled_threads.move_to_end(key)
         if len(self._settled_threads) > TRANSCRIPT_SETTLED_CACHE_MAX_THREADS:
@@ -2668,6 +2683,7 @@ class MessageStreamStore:
         if observation is not None:
             for observer in observation.listeners:
                 observer.set()
+        return reply_available
 
     def composer_prediction_event(self, session_id: str, thread_id: str, event_id: str) -> ComposerPredictionEvent | None:
         key = (session_id, thread_id)
@@ -2694,7 +2710,6 @@ class MessageStreamStore:
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
         read_history_version: Callable[[], Awaitable[TranscriptHistoryVersionDTO]],
         read_context_notices: Callable[[dict[str, Any]], Awaitable[TranscriptContextNoticesDTO | None]] | None = None,
-        accepts_snapshot: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
         history_only: bool = False,
     ) -> AsyncGenerator[dict[str, Any] | TranscriptPositionDTO | TranscriptSettledDTO | TranscriptContextNoticesDTO, None]:
         """交付 Thread 历史位置、所选正文流和调度收敛。"""
@@ -2734,21 +2749,22 @@ class MessageStreamStore:
                 # 版本读取和投递都可能与开始或结算交错。
                 if changed.is_set():
                     continue
-                if history_only:
-                    await changed.wait()
-                    continue
                 if current is None:
                     settled = self._settled_threads.get(key)
-                    if settled is not None:
+                    if settled is not None and not history_only:
                         source = settled.prediction
                         live = (source is not None and monotonic() < source.expires_at
                                 and (settled_at_attach is None or settled_at_attach.job_id != settled.job_id))
                         settlement = TranscriptSettledDTO(
-                            job_id=settled.job_id, prediction_event_id=source.event_id if live else None,
+                            job_id=settled.job_id,
+                            prediction_event_id=source.event_id if live else None,
                         )
                         if settlement != previous_settlement:
                             previous_settlement = settlement
                             yield settlement
+                    await changed.wait()
+                    continue
+                if history_only:
                     await changed.wait()
                     continue
                 if current != turn_stream_id:
@@ -2761,9 +2777,23 @@ class MessageStreamStore:
                     try:
                         async with aclosing(self.stream_records(
                             session_id=session_id, turn_stream_id=current, after_seq=after_seq,
-                            replay_budget=replay_budget, accepts_snapshot=accepts_snapshot,
+                            replay_budget=replay_budget,
                         )) as records:
                             async for event in records:
+                                # 在原流的下一帧前交付已提交水位。结算帧仍归这一条流，
+                                # 下一轮由外层读取新的活动身份后再登记。
+                                while changed.is_set() and self._active_thread_streams.get(key) == current:
+                                    changed.clear()
+                                    version = await observation.read_version(read_history_version)
+                                    if version is None or changed.is_set():
+                                        continue
+                                    position = TranscriptPositionDTO(
+                                        **version.model_dump(), active_turn_stream_id=current,
+                                        internal_execution_id=observation.internal_execution_id,
+                                    )
+                                    if position != previous_position:
+                                        previous_position = position
+                                        yield position
                                 after_seq = int(event["event_seq"])
                                 if notices := await frame_notices(event):
                                     yield notices
@@ -2793,7 +2823,6 @@ class MessageStreamStore:
         turn_stream_id: str,
         after_seq: int = 0,
         replay_budget: int | None = None,
-        accepts_snapshot: Callable[[dict[str, Any]], Awaitable[bool]] | None = None,
     ) -> AsyncGenerator[dict[str, Any], None]:
         subscription = await self.subscribe(turn_stream_id)
         last_seq = after_seq
@@ -2803,12 +2832,11 @@ class MessageStreamStore:
             if replay_budget is not None and replay_high_water - last_seq > replay_budget:
                 # 先订阅再取快照。快照生成、投影期间提交的后续事件仍由原队列交付。
                 snapshot_event, terminal = await self._recovery_snapshot(turn_stream_id)
-                if accepts_snapshot is None or await accepts_snapshot(snapshot_event):
-                    last_seq = int(snapshot_event["event_seq"])
-                    yield snapshot_event
-                    if terminal:
-                        return
-                    replaying = False
+                last_seq = int(snapshot_event["event_seq"])
+                yield snapshot_event
+                if terminal:
+                    return
+                replaying = False
                 del snapshot_event
             while replaying:
                 try:

@@ -4,8 +4,8 @@ import { encodeNode, type ReadingAnchor, type TranscriptNodeKey } from "../../st
 export function transcriptForkUpperBound(scroller: HTMLElement, y: number, tailIndex: number | undefined) {
   const viewport = scroller.getBoundingClientRect();
   if (y < viewport.top || y > viewport.bottom) return;
-  const rows = scroller.querySelectorAll<HTMLElement>("[data-index]");
-  const last = rows.item(rows.length - 1);
+  const last = [...scroller.querySelectorAll<HTMLElement>("[data-index]")]
+    .findLast(row => row.closest("[data-virtuoso-scroller]") === scroller);
   if (last && Number(last.dataset.index) !== tailIndex && y > last.getBoundingClientRect().bottom) return;
   let candidate: { element: HTMLElement; selection?: { upperBoundItemId: string } | { turnId: string }; top: number } | undefined;
   for (const element of scroller.querySelectorAll<HTMLElement>("[data-transcript-node], .chat-virtual-item[aria-busy=true]")) {
@@ -79,6 +79,31 @@ export function captureReadingAnchor(scroller: HTMLElement, root = scroller): Re
   return { node_key: JSON.parse(element.dataset.transcriptNode) as TranscriptNodeKey,
     content_position: { block: blockIndex, offset_px: offset },
     viewport_offset_px: block.getBoundingClientRect().top + offset - viewport.top };
+}
+
+/** 回收正文前才测量，焦点与文本选区即使暂时在视口外也保留。 */
+export function readingProcessItems(scroller: HTMLElement, root: HTMLElement): Set<string> {
+  const viewport = scroller.getBoundingClientRect();
+  const tree = root.getRootNode();
+  const focused = tree instanceof ShadowRoot ? tree.activeElement : root.ownerDocument.activeElement;
+  const selection = root.ownerDocument.getSelection();
+  const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : undefined;
+  const result = new Set<string>();
+  for (const element of root.querySelectorAll<HTMLElement>("[data-transcript-node]")) {
+    const key = JSON.parse(element.dataset.transcriptNode!) as TranscriptNodeKey;
+    if (key.source_ref.kind !== "item" || !element.closest(".chat-thinking-body")) continue;
+    if (focused && element.contains(focused) || range?.intersectsNode(element)
+      || intersectsTranscriptViewport(scroller, element, element.getBoundingClientRect(), viewport)) {
+      result.add(key.source_ref.id);
+      // 工具卡上的参数和结果共享一次展开，保护可见卡片的两个来源。
+      if (element.matches(".chat-tool-summary") && element.dataset.transcriptMembers) {
+        for (const member of JSON.parse(element.dataset.transcriptMembers) as TranscriptNodeKey[]) {
+          if (member.source_ref.kind === "item") result.add(member.source_ref.id);
+        }
+      }
+    }
+  }
+  return result;
 }
 
 /** DOM 只交回实际渲染中声明的祖先链，不判断祖先能否持久化。 */

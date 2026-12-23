@@ -801,8 +801,14 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   grid-column: 2;
 }
 
-.chat-turn-activity > .chat-thinking-body > .chat-response-text {
+.chat-turn-activity > .chat-thinking-body > :is(.chat-response-text, .chat-process-virtual-window) {
   grid-column: 1 / -1;
+}
+
+.chat-turn-activity > .chat-thinking-body > .chat-process-virtual-window
+  > .chat-process-virtual-rows > [data-viewport-type] > [data-testid="virtuoso-item-list"]
+  > [data-item-index] > :not(.chat-response-text) {
+  margin-inline: 24px 12px;
 }
 
 .chat-tool-row {

@@ -1,5 +1,6 @@
 import { browserViewKey, readBrowserView, updateBrowserViewCache } from "./browserViewStore";
 import type { SessionTurnTimeline } from "./session/turnTimeline";
+import { releaseProcessBodies, type ProcessEviction, type ProcessPart, type ProcessUsage } from "./session/turnBodyRetention";
 
 export interface ThreadHistoryOwner {
   gatewayId: string;
@@ -9,7 +10,7 @@ export interface ThreadHistoryOwner {
 }
 
 // 旧镜像保存过按首轮推断的标记位置，不能在校准期间继续展示为已封存的因果顺序。
-const HISTORY_SNAPSHOT_VERSION = 4;
+const HISTORY_SNAPSHOT_VERSION = 5;
 interface HistorySnapshot {
   version: typeof HISTORY_SNAPSHOT_VERSION;
   owner: ThreadHistoryOwner;
@@ -20,6 +21,21 @@ interface HistorySnapshot {
 interface CacheWriteFailure { error: unknown }
 const MAX_ENTRIES = 64;
 const MAX_BYTES = 16 * 1024 * 1024;
+const PROCESS_GRACE_MS = 60_000;
+const PROCESS_ITEM_LIMIT = 400;
+const PROCESS_BYTE_LIMIT = 8 * 1024 * 1024;
+const EXPIRED_PROCESS_LIMIT = 512;
+
+type ExpireProcesses = (keys: ReadonlySet<string>, items?: ProcessEviction) => void;
+type ReadingItems = () => ReadonlySet<string>;
+type ProcessReaders = {
+  views: Map<ExpireProcesses, ProcessUsage>;
+  open: Map<string, Set<ReadingItems>>;
+  deadlines: Map<string, number>;
+  expired: Set<string>;
+  overBudget: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+};
 
 function snapshotKey(owner: ThreadHistoryOwner): string {
   return browserViewKey(owner.gatewayId, "thread-history", owner.workspaceId, owner.sessionId, owner.threadId);
@@ -38,6 +54,152 @@ export class ThreadHistoryCache {
   private readonly reads = new Map<string, { result: Promise<HistorySnapshot | undefined>; invalidated: boolean }>();
   private readonly pending = new Map<string, { snapshot: HistorySnapshot; timer: ReturnType<typeof setTimeout>; onError: (error: unknown) => void }>();
   private readonly writes = new Set<Promise<CacheWriteFailure | undefined>>();
+  private readonly processes = new Map<string, ProcessReaders>();
+
+  /** 同一传输范围内，各可见视图共同持有过程的宽限时钟。 */
+  observeProcesses(scope: string, expire: ExpireProcesses): () => void {
+    const readers = this.processReaders(scope);
+    readers.views.set(expire, new Map());
+    return () => {
+      readers.views.delete(expire);
+      if (readers.views.size) return;
+      clearTimeout(readers.timer);
+      this.processes.delete(scope);
+    };
+  }
+
+  watchProcess(scope: string, key: string, open: boolean, reading: ReadingItems = () => new Set()): () => void {
+    const readers = this.processReaders(scope);
+    if (!open) {
+      this.scheduleProcessExpiry(scope, readers, key);
+      return () => {};
+    }
+    const holders = readers.open.get(key) ?? new Set();
+    holders.add(reading);
+    readers.open.set(key, holders);
+    readers.expired.delete(key);
+    if (readers.deadlines.delete(key)) this.scheduleProcessExpiry(scope, readers);
+    return () => {
+      holders.delete(reading);
+      if (holders.size) return;
+      readers.open.delete(key);
+      this.scheduleProcessExpiry(scope, readers, key);
+    };
+  }
+
+  measureProcesses(scope: string, view: ExpireProcesses, usage: ProcessUsage): void {
+    const readers = this.processes.get(scope);
+    if (!readers?.views.has(view)) return;
+    readers.views.set(view, usage);
+    // 仍不可补读的正文可能在宽限到期后才进入历史；仅回收本次确已交接的范围。
+    const late = new Set([...usage.keys()].filter(key => readers.expired.has(key)));
+    if (late.size) view(late);
+    this.enforceProcessBudget(scope, readers);
+  }
+
+  readingChanged(scope: string): void {
+    const readers = this.processes.get(scope);
+    if (readers?.overBudget) this.enforceProcessBudget(scope, readers);
+  }
+
+  private enforceProcessBudget(scope: string, readers: ProcessReaders): void {
+    const retained = new Map<string, Map<string, ProcessPart>>();
+    for (const projection of readers.views.values()) {
+      for (const [key, parts] of projection) {
+        if (readers.expired.has(key)) continue;
+        let process = retained.get(key);
+        if (!process) retained.set(key, process = new Map());
+        for (const [id, part] of parts) {
+          const identity = JSON.stringify([part.item, id]);
+          if ((process.get(identity)?.bytes ?? -1) < part.bytes) process.set(identity, part);
+        }
+      }
+    }
+    const items = new Map<string, number>();
+    let bytes = 0;
+    for (const process of retained.values()) for (const part of process.values()) {
+      items.set(part.item, (items.get(part.item) ?? 0) + 1);
+      bytes += part.bytes;
+    }
+    const overBudget = () => items.size > PROCESS_ITEM_LIMIT || bytes > PROCESS_BYTE_LIMIT;
+    const expired = new Set<string>();
+    const remove = (item: string, size: number) => {
+      const refs = items.get(item)!;
+      if (refs > 1) items.set(item, refs - 1);
+      else items.delete(item);
+      bytes -= size;
+    };
+    for (const [key, process] of retained) {
+      if (!overBudget()) break;
+      if (key === "fixed" || readers.open.has(key)) continue;
+      for (const { item, bytes: size } of process.values()) remove(item, size);
+      expired.add(key);
+      this.markExpired(readers, key);
+      readers.deadlines.delete(key);
+    }
+    const eviction = new Map<string, Set<string>>();
+    if (overBudget()) {
+      const candidates = [...retained].flatMap(([key, process]) => {
+        if (key === "fixed" || expired.has(key)) return [];
+        const protectedIds = new Set([...readers.open.get(key) ?? []].flatMap(reading => [...reading()]));
+        const parts = [...process.values()];
+        const ordinals = parts.flatMap(part => part.itemId && protectedIds.has(part.itemId) && part.ordinal != null ? [part.ordinal] : []);
+        const tail = Math.max(0, ...parts.map(part => part.ordinal ?? 0));
+        return parts.flatMap(part => {
+          if (!part.itemId || protectedIds.has(part.itemId)) return [];
+          const ordinal = part.ordinal ?? 0;
+          const distance = ordinals.length ? Math.min(...ordinals.map(point => Math.abs(point - ordinal))) : tail - ordinal;
+          return [{ key, part, distance }];
+        });
+      }).sort((left, right) => right.distance - left.distance || right.part.bytes - left.part.bytes);
+      for (const { key, part } of candidates) {
+        if (!overBudget()) break;
+        let selected = eviction.get(key);
+        if (!selected) eviction.set(key, selected = new Set());
+        selected.add(part.item);
+        remove(part.item, part.bytes);
+      }
+    }
+    if (expired.size) this.scheduleProcessExpiry(scope, readers);
+    readers.overBudget = overBudget();
+    if (expired.size || eviction.size) for (const expire of readers.views.keys()) expire(expired, eviction);
+  }
+
+  private processReaders(scope: string): ProcessReaders {
+    let readers = this.processes.get(scope);
+    if (!readers) {
+      readers = { views: new Map(), open: new Map(), deadlines: new Map(), expired: new Set(), overBudget: false };
+      this.processes.set(scope, readers);
+    }
+    return readers;
+  }
+
+  private markExpired(readers: ProcessReaders, key: string): void {
+    readers.expired.add(key);
+    if (readers.expired.size > EXPIRED_PROCESS_LIMIT) readers.expired.delete(readers.expired.values().next().value!);
+  }
+
+  private scheduleProcessExpiry(scope: string, readers: ProcessReaders, key?: string): void {
+    if (this.processes.get(scope) !== readers) return;
+    if (key && !readers.open.has(key) && !readers.deadlines.has(key) && !readers.expired.has(key)) {
+      readers.deadlines.set(key, performance.now() + PROCESS_GRACE_MS);
+    }
+    clearTimeout(readers.timer);
+    if (!readers.deadlines.size) return;
+    const deadline = Math.min(...readers.deadlines.values());
+    readers.timer = setTimeout(() => {
+      const expired = new Set<string>();
+      const now = performance.now();
+      for (const [id, time] of readers.deadlines) {
+        if (time > now) continue;
+        readers.deadlines.delete(id);
+        this.markExpired(readers, id);
+        expired.add(id);
+      }
+      if (expired.size) for (const view of readers.views.keys()) view(expired);
+      this.scheduleProcessExpiry(scope, readers);
+    }, Math.max(0, deadline - performance.now()));
+  }
 
   /** 只读原有界索引和当前内存元数据，不为查看用量加载历史正文。 */
   async inspect(owner: ThreadHistoryOwner) {
@@ -102,6 +264,8 @@ export class ThreadHistoryCache {
   remember(owner: ThreadHistoryOwner, timeline: SessionTurnTimeline, onError: (error: unknown) => void): void {
     if (timeline.phase !== "ready" || timeline.projectionState !== "ready" || timeline.restoredFromCache || timeline.error || timeline.loadingBefore || timeline.loadingAfter) return;
     if (timeline.threadId !== owner.threadId) throw new Error("保存历史缓存时 Thread 归属不一致");
+    // 阅读正文由可见视图保留，IndexedDB 镜像只缓存输入、最终回复和定位范围。
+    timeline = releaseProcessBodies(timeline);
     const key = snapshotKey(owner);
     const previous = this.memory.get(key);
     if (previous && isOlder(timeline, previous.timeline)) return;

@@ -1,9 +1,12 @@
 import { writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import process from "node:process";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { confirmContentCategories } from "./quick_access/default_interactions.mjs";
+import { readSavedSettings, writeUserSettings } from "../../../support/workbench/settings.mjs";
 
 function requiredEnvironment(name) {
   const value = process.env[name];
@@ -19,6 +22,7 @@ const historyPath = `/api/v1/sessions/${sessionId}/threads/${owner.threadId}/his
 const scope = TestRunContext.fromTestFile("tests/integration/clients/web/test_rollout_history_progressive_loading.py");
 const resultPath = requiredEnvironment("BACKYARD_BROWSER_RESULT_PATH");
 const screenshotPath = requiredEnvironment("BACKYARD_BROWSER_SCREENSHOT_PATH");
+const cdpPort = requiredEnvironment("BACKYARD_BROWSER_CDP_PORT");
 const expectedFinalText = "工具调用完成";
 const executablePath =
   process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
@@ -92,20 +96,28 @@ function latencyDistribution(samples) {
 async function measureDisclosure(button) {
   return button.evaluate(async element => {
     const expected = element.getAttribute('aria-expanded') !== 'true';
-    const scroller = element.closest('[data-virtuoso-scroller]');
-    const container = element.closest('.chat-process-header')?.parentElement ?? element.parentElement;
+    const scroller = element.closest('.chat-transcript');
+    const key = element.dataset.transcriptNode;
+    let current = element;
     const started = performance.now();
     element.click();
     return new Promise((resolve,reject) => {
       let previous, stable = 0;
       const observe = () => {
-        const body = container.querySelector(':scope > .chat-thinking-body, :scope > .chat-tool-details');
-        const ready = element.getAttribute('aria-expanded') === String(expected)
-          && element.getAttribute('aria-busy') !== 'true' && (!expected || body?.getBoundingClientRect().height > 0);
-        const snapshot = JSON.stringify([scroller?.scrollTop,scroller?.scrollHeight,element.getBoundingClientRect().top,body?.getBoundingClientRect().height]);
+        // 虚拟列表回填高度时可重挂同一行，继续量同一个源节点。
+        if (scroller && !current.isConnected && key) current = [...scroller.querySelectorAll('[data-transcript-node]')]
+          .find(node => node.dataset.transcriptNode === key) ?? current;
+        const container = current.closest('.chat-process-header')?.parentElement ?? current.parentElement;
+        const body = container?.querySelector(':scope > .chat-thinking-body, :scope > .chat-tool-details');
+        const ready = current.isConnected && current.getAttribute('aria-expanded') === String(expected)
+          && current.getAttribute('aria-busy') !== 'true' && (!expected || body?.getBoundingClientRect().height > 0);
+        const snapshot = JSON.stringify([scroller?.scrollTop,scroller?.scrollHeight,current.getBoundingClientRect().top,body?.getBoundingClientRect().height]);
         stable = ready && previous === snapshot ? stable+1 : 0; previous = snapshot;
         if (stable >= 2) resolve({elapsedMs:performance.now()-started,open:expected});
-        else if (performance.now()-started > 3000) reject(new Error('开关未在3秒内完成正文和布局'));
+        else if (performance.now()-started > 3000) reject(new Error('开关未在3秒内完成正文和布局 ' + JSON.stringify({
+          key, expected, mounted: current.isConnected, expanded: current.getAttribute('aria-expanded'),
+          busy: current.getAttribute('aria-busy'), snapshot,
+        })));
         else requestAnimationFrame(observe);
       };
       requestAnimationFrame(observe);
@@ -115,17 +127,28 @@ async function measureDisclosure(button) {
 
 async function storedView(page, viewOwner=owner) {
   return page.evaluate(async owner => {
-    const key=JSON.stringify([owner.gatewayId,'session',JSON.stringify([owner.gatewayId,owner.workspaceId]),owner.sessionId,owner.threadId]);
-    return new Promise((resolve,reject)=>{
-      const opening=indexedDB.open('backyard-browser-views');
-      opening.onerror=()=>reject(opening.error);
-      opening.onsuccess=()=>{
-        const database=opening.result,transaction=database.transaction('views','readonly');
-        const request=transaction.objectStore('views').get(key);
-        transaction.oncomplete=()=>{database.close();resolve(request.result??null);};
-        transaction.onabort=()=>{database.close();reject(transaction.error);};
-      };
-    });
+    const resource = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${owner.sessionId}/${owner.threadId}`;
+    const databases = (await indexedDB.databases()).filter(({name}) => name?.startsWith("vscode-web-state-db-"));
+    for (const {name} of databases) {
+      const value = await new Promise((resolve, reject) => {
+        const opening = indexedDB.open(name);
+        opening.onerror = () => reject(opening.error);
+        opening.onsuccess = () => {
+          const database = opening.result;
+          const transaction = database.transaction("ItemTable", "readonly");
+          const request = transaction.objectStore("ItemTable").get("memento/backyard.editor.threadPane");
+          transaction.oncomplete = () => { database.close(); resolve(request.result); };
+          transaction.onabort = () => { database.close(); reject(transaction.error); };
+        };
+      });
+      if (!value) continue;
+      const entry = JSON.parse(value).threadViewState?.find(([key]) => key === resource);
+      if (!entry) continue;
+      const views = Object.values(entry[1]).filter(view => view.threadLocation?.kind === "viewport");
+      const view = views.find(view => view.threadLocation.position.reading_anchor) ?? views[0];
+      if (view) return {...view.threadLocation.position, disclosures: view.disclosures, processAnchors: view.processAnchors};
+    }
+    return null;
   },viewOwner);
 }
 
@@ -303,7 +326,8 @@ let page;
 let result = { stage: "bootstrap" };
 let failure;
 try {
-  const browser = await chromium.launch({ executablePath, headless: true });
+  const browser = await chromium.launch({ executablePath, headless: true,
+    args: [`--remote-debugging-port=${cdpPort}`] });
   scope.addCleanup("长历史 Chromium", () => browser.close());
   const context = await browser.newContext({ viewport: { width: 1920, height: 1100 } });
   scope.addCleanup("长历史 context", () => context.close());
@@ -393,7 +417,6 @@ try {
   ) {
     throw new Error(`最新 Turn 没有显示活动统计折叠行: ${latestText}`);
   }
-
   const defaultPage = await api(page, historyPath, {
     method: "POST",
     headers: {
@@ -639,6 +662,28 @@ try {
     throw new Error(`当前 Turn 工具详情响应不完整: ${toolDetailsBody}`);
   }
 
+  result.stage = 'theme-contrast';
+  const command = (id, ...args) => page.evaluate(async ({id, args}) => {
+    await globalThis.workbench.commands.executeCommand(id, ...args);
+  }, {id, args});
+  const settings = JSON.parse((await readSavedSettings(page))["/User/settings.json"] ?? "{}");
+  result.contrast = [];
+  try {
+    for (const [theme, className] of [["Dark Modern", "vs-dark"], ["Light Modern", "vs"]]) {
+      await writeUserSettings({ page, command }, { ...settings, "workbench.colorTheme": theme });
+      await expect(page.locator(".monaco-workbench")).toHaveClass(new RegExp(`(?:^| )${className}(?: |$)`));
+      await expect(thread.locator('.chat-transcript')).toBeVisible();
+      const receipt = await promisify(execFile)("bun", ["run", "check:theme-contrast", "--", page.url(),
+        "--cdp", `http://127.0.0.1:${cdpPort}`, "--selector", `.backyard-thread[data-session-id="${sessionId}"] .backyard-react-surface >> .chat-transcript`], { timeout: 25_000 });
+      const screenshot = screenshotPath.replace(/-failure\.png$/, `-${className}.png`);
+      await thread.screenshot({ path: screenshot });
+      result.contrast.push({ theme, screenshot, ...receipt });
+    }
+  } finally {
+    await writeUserSettings({ page, command }, settings);
+  }
+  result.stage = 'history-pagination';
+
   // 会话进入稳定展示态后，先完成一次同链路热身；性能指标不把首次
   // Gateway/SQLite 连接建立成本混入滚动加载热路径。
   for (let index = 0; index < 2; index += 1) {
@@ -776,11 +821,17 @@ try {
     expect(sample.layout.restored).toBe(true);
   }
 
+  anchorPhase = 'jump-to-latest';
   const tailResponse = page.waitForResponse(response => new URL(response.url()).pathname === historyPath
     && response.status() === 200 && response.request().postDataJSON()?.direction === 'tail');
   await thread.getByRole('button', { name: '跳到最新消息', exact: true }).click();
   expect((await (await tailResponse).json()).data.items.at(-1).turn_id).toBe('job-0128');
   await expect(latestTurn).toBeVisible();
+  const jumpRequests = anchorRequests.filter(request => request.phase === 'jump-to-latest' && request.path === historyPath);
+  result.jumpToLatest = { tailReads: jumpRequests.filter(request => request.direction === 'tail').length,
+    intermediateReads: jumpRequests.filter(request => ['after', 'before'].includes(request.direction)).length };
+  expect(result.jumpToLatest).toEqual({ tailReads: 1, intermediateReads: 0 });
+  anchorPhase = undefined;
 
   // 真实大纲预览取消必须恢复原先的最新位置，不能停在预览窗口末尾。
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.quickOpen', '@'));
@@ -832,16 +883,18 @@ try {
     const header = thread.locator(`.chat-turn[data-turn-id="${turnId}"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle`);
     await expect(header).toBeVisible();
     await expect(header).toHaveAttribute('aria-expanded','false');
+    anchorPhase = `disclosure-${turnId}`;
     const responsePromise = page.waitForResponse(response => new URL(response.url()).pathname === historyPath
       && response.request().postDataJSON()?.turn_ids?.[0] === turnId
       && response.request().postDataJSON()?.include?.includes('activity_outline'));
-    const sample = await measureDisclosure(header);
-    const response = await responsePromise, payload = await response.json();
+    const [sample, response] = await Promise.all([measureDisclosure(header), responsePromise]);
+    const payload = await response.json();
     expect(response.status()).toBe(200);
     expect(payload.request_id).toBe(response.headers()['x-request-id']);
     networkDisclosures.push({...sample,turnId,requestId:payload.request_id,bytes:new TextEncoder().encode(JSON.stringify(payload)).length});
     await measureDisclosure(header);
   }
+  anchorPhase = undefined;
   await thread.getByRole('button',{name:'跳到最新消息',exact:true}).click();
   await expect(latestTurn).toBeVisible();
 
@@ -893,14 +946,26 @@ try {
   const splitStateIndependent = true;
 
   result.stage = 'reading-restore-and-layout';
-  const firstStream = editors.nth(0).locator('[data-virtuoso-scroller]');
-  const otherStream = editors.nth(1).locator('[data-virtuoso-scroller]');
+  const firstStream = editors.nth(0).locator('.chat-transcript');
+  const otherStream = editors.nth(1).locator('.chat-transcript');
   const otherScroll = await otherStream.evaluate(element=>element.scrollTop);
-  await firstStream.hover();await page.mouse.wheel(0,-250);
+  const readingTool = editors.nth(0).locator('.chat-turn[data-turn-id="job-0128"] .chat-tool-summary').first();
+  if (await readingTool.getAttribute('aria-expanded') !== 'true') await readingTool.click();
+  const input = editors.nth(0).locator('.chat-turn[data-turn-id="job-0128"] [data-transcript-node$=\'"slot":"tool_input"}\']').first();
+  await expect(input).toBeVisible();
+  const delta = await input.evaluate(element => {
+    const scroller = element.closest('.chat-transcript');
+    return Math.round(element.getBoundingClientRect().top - scroller.getBoundingClientRect().top + 4);
+  });
+  await firstStream.hover({position:{x:8,y:8}});
+  await page.mouse.wheel(0, delta);
   await expect.poll(async()=>{
+    await page.evaluate(()=>globalThis.backyardWorkbenchLifecycle.prepareToClose());
     const saved=await storedView(page);
-    if(!saved?.reading_anchor||saved.follow_latest)return false;
-    const point=await readingPoint(firstStream,saved.reading_anchor);
+    const point = saved?.reading_anchor && await readingPoint(firstStream, saved.reading_anchor);
+    result.positionAfterWheel = { anchor: saved?.reading_anchor, followLatest: saved?.follow_latest, point, delta,
+      scrollTop: await firstStream.evaluate(element => element.scrollTop) };
+    if(saved?.reading_anchor?.node_key.slot!=='tool_input'||saved.follow_latest)return false;
     return point?.visible&&Math.abs(point.offset-saved.reading_anchor.viewport_offset_px)<2;
   }).toBe(true);
   const saved=await storedView(page);
@@ -927,8 +992,8 @@ try {
   const restored=page.locator(`section.backyard-thread[data-session-id="${sessionId}"]:visible`).first();
   await expect(restored.locator('textarea')).toBeEditable({timeout:30000});
   await expect.poll(async()=>{
-    const point=await readingPoint(restored.locator('[data-virtuoso-scroller]'),saved.reading_anchor);
-    result.restoreObservation={point,saved:await storedView(page),panes:await page.locator('section.backyard-thread:visible [data-virtuoso-scroller]').evaluateAll(elements=>elements.map(element=>({
+    const point=await readingPoint(restored.locator('.chat-transcript'),saved.reading_anchor);
+    result.restoreObservation={point,saved:await storedView(page),panes:await page.locator('section.backyard-thread:visible .chat-transcript').evaluateAll(elements=>elements.map(element=>({
       scrollTop:element.scrollTop,height:element.clientHeight,scrollHeight:element.scrollHeight,
       nodes:[...element.querySelectorAll('[data-transcript-node]')].map(node=>({key:node.dataset.transcriptNode,top:node.getBoundingClientRect().top-element.getBoundingClientRect().top})),
     })))};
@@ -947,15 +1012,16 @@ try {
   await expect(toolHeading).toHaveAttribute('aria-expanded','true');
   await toolHeading.evaluate(element=>element.click());
   await expect(toolHeading).toHaveAttribute('aria-expanded','false');
-  const disclosure = JSON.stringify([toolAncestor,null]);
-  await expect.poll(async()=> (await storedView(page)).disclosures?.[disclosure] ?? false).toBe(false);
-  expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
   await page.evaluate(()=>globalThis.backyardWorkbenchLifecycle.prepareToClose());
+  const disclosure = JSON.stringify([toolAncestor,null]);
+  const folded = await storedView(page);
+  expect(folded.disclosures?.[disclosure] ?? false).toBe(false);
+  expect(folded.reading_anchor).toEqual(saved.reading_anchor);
   anchorPhase = 'collapsed-reopen';
   await page.reload({waitUntil:'domcontentloaded'});
   await expect(toolHeading).toHaveAttribute('aria-expanded','false',{timeout:30000});
   await expect(toolHeading).toBeInViewport();
-  expect(await readingPoint(restored.locator('[data-virtuoso-scroller]'),saved.reading_anchor)).toBeNull();
+  expect(await readingPoint(restored.locator('.chat-transcript'),saved.reading_anchor)).toBeNull();
   expect((await storedView(page)).reading_anchor).toEqual(saved.reading_anchor);
   result.collapsedReadingRestored = true;
   anchorPhase = undefined;
@@ -966,8 +1032,11 @@ try {
     `backyard-thread://${forkOwner.gatewayId}/${forkOwner.workspaceId}/${forkOwner.sessionId}/${forkOwner.threadId}`);
   const forkPane=page.locator(`section.backyard-thread[data-session-id="${forkOwner.sessionId}"]:visible`);
   const sourceHeader=forkPane.locator('.chat-turn[data-turn-id="job-0128"] .chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
-  await measureDisclosure(sourceHeader);
-  await expect.poll(async()=>Object.keys((await storedView(page,forkOwner))?.disclosures??{}).length).toBeGreaterThan(0);
+  const sourceDisclosure = await sourceHeader.getAttribute('data-transcript-node');
+  expect((await measureDisclosure(sourceHeader)).open).toBe(true);
+  // 原生编辑器在保存 view state 时才提交折叠选择。
+  await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
+  expect((await storedView(page, forkOwner))?.disclosures?.[JSON.stringify([JSON.parse(sourceDisclosure), 'settled'])]).toBe(true);
   const source=(await api(page,`/api/v1/sessions/${forkOwner.sessionId}/fork-source-point`)).data;
   const independent=[];
   for(let index=0;index<6;index++) {
@@ -1041,11 +1110,24 @@ try {
   const internal=internalPane.locator('[data-execution-id="internal-browser-execution"]').last();
   const internalHeader=internal.locator('.chat-turn-activity > .chat-process-header > .chat-thinking-toggle');
   await expect(internalHeader).toHaveAttribute('aria-expanded','false');
+  await expect(internal.locator('.chat-thinking-body')).toHaveCount(0);
   await measureDisclosure(internalHeader);
   await internal.locator('.chat-activity-group > button').first().click();
-  await internal.locator('.chat-activity-item > button').first().click();
+  await expect(internal.locator('.chat-activity-item').first()).toBeVisible();
+  await expect(internal.locator('.chat-turn-activity')).not.toHaveAttribute('data-item-count', /\d/);
+  const mountedRows = await internal.locator('.chat-activity-item').count();
+  const inspection = await context.newCDPSession(page);
+  try {
+    result.longProcess = { mountedRows, heap: await inspection.send('Runtime.getHeapUsage') };
+  } finally { await inspection.detach(); }
+  expect(mountedRows).toBeLessThan(100);
+  const firstActivity = internal.locator('.chat-activity-item > button').first();
+  const targetKey = JSON.parse(await firstActivity.getAttribute('data-transcript-node'));
+  const targetItem = targetKey.source_ref.id;
+  const targetHeader = internal.locator(`[data-transcript-node=${JSON.stringify(JSON.stringify(targetKey))}]`);
+  await targetHeader.click();
   await expect(internal).toContainText('内部执行思考正文');
-  await internal.locator('.chat-activity-item > button').first().click();
+  await targetHeader.click();
   result.childAndInternal=true;
 
   // 真实 owner 定位后，用户收起表示结束这次定位；父层卸载重挂不能重新打开它。
@@ -1053,8 +1135,7 @@ try {
   const internalHistory = (await api(page,internalPath,{method:'POST',headers:{'Content-Type':'application/json'},
     body:JSON.stringify({direction:'tail'})})).data;
   const internalParts = internalHistory.internal_executions.flatMap(entry=>entry.response_items);
-  const targetPart = internalParts.find(part=>part.kind==='reasoning');
-  const targetItem = targetPart.source.item_id;
+  const targetPart = internalParts.find(part=>part.kind==='reasoning' && part.source.item_id===targetItem);
   const groupStart = targetPart.source.activity_group_item_id;
   expect(groupStart).toBe('internal-browser-0');
   expect(internalParts.some(part=>part.source.item_id===groupStart)).toBe(false);
@@ -1066,12 +1147,11 @@ try {
   const internalUri = `backyard-thread://${owner.gatewayId}/${owner.workspaceId}/${internalOwner.sessionId}/${internalOwner.threadId}`;
   const locate = (location = targetLocation) => page.evaluate(({uri,location})=>globalThis.workbench.commands.executeCommand('_workbench.open',uri,
     [1,{pinned:true,backyardMessage:location}]),{uri:internalUri,location});
-  const targetHeader = internal.locator('.chat-activity-item > button').first();
   const bodyKey = JSON.stringify({source_ref:{kind:'item',id:targetItem},slot:'body'});
   const internalText = internal.locator(`[data-transcript-node=${JSON.stringify(bodyKey)}]`);
   // 真正已水合的部位重复定位，必须等正文进入视口且不发第二次历史请求。
   anchorPhase = 'warm-item';
-  const internalScroller = internalPane.locator('[data-virtuoso-scroller]');
+  const internalScroller = internalPane.locator('.chat-transcript');
   const warmLocationMs = await internalScroller.evaluate(async (scroller,{uri,location,bodyKey})=>{
     // 从浏览器触发原导航命令，到目标正文第一次进入视口；不把 Playwright 的轮询间隔计入渲染预算。
     const started = performance.now();
@@ -1110,9 +1190,12 @@ try {
   anchorPhase = undefined;
   await targetHeader.click();
   await expect(targetHeader).toHaveAttribute('aria-expanded','false');
-  await internalHeader.click();
+  await expect(targetHeader).toBeInViewport();
+  // 折叠时留住当前位置，避免 Playwright 把视口移到过程标题才点击。
+  await internalHeader.evaluate(element => element.click());
   await expect(internalHeader).toHaveAttribute('aria-expanded','false');
-  await internalHeader.click();
+  await internalHeader.evaluate(element => element.click());
+  await expect(targetHeader).toBeInViewport();
   await expect(targetHeader).toHaveAttribute('aria-expanded','false');
   await locate();
   await expect(targetHeader).toHaveAttribute('aria-expanded','true');
@@ -1169,6 +1252,8 @@ try {
 
   result = {
     composerOpenings,
+    contrast: result.contrast,
+    jumpToLatest: result.jumpToLatest, longProcess: result.longProcess,
     extremeLayout:result.extremeLayout,
     readingRestored:result.readingRestored,collapsedReadingRestored:result.collapsedReadingRestored,crossPageGroupIdentity:result.crossPageGroupIdentity,
     savedReading:saved,independentSessions:independent,independentScreenshot,childAndInternal:true,
@@ -1231,7 +1316,10 @@ try {
 } finally {
   const errors = failure ? [failure] : [];
   try {
-    if (failure && page) await page.screenshot({ path: screenshotPath, fullPage: true });
+    if (failure && page) {
+      result.renderDiagnostic = await page.locator('.app-fatal-error pre').allTextContents();
+      await page.screenshot({ path: screenshotPath, fullPage: true });
+    }
     await writeFile(resultPath, JSON.stringify({ ...result, pageErrors, failure: failure?.stack }, null, 2) + "\n");
   } catch (error) { errors.push(error); }
   try { await scope.close(); } catch (error) { errors.push(error); }

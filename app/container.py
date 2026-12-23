@@ -1341,9 +1341,16 @@ def _build_app_container(
         goals=goal_service, jobs=job_service, messages=message_service, trace=trace_event_store,
         history_transport=workspace_session_context_transport, memory=agent_memory_service,
     )
+    def publish_thread_settled(session_id: str, thread_id: str, job_id: str, turn_id: str | None) -> None:
+        if message_stream_store.publish_thread_settled(session_id, thread_id, job_id, turn_id):
+            workspace_activity_service.append(
+                event_id=f"thread_reply:{job_id}", session_id=session_id, thread_id=thread_id,
+                status="reply_ready", summary="新回复已完成", job_id=job_id,
+            )
+
     job_service.bind_thread_settlement(
         wake_continuations=persistent_task_runtime.wake_continuation_check,
-        publish=message_stream_store.publish_thread_settled,
+        publish=publish_thread_settled,
         composer_prediction_enabled=config_service.composer_predictions_enabled,
         publish_idle=idle_compaction.settled,
         enter_activity=idle_compaction.enter,

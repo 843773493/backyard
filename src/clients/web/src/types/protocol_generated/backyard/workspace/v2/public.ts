@@ -3975,7 +3975,11 @@ export interface TurnHistoryLoadRequest {
     | number
     | undefined;
   /** 在原过程窗口内定点读取上下文标记元数据，不扫描 context_cursor。 */
-  anchor_context?: ContextNoticeAnchorDTO | undefined;
+  anchor_context?:
+    | ContextNoticeAnchorDTO
+    | undefined;
+  /** 活动流已交接的 Item 允许在达到此提交水位的当前历史中定点补读。 */
+  committed_item_revision?: number | undefined;
 }
 
 export interface ContextNoticeBatchDTO {
@@ -30403,6 +30407,7 @@ function createBaseTurnHistoryLoadRequest(): TurnHistoryLoadRequest {
     source_view_id: undefined,
     source_view_revision: undefined,
     anchor_context: undefined,
+    committed_item_revision: undefined,
   };
 }
 
@@ -30435,6 +30440,9 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
         ? globalThis.Number(object.source_view_revision)
         : undefined,
       anchor_context: isSet(object.anchor_context) ? ContextNoticeAnchorDTO.fromJSON(object.anchor_context) : undefined,
+      committed_item_revision: isSet(object.committed_item_revision)
+        ? globalThis.Number(object.committed_item_revision)
+        : undefined,
     };
   },
 
@@ -30494,6 +30502,9 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
     if (message.anchor_context !== undefined) {
       obj.anchor_context = ContextNoticeAnchorDTO.toJSON(message.anchor_context);
     }
+    if (message.committed_item_revision !== undefined) {
+      obj.committed_item_revision = Math.round(message.committed_item_revision);
+    }
     return obj;
   },
 
@@ -30524,6 +30535,7 @@ export const TurnHistoryLoadRequest: MessageFns<TurnHistoryLoadRequest> = {
     message.anchor_context = (object.anchor_context !== undefined && object.anchor_context !== null)
       ? ContextNoticeAnchorDTO.fromPartial(object.anchor_context)
       : undefined;
+    message.committed_item_revision = object.committed_item_revision ?? undefined;
     return message;
   },
 };

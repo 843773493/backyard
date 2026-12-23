@@ -45,7 +45,7 @@ export interface RealtimeFrame { type: "event"; event: string; id: string | null
 export class RealtimeProtocolError extends Error {}
 export interface RealtimeEventDefinition<T = unknown> {
   decode(data: unknown, frame: RealtimeFrame): T;
-  handle(value: T, frame: RealtimeFrame): void;
+  handle(value: T, frame: RealtimeFrame): void | Promise<void>;
 }
 export function defineRealtimeEvent<T>(decode: (data: unknown, frame: RealtimeFrame) => T,
   handle: (value: T, frame: RealtimeFrame) => void): RealtimeEventDefinition;

@@ -11,8 +11,8 @@ from app.core.history_loading import HistoryLoadingConfig
 from app.schemas.internal_v2.turn import (
     TurnCursorDTO,
     TurnCursorQueryMode,
+    TurnHistoryInclude,
     TurnHistoryLoadRequest,
-    TurnInclude,
 )
 from app.services.infrastructure.rollout_history.errors import (
     InvalidTurnCursorError,
@@ -24,7 +24,7 @@ from app.services.infrastructure.rollout_history.snapshot import HistoryReadView
 @dataclass(frozen=True, slots=True)
 class HistoryCursorBinding:
     query_mode: TurnCursorQueryMode
-    effective_include: tuple[TurnInclude, ...]
+    effective_include: tuple[TurnHistoryInclude, ...]
     history_view_revision: int
     turn_read_upper_bound: int | None
     logical_item_read_upper_bound: int | None
@@ -136,6 +136,8 @@ class HistoryCursorMixin:
             and cls._canonical_include(request.include) != decoded.effective_include
         ):
             raise InvalidTurnCursorError("历史游标 effective_include 与请求不一致")
+        if request.include is None and "user_preview" in decoded.effective_include:
+            request.validate_user_preview_selection()
         if request.direction == "around":
             if decoded.query_mode != "window":
                 raise InvalidTurnCursorError("around 请求与历史游标 query_mode 不一致")
@@ -193,12 +195,12 @@ class HistoryCursorMixin:
         )
 
     @staticmethod
-    def _canonical_include(include: object) -> tuple[TurnInclude, ...]:
+    def _canonical_include(include: object) -> tuple[TurnHistoryInclude, ...]:
         if not isinstance(include, list | tuple):
             raise TypeError("历史 effective_include 必须是序列")
         if any(not isinstance(item, str) for item in include):
             raise TypeError("历史 effective_include 必须只包含字符串")
-        return tuple(sorted({cast(TurnInclude, item) for item in include}))
+        return tuple(sorted({cast(TurnHistoryInclude, item) for item in include}))
 
     @staticmethod
     def _window_limit(requested: int | None, configured: int) -> int:
@@ -403,7 +405,7 @@ class HistoryCursorMixin:
         logical_item_read_upper_bound: int | None,
         direction: str,
         query_mode: TurnCursorQueryMode,
-        effective_include: tuple[TurnInclude, ...],
+        effective_include: tuple[TurnHistoryInclude, ...],
         anchor_turn_id: str | None,
         window_before_turns: int | None,
         window_after_turns: int | None,

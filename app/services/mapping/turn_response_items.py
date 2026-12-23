@@ -389,7 +389,11 @@ def _final_response_items(
     """最终回答逐个引用原输出成员，不把整组正文挂到末 Item。"""
     if not ({"final_response", "assistant", "activity_outline"} & include):
         return []
-    return [part.model_copy(update={"kind": "content" if part.kind == "content" else "final_text", "final": True})
+    return [part.model_copy(update={
+                "kind": "content" if part.kind == "content" else "final_text", "final": True,
+                # 已经交付完整最终文字时，进入视口无需再按 Item 读取同一正文。
+                "projection": "detail" if part.kind == "text" and not part.truncated else part.projection,
+            })
             for part in activity_items_from_projection(
                 {"activity_items": projection["final_items"]}, mode=mode,
                 include=include, tool_call_ids=None,

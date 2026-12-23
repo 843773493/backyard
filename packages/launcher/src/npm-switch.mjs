@@ -127,12 +127,13 @@ export async function updateNpmRuntime({ backyardHome, entry, release, current, 
     finally { await guard.drop(); }
   }
 }
-async function assertRuntimeCanSwitch(runtime, environment, processRuntimeRoot) {
-  const preview = await initializeUserConfiguration({ runtime, environment, processRuntimeRoot, args: ["--preview"] });
+async function previewRuntimeMigration(runtime, environment, processRuntimeRoot) {
+  const preview = await initializeUserConfiguration({ runtime, environment, processRuntimeRoot, args: ["migrate", "--preview"] });
   const report = JSON.parse(preview.output);
-  if (report.read_only !== true || report.upgrade_required !== false) {
-    throw new Error(`目标 ${runtime.version} 需要先完成显式数据维护：${preview.output}`);
+  if (report.read_only !== true || typeof report.upgrade_required !== "boolean") {
+    throw new Error(`目标 ${runtime.version} 返回无效的数据迁移预检：${preview.output}`);
   }
+  return report.upgrade_required;
 }
 
 function startGeneration(runtime, environment, token) {
@@ -185,13 +186,14 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
     if (!running) return null;
     const oldRuntime = loadRuntimeManifest(old.manifest_path);
     assertRuntimeResources(oldRuntime);
-    await assertRuntimeCanSwitch(runtime, environment);
+    await previewRuntimeMigration(runtime, environment);
     await assertCandidate?.();
-    await writeFile(file, JSON.stringify({
+    const transaction = {
       token, pid: process.pid, from: oldRuntime.manifestPath, to: runtime.manifestPath,
       from_pid: old.pid, npm_entry: owner,
-    }), { flag: "wx", mode: 0o600 });
-    return { old, oldRuntime };
+    };
+    await writeFile(file, JSON.stringify(transaction), { flag: "wx", mode: 0o600 });
+    return { old, oldRuntime, transaction };
   });
   if (!current) return null;
   try {
@@ -212,7 +214,16 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
   }
   let target;
   let url;
+  let migrationStarted = false;
   try {
+    if (await previewRuntimeMigration(runtime, environment)) {
+      // 候选启动由配置及 SQLite owner 执行备份和迁移。进入这一阶段后，
+      // 旧程序不能在迁移结算前重新取得这些数据的写入权。
+      const staged = `${file}.${token}`;
+      await writeFile(staged, JSON.stringify({ ...current.transaction, migration_started: true }), { flag: "wx", mode: 0o600 });
+      await rename(staged, file);
+      migrationStarted = true;
+    }
     target = startGeneration(runtime, environment, token);
     url = await confirmGeneration(target, runtime, backyardHome);
     await commitEnabled?.();
@@ -225,8 +236,13 @@ export async function switchNpmRuntime(runtime, backyardHome, environment, {
       if (target?.child.pid && target.child.exitCode === null && target.child.signalCode === null) {
         await once(target.child, "exit", { signal: AbortSignal.timeout(5_000) });
       }
+      if (migrationStarted) {
+        throw new Error("数据迁移可能已开始，须由数据 owner 结算迁移事务后再启动");
+      }
       // 恢复预检使用当前 Launcher 的监督器，目标 Python 和配置源码仍来自原代。
-      await assertRuntimeCanSwitch(current.oldRuntime, environment, runtime.applicationRoot);
+      if (await previewRuntimeMigration(current.oldRuntime, environment, runtime.applicationRoot)) {
+        throw new Error("原运行时代仍需数据维护，保留两代及切换记录");
+      }
       const recovery = startGeneration(current.oldRuntime, environment, token);
       await confirmGeneration(recovery, current.oldRuntime, backyardHome);
       await rm(file);

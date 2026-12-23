@@ -56,6 +56,7 @@ export async function serveUpdateMirror({
   const edition = productEdition(channel === "insiders" ? channel : "stable");
   const installerName = version => desktopInstallerFilename(version, edition);
   const windows = componentChannelObject(target, channel);
+  const linux = channel === "insiders" && localRelease && componentChannelObject("linux-x64", channel);
   const readIndex = (bytes, accepted, now) => readComponentChannel(bytes, { target, publicKey, channel, accepted, now });
   const readDocument = (base, object) => localRelease
     ? readFile(path.join(localRelease, object))
@@ -76,6 +77,7 @@ export async function serveUpdateMirror({
     return { directory, win };
   }
   let current = version && await readSnapshot(version);
+  let linuxIndex;
 
   async function serveLocalNpm(request, object) {
     const filename = /^npm\/tarballs\/(backyard-[a-z\d.-]+\.tgz)$/.exec(object)?.[1];
@@ -90,7 +92,8 @@ export async function serveUpdateMirror({
     let name;
     try { name = decodeURIComponent(object.slice("npm/".length)); }
     catch { return new Response(null, { status: 400 }); }
-    const metadata = Bun.file(path.join(localRelease, "npm", `${current.win.version}.json`));
+    if (!linuxIndex) return new Response("尚未镜像 Linux Insiders 版本", { status: 503 });
+    const metadata = Bun.file(path.join(localRelease, "npm", `${linuxIndex.version}.json`));
     if (await metadata.exists()) {
       const records = await metadata.json();
       if (Object.hasOwn(records, name)) {
@@ -105,6 +108,14 @@ export async function serveUpdateMirror({
   }
 
   async function sync() {
+    if (linux) {
+      const bytes = await readDocument(upstream, linux);
+      const next = readComponentChannel(bytes, { target: "linux-x64", channel, publicKey, accepted: linuxIndex });
+      if (!(await Bun.file(path.join(localRelease, "npm", `${next.version}.json`)).exists())) {
+        throw new Error(`Linux Insiders ${next.version} 缺少 npm 发行元数据`);
+      }
+      linuxIndex = next;
+    }
     const winBytes = await readDocument(upstream, windows);
     const win = readIndex(winBytes, current?.win);
     if (current?.win.digest === win.digest) {

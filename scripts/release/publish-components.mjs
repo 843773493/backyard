@@ -84,14 +84,19 @@ if (linuxChannel) {
     const review = reviews.find(item => item.from === from);
     if (review) {
       const reviewed = review.contracts ?? {};
+      const ordered = review.ordered_paths ?? {};
       if (!differences.length || differences.some(entry =>
-        entry.status !== "same-version-contract-files-changed" ||
+        (entry.status !== "same-version-contract-files-changed" && (
+          entry.status !== "ordered-path-registered" || entry.changed_ordered_steps.length ||
+          JSON.stringify(entry.registered_path) !== JSON.stringify(ordered[entry.id])
+        )) ||
         entry.added_migrations.length || entry.removed_migrations.length ||
         JSON.stringify(entry.changed_contract_files) !== JSON.stringify(reviewed[entry.id])) ||
-        Object.keys(reviewed).length !== differences.length) {
-        throw new Error(`兼容证据只适用于已核对的同版变更：${from} ${JSON.stringify(differences)}`);
+        Object.keys(reviewed).length !== differences.length ||
+        Object.keys(ordered).length !== differences.filter(entry => entry.status === "ordered-path-registered").length) {
+        throw new Error(`在线迁移验收须覆盖全部同版变更和已登记有序链：${from} ${JSON.stringify(differences)}`);
       }
-      console.error(`已核对同版数据兼容性：${from} → ${release.commit}，证据 ${review.evidence}`);
+      console.error(`已核对在线升级来源：${from} → ${release.commit}，证据 ${review.evidence}`);
       continue;
     }
     if (differences.length) {

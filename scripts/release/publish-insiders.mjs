@@ -21,6 +21,7 @@ const { values } = parseArgs({ options: {
   sequence: { type: "string" },
   "expires-at": { type: "string" },
   from: { type: "string", multiple: true },
+  "compatibility-evidence": { type: "string" },
   "publish-npm": { type: "boolean" },
   "publish-github": { type: "string" },
   help: { type: "boolean", short: "h" },
@@ -30,6 +31,7 @@ if (values.help) {
   --destination <本地镜像来源目录> [--signing-key <测试私钥>]
   --sequence <递增序号> --expires-at <UTC ISO 时间>
   [--from <允许 Linux npm 在线升级的旧提交 SHA>] [--publish-npm] [--project-root <release checkout>]
+  [--compatibility-evidence <Linux 在线升级验收记录>]
   [--publish-github <owner/repo>]
 
 省略本机产物路径时执行原生打包，另一个目标须提供同一提交的产物。
@@ -156,7 +158,9 @@ try {
     return JSON.parse(run(componentScript, ["--project-root", root, "--component-source", source,
       "--destination", storage, "--signing-key", path.resolve(signingKey), ...args], true));
   }
-  const linuxNpm = signComponent(linuxCandidate, "--npm", ...channelArgs, ...linuxSources);
+  const linuxReview = values["compatibility-evidence"];
+  const linuxNpm = signComponent(linuxCandidate, "--npm", ...channelArgs, ...linuxSources,
+    ...(linuxReview ? ["--compatibility-evidence", path.resolve(linuxReview)] : []));
   const publications = [linuxNpm];
   if (publishNpm) publications.push(signComponent(windowsNpmCandidate, "--npm"));
   const desktop = signComponent(desktopCandidate, ...channelArgs);

@@ -155,6 +155,21 @@ async def test_unopened_session_activity_is_recoverable_and_does_not_leak_conten
     assert recorded["identity"]["session_id"] == completed_session_id
     assert recorded["identity"]["thread_id"] == thread_id
 
+    # Job 终态提交后，调度器还要确认没有后继，才会发布 Thread 回复就绪。
+    async with asyncio.timeout(30):
+        async with activity_client.stream("GET", "/api/v1/session-catalog/events/stream", params={"after": 0}) as response:
+            assert response.status_code == 200
+            async for line in response.aiter_lines():
+                frame = json.loads(line)
+                if frame["event"] != "session_activity" or frame["data"]["status"] != "reply_ready":
+                    continue
+                assert frame["data"]["session_id"] == completed_session_id
+                assert frame["data"]["thread_id"] == thread_id
+                assert frame["data"]["job_id"] == job_id
+                break
+            else:
+                pytest.fail("活动流未发布回复就绪")
+
     state_db = activity_backend[1] / ".bkyd" / "state" / "workspace.sqlite"
     connection = sqlite3.connect(state_db, timeout=10)
     try:

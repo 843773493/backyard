@@ -37,6 +37,7 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
     throw new TypeError("Gateway supervisor control handler 无效");
   }
   const isFilesystemSocketPath = !address.startsWith("\\\\.\\pipe\\");
+  const observers = new Set();
   const server = net.createServer((socket) => {
     // Socket保留跨数据块的未完成UTF-8字符，不能逐块独立解码。
     socket.setEncoding("utf8");
@@ -83,6 +84,10 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
           }
           if (payload?.operation === "npm_update") {
             if (!onNpmUpdate) throw new Error("Launcher 未提供 Linux 更新入口");
+            if (payload.action === "observe") {
+              observers.add(socket);
+              socket.once("close", () => observers.delete(socket));
+            }
             return onNpmUpdate(payload);
           }
           if (payload?.operation !== undefined) throw new Error("未知 Launcher 控制操作");
@@ -111,6 +116,8 @@ export function createGatewaySupervisorControl({ address, onHandoff, onRuntimeLo
       if (isFilesystemSocketPath) chmodSync(address, 0o600);
     },
     async close() {
+      if (!server.listening) return;
+      for (const socket of observers) socket.destroy();
       await closeServer(server);
       if (isFilesystemSocketPath) rmSync(address, { force: true });
     },

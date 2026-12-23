@@ -647,6 +647,7 @@ export async function superviseGateway({
       observedChild.removeSignalHandlers();
       if (currentChild !== observedChild) continue;
       if (error) throw error;
+      if (!stopping && onNpmUpdate) throw new Error(`Gateway 意外退出: exit=${code} signal=${signal}`);
       return signal ? 128 : typeof code === "number" ? code : 1;
     }
   } finally {

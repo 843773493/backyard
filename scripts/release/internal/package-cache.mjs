@@ -44,7 +44,7 @@ export async function rememberPackageComponents(slot, source, target, buildResul
   const stage = mkdtempSync(path.join(slot.directory, "build-"));
   const components = path.join(stage, "component-release");
   try {
-    const { executor: _executor, ...manifest } = release.manifest;
+    const manifest = release.manifest;
     for (const archive of new Set(manifest.components.map(component => component.archive))) {
       const destination = path.join(components, archive);
       mkdirSync(path.dirname(destination), { recursive: true });

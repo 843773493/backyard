@@ -122,6 +122,7 @@ def prepare_startup_migrations(
     gateway_root: Path, workspaces: tuple[Path, ...] = (),
     preview: bool = False,
     allow_incompatible_workspaces: bool = False,
+    include_deferred_rollouts: bool = False,
     planned_files: Mapping[Path, bytes] | None = None,
 ) -> dict[str, object]:
     """自动升级受支持来源；不替 Workspace 的控制库 owner 决定能否就绪。"""
@@ -188,6 +189,7 @@ def prepare_startup_migrations(
     index_recoveries: dict[str, list[Path]] = {key: [] for key in history_journals}
     compatible_roots: list[Path] = []
     workspace_sql_upgrades: list[dict[str, object]] = []
+    deferred_rollouts: list[str] = []
     for root in roots:
         for name in (".session-task-turns-migration.json", ".session-thread-selection-migration.json",
                      ".session-queue-dispatch-migration.json",
@@ -227,7 +229,9 @@ def prepare_startup_migrations(
                 value in {None, "completed"} for value in index_states.values()
             ):
                 # 显式预检可诊断未知 Thread 版本，旧正文放到实际使用时核验。
-                preview_rollout_schema_upgrades(root, startup_preview=True)
+                rollout = preview_rollout_schema_upgrades(root, startup_preview=True)
+                if include_deferred_rollouts and rollout.requires_upgrade:
+                    deferred_rollouts.append(str(root))
             delete_control_upgrade = (
                 index_states["pending_delete_control"] in {None, "completed"}
                 and index_states["legacy_pending_delete_control"] in {None, "completed"}
@@ -261,6 +265,8 @@ def prepare_startup_migrations(
                     raise ValueError(f"已完成 {key} 升级的会话目录又变回旧版，须核对原备份: {root}")
                 current_history_upgrades[key].append(root)
     roots = compatible_roots
+    if deferred_rollouts:
+        reports["deferred_rollouts"] = {"state": "migration_required", "workspaces": deferred_rollouts}
     # 旧开发构建冻结的创建意图带已下线功能字段；当前闭集校验会拒绝启动，按数据
     # owner 的核验口径一次性修复，结果写 journal，重复启动无副作用。
     envelope_roots = [root for root in roots if preview_legacy_creation_records(root)]

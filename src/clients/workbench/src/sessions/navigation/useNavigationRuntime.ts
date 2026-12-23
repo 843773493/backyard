@@ -26,6 +26,7 @@ import type { AppState } from '../../../../web/src/types/frontend.js';
 import type { GatewayWorkspaceList, Session, WebUiSettings } from '../../../../web/src/types/backend.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
+import { updateBridge } from '../../host/code-oss/installedUpdateBridge.js';
 
 const runDirectoryTask = workspaceContext.runDirectoryTask;
 
@@ -169,8 +170,11 @@ export function useNavigationRuntime(
     }
   }, []);
   useEffect(() => {
-    void refreshSessions().catch(cause => reportError(t('navigation.initializationError', String(cause))));
-    return invalidateWorkspaceRefreshes;
+    const load = () => void refreshSessions().catch(cause => reportError(t('navigation.initializationError', String(cause))));
+    // 冷启动失败时目录订阅还未建立。只重新读取目录，不重载窗口或重发写操作。
+    const release = updateBridge()?.observe((_, recovered) => { if (recovered) load(); });
+    load();
+    return () => { release?.(); invalidateWorkspaceRefreshes(); };
   }, [refreshSessions, invalidateWorkspaceRefreshes, reportError]);
   const gatewayReady = !state.isBootstrapping;
   useEffect(() => {

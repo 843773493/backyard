@@ -23,11 +23,10 @@
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "WordFunc.nsh"
+!include "StrFunc.nsh"
+${Using:StrFunc} StrCase
 !include "FileFunc.nsh"
 !include "nsDialogs.nsh"
-!ifdef ONLINE_UPDATE
-  SilentInstall silent
-!endif
 !include "${COMPONENT_PAYLOAD}"
 
 Name "${PRODUCT_NAME}"
@@ -46,40 +45,18 @@ Var RemovalFailed
 Var RmSession
 Var LifecycleNode
 Var LifecycleScript
-Var RetainedRoot
 Var LaunchPath
 Var LaunchArguments
 Var ShortcutsChanged
 Var InstallHome
-!ifndef ONLINE_UPDATE
+Var VersionRoot
+Var CurrentVersionRoot
+Var InstallWorker
+Var InstallPrepared
+Var TransactionId
 Var ProgramLocation
 Var HomeLocation
-!endif
 !define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
-!ifdef ONLINE_UPDATE
-Var UpdateRoot
-Var UpdateId
-Var UpdateHome
-Var UpdateAccepted
-Var UpdateDataMigration
-Var TrialStarted
-Var RollingBack
-Var UpdateFailure
-Var UpdateWhenIdle
-Var RestartOriginalDesktop
-!endif
-
-; 只替换这些程序资产；Home、工作区和安装目录中的其它文件均不参与。
-!macro ProgramEntries ACTION
-  !insertmacro ${ACTION} "launcher" "directory"
-  !insertmacro ${ACTION} "runtime" "directory"
-  !insertmacro ${ACTION} "Backyard.exe" "file"
-  !insertmacro ${ACTION} "BackyardDoctor.exe" "file"
-  !insertmacro ${ACTION} "bkyd.cmd" "file"
-  !insertmacro ${ACTION} "backyard-doctor.cmd" "file"
-  !insertmacro ${ACTION} "README.txt" "file"
-  !insertmacro ${ACTION} "Uninstall.exe" "file"
-!macroend
 
 !macro LogFunction PREFIX
 Function ${PREFIX}LogMessage
@@ -100,22 +77,33 @@ FunctionEnd
 !macro Fail PREFIX MESSAGE
   Push "${MESSAGE}"
   Call ${PREFIX}LogMessage
-  !if "${PREFIX}" == ""
-    !ifdef ONLINE_UPDATE
-      ${If} $RollingBack != 1
-        StrCpy $UpdateFailure "${MESSAGE}"
-      ${EndIf}
-      ${If} $UpdateAccepted != 1
-      ${OrIf} $RollingBack == 1
-        MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
-      ${EndIf}
-    !else
-      MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
-    !endif
-  !else
-    MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
-  !endif
+  MessageBox MB_ICONSTOP|MB_OK "${MESSAGE}$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log" /SD IDOK
   Abort
+!macroend
+
+; nsExec 在无控制台环境下可能拿不到 stdout。只接收本次调用新建的摘要回执。
+!macro ReadCurrentVersion PREFIX
+  !if "${PREFIX}" == ""
+    nsExec::Exec /TIMEOUT=10000 '"$LifecycleNode" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --current-digest "$PLUGINSDIR\current.digest"'
+  !else
+    nsExec::Exec /TIMEOUT=10000 '"$INSTDIR\Backyard.exe" --current-digest "$PLUGINSDIR\current.digest"'
+  !endif
+  Pop $4
+  StrCpy $0 ""
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\current.digest" r
+  ${IfNot} ${Errors}
+    FileReadUTF16LE $1 $0
+    FileClose $1
+    Delete "$PLUGINSDIR\current.digest"
+  ${EndIf}
+  StrLen $1 $0
+  ${If} $4 S!= "0"
+  ${OrIf} $1 != 64
+  ${OrIfNot} ${FileExists} "$INSTDIR\versions\$0\runtime\node\node.exe"
+    !insertmacro Fail "${PREFIX}" "无法确认当前安装代，请使用支持该来源的完整维护包。原程序和 Home 已保留。"
+  ${EndIf}
+  StrCpy $CurrentVersionRoot "$INSTDIR\versions\$0"
 !macroend
 
 !macro DescribeDesktopCloseFailure STATUS
@@ -134,35 +122,6 @@ FunctionEnd
     StrCpy $1 "Backyard 客户端未退出（${STATUS}）。"
   ${EndIf}
 !macroend
-
-!macro SelectComponent KEY DIGEST
-  ; 同版修复重新解包，即使组件清单仍然匹配。
-  ${If} $PreviousInstall != ""
-  ${AndIf} $PreviousVersion != "${VERSION}"
-    ReadINIStr $0 "$INSTDIR\runtime\.backyard-components.ini" "sha256-v1" "${KEY}"
-    ${If} $0 == "${DIGEST}"
-      ClearErrors
-      CreateDirectory "$PLUGINSDIR\retain\${KEY}"
-      IfErrors 0 payload_done_${KEY}
-      !insertmacro Fail "" "无法记录待复用组件：${KEY}"
-    ${EndIf}
-  ${EndIf}
-!macroend
-
-!ifndef ONLINE_UPDATE
-Function PreviewInstalledUpgrade
-  nsExec::ExecToStack /TIMEOUT=130000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --preview-upgrade "$TEMP\${PRODUCT_NAME}-install.log"'
-  Pop $4
-  Pop $1
-  ${If} $4 != 0
-    ${If} $1 != ""
-      Push "$1"
-      Call LogMessage
-    ${EndIf}
-    !insertmacro Fail "" "配置和数据升级预检未通过（$4）。请查看安装日志中的来源和处理提示。原程序尚未替换。"
-  ${EndIf}
-FunctionEnd
-!endif
 
 Function RequireCurrentUserToken
   System::Call 'kernel32::GetCurrentProcess() p .r0'
@@ -184,7 +143,7 @@ FunctionEnd
 !macro ReadInstallHome PREFIX
 Function ${PREFIX}ReadInstallHome
   ClearErrors
-  FileOpen $0 "$INSTDIR\runtime\.backyard-install-home" r
+  FileOpen $0 "$INSTDIR\.backyard-install-home" r
   ${IfNot} ${Errors}
     FileReadUTF16LE $0 $InstallHome
     FileClose $0
@@ -230,113 +189,13 @@ Function .onInit
   ${Else}
     Call ReadInstallHome
     ${If} $InstallHome == ""
-      !insertmacro Fail "" "按用户安装缺少 Home 登记，原程序保留。"
+      !insertmacro Fail "" "当前安装缺少新布局 Home 登记；旧布局来源未核验，请使用支持该来源的完整维护包。原程序保留。"
     ${EndIf}
   ${EndIf}
   Push "开始安装 ${VERSION}：$INSTDIR"
   Call LogMessage
-  !ifdef ONLINE_UPDATE
-    ; 更新工作进程的就绪核对使用系统 PowerShell。
-    System::Call 'kernel32::SetEnvironmentVariableW(w "PATH", w "$WINDIR\System32;$WINDIR\System32\WindowsPowerShell\v1.0")'
-    ${GetParameters} $0
-    ${GetOptions} $0 "/BACKYARD_UPDATE=" $UpdateId
-    StrCpy $0 $UpdateId
-    ; RPC 将 UUID 写入调用者提供的 16 字节缓冲区。
-    System::Alloc 16
-    Pop $1
-    System::Call 'rpcrt4::UuidFromStringW(w r0, p r1) i .r2'
-    System::Free $1
-    ${If} $2 != 0
-    ${OrIf} $PreviousInstall == ""
-      !insertmacro Fail "" "增量执行器必须由已安装的 Backyard 受保护入口启动。"
-    ${EndIf}
-    StrCpy $4 "$INSTDIR\.backyard-updates\$UpdateId"
-    ReadINIStr $0 "$4\transaction.ini" "transaction" "id"
-    ReadINIStr $1 "$4\transaction.ini" "transaction" "to"
-    ReadINIStr $2 "$4\transaction.ini" "transaction" "from"
-    ReadINIStr $3 "$INSTDIR\runtime\.backyard-components.ini" "installation" "generation"
-    ${If} $0 != $UpdateId
-    ${OrIf} $1 != "${VERSION}"
-    ${OrIf} $2 != $3
-    ${OrIf} $2 == ""
-      !insertmacro Fail "" "安装代次变化或增量暂存不存在，原程序未修改。"
-    ${EndIf}
-    ReadINIStr $UpdateHome "$4\transaction.ini" "transaction" "home"
-    ReadINIStr $UpdateWhenIdle "$4\transaction.ini" "transaction" "when_idle"
-    ${If} $UpdateHome != $InstallHome
-      !insertmacro Fail "" "暂存更新的 Home 与当前安装登记不同。"
-    ${EndIf}
-    StrCpy $UpdateRoot $4
-    System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$UpdateHome")'
-    ReadINIStr $0 "$UpdateRoot\transaction.ini" "transaction" "installer_pid"
-    System::Call 'kernel32::OpenProcess(i 0x00100000, i 0, i r0) p .r1'
-    ${If} $1 != 0
-      System::Call 'kernel32::WaitForSingleObject(p r1, i 10000) i .r2'
-      System::Call 'kernel32::CloseHandle(p r1)'
-      ${If} $2 != 0
-        !insertmacro Fail "" "安装准备进程未释放原程序，原程序未修改。"
-      ${EndIf}
-    ${EndIf}
-  !endif
 FunctionEnd
 
-!ifdef ONLINE_UPDATE
-!macro UpdateWorker PHASE
-  nsExec::ExecToStack /TIMEOUT=300000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\update-worker.mjs" --worker ${PHASE} "$INSTDIR" "$UpdateRoot" "$TEMP\${PRODUCT_NAME}-install.log"'
-  Pop $0
-  Pop $1
-  Push "$1"
-  Call LogMessage
-!macroend
-
-Function ReleaseUpdateStaging
-  ; 留下结算凭证；仍被系统占用的执行器随下次更新回收。
-  Delete "$UpdateRoot\node.exe"
-  Delete "$UpdateRoot\install.exe"
-  Delete "$UpdateRoot\ready.json"
-  Delete "$UpdateRoot\transaction.ini"
-  Delete "$UpdateRoot\receipt-plan.json"
-  ClearErrors
-FunctionEnd
-!macro StopOwnedLauncher
-  nsExec::ExecToStack /TIMEOUT=180000 '"$UpdateRoot\node.exe" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --stop "$TEMP\${PRODUCT_NAME}-install.log"'
-  Pop $0
-  Pop $1
-  Push "$1"
-  Call LogMessage
-!macroend
-
-Function CloseUpdateDesktop
-  ; 向原 Electron 实例请求正常退出，并等待其保存工作台状态和释放程序文件。
-  Call CheckDesktopFiles
-  ${If} $3 == 0
-  ${AndIf} $0 == 0
-    Return
-  ${EndIf}
-  ${If} $3 != 234
-    !insertmacro Fail "" "无法检查桌面文件占用（$3），原程序保留。"
-  ${EndIf}
-  ${If} $UpdateWhenIdle == 1
-  ${AndIf} $TrialStarted != 1
-    Call WaitForUpdateDesktopRelease
-    Return
-  ${EndIf}
-  ${If} $TrialStarted == 1
-    !insertmacro UpdateWorker "close-trial"
-  ${Else}
-    !insertmacro UpdateWorker "close-desktop"
-  ${EndIf}
-  ${If} $0 != 0
-    ${If} $RollingBack == 1
-      StrCpy $UpdateFailure "$UpdateFailure$\r$\n试启动桌面尚未确认退出（$0）。两版程序和安装事务已保留，请查看安装日志。"
-      Return
-    ${EndIf}
-    !insertmacro DescribeDesktopCloseFailure "$0"
-    !insertmacro Fail "" "$1"
-  ${EndIf}
-  Call WaitForUpdateDesktopRelease
-FunctionEnd
-!endif
 
 Function ValidateInstallationDirectory
   ${If} $PreviousInstall != ""
@@ -462,7 +321,6 @@ Function ValidateUserDirectories
   Call CheckWritableDirectory
 FunctionEnd
 
-!ifndef ONLINE_UPDATE
 Function RefreshInstallLocations
   ${NSD_SetText} $ProgramLocation "$INSTDIR"
   ${NSD_SetText} $HomeLocation "$InstallHome"
@@ -564,7 +422,6 @@ Function ApplyInstallLocations
   Call ValidateInstallationDirectory
   Call ValidateUserDirectories
 FunctionEnd
-!endif
 
 !macro RejectUnregisteredEntry ENTRY KIND
   ${If} ${FileExists} "$INSTDIR\${ENTRY}"
@@ -622,35 +479,20 @@ FunctionEnd
   backup_done_${ENTRY}:
 !macroend
 
-!macro InstallEntry ENTRY KIND
-  IfFileExists "$Incoming\${ENTRY}" 0 install_done_${ENTRY}
+!macro CopyStableEntry ENTRY KIND
   ClearErrors
-  Rename "$Incoming\${ENTRY}" "$INSTDIR\${ENTRY}"
-  IfErrors 0 install_done_${ENTRY}
-    !insertmacro Fail "" "无法安装 ${ENTRY}，恢复原程序。"
-  install_done_${ENTRY}:
+  CopyFiles /SILENT "$VersionRoot\${ENTRY}" "$INSTDIR"
+  ${If} ${Errors}
+    !insertmacro Fail "" "无法安装稳定入口 ${ENTRY}，恢复原程序。"
+  ${EndIf}
 !macroend
 
-!macro MoveRetained GROUP KEY ENTRY PARENT
-  IfFileExists "$PLUGINSDIR\retain\${GROUP}" 0 move_done_${KEY}
-  ClearErrors
-  CreateDirectory "$Incoming\${PARENT}"
-  Rename "$Backup\${ENTRY}" "$Incoming\${ENTRY}"
-  IfErrors 0 move_done_${KEY}
-  !insertmacro Fail "" "无法复用已安装组件：${ENTRY}"
-  move_done_${KEY}:
-!macroend
-
-!macro RestoreRetained GROUP KEY ENTRY PARENT
-  IfFileExists "$PLUGINSDIR\retain\${GROUP}" 0 restore_retained_done_${KEY}
-  ; 已在旧目录的组件无需恢复，包含更换尚未进行到该组件的情况。
-  IfFileExists "$Backup\${ENTRY}" restore_retained_done_${KEY}
-  ClearErrors
-  Rename "$RetainedRoot\${ENTRY}" "$Backup\${ENTRY}"
-  IfErrors 0 restore_retained_done_${KEY}
-  StrCpy $RemovalFailed 1
-  DetailPrint "无法归还原组件：$RetainedRoot\${ENTRY}"
-  restore_retained_done_${KEY}:
+!macro StableEntries ACTION
+  !insertmacro ${ACTION} "Backyard.exe" "file"
+  !insertmacro ${ACTION} "BackyardDoctor.exe" "file"
+  !insertmacro ${ACTION} "bkyd.cmd" "file"
+  !insertmacro ${ACTION} "backyard-doctor.cmd" "file"
+  !insertmacro ${ACTION} "README.txt" "file"
 !macroend
 
 !macro RemoveEntry ROOT ENTRY KIND PREFIX
@@ -705,44 +547,11 @@ FunctionEnd
 !macroend
 
 Function RollbackInstallation
-  !ifdef ONLINE_UPDATE
-    ${If} $RollingBack == 1
-      Return
-    ${EndIf}
-    StrCpy $RollingBack 1
-    ${If} $TrialStarted == 1
-      Call CloseUpdateDesktop
-      ${If} $0 != 0
-        Return
-      ${EndIf}
-      !insertmacro StopOwnedLauncher
-      ${If} $0 != 0
-        Push "试启动进程仍在使用新版，保留原程序与安装事务 $UpdateRoot。"
-        Call LogMessage
-        Return
-      ${EndIf}
-      Call RequireProgramFilesReleased
-      ${If} $UpdateDataMigration == 1
-        StrCpy $UpdateFailure "$UpdateFailure$\r$\n数据可能已迁移。已保留两版程序、数据原件及事务，请按安装日志处理：$UpdateRoot"
-        Push "$UpdateFailure"
-        Call LogMessage
-        Return
-      ${EndIf}
-    ${EndIf}
-  !endif
   ${If} $Replacing != ""
     StrCpy $RemovalFailed 0
-    ${If} $Replacing == 2
-      StrCpy $RetainedRoot $Incoming
-      IfFileExists "$Incoming\runtime" +2
-        StrCpy $RetainedRoot $INSTDIR
-      !insertmacro RetainedComponents RestoreRetained
-      ${If} $RemovalFailed == 1
-        MessageBox MB_ICONSTOP|MB_OK "复用组件未完全归还。旧程序和暂存目录保留在 $INSTDIR，请勿删除。" /SD IDOK
-        Return
-      ${EndIf}
-    ${EndIf}
-    !insertmacro ProgramEntries RestoreEntry
+    !insertmacro StableEntries RestoreEntry
+    !insertmacro RestoreEntry "windows-lifecycle.mjs" "file"
+    !insertmacro RestoreEntry "Uninstall.exe" "file"
     RMDir "$Backup"
     ${If} $RemovalFailed == 1
       MessageBox MB_ICONSTOP|MB_OK "恢复未完全成功。旧程序副本保留在 $Backup，请勿删除。" /SD IDOK
@@ -770,44 +579,35 @@ Function RollbackInstallation
   ${EndIf}
   ${If} $Incoming != ""
     RMDir /r "$Incoming"
-  ${EndIf}
-  !ifdef ONLINE_UPDATE
-    ${If} $UpdateAccepted == 1
-      !insertmacro UpdateWorker "rollback"
-      ${If} $0 == 0
-        Call ReleaseUpdateStaging
-        ${If} $RestartOriginalDesktop == 1
-          StrCpy $LaunchPath "$INSTDIR\runtime\desktop\backyard.exe"
-          StrCpy $LaunchArguments "--installed-tray --show-client"
-          Call StartApplication
-        ${EndIf}
-      ${EndIf}
+    ${If} $PreviousInstall == ""
+      RMDir "$INSTDIR\versions"
+      Delete "$INSTDIR\.backyard-install-home"
     ${EndIf}
-  !endif
+  ${EndIf}
 FunctionEnd
 
 Function .onInstFailed
-  Call RollbackInstallation
-  !ifdef ONLINE_UPDATE
-    ${If} $UpdateFailure != ""
-      ${If} $UpdateRoot != ""
-        ClearErrors
-        FileOpen $0 "$UpdateRoot\error.txt" w
-        ${IfNot} ${Errors}
-          FileWriteUTF16LE /BOM $0 "$UpdateFailure"
-          FileClose $0
-        ${EndIf}
+    ${If} $InstallPrepared == 1
+      nsExec::ExecToStack /TIMEOUT=65000 '"$LifecycleNode" "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR" --close-trial "$TransactionId"'
+      Pop $4
+      Pop $1
+      Push "$1"
+      Call LogMessage
+      ${If} $4 != 0
+        MessageBox MB_ICONSTOP|MB_OK "目标桌面尚未确认退出；保留两版程序和安装事务，禁止直接删除。" /SD IDOK
+        Return
       ${EndIf}
-      ${If} $UpdateAccepted == 1
-        MessageBox MB_ICONSTOP|MB_OK "$UpdateFailure$\r$\n安装日志：$TEMP\${PRODUCT_NAME}-install.log"
-      ${ElseIf} $UpdateRoot != ""
-        ; 安装主段失败但尚未提交事务时，释放准备文件，保留错误给原窗口。
-        ${IfNot} ${FileExists} "$INSTDIR\.backyard-updates\active.json"
-          Call ReleaseUpdateStaging
-        ${EndIf}
+      nsExec::ExecToStack /TIMEOUT=30000 '"$LifecycleNode" "$InstallWorker" reject "$INSTDIR" "$Incoming" "$PLUGINSDIR\installation-payload.json" "$InstallHome" "${EDITION}" "$TransactionId"'
+      Pop $4
+      Pop $1
+      Push "$1"
+      Call LogMessage
+      ${If} $4 != 0
+        MessageBox MB_ICONSTOP|MB_OK "安装事务尚未结算，保留原程序与 $INSTDIR\.backyard-updates\$TransactionId；请查看安装日志。" /SD IDOK
+        Return
       ${EndIf}
     ${EndIf}
-  !endif
+    Call RollbackInstallation
 FunctionEnd
 
 Function StartApplication
@@ -831,9 +631,7 @@ VIAddVersionKey "LegalCopyright" "Backyard"
 !define MUI_ABORTWARNING
 !define MUI_CUSTOMFUNCTION_ABORT RollbackInstallation
 !insertmacro MUI_PAGE_WELCOME
-!ifndef ONLINE_UPDATE
 Page custom ShowInstallLocations ApplyInstallLocations
-!endif
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION StartApplication
@@ -842,17 +640,20 @@ Page custom ShowInstallLocations ApplyInstallLocations
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "${PRODUCT_NAME}" MainSection
-  !ifndef ONLINE_UPDATE
   ; 交互安装已在离开位置页时校验，其余入口在这里校验。
   ${If} ${Silent}
-  !endif
     Call ValidateInstallationDirectory
     Call ValidateUserDirectories
-  !ifndef ONLINE_UPDATE
   ${EndIf}
-  !endif
   ${If} $PreviousInstall == ""
-    !insertmacro ProgramEntries RejectUnregisteredEntry
+    !insertmacro RejectUnregisteredEntry ".backyard-install-home" "file"
+    !insertmacro StableEntries RejectUnregisteredEntry
+    !insertmacro RejectUnregisteredEntry "installation.json" "file"
+    !insertmacro RejectUnregisteredEntry "windows-lifecycle.mjs" "file"
+    !insertmacro RejectUnregisteredEntry "Uninstall.exe" "file"
+    !insertmacro RejectUnregisteredEntry "versions" "directory"
+    !insertmacro RejectUnregisteredEntry "runtime" "directory"
+    !insertmacro RejectUnregisteredEntry "launcher" "directory"
   ${EndIf}
   ${If} ${FileExists} "$INSTDIR\.backyard-previous\*"
     !insertmacro Fail "" "检测到上次安装的旧程序副本，请先处理 $INSTDIR\.backyard-previous。"
@@ -860,14 +661,12 @@ Section "${PRODUCT_NAME}" MainSection
   ${If} ${FileExists} "$INSTDIR\.backyard-incoming\*"
     !insertmacro Fail "" "检测到上次安装的待安装目录，请先处理 $INSTDIR\.backyard-incoming。"
   ${EndIf}
-  !ifndef ONLINE_UPDATE
     ${If} $PreviousInstall != ""
       MessageBox MB_ICONQUESTION|MB_OKCANCEL|MB_DEFBUTTON2 "升级会关闭正在运行的 Backyard 客户端和后台服务。是否继续？" /SD IDOK IDOK confirmed
       SetErrorLevel 1602
       Abort
       confirmed:
     ${EndIf}
-  !endif
   StrCpy $Incoming "$INSTDIR\.backyard-incoming"
   StrCpy $Backup "$INSTDIR\.backyard-previous"
   InitPluginsDir
@@ -880,115 +679,89 @@ Section "${PRODUCT_NAME}" MainSection
       !insertmacro Fail "" "无法释放组件解包器，原程序未修改。"
     ${EndIf}
   !endif
-  !ifdef ONLINE_UPDATE
-    ClearErrors
-    Rename "$UpdateRoot\payload" "$Incoming"
-    ${If} ${Errors}
-      !insertmacro Fail "" "受保护的更新暂存无法进入安装事务。"
-    ${EndIf}
-  !endif
   !insertmacro ExtractPayload
-  System::Call 'ole32::CoCreateGuid(g .r0) i .r1'
-  ${If} $1 != 0
-    !insertmacro Fail "" "无法生成安装代次，原程序未修改。"
-  ${EndIf}
-  ClearErrors
-  WriteINIStr "$Incoming\runtime\.backyard-components.ini" "installation" "generation" "$0"
-  ${If} ${Errors}
-    !insertmacro Fail "" "无法登记安装代次，原程序未修改。"
-  ${EndIf}
-  ClearErrors
-  FileOpen $0 "$Incoming\runtime\.backyard-install-home" w
-  FileWriteUTF16LE $0 "$InstallHome"
-  FileClose $0
-  ${If} ${Errors}
-    !insertmacro Fail "" "无法写入安装的 Home 目录，原程序未修改。"
-  ${EndIf}
+    StrCpy $CurrentVersionRoot "$INSTDIR"
+    StrCpy $VersionRoot "$INSTDIR\versions\${MANIFEST_DIGEST}"
+    System::Call 'ole32::CoCreateGuid(g .r0) i .r1'
+    ${If} $1 != 0
+      !insertmacro Fail "" "无法生成安装事务身份。"
+    ${EndIf}
+    StrCpy $TransactionId $0 36 1
+    ${StrCase} $TransactionId "$TransactionId" "L"
+    StrCpy $InstallWorker "$PLUGINSDIR\windows-install-worker.mjs"
+    SetOutPath "$PLUGINSDIR"
+    File /oname=windows-install-worker.mjs "${INSTALL_WORKER}"
+    File /oname=installation-payload.json "${INSTALL_METADATA}"
+    File /oname=windows-lifecycle.mjs "${__FILEDIR__}\windows-lifecycle.mjs"
+    CopyFiles /SILENT "$Incoming\runtime\node\node.exe" "$PLUGINSDIR"
+    StrCpy $LifecycleNode "$PLUGINSDIR\node.exe"
   System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$InstallHome")'
-  SetOutPath "$PLUGINSDIR"
-  File /oname=windows-lifecycle.mjs "${__FILEDIR__}\windows-lifecycle.mjs"
-  System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_NO_PAUSE", w "1")'
-  !ifdef ONLINE_UPDATE
-    File /oname=update-worker.mjs "${INPUTDIR}\launcher\windows-apply-update.mjs"
-    !insertmacro UpdateWorker "accept"
-    ${If} $0 != 0
-      !insertmacro Fail "" "在线更新预检未通过，原程序继续运行。详见安装日志。"
-    ${EndIf}
-    StrCpy $UpdateAccepted 1
-  !endif
   ${If} $PreviousInstall != ""
-    StrCpy $LifecycleNode "$Incoming\runtime\node\node.exe"
-    IfFileExists "$LifecycleNode" +2
-      StrCpy $LifecycleNode "$INSTDIR\runtime\node\node.exe"
-    StrCpy $LifecycleScript "$PLUGINSDIR\windows-lifecycle.mjs"
-    !ifdef ONLINE_UPDATE
-      Call CloseUpdateDesktop
-      StrCpy $RestartOriginalDesktop 1
-      ${If} $UpdateWhenIdle == 1
-        nsExec::ExecToStack /TIMEOUT=210000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --stop-when-idle "$TEMP\${PRODUCT_NAME}-install.log"'
-        Pop $0
-        Pop $1
-        Push "$1"
-        Call LogMessage
-        ${If} $0 == 25
-          StrCpy $RestartOriginalDesktop 0
-          Push "后台仍有任务或资源在用，推迟自动更新。"
-          Call LogMessage
-          Abort
-        ${EndIf}
-      ${Else}
-        Call RequestLauncherStop
-      ${EndIf}
-      ${If} $0 != 0
-        !insertmacro Fail "" "后台未确认停止（$0），原程序未替换。详见安装日志。"
-      ${EndIf}
-      Call RequireProgramFilesReleased
-      !insertmacro UpdateWorker "before-trial"
-      ${If} $0 == 10
-        StrCpy $UpdateDataMigration 1
-      ${ElseIf} $0 != 0
-        !insertmacro Fail "" "停旧后数据预检失败（$0），原程序未替换。详见安装日志。"
-      ${EndIf}
-    !else
-      Call PreviewInstalledUpgrade
+      !insertmacro ReadCurrentVersion ""
+      StrCpy $LifecycleScript "$PLUGINSDIR\windows-lifecycle.mjs"
       Call CloseInstalledApplications
-      Call PreviewInstalledUpgrade
+  ${EndIf}
+    !ifdef COMPONENT_EXTRACT_DIR
+      !define PREPARE_OPTIONS "--archives-verified"
+    !else
+      !define PREPARE_OPTIONS ""
     !endif
-  ${EndIf}
-  ClearErrors
-  CreateDirectory "$Backup"
-  ${If} ${Errors}
-    !insertmacro Fail "" "无法创建旧程序备份目录，原程序未替换。"
-  ${EndIf}
-  StrCpy $Replacing 1
-  !insertmacro ProgramEntries BackupEntry
-  StrCpy $Replacing 2
-  !insertmacro RetainedComponents MoveRetained
-  !insertmacro ProgramEntries InstallEntry
-  ClearErrors
-  CopyFiles /SILENT "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR\launcher\windows-lifecycle.mjs"
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  ${If} ${Errors}
-    !insertmacro Fail "" "安装维护入口写入失败，恢复原程序。"
-  ${EndIf}
-  SetOutPath "$INSTDIR"
-
-  StrCpy $LaunchPath "$INSTDIR\Backyard.exe"
-  StrCpy $LaunchArguments ""
-  ${If} ${FileExists} "$INSTDIR\runtime\desktop\backyard.exe"
-    StrCpy $LaunchPath "$INSTDIR\runtime\desktop\backyard.exe"
-    StrCpy $LaunchArguments "--installed-tray --show-client"
-  ${EndIf}
-  !ifdef ONLINE_UPDATE
-    StrCpy $TrialStarted 1
-    StrCpy $LaunchArguments "--installed-tray --show-client --update-trial=$UpdateId"
-    Call StartApplication
-    !insertmacro UpdateWorker "ready"
-    ${If} $0 != 0
-      !insertmacro Fail "" "新版工作台未就绪。详见安装日志。"
+    nsExec::ExecToStack /TIMEOUT=300000 '"$LifecycleNode" "$InstallWorker" prepare "$INSTDIR" "$Incoming" "$PLUGINSDIR\installation-payload.json" "$InstallHome" "${EDITION}" "$TransactionId" ${PREPARE_OPTIONS}'
+    Pop $4
+    Pop $1
+    Push "$1"
+    Call LogMessage
+    ${If} $4 != 0
+      !insertmacro Fail "" "无法准备独立版本安装（$4），原程序未修改。"
     ${EndIf}
-    StrCpy $LaunchArguments "--installed-tray --show-client"
-  !endif
+    StrCpy $InstallPrepared 1
+    ClearErrors
+    CreateDirectory "$Backup"
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法创建旧稳定入口备份目录。"
+    ${EndIf}
+    StrCpy $Replacing 1
+    !insertmacro StableEntries BackupEntry
+    IfFileExists "$INSTDIR\Uninstall.exe" 0 +2
+      Rename "$INSTDIR\Uninstall.exe" "$Backup\Uninstall.exe"
+    IfFileExists "$INSTDIR\windows-lifecycle.mjs" 0 +2
+      Rename "$INSTDIR\windows-lifecycle.mjs" "$Backup\windows-lifecycle.mjs"
+    StrCpy $Replacing 2
+    !insertmacro StableEntries CopyStableEntry
+    CopyFiles /SILENT "$PLUGINSDIR\windows-lifecycle.mjs" "$INSTDIR"
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法安装 Windows 生命周期入口。"
+    ${EndIf}
+    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\.backyard-install-home" w
+    FileWriteUTF16LE $0 "$InstallHome"
+    FileClose $0
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法写入安装 Home 记录。"
+    ${EndIf}
+    StrCpy $LaunchPath "$INSTDIR\Backyard.exe"
+    !ifdef RUNTIME_ONLY
+      StrCpy $LaunchArguments ""
+    !else
+      StrCpy $LaunchArguments "--desktop --installed-tray --show-client"
+    !endif
+    !ifndef RUNTIME_ONLY
+      nsExec::ExecToStack /TIMEOUT=15000 '"$INSTDIR\Backyard.exe" --installer-launch "$VersionRoot\runtime\desktop\backyard.exe" "--installed-tray --show-client --update-trial=$TransactionId"'
+      Pop $4
+      Pop $1
+      ${If} $4 != 0
+        !insertmacro Fail "" "无法启动目标桌面试运行。"
+      ${EndIf}
+      nsExec::ExecToStack /TIMEOUT=120000 '"$LifecycleNode" "$InstallWorker" verify "$INSTDIR" "$Incoming" "$PLUGINSDIR\installation-payload.json" "$InstallHome" "${EDITION}" "$TransactionId"'
+      Pop $4
+      Pop $1
+      Push "$1"
+      Call LogMessage
+      ${If} $4 != 0
+        !insertmacro Fail "" "目标桌面试运行失败（$4），恢复旧选择。"
+      ${EndIf}
+    !endif
   ClearErrors
   ${If} $PreviousInstall != ""
     !insertmacro SaveLaunchShortcut "$SMPROGRAMS" "start-menu"
@@ -1012,16 +785,24 @@ Section "${PRODUCT_NAME}" MainSection
   ${If} ${Errors}
     !insertmacro Fail "" "快捷方式或安装记录写入失败，恢复原程序。"
   ${EndIf}
-  !ifdef ONLINE_UPDATE
-    !insertmacro UpdateWorker "commit"
-    ${If} $0 != 0
-      !insertmacro Fail "" "新版安装未能确认，将恢复原程序。"
-    ${EndIf}
-    Call ReleaseUpdateStaging
-    Push "在线安装就绪并已提交：${VERSION} ($UpdateId)"
+    nsExec::ExecToStack /TIMEOUT=300000 '"$LifecycleNode" "$InstallWorker" commit "$INSTDIR" "$Incoming" "$PLUGINSDIR\installation-payload.json" "$InstallHome" "${EDITION}" "$TransactionId"'
+    Pop $4
+    Pop $1
+    Push "$1"
     Call LogMessage
-  !endif
-  StrCpy $Replacing ""
+    ${If} $4 != 0
+      ; 提交可能已落盘但原 worker 在回执前退出；同一身份再读确认。
+      nsExec::ExecToStack /TIMEOUT=30000 '"$LifecycleNode" "$InstallWorker" commit "$INSTDIR" "$Incoming" "$PLUGINSDIR\installation-payload.json" "$InstallHome" "${EDITION}" "$TransactionId"'
+      Pop $4
+      Pop $1
+      Push "$1"
+      Call LogMessage
+      ${If} $4 != 0
+        !insertmacro Fail "" "安装选择提交失败（$4），保留事务以便恢复。"
+      ${EndIf}
+    ${EndIf}
+    StrCpy $InstallPrepared 0
+    StrCpy $Replacing ""
   ; 旧启动项在安装提交后退休，通知复用开始菜单根目录的启动项。
   IfFileExists "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk" 0 +2
   Delete "$SMPROGRAMS\${PRODUCT_NAME}\${PRODUCT_NAME}.lnk"
@@ -1031,15 +812,7 @@ Section "${PRODUCT_NAME}" MainSection
   RMDir "$Backup"
   RMDir /r "$Incoming"
   ${If} $RemovalFailed == 1
-    !ifdef ONLINE_UPDATE
-      MessageBox MB_ICONEXCLAMATION|MB_OK "已更新到 Backyard ${VERSION}，旧程序清理未完成：$Backup。"
-    !else
       MessageBox MB_ICONEXCLAMATION|MB_OK "新版已安装，旧程序清理未完成：$Backup。用户数据未删除。" /SD IDOK
-    !endif
-  !ifdef ONLINE_UPDATE
-  ${ElseIf} $UpdateWhenIdle != 1
-    MessageBox MB_ICONINFORMATION|MB_OK "已更新到 Backyard ${VERSION}。"
-  !endif
   ${EndIf}
 SectionEnd
 
@@ -1052,6 +825,9 @@ Function un.onInit
     !insertmacro Fail "un." "卸载路径与当前用户登记的 Backyard 安装不同。"
   ${EndIf}
   Call un.AcquireInstallationMutex
+  ${If} ${FileExists} "$INSTDIR\.backyard-updates\active.json"
+    !insertmacro Fail "un." "安装切换尚未结算；请先恢复或完成更新，再卸载。"
+  ${EndIf}
   Call un.ReadInstallHome
   ${If} $InstallHome == ""
     !insertmacro Fail "un." "按用户安装缺少 Home 登记，原程序保留。"
@@ -1064,11 +840,29 @@ FunctionEnd
 !macroend
 
 Section "Uninstall"
-  StrCpy $LifecycleNode "$INSTDIR\runtime\node\node.exe"
-  StrCpy $LifecycleScript "$INSTDIR\launcher\windows-lifecycle.mjs"
+  InitPluginsDir
+  !insertmacro ReadCurrentVersion "un."
+  StrCpy $LifecycleNode "$CurrentVersionRoot\runtime\node\node.exe"
+  StrCpy $LifecycleScript "$INSTDIR\windows-lifecycle.mjs"
   Call un.CloseInstalledApplications
+  CopyFiles /SILENT "$LifecycleNode" "$PLUGINSDIR"
+  StrCpy $LifecycleNode "$PLUGINSDIR\node.exe"
+  nsExec::ExecToStack /TIMEOUT=120000 '"$LifecycleNode" "$LifecycleScript" "$INSTDIR" --remove-versions "$TEMP\${PRODUCT_NAME}-install.log"'
+  Pop $4
+  Pop $1
+  Push "$1"
+  Call un.LogMessage
+  ${If} $4 != 0
+    !insertmacro Fail "un." "卸载受管版本失败；安装记录与用户数据已保留。"
+  ${EndIf}
   StrCpy $RemovalFailed 0
-  !insertmacro ProgramEntries UninstallEntry
+  !insertmacro StableEntries UninstallEntry
+  !insertmacro UninstallEntry "windows-lifecycle.mjs" "file"
+  !insertmacro UninstallEntry "Uninstall.exe" "file"
+  Delete "$INSTDIR\installation.json"
+  Delete "$INSTDIR\.backyard-install-home"
+  RMDir "$INSTDIR\versions"
+  RMDir /r "$INSTDIR\.backyard-updates"
   ${If} $RemovalFailed == 1
     !insertmacro Fail "un." "部分程序文件仍被占用；用户数据与安装记录已保留，请关闭程序后重试。"
   ${EndIf}

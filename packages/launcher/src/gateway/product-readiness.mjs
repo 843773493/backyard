@@ -17,8 +17,16 @@ export async function verifyInstalledWorkspace(url) {
   const selected = health.data.active_workspace;
   const active = catalog.items?.find((item) => item.workspace_id === selected?.workspace_id && item.gateway_id === selected?.gateway_id);
   if (!active?.workspace_id) throw new Error("实际 Gateway 没有可用工作区");
-  const workspace = await json("/api/v1/workspace", { ...headers,
-    "X-Backyard-Workspace-Id": active.workspace_id, "X-Backyard-Target-Gateway-Id": active.gateway_id });
+  const workspaceHeaders = { ...headers,
+    "X-Backyard-Workspace-Id": active.workspace_id, "X-Backyard-Target-Gateway-Id": active.gateway_id };
+  const workspace = await json("/api/v1/workspace", workspaceHeaders);
+  // 只从原目录 owner 读一条，避免镜像掩盖数据库读取问题，也不触发历史正文升级。
+  const sessions = await json("/api/v1/session-catalog/roots?limit=1", { ...workspaceHeaders, "Cache-Control": "no-cache" });
+  if (!Array.isArray(sessions.data.items) || sessions.data.sync?.source !== "authoritative" ||
+      sessions.data.sync.workspace_id !== active.workspace_id ||
+      sessions.data.sync?.gateway_id !== active.gateway_id) {
+    throw new Error("实际会话目录应答身份与 Gateway 路由不一致");
+  }
   const page = await fetch(new URL("/", url), { signal });
   if (!page.ok || !(await page.text()).includes('id="workbench"')) {
     throw new Error(`Gateway 未提供内置工作台: HTTP ${page.status}`);

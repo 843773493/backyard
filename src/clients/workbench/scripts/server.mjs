@@ -27,14 +27,19 @@ export function gatewayProxyFailureHeaders(cause, request, component) {
     ...(request.headers['x-request-id'] ? { 'X-Request-ID': request.headers['x-request-id'] } : {}),
   };
 }
-/** @param {{ root: string; gateway?: string }} options */
-export function createWorkbenchServer({ root: directory, gateway }) {
+/** @param {{ root: string; gateway?: string | Promise<string> | (() => Promise<string>); onGatewayUnavailable?: (error: Error) => void }} options */
+export function createWorkbenchServer({ root: directory, gateway, onGatewayUnavailable }) {
+  const gatewayResult = () => {
+    const current = typeof gateway === 'function' ? Promise.resolve().then(gateway) : gateway;
+    return typeof current === 'string' ? current : current?.catch(cause =>
+    cause instanceof Error ? cause : new Error(String(cause)));
+  };
   const root = resolve(directory);
   const manifest = join(root, 'immutable-assets.json');
   const assets = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : [];
   if (!Array.isArray(assets) || !assets.every(path => typeof path === 'string')) throw new Error(`静态资源缓存清单必须是路径列表：${manifest}`);
   const immutableAssets = new Set(assets);
-  const proxy = createProxyServer({ target: gateway, ws: true });
+  const proxy = createProxyServer({ ws: true });
   proxy.on('proxyReqWs', (outgoing, _request, client) => {
     // 101 返回之前也要在客户端关闭时取消上游握手。
     client.once('close', () => outgoing.destroy());
@@ -44,6 +49,8 @@ export function createWorkbenchServer({ root: directory, gateway }) {
     const path = new URL(request.url ?? '/', 'http://localhost').pathname;
     const message = `Gateway 代理失败：${path}，${cause.message}`;
     console.error(message);
+    // 只有无法建立到 Gateway 的连接才改变桌面就绪状态。单个请求取消不代表后台退出。
+    if ('code' in cause && cause.code === 'ECONNREFUSED') onGatewayUnavailable?.(cause);
     if ('writeHead' in response) {
       if (response.headersSent) { response.destroy(cause); return; }
       response.writeHead(502, { 'Content-Type': 'text/plain; charset=utf-8',
@@ -58,12 +65,23 @@ export function createWorkbenchServer({ root: directory, gateway }) {
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
-      if (!gateway) { response.writeHead(503); response.end('未指定 --gateway'); return; }
+      const result = gatewayResult();
+      if (!result) { response.writeHead(503); response.end('未指定 --gateway'); return; }
+      const target = await result;
+      if (response.destroyed) return;
+      if (typeof target !== 'string') {
+        response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8',
+          ...gatewayProxyFailureHeaders(target, request, 'workbench_host') });
+        response.end(JSON.stringify({ detail: target.message }));
+        return;
+      }
       // HTTP、SSE 和 WebSocket 均透明传输，避免用 fetch 丢失 upgrade 或缓冲流式事件。
-      proxy.web(request, response);
+      proxy.web(request, response, { target });
       return;
     }
-    const path = resolve(root, `.${decodeURIComponent(url.pathname === '/' ? '/index.html' : url.pathname)}`);
+    const documentPath = url.pathname === '/' || /^\/session\/[^/]+\/?$/.test(url.pathname)
+      ? '/index.html' : url.pathname;
+    const path = resolve(root, `.${decodeURIComponent(documentPath)}`);
     if (!path.startsWith(root + sep)) { response.writeHead(403); response.end('禁止访问'); return; }
     const resourcePath = relative(root, path).split(sep).join('/');
     const hasGzip = immutableAssets.has(`${resourcePath}.gz`);
@@ -95,12 +113,18 @@ export function createWorkbenchServer({ root: directory, gateway }) {
     stream.on('error', cause => response.destroy(cause));
     stream.once('open', () => { response.writeHead(200, { ...headers, 'Content-Length': file.size }); stream.pipe(response); });
   });
-  server.on('upgrade', (request, socket, head) => {
+  server.on('upgrade', async (request, socket, head) => {
     if (!gateway || !new URL(request.url ?? '/', 'http://localhost').pathname.startsWith('/api/')) {
       socket.end('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
       return;
     }
-    proxy.ws(request, socket, head);
+    const target = await gatewayResult();
+    if (socket.destroyed) return;
+    if (typeof target !== 'string') {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    proxy.ws(request, socket, head, { target });
   });
   // SSE 由后端心跳维持，不以开发服务器的空闲期限截断。
   server.timeout = 0;

@@ -15,10 +15,16 @@ const descriptorFile = "component-release.json";
 export function npmRegistry({ node, directory, environment }) {
   const cli = path.resolve(path.dirname(node), "../lib/node_modules/npm/bin/npm-cli.js");
   async function npm(args) {
-    const result = await exec(node, [cli, ...args, "--json"], {
-      cwd: directory, env: environment, timeout: 15 * 60_000,
-    });
-    return JSON.parse(result.stdout);
+    // npm 的错误输出可能含带凭据的 registry 地址和请求头，公共回执只显示操作与错误码。
+    try {
+      const result = await exec(node, [cli, ...args, "--json"], {
+        cwd: directory, env: environment, timeout: 15 * 60_000,
+      });
+      return JSON.parse(result.stdout);
+    } catch (error) {
+      const code = /npm (?:error|ERR!) code ([A-Z0-9_]+)/.exec(error.stderr ?? "")?.[1] ?? error.code;
+      throw new Error(`npm ${args[0]} 失败（${code ?? "返回格式异常"}），请检查 registry 地址、网络和认证`, { cause: error });
+    }
   }
 
   async function unpack(name, version, files, destination) {
@@ -53,6 +59,14 @@ export function npmRegistry({ node, directory, environment }) {
   }
 
   return {
+    async origin() {
+      const { stdout } = await exec(node, [cli, "config", "get", "registry"], {
+        cwd: directory, env: environment, timeout: 5_000,
+      });
+      const url = new URL(stdout.trim());
+      if (!["https:", "http:"].includes(url.protocol)) throw new Error("npm registry 不是 HTTP 地址");
+      return url.origin;
+    },
     async candidate(release, current) {
       const edition = productEdition(release.edition);
       const version = await npm(["view", `${edition.npmPackage}@latest`, "version", "--prefer-online"]);

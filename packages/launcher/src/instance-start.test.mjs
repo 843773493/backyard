@@ -38,7 +38,7 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
     fs.appendFileSync(events, "gateway\n");
     gateway = new EventEmitter();
     Object.assign(gateway, {
-      exitCode: null, signalCode: null, kill() { finish(); },
+      pid: 17001, exitCode: null, signalCode: null, kill() { finish(); },
       exited: new Promise(resolve => gateway.once("exit", (code, signal) => resolve({ code, signal }))),
       closed: new Promise(resolve => gateway.once("close", (code, signal) => resolve({ code, signal }))),
     });
@@ -61,7 +61,7 @@ async function observeCli(cliUrl, home, manifestPath, events, gate, args) {
       if (performance.now() >= deadline) throw new Error("fixture readiness gate timed out");
       await sleep(10, undefined, { signal });
     }
-    return new Response(null, { status: 200 });
+    return Response.json({ data: { process_id: gateway.pid } });
   };
   try {
     const { main } = await import(cliUrl);

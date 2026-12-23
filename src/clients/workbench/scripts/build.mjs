@@ -206,6 +206,9 @@ async function buildAssets() {
   await build({ ...options, entryPoints: [join(root, 'src/theme/sceneRenderer.ts')],
     outfile: join(dist, 'out/backyard/sceneRenderer.js') });
   await writeFile(join(dist, 'index.html'), await injectStartupFailure(root, await readFile(join(root, 'index.html'), 'utf8')));
+  await build({ entryPoints: [join(root, 'src/maintenance.ts')], outfile: join(dist, 'out/backyard/maintenance.js'),
+    bundle: true, format: 'iife', platform: 'browser', minify: true, logLevel: 'info' });
+  await cp(join(root, 'maintenance.html'), join(dist, 'maintenance.html'));
   await stop();
   await recordAssets();
   console.log(`[package:workbench-bundles] ms=${Math.round(performance.now() - assetsStarted)}`);

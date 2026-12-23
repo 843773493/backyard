@@ -6,6 +6,8 @@
 
 `client.mjs`复用原控制通道的`connect`操作，以实例PID/token核对归属并等待supervisor的真实就绪；等待有总期限，控制端点尚未建立时允许短期重试，不自行HTTP健康轮询，不新增常驻连接。supervisor在启动失败或停止时结束等待。客户端打开统一在此实现：桌面使用独立进程，退出不停止Gateway；打开失败明确记录，后台继续运行。后台的停止只沿原stop/restart或监督进程的信号与退出链路，不绑定桌面窗口生命周期。
 
+带签名渠道的 Linux npm 使用 `maintenance.mjs` 在业务不可用时独占原回环端口，提供随包维护页及同源更新操作。重试前释放端口，正常业务由 Gateway 直连。试启动只确认维护资源与已认证的状态，业务健康与发行验收归 `product-readiness.mjs`。
+
 `supervisor.test.mjs`验证启动契约、信号和active恢复，`handoff.test.mjs`验证generation切换，`readiness.test.mjs`验证取消及就绪预算，`public-listener.test.mjs`验证真实HTTP流转发。测试中的进程替身不能替代真实Gateway启动；路径模拟不能替代Windows/macOS原生验证。
 
 HTTP代理的客户端响应在未正常完成时关闭，必须释放上游请求，包含响应头尚未到达和流正文未结束两种情况；完整响应结束后允许复用上游连接。公开代理按target generation独立创建keep-alive Agent；切换target后关闭旧Agent的空闲连接，并禁止旧在途连接完成后重新入池，不能让新generation复用旧连接。监听只属于单次响应，不向keep-alive底层连接追加每次请求的监听器。客户端取消不代表后端业务已回滚或停止执行。断连测试按正式Launcher入口使用Node运行，只连接随机本地端口，不启动用户Gateway或工作区服务；Bun的HTTP shim未转发该关闭事件，不能代替实际运行时。

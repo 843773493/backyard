@@ -127,7 +127,6 @@ if (values.npm) {
   }
 } else {
   const objects = [signed.object, ...signed.manifest.components.map(component => component.archive)];
-  if (signed.manifest.executor) objects.push(signed.manifest.executor.archive);
   if (values.channel) objects.push(componentChannelObject(manifest.target, values.channel));
   console.log(JSON.stringify({ commit: release.commit, version, destination, manifest: signed.object, sha256: signed.digest,
     github_assets: objects.map(object => ({ object, name: githubReleaseAssetName(object) })) }));

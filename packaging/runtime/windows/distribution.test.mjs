@@ -83,6 +83,8 @@ test("便携版 staging 复制完整 runtime 并等待最终 ZIP 写完", async 
   expect(readFileSync(path.join(root, "launcher/node_modules/@lickle/lock-win32-x64-msvc/vcruntime140.dll"), "utf8")).toBe("fixture-vcruntime");
   expect(readFileSync(path.join(root, "Backyard.exe"), "utf8")).toBe("fixture-native-launcher");
   expect(readFileSync(path.join(root, "BackyardDoctor.exe"), "utf8")).toBe("fixture-native-launcher");
+  expect(readFileSync(path.join(root, "bkyd.cmd"), "utf8")).toContain('"%~dp0Backyard.exe" %*');
+  expect(readFileSync(path.join(root, "backyard-doctor.cmd"), "utf8")).toContain('"%~dp0BackyardDoctor.exe" %*');
   const manifest = JSON.parse(readFileSync(path.join(root, "runtime/runtime-manifest.json"), "utf8"));
   expect(manifest).toEqual({ ...originalManifest, distribution: "standalone" });
   expect(readFileSync(path.join(root, "runtime/THIRD_PARTY_LICENSES.json"), "utf8")).toBe('{"fixture":"license bytes"}\n');

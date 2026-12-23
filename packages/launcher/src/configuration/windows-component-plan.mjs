@@ -1,58 +1,43 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, rm, stat, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
   COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
-  missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject,
+  missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
-import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
+import { fetchComponent, fetchReleaseDocument, inspectComponent, verifyComponentArchive } from "./component-files.mjs";
+import { readWindowsInstallation, readWindowsVersionManifest, windowsVersionRoot } from './windows-installation.mjs';
+import { automaticCandidateAllowed } from './installation-selection.mjs';
 
-const uuid = /^\{[a-f\d-]{36}\}$/i;
 const sha = /^[a-f\d]{64}$/;
 
-async function optionalFile(file) {
-  try { return await readFile(file); }
-  catch (error) { if (error.code !== "ENOENT") throw error; return null; }
-}
-
-function installationRecord(bytes) {
-  const digests = new Map();
-  const installation = {};
-  let section;
-  for (const line of bytes.toString("utf8").split(/\r?\n/)) {
-    if (line.startsWith("[")) section = line;
-    const split = line.indexOf("=");
-    if (split < 0) continue;
-    const key = line.slice(0, split);
-    const value = line.slice(split + 1);
-    if (section === "[sha256-v1]" && /^[a-z][a-z0-9-]*$/.test(key) && sha.test(value)) digests.set(key, value);
-    if (section === "[installation]" && ["target", "protocol", "version", "commit", "generation"].includes(key)) {
-      installation[key] = value;
-    }
-  }
-  return { ...installation, digests };
-}
-
 export async function readWindowsComponentInstallation(root) {
-  const record = await optionalFile(path.join(root, "runtime", ".backyard-components.ini"));
-  const trusted = await optionalFile(path.join(root, "runtime", ".backyard-update-trust.json"));
-  if (!record || !trusted) return null;
-  const installed = installationRecord(record);
-  if (installed.target !== "windows-x64" || installed.protocol !== String(COMPONENT_PROTOCOL) ||
-      !/^[a-f0-9]{40}$/.test(installed.commit) || !uuid.test(installed.generation)) return null;
-  const trust = JSON.parse(trusted);
+  const state = await readWindowsInstallation(root).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!state || !state.trust || !state.current) return null;
+  const versionRoot = windowsVersionRoot(root, state.current);
+  const manifest = await readWindowsVersionManifest(root, state.current, state.edition);
+  if (manifest.commit !== state.current.commit) {
+    throw new Error('当前 Windows 安装代的组件登记与安装选择不一致');
+  }
+  const installed = { target: manifest.target, protocol: manifest.protocol,
+    version: manifest.version, commit: manifest.commit,
+    generation: state.current.manifest_sha256,
+    digests: new Map(manifest.components.map(component => [component.id, component.content_sha256])) };
+  const trust = state.trust;
   if (trust.protocol !== COMPONENT_PROTOCOL || !/^[a-z][a-z0-9-]*$/.test(trust.channel) ||
       typeof trust.public_key !== "string") throw new Error("系统安装内的 Windows 更新信任记录无效");
-  const accepted = await optionalFile(path.join(root, ".backyard-updates", "accepted.json"));
-  return { root, installed, trust, accepted: accepted && JSON.parse(accepted) };
+  return { root, versionRoot, state, installed, trust, accepted: state.accepted ?? null };
 }
 
 export function windowsUpdateDefaultOrigin(channel) {
   return channel === "insiders" ? null : componentOrigin(DEFAULT_COMPONENT_ORIGIN);
 }
 
-export async function validateWindowsUpdate(installation, indexBytes, manifestBytes) {
-  const { installed, trust, accepted, root } = installation;
+export async function validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic = false, verifyReuse = true } = {}) {
+  const { installed, trust, accepted, versionRoot } = installation;
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   const comparison = compareReleaseVersions(index.version, installed.version);
   if (comparison < 0) throw new Error(`拒绝从 ${installed.version} 降级到 ${index.version}`);
@@ -62,28 +47,40 @@ export async function validateWindowsUpdate(installation, indexBytes, manifestBy
     if (manifest.commit !== installed.commit) throw new Error("渠道与本机同版本指向不同候选，需离线维护");
     return { status: "current", installed, index };
   }
-  if (!manifest.executor) throw new Error("目标未发布与当前安装协议匹配的增量执行器");
+  if (automatic && !automaticCandidateAllowed(installation.state, { manifest_sha256: sha256(JSON.stringify(manifest)) })) {
+    return { status: "skipped", installed };
+  }
   const selected = new Map(installed.digests);
-  for (const component of manifest.components) {
+  for (const component of verifyReuse ? manifest.components : []) {
     if (selected.get(component.id) !== component.content_sha256) continue;
-    for (const entry of component.paths) {
-      const resource = await lstat(path.join(root, entry)).catch((error) => {
-        if (error.code !== "ENOENT") throw error;
-        return null;
-      });
-      if (!resource || resource.isSymbolicLink()) {
-        selected.delete(component.id);
-        break;
-      }
-    }
+    const actual = await inspectComponent(versionRoot, component.paths, manifest.target).catch(error => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (!actual || actual.digest !== component.content_sha256) selected.delete(component.id);
   }
   const required = missingComponents(manifest, selected);
-  const transfers = [...required, manifest.executor];
-  return { status: "available", installed, index, manifest, required, transfers,
-    bytes: transfers.reduce((total, component) => total + component.archive_bytes, 0) };
+  return { status: "available", root: installation.root, installed, index, manifest, required,
+    bytes: required.reduce((total, component) => total + component.archive_bytes, 0) };
 }
 
-export async function checkWindowsUpdate(root, { signal, source } = {}) {
+// 可用空间已经扣除当前代和上一代。新增占用包括安装盘的受保护归档、展开内容和待下载的缓存。
+export async function checkWindowsUpdateSpace(plan, cache, downloadBytes = 0) {
+  async function check(folder, needed, label) {
+    const space = await statfs(folder, { bigint: true });
+    if (space.bavail * space.bsize < needed) throw new Error(`${label}空间不足，至少需要 ${needed} 字节`);
+  }
+  let required = plan.required.reduce((sum, component) =>
+    sum + BigInt(component.content_bytes) + BigInt(component.archive_bytes), 0n);
+  if (downloadBytes) {
+    const [installDisk, cacheDisk] = await Promise.all([stat(plan.root), stat(cache)]);
+    if (installDisk.dev === cacheDisk.dev) required += BigInt(downloadBytes);
+    else await check(cache, BigInt(downloadBytes), '下载缓存盘');
+  }
+  await check(plan.root, required, '安装盘');
+}
+
+export async function checkWindowsUpdate(root, { signal, source, automatic } = {}) {
   const installation = await readWindowsComponentInstallation(root);
   if (!installation) return { status: "offline-required" };
   const { installed, trust, accepted } = installation;
@@ -96,11 +93,11 @@ export async function checkWindowsUpdate(root, { signal, source } = {}) {
   }
   const base = pinnedComponentOrigin(origin, index.version);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
-  const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes);
+  const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic });
   return { ...plan, indexBytes, manifestBytes, base };
 }
 
-export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {}) {
+export async function stageWindowsUpdate(plan, cache, { signal, onProgress, id = randomUUID() } = {}) {
   if (plan.status !== "available" || Date.parse(plan.index.expires_at) <= Date.now()) throw new Error("Windows 更新计划已经失效");
   const folder = path.join(cache, plan.index.digest);
   await mkdir(folder, { mode: 0o700, recursive: true });
@@ -111,7 +108,7 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
   }
   let reused = 0;
   const missing = [];
-  for (const component of plan.transfers) {
+  for (const component of plan.required) {
     signal?.throwIfAborted();
     const target = path.join(folder, component.archive_sha256 + ".tar.gz");
     try {
@@ -124,6 +121,7 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
   }
   let received = 0;
   const planned = plan.bytes - reused;
+  await checkWindowsUpdateSpace(plan, folder, planned);
   onProgress?.({ received, planned, reused });
   for (const { component, target } of missing) {
     signal?.throwIfAborted();
@@ -133,10 +131,10 @@ export async function stageWindowsUpdate(plan, cache, { signal, onProgress } = {
     } });
   }
   signal?.throwIfAborted();
-  const id = randomUUID();
   const temporary = path.join(folder, `plan-${id}.part`);
   await writeFile(temporary, JSON.stringify({
     generation: plan.installed.generation,
+    archives: plan.required.map(component => component.id),
     index: plan.indexBytes.toString("base64"),
     manifest: plan.manifestBytes.toString("base64"),
   }), { flag: "wx", mode: 0o600 });

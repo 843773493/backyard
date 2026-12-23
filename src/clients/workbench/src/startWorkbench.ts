@@ -19,10 +19,13 @@ import './theme/appearance.contribution.js';
 import './shell/statusbar.js';
 import './shell/layout.js';
 import './panels/panelToolbar.js';
+import { hasInstalledUpdates } from './host/code-oss/installedUpdates.js';
+import { connectStartingLocalGateway } from '../../web/src/api/http.js';
 
 installReadonlyDocumentSerialization();
 
 export async function startWorkbench(): Promise<void> {
+  if (hasInstalledUpdates()) connectStartingLocalGateway();
   await import('./agent.contribution.js');
   const container = document.getElementById('workbench');
   if (!container) throw new Error('缺少 Workbench 容器');

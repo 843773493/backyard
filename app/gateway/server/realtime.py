@@ -99,6 +99,10 @@ def _request_scope(websocket: WebSocket, command: RealtimeRequest, token: str) -
     if not headers.keys() <= _ROUTING_HEADERS:
         raise ValueError("实时订阅只接受目标路由与游标请求头")
     headers.update({"x-local-token": token, "accept": "application/x-ndjson", "content-type": "application/json"})
+    # 来源只能由实际连接提供，订阅命令不能代填浏览器身份。
+    for key in ("host", "origin", "sec-fetch-site"):
+        if key in websocket.headers:
+            headers[key] = websocket.headers[key]
     # 每个逻辑请求重新经过原 TraceMiddleware，由它生成唯一请求身份。
     return {**websocket.scope, "type": "http", "method": method, "scheme": "https" if websocket.url.scheme == "wss" else "http",
             "path": target.path, "raw_path": target.path.encode(), "query_string": target.query.encode(),

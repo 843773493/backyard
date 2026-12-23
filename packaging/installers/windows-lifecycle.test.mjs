@@ -11,6 +11,22 @@ const runId = randomUUID();
 const helper = path.resolve('packaging/installers/windows-lifecycle.mjs');
 const lockOwner = pathToFileURL(path.resolve('packages/launcher/src/instance-lock.mjs')).href;
 
+test('安装器从中文路径只读取已提交代的摘要，拒绝复用旧回执', () => {
+  const root = path.join(output, 'workspace', runId, '中文 安装目录');
+  mkdirSync(root, { recursive: true });
+  const receipt = path.join(root, '当前版本.digest');
+  const command = () => spawnSync(process.execPath, [helper, root, '--current-digest', receipt], { encoding: 'utf8', timeout: 10_000 });
+  expect(command().status).toBe(1);
+  expect(existsSync(receipt)).toBe(false);
+  const digest = '0a'.repeat(32);
+  writeFileSync(path.join(root, 'installation.json'), JSON.stringify({
+    protocol: 2, current: { manifest_sha256: digest }, previous: { manifest_sha256: 'b'.repeat(64) },
+  }));
+  expect(command()).toMatchObject({ status: 0, stdout: '' });
+  expect(readFileSync(receipt, 'utf16le')).toBe(digest);
+  expect(command().status).toBe(1);
+});
+
 for (const scenario of ['idle', 'owned', 'busy', 'foreign', 'foreign-stale', 'corrupt', 'stop-failed']) {
   test(`真实安装维护入口/${scenario}按原 Launcher 身份处理`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
@@ -65,7 +81,7 @@ test('Home 位于待替换目录时，在加载停止 owner 前拒绝', async ()
 
 // 使用真实维护入口和回执连接；本机替身只提供 Explorer 投递和 Windows 进程句柄的结果。
 for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered', 'vetoed', 'save-failed', 'accepted-but-running',
-  'online-vetoed', 'online-accepted-but-running', 'trial-exited', 'trial-stuck']) {
+  'trial-exited', 'trial-stuck']) {
   test.skipIf(process.platform === 'win32')(`退出回执/${scenario}不冒充桌面进程退出`, () => {
     const workspace = path.join(output, 'workspace', runId, scenario);
     const artifacts = path.join(output, 'artifacts', runId, scenario);
@@ -85,8 +101,8 @@ for (const scenario of ['closed', 'legacy-closed', 'no-receipt', 'not-delivered'
       symlinkSync(userProfile, environment.HOME, 'dir');
       expectedHome = path.join(realpathSync(userProfile), '.backyard');
     }
-    const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed', 'online-vetoed': 'close-vetoed',
-      'save-failed': 'save-failed', 'accepted-but-running': 'accepted', 'online-accepted-but-running': 'accepted',
+    const receipt = { closed: 'accepted', 'not-delivered': 'no-instance', vetoed: 'close-vetoed',
+      'save-failed': 'save-failed', 'accepted-but-running': 'accepted',
       'trial-exited': 'no-instance', 'trial-stuck': 'no-instance' }[scenario];
     const closingTrial = scenario.startsWith('trial-');
     writeFileSync(path.join(powerShell, 'powershell.exe'), '#!/bin/sh\nexec node "$0.mjs" "$@"\n', { mode: 0o755 });
@@ -103,22 +119,20 @@ if (transaction.id !== process.env.BACKYARD_INSTALL_QUIT) throw Error('请求与
 if (transaction.backyardHome !== ${JSON.stringify(expectedHome)}) throw Error('安装事务与桌面使用的 Home 不一致');
 ${receipt ? `await reportWindowsDesktopQuit(transaction, ${JSON.stringify(receipt)});` : ''}
 ${closingTrial ? 'await new Promise(resolve => setTimeout(resolve, 100));' : ''}
-${['no-receipt', 'accepted-but-running', 'online-accepted-but-running', 'trial-stuck'].includes(scenario) ? `console.error('BACKYARD_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
-${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
+${['no-receipt', 'accepted-but-running', 'trial-stuck'].includes(scenario) ? `console.error('BACKYARD_DESKTOP_EXIT_TIMEOUT pid=12345'); process.exitCode = 1;` : ''}
+${['not-delivered', 'vetoed', 'save-failed'].includes(scenario) ? 'setTimeout(() => process.exit(99), 10000);' : ''}
 `);
-    const online = scenario.startsWith('online-') || closingTrial;
     const installLog = path.join(artifacts, 'installer.log');
-    const transaction = { id: randomUUID(), backyardHome: expectedHome, desktopQuitReceipt: true };
+    const transaction = { id: randomUUID(), backyardHome: expectedHome, desktopQuitReceipt: true,
+      ...(closingTrial && { manifestSha256: 'a'.repeat(64) }) };
     const runRoot = path.join(path.dirname(active), transaction.id);
-    if (online) {
+    if (closingTrial) {
       mkdirSync(runRoot, { recursive: true });
       writeFileSync(active, JSON.stringify(transaction));
       writeFileSync(path.join(runRoot, 'receipt-plan.json'), JSON.stringify(transaction));
     }
-    const command = online
-      ? [Bun.which('node'), path.resolve('packaging/installers/windows-apply-update.mjs'), '--worker',
-        closingTrial ? 'close-trial' : 'close-desktop', root, runRoot, installLog]
-      : [Bun.which('node'), helper, root, '--close-desktop'];
+    const command = [Bun.which('node'), helper, root,
+      closingTrial ? '--close-trial' : '--close-desktop', ...(closingTrial ? [transaction.id] : [])];
     const result = spawnSync(command[0], command.slice(1), { cwd: workspace,
       env: environment,
       encoding: 'utf8', timeout: 5_000 });
@@ -126,16 +140,15 @@ ${['not-delivered', 'vetoed', 'online-vetoed', 'save-failed'].includes(scenario)
       stdout: result.stdout, stderr: result.stderr, signal: result.signal, error: result.error?.message }));
     expect(result.error).toBeUndefined();
     expect(result.signal).toBeNull();
-    const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭', 'online-vetoed': '没有同意关闭',
+    const failures = { 'no-receipt': '未收到桌面确认', 'not-delivered': '未找到当前 Home', vetoed: '没有同意关闭',
       'save-failed': '保存工作台状态失败', 'accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭',
-      'online-accepted-but-running': '12345 未退出：桌面已确认接收请求，但尚未关闭',
       'trial-stuck': '试启动桌面进程 12345 尚未释放程序文件' };
     const failure = failures[scenario];
-    const exitCodes = { 'not-delivered': 20, vetoed: 21, 'online-vetoed': 21, 'save-failed': 22,
-      'accepted-but-running': 23, 'online-accepted-but-running': 23, 'no-receipt': 24, 'trial-stuck': 23 };
+    const exitCodes = { 'not-delivered': 20, vetoed: 21, 'save-failed': 22,
+      'accepted-but-running': 23, 'no-receipt': 24, 'trial-stuck': 23 };
     expect(result.status).toBe(exitCodes[scenario] ?? 0);
-    if (failure) expect(online ? readFileSync(installLog, 'utf16le') : result.stderr).toContain(failure);
-    if (online) expect(readFileSync(active, 'utf8')).toBe(JSON.stringify(transaction));
+    if (failure) expect(result.stderr).toContain(failure);
+    if (closingTrial) expect(readFileSync(active, 'utf8')).toBe(JSON.stringify(transaction));
     else expect(existsSync(active)).toBe(false);
   });
 }

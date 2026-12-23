@@ -311,16 +311,24 @@ export function invalidateGatewayToken(port: number, reason: GatewayTokenInvalid
   for (const listener of gatewayTokenInvalidations.get(port) ?? []) listener(reason);
 }
 
-export function getGatewayToken(port: number): Promise<string> {
+let startingLocalGateway: Promise<string> | undefined;
+
+/** 安装版工作台可先显示，首次本机凭据请求沿用进程启动期限。 */
+export function connectStartingLocalGateway(): void {
+  const pending = getGatewayToken(0, LIFECYCLE_REQUEST_TIMEOUT_MS);
+  startingLocalGateway = pending;
+  const clear = () => { if (startingLocalGateway === pending) startingLocalGateway = undefined; };
+  void pending.then(clear, clear);
+}
+
+export function getGatewayToken(port: number, timeoutMs = DEFAULT_API_REQUEST_TIMEOUT_MS): Promise<string> {
   const existing = gatewayTokenByPort.get(port);
   if (existing) return existing;
   const path = "/api/gateway/auth/local-credential";
-  // 本地凭据是工作区业务请求的前置屏障：它一旦挂起，所有等待屏障的请求都会永久
-  // 卡住而没有任何可见反馈。因此这里必须与其它 JSON 请求使用同一超时上限，
-  // 超时后按统一文案抛错并作废缓存，让调用方能在重试时重新获取。
+  // 本地凭据是业务请求的前置屏障，超时后抛错并作废缓存，供下一次请求重新获取。
   const abortState = createRequestAbortState(
     undefined,
-    DEFAULT_API_REQUEST_TIMEOUT_MS,
+    timeoutMs,
     `请求超时: ${path}`,
   );
   const pending = fetch(`${getApiBaseUrl(port)}${path}`, {
@@ -369,6 +377,7 @@ async function runGatewayRequest<T>(
     headers,
     ...fetchInit
   } = init ?? {};
+  if (port === 0 && startingLocalGateway) await awaitWithAbort(startingLocalGateway, signal ?? undefined);
   const timeoutErrorMessage = `请求超时: ${path}`;
   const abortState = createRequestAbortState(signal, timeoutMs, timeoutErrorMessage);
   let response: Response | null = null;

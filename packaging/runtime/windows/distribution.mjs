@@ -29,28 +29,16 @@ export async function buildWindowsDistribution(options) {
 }
 
 function writeStandaloneLauncherScripts(packageRoot, edition) {
-  writeFileSync(
-    path.join(packageRoot, "bkyd.cmd"),
-    [
+  for (const [name, executable] of [['bkyd.cmd', 'Backyard.exe'], ['backyard-doctor.cmd', 'BackyardDoctor.exe']]) {
+    writeFileSync(path.join(packageRoot, name), [
       "@echo off",
       "setlocal",
-      'set "BACKYARD_RUNTIME_MANIFEST=%~dp0runtime\\runtime-manifest.json"',
-      '"%~dp0runtime\\node\\node.exe" "%~dp0launcher\\bin\\bkyd.mjs" %*',
+      "set BACKYARD_NO_PAUSE=1",
+      `"%~dp0${executable}" %*`,
       "exit /b %ERRORLEVEL%",
       "",
-    ].join("\r\n"),
-  );
-  writeFileSync(
-    path.join(packageRoot, "backyard-doctor.cmd"),
-    [
-      "@echo off",
-      "setlocal",
-      'set "BACKYARD_RUNTIME_MANIFEST=%~dp0runtime\\runtime-manifest.json"',
-      '"%~dp0runtime\\node\\node.exe" "%~dp0launcher\\bin\\bkyd.mjs" doctor %*',
-      "exit /b %ERRORLEVEL%",
-      "",
-    ].join("\r\n"),
-  );
+    ].join("\r\n"));
+  }
   writeFileSync(
     path.join(packageRoot, "README.txt"),
     [

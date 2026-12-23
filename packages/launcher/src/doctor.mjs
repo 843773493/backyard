@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 
-import { readLauncherLock } from "./instance-lock.mjs";
+import { connectLauncher } from "./gateway/client.mjs";
+import { processIsAlive, readLauncherLock } from "./instance-lock.mjs";
 import { captureRuntimeCommand } from "./runtime-command.mjs";
 
 export async function buildDoctorReport({ runtime, backyardHome }) {
@@ -11,8 +12,13 @@ export async function buildDoctorReport({ runtime, backyardHome }) {
   if (!nodeVersion) {
     throw new Error(`Node --version 未返回版本: ${runtime.nodeExecutable}`);
   }
+  const lock = readLauncherLock(backyardHome);
+  const active = lock?.value;
+  const connection = active?.npm_entry && processIsAlive(active.pid)
+    ? await connectLauncher({ backyardHome, instance: active, timeoutMs: 5_000 }) : null;
   return {
-    ok: true,
+    ok: !connection?.maintenance,
+    ...(connection && { service: connection.maintenance ? "maintenance" : "ready", url: connection.url }),
     distribution: runtime.distribution,
     version: runtime.version,
     platform: process.platform,
@@ -44,7 +50,7 @@ export async function buildDoctorReport({ runtime, backyardHome }) {
             executable: runtime.chromiumExecutable,
             exists: existsSync(runtime.chromiumExecutable),
           },
-    launcher_lock: readLauncherLock(backyardHome),
+    launcher_lock: lock,
   };
 }
 
@@ -54,6 +60,7 @@ export function printDoctorReport(report, { json, stdout = process.stdout }) {
     return;
   }
   stdout.write(`Backyard ${report.version} (${report.distribution})\n`);
+  if (report.service) stdout.write(`服务: ${report.service} ${report.url}\n`);
   stdout.write(`平台: ${report.platform}-${report.architecture}\n`);
   stdout.write(`BACKYARD_HOME: ${report.backyard_home}\n`);
   stdout.write(`Manifest: ${report.manifest_path}\n`);

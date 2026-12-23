@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { listSessionCatalogChildren } from "./session/sessionCatalog";
 import {
   DEFAULT_API_REQUEST_TIMEOUT_MS,
+  LIFECYCLE_REQUEST_TIMEOUT_MS,
+  connectStartingLocalGateway,
   getApiBaseUrl,
   getGatewayToken,
   HttpRequestError,
@@ -825,6 +827,34 @@ describe("默认请求超时", () => {
     expect(captured).toBe(DEFAULT_API_REQUEST_TIMEOUT_MS);
     // 超时后缓存必须作废，下一次调用能重新获取而不是永久复用已失败的 Promise。
     invalidateGatewayToken(port);
+  });
+
+  test("桌面启动等待同一份凭据，业务请求届时才开始计时", async () => {
+    installWindow(49_373);
+    invalidateGatewayToken(0);
+    const credential = Promise.withResolvers<Response>();
+    const seen: string[] = [];
+    globalThis.fetch = withFetchPreconnect(async input => {
+      const path = resolveTestUrl(input, 49_373).pathname;
+      seen.push(path);
+      return path.endsWith("/local-credential") ? credential.promise : Response.json({ ok: true });
+    });
+    const timers = spyOn(globalThis, "setTimeout");
+    connectStartingLocalGateway();
+    const business = requestJson(0, "/api/gateway/health");
+    try {
+      expect(seen).toEqual(["/api/gateway/auth/local-credential"]);
+      expect(timers.mock.calls.map(([, ms]) => ms)).toEqual([LIFECYCLE_REQUEST_TIMEOUT_MS]);
+      credential.resolve(tokenResponse());
+      await expect(business).resolves.toEqual({ ok: true });
+      expect(seen).toEqual(["/api/gateway/auth/local-credential", "/api/gateway/health"]);
+      expect(timers.mock.calls.map(([, ms]) => ms)).toEqual([LIFECYCLE_REQUEST_TIMEOUT_MS, DEFAULT_API_REQUEST_TIMEOUT_MS]);
+    } finally {
+      credential.resolve(tokenResponse());
+      await Promise.allSettled([business]);
+      timers.mockRestore();
+      invalidateGatewayToken(0);
+    }
   });
 
   test("显式指定的 timeoutMs 仍然优先于默认值", async () => {

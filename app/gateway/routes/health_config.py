@@ -53,6 +53,7 @@ from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes._shared import (
     get_gateway_config_reload_service,
     get_registry,
+    require_installation_origin,
 )
 from app.gateway.runtime.development_restart import (
     RESTART_DELAY_MS,
@@ -832,7 +833,9 @@ async def gateway_config_event_stream(
 
 @router.get("/api/gateway/auth/local-credential")
 async def local_credential(request: Request, response: Response, request_id: Annotated[str, Depends(get_request_id)]):
-    if request.headers.get("sec-fetch-site") not in {None, "same-origin", "same-site"}:
+    if os.environ.get("BACKYARD_LINUX_NPM_UPDATE") == "1":
+        require_installation_origin(request)
+    elif request.headers.get("sec-fetch-site") not in {None, "same-origin", "same-site"}:
         raise HTTPException(403, "Gateway 本地凭据只允许同站点 Web UI 获取")
     token = get_gateway_local_token()
     response.set_cookie(LOCAL_TOKEN_COOKIE_NAME, token, httponly=True, samesite="strict",

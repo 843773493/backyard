@@ -47,6 +47,7 @@ from app.services.infrastructure.workspace_state_store import WorkspaceStateStor
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
+from configs.maintenance import startup
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     LEGACY_THREAD_DELETION_JOURNAL,
@@ -517,6 +518,12 @@ def test_initialize_upgrades_control_and_defers_naming_history(
     completed = json.loads(journal.read_bytes())
     assert {Path(entry["path"]): Path(entry["before"]).read_bytes()
             for entry in completed["assets"]} == {control: before[control]}
+    assert index.read_bytes() == before[index]
+    rollback_check = prepare_startup_migrations(
+        backyard_home=startup_home, project_root=Path.cwd(), gateway_root=startup_home / "state/gateway",
+        workspaces=(workspace,), preview=True, include_deferred_rollouts=True,
+    )
+    assert rollback_check["deferred_rollouts"] == {"state": "migration_required", "workspaces": [str(workspace)]}
     assert index.read_bytes() == before[index]
     with RolloutCheckpointSaver(sessions) as saver:
         assert saver.execution_queue_snapshot(session_id, thread_id, validate_inputs=True).entries == ()
@@ -1097,6 +1104,68 @@ def test_live_gateway_upgrade_preflight_is_read_only_then_initialization_applies
     monkeypatch.setattr("sys.argv", ["backyard", "initialize", "--preview"])
     main()
     assert json.loads(capsys.readouterr().out)["upgrade_required"] is False
+
+
+def test_startup_resumes_failed_sql_and_repairs_committed_data_forward(
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """只在隔离的原 owner 上模拟两个新版本，不改变生产迁移链。"""
+    path = startup_home / startup._MEMORY_DATABASE
+    initial = ("CREATE TABLE facts (id INTEGER PRIMARY KEY, body TEXT NOT NULL);",)
+    with (
+        closing(SQLiteStateDatabase(path=path, schema_version=1, migrations=initial)),
+        closing(sqlite3.connect(path)) as db, db,
+    ):
+        db.execute("INSERT INTO facts VALUES (1, '原始')")
+
+    def migrate(*steps: str, preview: bool = False) -> dict[str, object]:
+        monkeypatch.setattr(startup, "_MEMORY_MIGRATIONS", (*initial, *steps))
+        return prepare_startup_migrations(
+            backyard_home=startup_home, gateway_root=startup_home / "state/gateway",
+            project_root=Path.cwd(), preview=preview,
+        )
+
+    def rows(file: Path) -> list[tuple[int, str]]:
+        with closing(sqlite3.connect(file.as_uri() + "?mode=ro", uri=True)) as db:
+            return db.execute("SELECT * FROM facts ORDER BY id").fetchall()
+
+    incorrect = "UPDATE facts SET body='待修正' WHERE id=1;"
+    broken = "INSERT INTO missing_step VALUES (1);"
+    original = [(1, "原始")]
+    assert "agent_memory" in migrate(incorrect, broken, preview=True)
+    with pytest.raises((sqlite3.OperationalError, RuntimeError), match="missing_step"):
+        migrate(incorrect, broken)
+    assert rows(path) == original
+    assert SQLiteStateDatabase.preview_upgrade(path, (*initial, incorrect, broken)) == 1
+    backup = next(path.parent.glob("agent-memory.sqlite.v1-*.bak"))
+    assert rows(backup) == original
+
+    completed = "CREATE INDEX idx_body ON facts(body);"
+    migrate(incorrect, completed)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT INTO facts VALUES (2, '升级后新增')")
+    repair = "UPDATE facts SET body='修正' WHERE id=1 AND body='待修正';"
+    migrate(incorrect, completed, repair)
+    assert rows(path) == [(1, "修正"), (2, "升级后新增")]
+    assert rows(next(path.parent.glob("agent-memory.sqlite.v3-*.bak"))) == [(1, "待修正"), (2, "升级后新增")]
+    assert rows(backup) == original
+    assert "agent_memory" not in migrate(incorrect, completed, repair)
+
+
+def test_rollback_checks_are_read_only_and_reject_pending_migrations(
+    startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = startup_home / "config"
+    config.mkdir(parents=True)
+    source = config / "gateway.jsonc"
+    original = b'{"config_version":4,"logging":{"runtime":{"level":"debug"}}}\n'
+    source.write_bytes(original)
+    monkeypatch.setattr("sys.argv", ["backyard", "migrate", "--preview", "--rollback-check"])
+    main()
+    result = json.loads(capsys.readouterr().out)
+    assert result["rollback_check"] == 1 and result["read_only"] is True
+    assert result["upgrade_required"] is True
+    assert list(config.iterdir()) == [source] and source.read_bytes() == original
 
 
 @pytest.mark.parametrize("preview", [True, False])

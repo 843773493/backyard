@@ -60,6 +60,8 @@ try {
           'Vary': 'X-Backyard-Workspace-Id, X-Backyard-Target-Gateway-Id, Authorization, Cookie',
           'X-Request-ID': unchanged ? 'fixture-validation' : 'fixture-original' });
         response.end(unchanged ? undefined : 'fixture-image-bytes');
+      } else if (input.scenario === 'late-gateway') {
+        response.end('gateway-ready');
       } else if (input.scenario === 'json') {
         response.writeHead(201, { 'Content-Type': 'application/json', 'X-Request-ID': 'fixture-request',
           'Set-Cookie': 'fixture-session=returned; HttpOnly' });
@@ -76,7 +78,7 @@ try {
     });
   });
   const webSockets = [];
-  if (input.scenario === 'websocket') {
+  if (['websocket', 'late-gateway'].includes(input.scenario)) {
     const upgrades = new WebSocketServer({ server: gateway });
     upgrades.on('connection', (socket, request) => {
       const upstream = { socket, route: request.url, closed: false };
@@ -86,8 +88,30 @@ try {
     });
   }
   const target = await listen(gateway);
-  const origin = await listen(createWorkbenchServer({ root: input.root, gateway: target }));
-  if (input.scenario === 'websocket') {
+  const connect = Promise.withResolvers();
+  const deferred = ['late-gateway', 'launcher-failure'].includes(input.scenario);
+  const workbench = createWorkbenchServer({ root: input.root, gateway: deferred ? connect.promise : target });
+  const origin = await listen(workbench);
+  if (deferred) {
+    const staticResponse = await fetch(origin + '/');
+    observed.shell = await staticResponse.text();
+    const received = Promise.all([once(workbench, 'request'), once(workbench, 'upgrade')]);
+    const http = fetch(origin + '/api/test', { headers: { 'X-Request-ID': 'caller-request' } });
+    const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/gateway/realtime');
+    const upgrade = input.scenario === 'late-gateway' ? once(socket, 'open') : new Promise(resolve => {
+      socket.on('unexpected-response', (_request, response) => { response.resume(); resolve(response.statusCode); });
+    });
+    await received;
+    observed.upstreamWhileStarting = upstreams.length + webSockets.length;
+    if (input.scenario === 'late-gateway') connect.resolve(target);
+    else connect.reject(new Error('Launcher 配置预检失败'));
+    const response = await http;
+    observed.status = response.status;
+    observed.detail = await (response.ok ? response.text() : response.json());
+    observed.requestId = response.headers.get('x-request-id');
+    observed.upgrade = await upgrade ?? null;
+    if (input.scenario === 'late-gateway') socket.close();
+  } else if (input.scenario === 'websocket') {
     async function connect(channel) {
       const socket = new WebSocket(origin.replace('http:', 'ws:') + '/api/gateway/realtime?channel=' + channel);
       await once(socket, 'open');
@@ -202,12 +226,13 @@ try {
 const scope = await TestRunContext.fromTestFile('tests/integration/clients/web/workbench_server.test.mjs').prepare();
 await writeFile(join(scope.artifactsDir, 'observer.mjs'), observer);
 
-for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'file-cache', 'gateway-unavailable', 'upstream-error']) {
+for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'file-cache', 'gateway-unavailable', 'upstream-error', 'late-gateway', 'launcher-failure']) {
   test(`Workbench 代理：${scenario}`, async () => {
     const directory = join(scope.artifactsDir, scenario);
     await mkdir(directory);
     const root = join(scope.workspaceRoot, scenario);
     await mkdir(root, { recursive: true });
+    if (['late-gateway', 'launcher-failure'].includes(scenario)) await writeFile(join(root, 'index.html'), 'local-workbench');
     if (scenario === 'static') {
       for (const name of ['index.html', 'main.js', 'worker.js', 'font-ABC12345.ttf', 'unlisted-ABC12345.js', 'mcp-oauth-callback.html']) {
         await writeFile(join(root, name), name + '-v1');
@@ -239,7 +264,22 @@ for (const scenario of ['streams', 'websocket', 'pending', 'json', 'static', 'fi
       expect(result.stderr).not.toContain('private-query');
     } else expect(result.stderr).toBe('');
     const observed = JSON.parse(result.stdout);
-    if (scenario === 'gateway-unavailable') {
+    if (['late-gateway', 'launcher-failure'].includes(scenario)) {
+      expect(observed.shell).toBe('local-workbench');
+      expect(observed.upstreamWhileStarting).toBe(0);
+      if (scenario === 'late-gateway') {
+        expect(observed.status).toBe(200);
+        expect(observed.detail).toBe('gateway-ready');
+        expect(observed.upgrade).toEqual([]);
+        expect(observed.requests).toHaveLength(1);
+      } else {
+        expect(observed.status).toBe(503);
+        expect(observed.detail).toEqual({ detail: 'Launcher 配置预检失败' });
+        expect(observed.requestId).toBe('caller-request');
+        expect(observed.upgrade).toBe(503);
+        expect(observed.requests).toHaveLength(0);
+      }
+    } else if (scenario === 'gateway-unavailable') {
       for (const failure of observed.failures) {
         expect(failure.status).toBe(502);
         expect(JSON.parse(failure.headers['x-backyard-error-context'])).toEqual({

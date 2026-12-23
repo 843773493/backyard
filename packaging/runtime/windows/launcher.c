@@ -5,6 +5,7 @@
 #include <conio.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
 #include <windows.h>
 #include <exdisp.h>
@@ -219,13 +220,66 @@ static BOOL direct_program_path(const wchar_t *file) {
     }
 }
 
+/* 稳定入口只读取安装选择的摘要；完整结构和签名由随版 Launcher 校验。 */
+static BOOL selected_version(const wchar_t *root, wchar_t *version_root, size_t capacity) {
+    wchar_t record[32768];
+    if (!join_path(record, _countof(record), root, L"installation.json") ||
+        !direct_program_path(record)) return FALSE;
+    HANDLE file = CreateFileW(record, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    char bytes[65537];
+    DWORD read = 0;
+    BOOL valid = GetFileType(file) == FILE_TYPE_DISK && GetFileSize(file, NULL) <= 65536 &&
+        ReadFile(file, bytes, 65536, &read, NULL);
+    CloseHandle(file);
+    if (!valid || read == 0 || read >= sizeof(bytes)) return FALSE;
+    bytes[read] = '\0';
+    const char *current = strstr(bytes, "\"current\"");
+    if (!current || !(current = strchr(current, ':'))) return FALSE;
+    current++;
+    while (*current == ' ' || *current == '\r' || *current == '\n' || *current == '\t') current++;
+    if (*current++ != '{') return FALSE;
+    const char *end = strchr(current, '}');
+    const char *key = strstr(current, "\"manifest_sha256\"");
+    if (!end || !key || key >= end || !(key = strchr(key, ':')) || key >= end) return FALSE;
+    key++;
+    while (*key == ' ' || *key == '\r' || *key == '\n' || *key == '\t') key++;
+    if (*key++ != '"' || key + 64 >= end || key[64] != '"') return FALSE;
+    wchar_t digest[65];
+    for (size_t index = 0; index < 64; index++) {
+        const char value = key[index];
+        if (!((value >= '0' && value <= '9') || (value >= 'a' && value <= 'f'))) return FALSE;
+        digest[index] = (wchar_t)value;
+    }
+    digest[64] = L'\0';
+    wchar_t versions[32768];
+    return join_path(versions, _countof(versions), root, L"versions") &&
+        join_path(version_root, capacity, versions, digest) && direct_program_path(version_root);
+}
+
 static int apply_component_update(const wchar_t *root, const wchar_t *descriptor, const wchar_t *mode) {
     if (!same_user_installation(root)) {
         return show_update_error(L"在线更新仅支持当前用户的安装，请使用按用户安装的完整安装包。");
     }
     wchar_t node[32768], script[32768], command[32768] = L"";
-    if (!join_path(node, _countof(node), root, L"runtime\\node\\node.exe") ||
-        !join_path(script, _countof(script), root, L"launcher\\windows-apply-update.mjs") ||
+    if (!wcscmp(mode, L"--prepare") || !wcscmp(mode, L"--prepare-rollback")) {
+        wchar_t selected[32768];
+        if (!selected_version(root, selected, _countof(selected)) ||
+            !join_path(node, _countof(node), selected, L"runtime\\node\\node.exe") ||
+            !join_path(script, _countof(script), selected, L"launcher\\windows-apply-update.mjs")) return 1;
+    } else {
+        if (wcslen(descriptor) != 36) return show_update_error(L"准备好的更新事务身份无效。");
+        for (const wchar_t *cursor = descriptor; *cursor; cursor++) {
+            if (!((*cursor >= L'0' && *cursor <= L'9') || (*cursor >= L'a' && *cursor <= L'f') || *cursor == L'-')) return 1;
+        }
+        wchar_t updates[32768], prepared[32768];
+        if (!join_path(updates, _countof(updates), root, L".backyard-updates") ||
+            !join_path(prepared, _countof(prepared), updates, descriptor) ||
+            !join_path(node, _countof(node), prepared, L"node.exe") ||
+            !join_path(script, _countof(script), prepared, L"worker.mjs")) return 1;
+    }
+    if (
         !direct_program_path(node) || !direct_program_path(script)) {
         return show_update_error(L"更新程序路径不存在或含有重解析点。");
     }
@@ -250,8 +304,10 @@ static int apply_component_update(const wchar_t *root, const wchar_t *descriptor
         !append_text(command, _countof(command), &used, L" ") ||
         !append_quoted_argument(command, _countof(command), &used, descriptor) ||
         !append_text(command, _countof(command), &used, L" ") ||
-        !append_text(command, _countof(command), &used, mode)) return 1;
-    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Global\\" BACKYARD_PRODUCT_NAME L"-UpdatePreparation");
+        !append_text(command, _countof(command), &used, mode) ||
+        !append_text(command, _countof(command), &used, L" ") ||
+        !append_quoted_argument(command, _countof(command), &used, root)) return 1;
+    HANDLE mutex = CreateMutexW(NULL, TRUE, L"Global\\" BACKYARD_PRODUCT_NAME L"-Installation");
     if (!mutex) return show_update_error(L"无法取得更新准备互斥。");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         CloseHandle(mutex);
@@ -324,20 +380,88 @@ int wmain(int argument_count, wchar_t **arguments) {
     wchar_t executable_name[256];
     wcsncpy_s(executable_name, _countof(executable_name), last_separator + 1, _TRUNCATE);
     const wchar_t *mode = argument_count == 4 ? arguments[3] : L"";
-    const BOOL update = !wcscmp(mode, L"--prepare") || !wcscmp(mode, L"--restart") || !wcscmp(mode, L"--when-idle");
+    const BOOL update = !wcscmp(mode, L"--prepare") || !wcscmp(mode, L"--restart") ||
+        !wcscmp(mode, L"--when-idle") || !wcscmp(mode, L"--prepare-rollback") || !wcscmp(mode, L"--rollback");
     *last_separator = L'\0';
-    if (argument_count == 2 && !wcscmp(arguments[1], L"--watch-desktop-exit")) {
-        return watch_desktop_exit(module_path);
-    }
     if (update && !wcscmp(arguments[1], L"--request-component-update")) {
         return apply_component_update(module_path, arguments[2], mode);
+    }
+    wchar_t selected_root[32768];
+    wchar_t installation_record[32768];
+    if (!join_path(installation_record, _countof(installation_record), module_path, L"installation.json")) {
+        return fail_with_message(L"the installed path is too long");
+    }
+    const BOOL resolve_digest = argument_count >= 2 && !wcscmp(arguments[1], L"--current-digest");
+    if (!resolve_digest && GetFileAttributesW(installation_record) == INVALID_FILE_ATTRIBUTES) {
+        /* 便携包没有安装选择记录，仍使用自身完整运行时。 */
+        wcscpy_s(selected_root, _countof(selected_root), module_path);
+    } else if (!selected_version(module_path, selected_root, _countof(selected_root))) {
+        return fail_with_message(L"cannot read the committed installation version");
+    }
+    if (resolve_digest) {
+        /* 与安装脚本一致，独占新建 NSIS 临时目录内的 UTF-16LE 回执。 */
+        if (argument_count != 3) return 1;
+        HANDLE file = CreateFileW(arguments[2], GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY, NULL);
+        if (file == INVALID_HANDLE_VALUE) return 1;
+        const wchar_t *digest = wcsrchr(selected_root, L'\\') + 1;
+        DWORD written = 0;
+        const DWORD size = 64 * sizeof(wchar_t);
+        BOOL ok = WriteFile(file, digest, size, &written, NULL) && written == size;
+        return CloseHandle(file) && ok ? 0 : 1;
+    }
+    if ((argument_count == 2 || argument_count == 3) && !wcscmp(arguments[1], L"--watch-desktop-exit")) {
+        if (argument_count == 3) {
+            wchar_t versions[32768];
+            if (wcslen(arguments[2]) != 64) return 1;
+            for (const wchar_t *cursor = arguments[2]; *cursor; cursor++) {
+                if (!((*cursor >= L'0' && *cursor <= L'9') || (*cursor >= L'a' && *cursor <= L'f'))) return 1;
+            }
+            if (!join_path(versions, _countof(versions), module_path, L"versions") ||
+                !join_path(selected_root, _countof(selected_root), versions, arguments[2])) return 1;
+        }
+        return watch_desktop_exit(selected_root);
+    }
+    if (argument_count >= 2 && (!wcscmp(arguments[1], L"--desktop") ||
+        !wcscmp(arguments[1], L"--desktop-after-switch"))) {
+        if (!wcscmp(arguments[1], L"--desktop-after-switch")) {
+            HANDLE switch_mutex = CreateMutexW(NULL, FALSE, L"Global\\" BACKYARD_PRODUCT_NAME L"-Installation");
+            if (!switch_mutex || WaitForSingleObject(switch_mutex, 120000) != WAIT_OBJECT_0) {
+                if (switch_mutex) CloseHandle(switch_mutex);
+                return fail_with_message(L"installation switch did not release its lock");
+            }
+            ReleaseMutex(switch_mutex);
+            CloseHandle(switch_mutex);
+            if (!selected_version(module_path, selected_root, _countof(selected_root))) {
+                return fail_with_message(L"cannot read the committed installation version");
+            }
+        }
+        wchar_t desktop[32768], command[32768] = L"";
+        if (!join_path(desktop, _countof(desktop), selected_root, L"runtime\\desktop\\backyard.exe") ||
+            !direct_program_path(desktop)) return fail_with_message(L"desktop program is missing or redirected");
+        size_t used = 0;
+        if (!append_quoted_argument(command, _countof(command), &used, desktop)) return 1;
+        for (int index = 2; index < argument_count; index++) {
+            if (!append_text(command, _countof(command), &used, L" ") ||
+                !append_quoted_argument(command, _countof(command), &used, arguments[index])) return 1;
+        }
+        STARTUPINFOW startup = {.cb = sizeof(startup)};
+        PROCESS_INFORMATION spawned;
+        if (!CreateProcessW(desktop, command, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT,
+            NULL, selected_root, &startup, &spawned)) {
+            return fail_with_message(L"cannot start the installed desktop");
+        }
+        CloseHandle(spawned.hThread);
+        CloseHandle(spawned.hProcess);
+        return 0;
     }
     wchar_t manifest_path[32768];
     wchar_t node_path[32768];
     wchar_t launcher_path[32768];
-    if (!join_path(manifest_path, _countof(manifest_path), module_path, L"runtime\\runtime-manifest.json") ||
-        !join_path(node_path, _countof(node_path), module_path, L"runtime\\node\\node.exe") ||
-        !join_path(launcher_path, _countof(launcher_path), module_path, L"launcher\\bin\\bkyd.mjs")) {
+    if (!join_path(manifest_path, _countof(manifest_path), selected_root, L"runtime\\runtime-manifest.json") ||
+        !join_path(node_path, _countof(node_path), selected_root, L"runtime\\node\\node.exe") ||
+        !join_path(launcher_path, _countof(launcher_path), selected_root, L"launcher\\bin\\bkyd.mjs") ||
+        !direct_program_path(manifest_path) || !direct_program_path(node_path) ||
+        !direct_program_path(launcher_path)) {
         return fail_with_message(L"the installed path is too long");
     }
     if (!SetEnvironmentVariableW(L"BACKYARD_RUNTIME_MANIFEST", manifest_path)) {
@@ -382,7 +506,7 @@ int wmain(int argument_count, wchar_t **arguments) {
         TRUE,
         CREATE_UNICODE_ENVIRONMENT,
         NULL,
-        module_path,
+        selected_root,
         &startup_info,
         &process_info
     )) {

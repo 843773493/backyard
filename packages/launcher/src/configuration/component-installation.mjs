@@ -1,12 +1,12 @@
 import { lstat, link, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import path from "node:path";
 import {
   COMPONENT_PROTOCOL, componentChannelObject, componentOrigin, compareReleaseVersions, manifestObject,
   readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
-import { extractComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
+import { automaticCandidateAllowed, rejectInstallation, selectInstallation, writeInstallationRecord } from "./installation-selection.mjs";
+import { extractComponent, inspectComponent, verifyComponentArchive, writeVerifiedComponentArchive } from "./component-files.mjs";
 import { installedNpmComponent, npmSignedManifest } from "./npm-component-packages.mjs";
 
 const complete = ".backyard-complete.json";
@@ -36,23 +36,38 @@ export async function preparedGeneration(backyardHome, release) {
   return root;
 }
 
+// 只有用户回退时才重读整代。普通状态查询不扫描已展开的组件。
+export async function verifyNpmGeneration(backyardHome, release) {
+  const root = await preparedGeneration(backyardHome, release);
+  if (!root) throw new Error("上一版程序资源缺失");
+  const bytes = await readFile(path.join(root, npmSignedManifest));
+  const { document } = readSignedObject(bytes, release.public_key, release.manifest_sha256);
+  const manifest = readComponentManifest(document, release.target, release.version, release.edition ?? "stable");
+  for (const component of manifest.components) {
+    const actual = await inspectComponent(root, component.paths, manifest.target);
+    if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+      throw new Error(`上一版组件损坏：${component.id}`);
+    }
+  }
+  return root;
+}
+
 function npmStatePath(backyardHome, entry) {
   return path.join(backyardHome, "installations", "npm-entries", sha256(entry) + ".json");
 }
 
 async function readNpmState(file) {
-  return JSON.parse(await optionalFile(file)) ?? {};
-}
-
-async function writeInstallationRecord(file, state) {
-  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-  const stage = file + "." + randomUUID();
-  try {
-    await writeFile(stage, JSON.stringify(state), { mode: 0o600, flag: "wx" });
-    await rename(stage, file);
-  } finally {
-    await rm(stage, { force: true });
+  const bytes = await optionalFile(file);
+  if (bytes === null) return {};
+  const state = JSON.parse(bytes);
+  if (state?.protocol !== COMPONENT_PROTOCOL || typeof state.entry !== "string" ||
+      path.basename(file) !== sha256(state.entry) + ".json" ||
+      (state.current && !digestName.test(state.npm_digest)) ||
+      (state.previous && !state.current)) throw new Error(`npm 安装记录身份或协议无效：${file}`);
+  for (const item of [state.current, state.previous]) {
+    if (item) manifestObject("linux-x64", item.version, item.manifest_sha256);
   }
+  return state;
 }
 
 function updateSourcePath(backyardHome) {
@@ -84,31 +99,42 @@ export async function writeComponentUpdateSource(backyardHome, value) {
   return source;
 }
 
+export async function npmSelection(backyardHome, entry) {
+  return readNpmState(npmStatePath(backyardHome, entry));
+}
+
 export async function enabledNpmRelease(backyardHome, entry, release) {
-  const { enabled } = await readNpmState(npmStatePath(backyardHome, entry));
-  if (enabled?.npm_digest !== release.manifest_sha256) return null;
-  const selected = { ...release, version: enabled.version, manifest_sha256: enabled.manifest_sha256 };
+  const { current, npm_digest } = await npmSelection(backyardHome, entry);
+  if (!current || npm_digest !== release.manifest_sha256) return null;
+  const selected = { ...release, ...current };
   if (!await preparedGeneration(backyardHome, selected)) {
     throw new Error(`已启用的 npm 运行时代缺失：${generationLocation(backyardHome, selected)}`);
   }
   return selected;
 }
 
-export async function enableNpmRelease(backyardHome, entry, release, selected) {
+export async function enableNpmRelease(backyardHome, entry, release, selected, options = {}) {
   await withInstallations(backyardHome, async () => {
     const file = npmStatePath(backyardHome, entry);
     const state = await readNpmState(file);
-    if (selected.manifest_sha256 !== release.manifest_sha256) {
-      if (!await preparedGeneration(backyardHome, selected)) throw new Error("不能启用未准备完成的 npm 运行时代");
-      state.enabled = { entry, npm_digest: release.manifest_sha256, version: selected.version, manifest_sha256: selected.manifest_sha256 };
-    } else {
-      delete state.enabled;
-    }
-    await writeInstallationRecord(file, state);
+    const record = ({ version, manifest_sha256 }) => ({ version, manifest_sha256 });
+    const source = options.source ?? state.current ?? release;
+    const selection = selectInstallation({ ...state, current: record(source) }, record(selected), options);
+    if (!await preparedGeneration(backyardHome, { ...release, ...selected })) throw new Error("不能启用未准备完成的 npm 运行时代");
+    await writeInstallationRecord(file, { ...selection, protocol: COMPONENT_PROTOCOL, entry, npm_digest: release.manifest_sha256 });
   });
 }
 
-export async function acceptNpmUpdate({ backyardHome, entry, release, current, candidate, indexBytes }) {
+export async function rejectNpmRelease(backyardHome, entry, target, { source, release } = {}) {
+  await withInstallations(backyardHome, async () => {
+    const file = npmStatePath(backyardHome, entry);
+    const state = await readNpmState(file);
+    await writeInstallationRecord(file, { ...rejectInstallation(state, target), entry, protocol: COMPONENT_PROTOCOL,
+      ...(source && { current: source, npm_digest: release.manifest_sha256 }) });
+  });
+}
+
+export async function acceptNpmUpdate({ backyardHome, entry, release, current, candidate, indexBytes, automatic = false }) {
   const object = componentChannelObject(release.target, release.channel);
   const file = npmStatePath(backyardHome, entry);
   // 已接受序号归同一个平台、渠道和发行公钥。
@@ -124,13 +150,13 @@ export async function acceptNpmUpdate({ backyardHome, entry, release, current, c
     if (index.version !== candidate.version || index.manifest_sha256 !== candidate.manifest_sha256) {
       throw new Error("npm 平台包与发布签名索引不一致");
     }
-    if (index.manifest_sha256 === current.manifest_sha256) return null;
+    if (index.manifest_sha256 === current.manifest_sha256 || (automatic && !automaticCandidateAllowed(state, candidate))) return null;
     if (compareReleaseVersions(index.version, current.version) <= 0 || !index.sources.includes(metadata.commit)) {
       throw new Error(`渠道候选 ${index.version} 不适用于当前运行时代 ${current.version} (${metadata.commit})`);
     }
     if (channels[channelKey]?.digest !== index.digest) {
       channels[channelKey] = { sequence: index.sequence, digest: index.digest };
-      await writeInstallationRecord(file, { ...state, channels });
+      await writeInstallationRecord(file, { ...state, protocol: COMPONENT_PROTOCOL, entry, channels });
     }
     return {
       async assertCurrent() {
@@ -189,15 +215,17 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
     if (!name.endsWith(".json")) continue;
     const file = path.join(entries, name);
     const state = await readNpmState(file);
-    if (!state.enabled) continue;
-    const installed = await lstat(state.enabled.entry).catch((error) => {
+    if (!state.current) continue;
+    const installed = await lstat(state.entry).catch((error) => {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
     if (installed) {
-      retained.add(state.enabled.manifest_sha256);
+      retained.add(state.current.manifest_sha256);
+      if (state.previous) retained.add(state.previous.manifest_sha256);
     } else {
-      delete state.enabled;
+      delete state.current;
+      delete state.previous;
       await writeInstallationRecord(file, state);
     }
   }
@@ -254,8 +282,11 @@ async function collect(installationRoot, backyardHome, retain, keepRecent) {
   }
 }
 
-export async function cleanRuntimeInstallations(backyardHome) {
-  await withInstallations(backyardHome, (root) => collect(root, backyardHome, null, 0));
+export async function cleanRuntimeInstallations(backyardHome, { releasePin = false } = {}) {
+  await withInstallations(backyardHome, async root => {
+    if (releasePin) await rm(path.join(root, "uses", process.pid + ".json"), { force: true });
+    await collect(root, backyardHome, null, 0);
+  });
 }
 
 export async function prepareRuntimeGeneration({ backyardHome, release, onComponent, pin = false, readArchive }) {
@@ -274,6 +305,54 @@ export async function prepareRuntimeGeneration({ backyardHome, release, onCompon
   });
 }
 
+// Windows 安装器已持有安装互斥。暂存与发布都位于用户实际选择的安装盘。
+export async function prepareWindowsGeneration({ installationRoot, manifest, digest, previousRoot, archives }) {
+  if (!digestName.test(digest) || manifest.target !== "windows-x64") throw new Error("Windows 版本身份无效");
+  const versions = path.join(installationRoot, "versions");
+  await mkdir(versions, { recursive: true });
+  const destination = path.join(versions, digest);
+  if (!(await lstat(versions)).isDirectory()) throw new Error("版本目录不允许重定向");
+  const existing = await lstat(destination).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  if (existing) {
+    if (!existing.isDirectory()) throw new Error("Windows 版本目录不允许重定向");
+    for (const component of manifest.components) {
+      const actual = await inspectComponent(destination, component.paths, manifest.target);
+      if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+        throw new Error(`已暂存 Windows 版本内容已变化: ${component.id}`);
+      }
+    }
+    return destination;
+  }
+  const stage = await mkdtemp(path.join(versions, ".preparing-"));
+  try {
+    for (const component of manifest.components) {
+      const archive = archives.get(component.id);
+      if (archive) {
+        await verifyComponentArchive(archive, component);
+        await extractComponent(archive, stage, component, manifest.target);
+      } else {
+        if (!previousRoot) throw new Error(`缺少 Windows 组件: ${component.id}`);
+        for (const entry of component.paths) {
+          const target = path.join(stage, entry);
+          await mkdir(path.dirname(target), { recursive: true });
+          await linkTree(path.join(previousRoot, entry), target);
+        }
+        const actual = await inspectComponent(stage, component.paths, manifest.target);
+        if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+          throw new Error(`本机复用组件内容已变化: ${component.id}`);
+        }
+      }
+    }
+    await rename(stage, destination);
+    return destination;
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
+}
+
 async function assembleRuntimeGeneration(installationRoot, root, release, readArchive, onComponent) {
   let temporary;
   try {
@@ -284,11 +363,14 @@ async function assembleRuntimeGeneration(installationRoot, root, release, readAr
     const stage = path.join(temporary, "generation");
     await mkdir(stage, { mode: 0o700 });
     const cacheKeys = [];
-    for (const component of manifest.components) {
+    const plan = await Promise.all(manifest.components.map(async component => {
       const cacheKey = `${manifest.target}-${component.id}-${component.layout}-${component.content_sha256}`;
-      cacheKeys.push(cacheKey);
       const cache = path.join(installationRoot, "components", cacheKey);
-      const record = await optionalFile(path.join(cache, complete));
+      return { component, cacheKey, cache, record: await optionalFile(path.join(cache, complete)) };
+    }));
+    const total = readArchive ? plan.reduce((sum, item) => sum + (item.record === null ? item.component.archive_bytes : 0), 0) : 0;
+    for (const { component, cacheKey, cache, record } of plan) {
+      cacheKeys.push(cacheKey);
       let transferred = 0;
       if (record !== cacheKey) {
         if (record !== null) throw new Error(`组件缓存登记损坏: ${cache}`);
@@ -316,8 +398,9 @@ async function assembleRuntimeGeneration(installationRoot, root, release, readAr
         await mkdir(path.dirname(destination), { recursive: true });
         await linkTree(path.join(cache, "payload", entry), destination);
       }
-      onComponent?.({ id: component.id, transferred, reused: record !== null });
+      await onComponent?.({ id: component.id, transferred, total, reused: record !== null });
     }
+    await writeFile(path.join(stage, npmSignedManifest), bytes, { flag: "wx" });
     await writeFile(path.join(stage, complete), JSON.stringify({
       digest, version: manifest.version, target: manifest.target, commit: manifest.commit, cacheKeys,
     }));

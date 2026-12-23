@@ -11,7 +11,8 @@ from typing import Annotated, Literal, cast
 
 import httpx
 from backyard_plugin_sdk.http import get_request_id, verify_local_control_request
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from app.core.failures import bounded_failure_text
@@ -21,11 +22,20 @@ from app.core.update_units import UpdateRegistry
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.registry.core import WorkspaceTarget
-from app.gateway.routes._shared import get_registry, get_workspace_runtime_controller
+from app.gateway.routes._shared import (
+    get_registry,
+    get_workspace_runtime_controller,
+    require_installation_origin,
+)
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.launcher_control import request_launcher_control
 from app.gateway.server.maintenance_coordinator import MaintenanceCoordinator
 from app.gateway.server.workspace_proxy import _http_client
+from app.protocol.event_stream import (
+    EVENT_HEARTBEAT,
+    EVENT_NO_CACHE_HEADERS,
+    encode_event,
+)
 from app.schemas.internal_v2.common import APIResponse
 from app.schemas.update_status import (
     MaintenancePauseRequest,
@@ -62,37 +72,80 @@ class WorkbenchUpdateStatus(BaseModel):
     status: Literal["unsupported", "idle", "running", "current", "updated", "blocked", "failed"]
     operation: str | None = None
     version: str | None = None
+    current_version: str | None = None
+    previous_version: str | None = None
+    source_url: str | None = None
+    backend_status: Literal["ready", "failed", "starting"] | None = None
+    stage: Literal["checking", "preparing", "switching", "retrying"] | None = None
+    transferred_bytes: int | None = None
+    total_bytes: int | None = None
+    error: str | None = None
+    rollback_blocked_reason: str | None = None
+    cursor: str | None = None
 
 
-async def _workbench_update(action: Literal["status", "start"], token: str) -> WorkbenchUpdateStatus:
+class InstallationAction(BaseModel, extra="forbid"):
+    action: Literal["start", "rollback", "retry"]
+    operation: str | None
+    version: str | None = None
+
+
+async def _workbench_update(action: str, token: str, **options: str | None) -> WorkbenchUpdateStatus:
     endpoint = os.environ.get("BACKYARD_LAUNCHER_CONTROL")
     if endpoint is None or os.environ.get("BACKYARD_LINUX_NPM_UPDATE") != "1":
-        if action == "start":
+        if action != "status":
             raise HTTPException(409, "当前 Gateway 不是支持在线更新的 Linux npm 安装")
         return WorkbenchUpdateStatus(status="unsupported")
     try:
         result = await request_launcher_control(json.loads(endpoint)["address"], {
-            "operation": "npm_update", "action": action, "token": token,
-        })
+            "operation": "npm_update", "action": action, "token": token, **options,
+        }, timeout_seconds=20 if action == "observe" else 5)
         return WorkbenchUpdateStatus.model_validate(result)
     except (OSError, RuntimeError, TimeoutError, ValueError) as error:
         raise HTTPException(503, bounded_failure_text(str(error), max_bytes=512)) from error
 
 
-@router.get("/api/gateway/maintenance/installation-update", include_in_schema=False)
+@router.get("/api/gateway/maintenance/installation-update", include_in_schema=False,
+            dependencies=[Depends(require_installation_origin)])
 async def workbench_update_status(
+    response: Response,
     token: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
 ) -> APIResponse[WorkbenchUpdateStatus]:
+    response.headers["Cache-Control"] = "no-store"
     return APIResponse(data=await _workbench_update("status", token), request_id=request_id)
 
 
-@router.post("/api/gateway/maintenance/installation-update", include_in_schema=False)
+@router.post("/api/gateway/maintenance/installation-update", include_in_schema=False,
+             dependencies=[Depends(require_installation_origin)])
 async def start_workbench_update(
+    action: InstallationAction, response: Response,
     token: Annotated[str, Depends(verify_gateway_token)],
     request_id: Annotated[str, Depends(get_request_id)],
 ) -> APIResponse[WorkbenchUpdateStatus]:
-    return APIResponse(data=await _workbench_update("start", token), request_id=request_id)
+    response.headers["Cache-Control"] = "no-store"
+    if action.action == "retry":
+        raise HTTPException(409, "Gateway 已运行，无需重试启动")
+    if (action.action == "rollback") != bool(action.version):
+        raise HTTPException(400, "回退操作必须明确指定上一版")
+    result = await _workbench_update(action.action, token, expected_operation=action.operation, version=action.version)
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/api/gateway/maintenance/installation-update/events", include_in_schema=False,
+            dependencies=[Depends(require_installation_origin)])
+async def workbench_update_events(token: Annotated[str, Depends(verify_gateway_token)]) -> StreamingResponse:
+    initial = await _workbench_update("status", token)
+
+    async def events():
+        snapshot = initial
+        yield encode_event("installation_update", snapshot)
+        while snapshot.cursor:
+            changed = await _workbench_update("observe", token, cursor=snapshot.cursor)
+            yield EVENT_HEARTBEAT if snapshot == changed else encode_event("installation_update", changed)
+            snapshot = changed
+
+    return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
 # 状态读取只是本机回环的只读探测；超时或不可达都要显式投影，不能拖慢面板。

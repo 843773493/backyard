@@ -128,19 +128,15 @@ ${BACKYARD_HOME}/
 
 启动和显式配置初始化通过同一实例准入：短时原生文件锁串行检查并发布生命周期锁，只有取得所有权的入口执行配置初始化和启动。第二个兼容入口通过既有本地控制通道发送带 PID/token 的连接请求；后台尚未就绪时等待同一次启动，已就绪时直接返回实际地址，不重复启动或健康探测。当前兼容规则为软件版本完全一致，且开发与安装模式不能混用同一个 Home。版本不一致时报告现有版本、安装来源和请求版本，原实例保持运行；普通 start 不自动停旧服务，用户显式 restart 才进行切换。失效锁只在确认原进程不存在后替换，损坏或无法确认的记录保留并报错。
 
-Windows 完整桌面安装器提供自带后台的托盘入口。Electron 通过随包 Launcher 启动或连接同 Home 的服务，取得就绪后的 Gateway 地址，再显示工作台。关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面时，由 Electron 的单实例机制唤起窗口。启动方式见 [Electron 主进程](../../src/clients/electron/main/main.mjs)。
+Windows 完整桌面安装器提供自带后台的托盘入口。普通启动时，Electron 从本机资源加载 Workbench 并注册更新，同时通过随包 Launcher 启动或连接同 Home 的服务。业务代理共享这次 Gateway 就绪结果，工作台按进程启动期限等待首份本机凭据，再开始计业务请求超时。失败时返回实际错误，工作台、托盘及本机更新入口继续可用。关闭窗口后，托盘和后台继续运行。托盘「退出」保存并关闭窗口，再由原 Launcher 停止所属服务组。重复打开桌面时，由 Electron 的单实例机制唤起窗口。安装事务只验证桌面更新入口，业务就绪另行检查。启动方式见 [Electron 主进程](../../src/clients/electron/main/main.mjs)。
 
-Windows 安装器从当前用户的 64 位安装登记读取原目录和版本：新版替换原目录，同版本允许修复，较旧版本拒绝覆盖；首次安装不会覆盖未登记的同名程序资产。交互升级在确认后解包新资产，通过交互桌面请求旧客户端保存退出，再调用原 Launcher 停止当前 Home 的后台。退出失败时可在安装器重试或取消。替换前由 Restart Manager 核对文件占用；其它安装（含 npm）占用同一 Home，或其它 Home 仍占用该安装的文件时，保留旧程序并报告原因。
+Windows 完整 EXE 从当前用户的 64 位安装登记读取原目录与版本。首次安装拒绝覆盖未登记的程序资产。修复与升级沿用原目录，拒绝降级。旧布局缺少可核验来源时，保留原安装和 Home，提示使用支持该来源的完整维护包。旧系统级安装需先卸载再按用户安装，选回原 Home。
 
-程序替换只处理固定程序资产，先改名备份到 `.backyard-previous`，再从 `.backyard-incoming` 安装。跨版本升级按安装组件摘要复用仍在原目录的 Python 解释器和独立依赖、Node、Browser Manager 的 Chromium 及 Electron 运行时。桌面应用的 `resources/app.asar` 独立计算摘要，普通应用更新可复用未变的 Electron 及其内嵌 Chromium。相同组件跳过解包，停旧后通过目录内重命名进入新版。无组件摘要的旧安装和同版本修复完整解包。安装包包含完整程序资产，可离线首次安装。
+Windows 的稳定入口和卸载程序位于安装根。Launcher 从 `installation.json`（协议 2）读取 Home、发行类别、已提交代、上一版及未完成操作。各代在本盘 `versions/<清单摘要>/` 组装，未变的只读文件可硬链接复用。完整 EXE 携带离线安装资产，NSIS 只负责完整包。在线操作从安装内的[更新入口](../../packaging/installers/windows-apply-update.mjs)校验发布签名、序号、身份和组件。下载前分盘检查空间，缓存与程序同盘时合计待下载归档、受保护副本和新增内容，已占用的版本及可复用缓存不重复扣减。准备完成后再申请退出。不再下载单独的安装执行器。
 
-普通安装失败将复用组件归还后恢复旧资产，成功清除旧文件。断电等进程外中断留下的目录保留并明确报错，不猜测恢复方向。配置、密钥、会话及工作区数据不参与程序替换；`BACKYARD_HOME` 位于 `runtime/` 或 `launcher/` 内时拒绝升级或卸载。持久化格式转换继续由各数据 owner 执行，安装器不增加数据迁移。
+Windows 切换先请求桌面保存退出，再按实例身份停止后台并核对占用。候选用随包 Node 调用目标 Launcher 的 `--trial-state` 只读入口，核对待提交版本、清单和操作。隔离的 Electron 用户目录加载「软件更新」，受信页面从本机桥读取该状态，再交付与安装及进程绑定的回执。试启动不恢复标签、不请求发布源、不启动业务。提交前失败退出候选，恢复原选择。后台或迁移在提交后失败时保留更新能力和真实错误，用户可重试或安装修复版。卸载只删除程序资产，保留 Home 与工作区。
 
-安装结束默认勾选“启动 Backyard”，通过交互桌面 Shell 启动；静默安装不自动启动。卸载也先正常关闭桌面并停止所属后台，只删除程序资产，保留 Home、工作区和安装目录中的其它文件。安装或卸载错误显示原因，并追加到 `%TEMP%\Backyard-install.log`。NSIS 事务的 Wine 测试使用明确的 OS API 替身；真实 Restart Manager、UAC 和后台停机仍需 Windows 产品验收。
-
-启用在线更新的 Windows 完整安装包预置渠道地址和 Ed25519 公钥，并登记来源提交、协议及安装代次。缺少这些记录时，使用同版或新版完整 EXE 建立基线。按用户安装的默认及自定义位置都支持在线更新。缺少按用户安装的 Home 登记时，桌面在检查签名渠道和下载前显示完整包安装提示。用户可以在托盘菜单选择「检查更新」，确认下载及退出安装。下载期间原实例仍可使用。安装器在原程序关闭前核对签名、安装代次、数据兼容性及磁盘空间。新版经实际 Gateway、工作区和桌面工作台就绪确认后提交。可自动回退的失败先确认新版退出，再恢复旧程序。
-
-Windows 在线更新在停旧前只读预检，停旧后复核。受支持且无需取舍的数据迁移由候选 Launcher 在试启动期间调用原数据 owner，完成备份、迁移和校验后再确认工作台就绪。若试启动失败且数据可能已迁移，安装器保留两版程序、安装事务和已有的迁移备份，待原 owner 确认恢复方向。见[在线更新预检](../../packaging/installers/windows-apply-update.mjs)和[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
+两端共享 [Launcher 版本选择](../../packages/launcher/src/configuration/installation-selection.mjs)。原子替换选择记录是提交点，中断恢复以已提交选择为准。回收保留当前、上一版和在用引用。只有用户要求回退时，才由上一版数据 owner 通过 `migrate --preview --rollback-check` 检查已有数据（含延迟升级的历史），停写后复核。需要迁移或兼容性未知时拒绝回退。回退只切程序，自动检查跳过已撤销或试启动失败的目标，显式重试和更高版本仍可用。数据备份与正向迁移沿用[配置演进规范](../../openspec/specs/configuration-evolution/spec.md#requirement-受支持旧版本自动完成停写与可恢复升级)。
 
 ## 配置生命周期
 
@@ -203,7 +199,7 @@ npm 与独立发行版的 Node 来源均为 `bundled`，通过 manifest 中的�
 
 完整工作台入口为 `src/clients/workbench/`，复用 `src/clients/web/` 的 React 会话产品；Web 与 Electron 构建同一份工作台。development 模式由 Vite 提供 HMR，并将同源 `/api`（含 WebSocket）转发到 Gateway。基础端口为 Vite 8011、Gateway 8014；固定 dev 与显式偏移以 `bun run workspace dev status` 和启动记录为准，不复制 Codex App／SSH 转发端口为服务配置。
 
-installed 模式下由 Python Gateway 直接监听 8014；Launcher 只负责启动、信号转发和进程生命周期，不再占用 8014 做反向代理。源码 development 模式仍可由 Launcher 使用稳定代理支持 Gateway generation handoff。
+installed 模式正常运行时由 Python Gateway 直接监听原地址。带签名渠道的 Linux npm 安装在配置初始化失败、Gateway 启动失败或意外退出后，由 Launcher 临时接管原回环地址，重试前关闭监听并交还端口。源码 development 模式仍可由 Launcher 使用稳定代理支持 Gateway generation handoff。
 
 installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。Electron 自带 Workbench 资源，普通桌面入口通过 `--gateway` 连接已有 Gateway。Windows 完整安装版使用上文的托盘入口。构建与打包分别使用 `bun run build:electron` 和 `bun run package:desktop`。移动客户端的验证边界见 [客户端运行面与验收](../design-decisions/cross-client-testing-architecture.md)。
 
@@ -230,7 +226,7 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 | 命令 | 产物和验收 |
 | --- | --- |
-| `bun run package:desktop` | Linux/macOS 生成连接已有 Gateway 的 Electron 桌面归档。Windows 默认生成包含 Gateway、后端和桌面的完整 EXE，以及在线更新组件和执行器。 |
+| `bun run package:desktop` | Linux/macOS 生成连接已有 Gateway 的 Electron 桌面归档。Windows 默认生成包含 Gateway、后端和桌面的完整 EXE，以及在线更新组件。 |
 | `bun run package:runtime` | Linux x64 GNU／macOS arm64／macOS x64 生成 npm 主包、组件和待签名清单，并从另一目录执行真实 npm 安装及产品验收。Windows x64 生成后台 npm 主包、组件和待签名清单、便携 ZIP 和后台完整 EXE。 |
 | `bun run release:components` | 从 `--component-source` 的固定候选组件目录读取待签名清单，以 Ed25519 私钥签署并写入 `--destination`。`--npm` 生成精确依赖的 npm 平台包和组件包。Windows 桌面输出签名索引及固定附件。 |
 | `bun run release:mirror` | 从 GitHub 或本地签名产物目录提供 Windows 内网更新源和最新完整安装包。 |
@@ -240,7 +236,7 @@ installed 模式下，浏览器的静态 Web 资源由 Gateway 同源托管。El
 
 开发试装使用 `bun run package:runtime --development` 或 `bun run package:desktop --development`。制品和摘要就绪后命令返回。`[package:ready]` 输出就绪耗时及结果文件的位置。桌面便携试装包使用 gzip 级别 3，写入时同步生成完整包摘要。需验收同一份后台制品时，运行 `bun packaging/runtime/verification/verify-posix.mjs --output-root <后台产物目录>` 或已有 Windows 验收命令。正式构建保留原生验收。
 
-Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件、待签名清单和执行器。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
+Windows 通过 `--windows-artifacts` 选择交付物。`installer` 生成完整 EXE 和摘要，是试装默认值。`release` 同时生成完整 EXE 和在线更新产物，是正式构建默认值。`components` 生成在线组件及待签名清单。`portable` 生成连接已有 Gateway 的 Electron 归档。在同一输出目录先构建组件再构建完整包时，完整包直接复用内容未变的归档。离线桌面 EXE 将已压缩组件写入 NSIS 容器，首装所需的 Node 由 NSIS 自带，其余组件使用共用解包入口进入安装事务。
 
 Windows 一体桌面包包含本机运行时。传 `--with-standalone-runtime-packages` 时再交付独立后台制品，Linux x64 也可用此选项一次生成后台和桌面制品。Windows CI 与开启公开 npm 发布的 Insiders 联合构建使用 `--skip-runtime-installer`，生成独立后台 npm、验收使用的便携 ZIP 和完整桌面 EXE。Windows 后台单独打包也支持此选项。
 
@@ -276,15 +272,15 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包携带匹配版本的签名清单
 
 本地后台热构建在同一输出根读取上次 `build-result.json`。组件包名及归档版本匹配且外层 tarball 的 SHA-256 与回执一致时，沿用 `tarballs/` 中已有文件，跳过切片和 `npm pack`。平台包和 Launcher 继续按本次候选生成；构建完成清理本次安装集合以外的旧 tarball。
 
-带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`bkyd update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `backyard-ai@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。新版实际就绪后保存启用代，同一 Home 和 npm 入口的 `bkyd start` 和 `bkyd restart` 均使用该代。npm 提供新的精确清单后，可用 `bkyd restart` 切到新清单对应的代。`bkyd doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
+带签名渠道的 Linux npm 安装在 Launcher 启动五分钟后首次检查，随后每小时检查。`bkyd update` 立即走同一个入口。Launcher 通过运行时代内置的 npm CLI 查询 `backyard-ai@latest`，仅取本地缺失的组件，切换前验证原公钥、来源、有效期和签名序号。工作区仍有运行任务时继续使用旧版。候选维护页与带凭据的只读状态通过验证后，原子保存启用代，再启动业务，同一 Home 和 npm 入口的 `bkyd start` 和 `bkyd restart` 均使用该代。npm 提供新的精确清单后，可用 `bkyd restart` 切到新清单对应的代。`bkyd doctor --json` 的 `npm.enabled` 显示渠道启用版本。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭定时检查，显式更新仍可使用。
 
-Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同一个流程。用户确认后，由 Launcher 启动更新进程，页面在本次操作期间等待原进程的结果。更新成功且工作台已就绪后重新加载。运行任务、在途请求和专用长流仍阻止切换；常驻实时观察在确定工作区空闲后随旧 Gateway 关闭，页面向接替的 Gateway 恢复订阅。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
+Linux npm 的「软件更新」、定时器与 CLI 共用同一安装操作。选择记录按 Home 和 npm 入口分开，选择与操作回执随组件协议 1。正常页面通过 Gateway 实时观察，断连后有限补读。维护页使用同一更新视图，保留首页或会话链接的完整 URL，不向业务 API 返回 HTML。运行任务、在途请求和专用长流仍阻止切换；常驻实时观察在确定工作区空闲后随旧 Gateway 关闭，页面向接替的 Gateway 恢复订阅。本机部署在 systemd 用户服务中时，使用 `ExitType=cgroup` 让更新进程与接替的 Launcher 在原服务组内完成交接。
 
 本地 Insiders 发布随同一候选 Windows 安装包提供 Linux 更新使用的 npm 元数据和组件。镜像的 `/npm/` 仅服务当前 Insiders 发布和已保留的归档。可通过 Linux Launcher 的 `npm_config_registry` 把定时与手动在线更新指向该地址。公开 npm 的发布仍需显式选择。
 
 安装资源位于 `${BACKYARD_HOME}/installations/`。卸载前先执行 `bkyd stop`，再执行 `bkyd installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/bkyd.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，安装前以目标版本对实际持久数据的预检结果为准。
+正式 Windows 桌面安装版默认通过 GitHub Latest Release 发现 `stable`，验签后从对应的固定版本标签下载组件。操作者从 `main` 手动运行 `publish-backyard-release`，输入已验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。全部签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。签发失败时已上传的包仍可下载。Windows 目标按渠道、签名和安装协议确定是否可准备，提交后再由业务 owner 核对实际持久数据。
 
 已安装的 Windows 桌面从「设置 → 软件更新」修改本机下载地址。普通版恢复默认会回到 GitHub Latest Release。Insiders 清除地址后暂停在线检查。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
@@ -305,4 +301,4 @@ Linux npm 安装也可从 Workbench「帮助 → 更新本机安装」发起同�
 
 首个组件化 Windows 版本通过完整离线安装包写入安装代次及组件记录。既有安装按其版本的规则校验渠道，完整 EXE 仍可用于升级。
 
-Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\Backyard`。「安装位置」页可分别选择程序和 Home 的上级文件夹，按发行版补齐目录名并显示完整路径。选择已带对应目录名的文件夹时直接使用，也可恢复默认。升级和修复沿用已登记的两个目录。系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并通过「使用已有数据目录…」选回原 Home。桌面更新先下载、验签、解包并运行只读升级预检，成功后提醒「立即重启」或「稍后」。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。
+Windows 首装默认写入当前用户的 `%LOCALAPPDATA%\Programs\Backyard`。「安装位置」页可分别选择程序和 Home 的上级文件夹，按发行版补齐目录名并显示完整路径。选择已带对应目录名的文件夹时直接使用，也可恢复默认。升级和修复沿用已登记的两个目录。系统盘可选当前用户的个人目录或 LocalAppData，其他本机固定磁盘可选当前用户可写的位置。安装器拒绝 Windows、Program Files、其子目录和需要提权的目录。旧系统级安装须从 Windows 设置卸载旧程序，再按用户安装并通过「使用已有数据目录…」选回原 Home。桌面更新先下载、验签和组装，后台结果只更新入口状态，不主动展开浮层。帮助菜单、管理菜单、标题栏和托盘共享该状态。桌面可后台准备，也可在托盘正常退出且后台空闲时应用。设置 `BACKYARD_AUTO_UPDATE=0` 可关闭后台检查及退出时自动应用。

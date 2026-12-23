@@ -37,13 +37,15 @@ export async function acquireLauncherInstance(options) {
   const { backyardHome, runtime, killImpl = process.kill, npmSwitchToken } = options;
   return withLauncherAdmission(backyardHome, () => {
     const switching = readNpmSwitch(backyardHome);
-    if (switching && (switching.token !== npmSwitchToken ||
-        ![switching.from, switching.to].includes(runtime.manifestPath))) {
+    if ((switching || npmSwitchToken) && (!switching || !npmSwitchToken ||
+        switching.token !== npmSwitchToken || switching.npm_entry !== options.npmEntry ||
+        !processIsAlive(switching.pid, killImpl) || ![switching.from, switching.to].includes(runtime.manifestPath))) {
       throw new Error(`本 Home 的安装切换尚未结清，请检查 ${npmSwitchPath(backyardHome)}`);
     }
     const current = readLauncherLock(backyardHome);
     if (current && processIsAlive(current.value.pid, killImpl)) {
-      if (current.value.version !== runtime.version ||
+      if ((options.npmEntry && current.value.npm_entry !== options.npmEntry) ||
+          current.value.version !== runtime.version ||
           (current.value.distribution === "source-development") !== (runtime.distribution === "source-development")) {
         throw new Error(`同一 Home 已有不兼容的 Launcher，原实例保持运行。` +
           ` home=${path.resolve(backyardHome)} pid=${current.value.pid}` +

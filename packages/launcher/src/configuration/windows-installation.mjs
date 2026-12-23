@@ -1,0 +1,128 @@
+import { mkdir, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { rejectInstallation, selectInstallation, writeInstallationRecord } from './installation-selection.mjs';
+import { readComponentManifest, sha256 } from './component-manifest.mjs';
+import { refreshWindowsRegistration } from './windows-trial.mjs';
+import { inspectComponent } from './component-files.mjs';
+
+const digest = /^[a-f0-9]{64}$/;
+const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const samePath = (left, right) => process.platform === 'win32'
+  ? typeof left === 'string' && path.win32.normalize(left).toLowerCase() === path.win32.normalize(right).toLowerCase()
+  : left === right;
+
+export function windowsVersionRoot(root, selected) {
+  if (!digest.test(selected?.manifest_sha256) || !version.test(selected.version)) {
+    throw new Error('Windows 安装代身份无效');
+  }
+  return path.join(root, 'versions', selected.manifest_sha256);
+}
+
+export async function readWindowsVersionManifest(root, selected, edition) {
+  const versionRoot = windowsVersionRoot(root, selected);
+  const bytes = await readFile(path.join(versionRoot, '.backyard-release.json'), 'utf8');
+  if (sha256(bytes) !== selected.manifest_sha256) throw new Error('Windows 已安装版本清单摘要不一致');
+  return readComponentManifest(JSON.parse(bytes), 'windows-x64', selected.version, edition);
+}
+
+export async function verifyWindowsVersion(root, selected, edition) {
+  const versionRoot = windowsVersionRoot(root, selected);
+  const manifest = await readWindowsVersionManifest(root, selected, edition);
+  for (const component of manifest.components) {
+    const actual = await inspectComponent(versionRoot, component.paths, manifest.target);
+    if (actual.digest !== component.content_sha256 || actual.bytes !== component.content_bytes) {
+      throw new Error(`Windows 已安装组件损坏：${component.id}`);
+    }
+  }
+  return versionRoot;
+}
+
+export async function readWindowsInstallation(root) {
+  const file = path.join(root, 'installation.json');
+  const state = JSON.parse(await readFile(file, 'utf8'));
+  if (state.protocol !== 2 || typeof state.home !== 'string' || !path.isAbsolute(state.home) ||
+      !['stable', 'insiders'].includes(state.edition) || (!state.current && !state.pending)) {
+    throw new Error(`Windows 安装记录无效：${file}`);
+  }
+  if (state.current) windowsVersionRoot(root, state.current);
+  if (state.previous) windowsVersionRoot(root, state.previous);
+  if (state.pending) windowsVersionRoot(root, state.pending.target);
+  return state;
+}
+
+export async function beginWindowsSwitch(root, state, target, { id = randomUUID(), indexDigest = null, rollback = false } = {}) {
+  const versionRoot = windowsVersionRoot(root, target);
+  if (!(await stat(versionRoot)).isDirectory()) throw new Error(`目标 Windows 安装代不存在：${versionRoot}`);
+  if (state.pending) throw new Error('另一个 Windows 安装事务尚未结算');
+  const updateRoot = path.join(root, '.backyard-updates');
+  const runRoot = path.join(updateRoot, id);
+  await mkdir(updateRoot, { recursive: true });
+  await mkdir(runRoot, { recursive: true });
+  const receipt = path.join(runRoot, 'ready.json');
+  const pending = { id, target, from: state.current ?? null, home: state.home, receipt, indexDigest, rollback };
+  const active = path.join(updateRoot, 'active.json');
+  if (await stat(active).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  })) throw new Error('另一 Windows 安装事务尚未恢复');
+  await writeInstallationRecord(path.join(root, 'installation.json'), { ...state, pending });
+  await writeInstallationRecord(active, { id, to: target.version,
+    from: state.current?.version ?? null, manifestSha256: target.manifest_sha256,
+    backyardHome: state.home, indexDigest, receipt, desktopQuitReceipt: true });
+  return pending;
+}
+
+export async function settleWindowsSwitch(root, state, pending, receipt, { accepted, verifiedRuntime = false, attempted = true, failure }) {
+  if (state.pending?.id !== pending.id || state.pending.target.manifest_sha256 !== pending.target.manifest_sha256 ||
+      state.home !== pending.home) {
+    throw new Error('Windows 试启动事务与安装记录不一致');
+  }
+  if (accepted && !verifiedRuntime && (receipt?.id !== pending.id ||
+      receipt?.manifest_sha256 !== pending.target.manifest_sha256 ||
+      !samePath(receipt?.installation, root) || !samePath(receipt?.backyardHome, pending.home) ||
+      receipt?.version !== pending.target.version || !Number.isSafeInteger(receipt?.pid) || receipt.pid <= 0 ||
+      receipt?.current_version !== pending.target.version || receipt?.operation !== pending.id || receipt?.status !== 'ready')) {
+    throw new Error('Windows 试启动回执与安装、Home、事务或目标进程不一致');
+  }
+  const next = accepted ? selectInstallation(state, pending.target, { operation: pending.id, rollback: pending.rollback })
+    : attempted ? rejectInstallation(state, pending.target) : { ...state, pending: null };
+  if (accepted) delete next.failure;
+  else if (failure) next.failure = { operation: pending.id, version: pending.target.version, error: failure.slice(-1024) };
+  const record = path.join(root, 'installation.json');
+  await writeInstallationRecord(record, next);
+  if (accepted) refreshWindowsRegistration(root, next);
+  const active = path.join(root, '.backyard-updates', 'active.json');
+  try {
+    await rename(active, path.join(root, '.backyard-updates', pending.id,
+      accepted ? 'committed' : 'finished'));
+  } catch (error) {
+    // installation.json 是唯一提交点；标记失败由启动恢复补齐，不能倒退已选定的版本。
+    console.error('Windows 安装选择已提交，事务标记待启动恢复', error);
+  }
+  return next;
+}
+
+export async function cleanWindowsVersions(root, state, occupied) {
+  if (typeof occupied !== 'function') throw new Error('清理 Windows 旧版本前必须核验进程占用');
+  const versions = path.join(root, 'versions');
+  const updates = path.join(root, '.backyard-updates');
+  for (const entry of await readdir(updates, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !/^[a-f0-9-]{36}$/.test(entry.name) || entry.name === state.pending?.id) continue;
+    const run = path.join(updates, entry.name);
+    if (await occupied(run)) continue;
+    // 仍持有安装互斥。保留最近一次提交的小回执，清掉已经退出的独立 worker 和失效暂存。
+    if (entry.name === state.committed_operation) {
+      for (const name of ['node.exe', 'worker.mjs']) await rm(path.join(run, name), { force: true });
+    } else {
+      await rm(run, { recursive: true });
+    }
+  }
+  const protectedDigests = new Set([state.current?.manifest_sha256, state.previous?.manifest_sha256,
+    state.pending?.target?.manifest_sha256]);
+  for (const entry of await readdir(versions, { withFileTypes: true })) {
+    if (!entry.isDirectory() || (!digest.test(entry.name) && !/^\.preparing-[\da-zA-Z]{6}$/.test(entry.name)) || protectedDigests.has(entry.name)) continue;
+    const candidate = path.join(versions, entry.name);
+    if (!await occupied(candidate)) await rm(candidate, { recursive: true });
+  }
+}

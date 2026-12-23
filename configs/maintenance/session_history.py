@@ -268,6 +268,13 @@ class SessionHistoryPlan:
     rollouts: tuple[tuple[Path, str, str], ...] = ()
 
 
+@dataclass(frozen=True)
+class RolloutSchemaPreflight:
+    notices: SessionHistoryPlan | None
+    storage: SessionHistoryPlan | None
+    requires_upgrade: bool
+
+
 class SessionHistoryJournal(MigrationJournal):
     format_version: Literal[1]
     source_commit: str
@@ -502,17 +509,20 @@ def preview_session_naming(workspace: Path, *, include_rollouts: bool = True) ->
 
 def preview_rollout_schema_upgrades(
     workspace: Path, *, check_detail_access: bool = False, startup_preview: bool = False,
-) -> tuple[SessionHistoryPlan | None, SessionHistoryPlan | None]:
+) -> RolloutSchemaPreflight:
     notices = []
     storage = []
+    requires_upgrade = False
     oldest_storage_version = ROLLOUT_SCHEMA_VERSION
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
         if path.with_name(ROLLOUT_STORAGE_JOURNAL).exists():
             if startup_preview:
+                requires_upgrade = True
                 continue  # 独立 Thread 的发布由其 owner 在首次实际访问时继续。
             raise RuntimeError(f"该 Thread 已有独立 Rollout 升级记录；请先访问 Thread 完成原计划: {path}")
         with closing(_readonly(path)) as source:
             version = _rollout_index_version(source, path, session_id, thread_id)
+        requires_upgrade |= version != ROLLOUT_SCHEMA_VERSION
         jsonl = path.with_name("rollout.jsonl")
         if version == 41:
             notices.append((path, partial(upgrade_rollout_v41, jsonl=jsonl)))
@@ -524,19 +534,19 @@ def preview_rollout_schema_upgrades(
             oldest_storage_version = min(oldest_storage_version, version)
         elif version not in {40, ROLLOUT_SCHEMA_VERSION}:
             raise UnsupportedHistorySchemaError(f"会话历史升级不支持 rollout v{version}，保留原件: {path}")
-    return (
+    return RolloutSchemaPreflight(
         SessionHistoryPlan(workspace, tuple(notices), (), _THREAD_NOTICES_SOURCE) if notices else None,
-        SessionHistoryPlan(workspace, tuple(storage), (), ROLLOUT_STORAGE_UPGRADES[oldest_storage_version][0])
-        if storage else None,
+        SessionHistoryPlan(workspace, tuple(storage), (), ROLLOUT_STORAGE_UPGRADES[oldest_storage_version][0]) if storage else None,
+        requires_upgrade,
     )
 
 
 def preview_thread_notices(workspace: Path) -> SessionHistoryPlan | None:
-    return preview_rollout_schema_upgrades(workspace)[0]
+    return preview_rollout_schema_upgrades(workspace).notices
 
 
 def preview_rollout_storage(workspace: Path) -> SessionHistoryPlan | None:
-    return preview_rollout_schema_upgrades(workspace)[1]
+    return preview_rollout_schema_upgrades(workspace).storage
 
 
 def preview_session_control_versions(workspace: Path) -> tuple[tuple[Path, int], ...]:
@@ -1160,7 +1170,7 @@ if __name__ == "__main__":
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)
         if args.rollout_storage:
-            _, plan = preview_rollout_schema_upgrades(workspace, check_detail_access=True)
+            plan = preview_rollout_schema_upgrades(workspace, check_detail_access=True).storage
         elif args.thread_notices:
             plan = preview_thread_notices(workspace)
         elif args.pending_delete_control:

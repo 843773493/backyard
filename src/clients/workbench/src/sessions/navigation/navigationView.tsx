@@ -45,6 +45,7 @@ import { ReactSurface } from '../../react/surface.js';
 import { SearchDropdown } from '../../controls/searchDropdown.js';
 import { productStyles } from '../../react/productStyles.js';
 import { useNavigationRuntime } from './useNavigationRuntime.js';
+import { parseSessionDeepLink, type SessionDeepLink } from './sessionDeepLink.js';
 import { sessionScopeKey } from '../../../../web/src/state/session/sessionScope.js';
 import style from './navigationView.css?text';
 import type { CatalogRevealRequest } from '../../../../web/src/hooks/sessionResourceExplorer/useCatalogReveal.js';
@@ -230,6 +231,28 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
     await editors.openEditor(new ThreadInput({ ...workspaceContext.ownerFor(workspaceKey, session.workspace_id), gatewayConnectionId,
       sessionId, threadId: session.thread_id, title: session.title }), threadOpenOptions(gatewayConnectionId, editorOptions), preferredGroup);
   }, [editors, groups, setActiveSession, selectionIntent]);
+  const initialDeepLink = useRef<{ parsed: boolean; value: SessionDeepLink | null }>({ parsed: false, value: null });
+  const deepLinkOpened = useRef(false);
+  useEffect(() => {
+    if (!initialDeepLink.current.parsed) {
+      initialDeepLink.current.parsed = true;
+      try { initialDeepLink.current.value = parseSessionDeepLink(window.location.href); }
+      catch (cause) { reportError(`会话链接无效：${String(cause)}`); return; }
+    }
+    const link = initialDeepLink.current.value;
+    if (!link || deepLinkOpened.current || state.isBootstrapping) return;
+    const target = state.gatewayWorkspaces.find(workspace => workspace.gateway_id === link.gatewayId
+      && workspace.workspace_id === link.workspaceId);
+    if (!target) { deepLinkOpened.current = true; reportError(`会话链接的工作区未登记：${link.workspaceId}`); return; }
+    if (link.gatewayConnectionId && !target.remote_gateways.some(connection => connection.gateway_connection_id === link.gatewayConnectionId)) {
+      deepLinkOpened.current = true; reportError(`会话链接的连接不可用：${link.gatewayConnectionId}`); return;
+    }
+    deepLinkOpened.current = true;
+    const requestKey = workspaceRequestKey({ gateway_id: link.gatewayId, workspace_id: link.workspaceId,
+      gateway_connection_id: link.gatewayConnectionId });
+    void openSession(requestKey, link.sessionId, { pinned: true, sideBySide: false })
+      .catch(cause => reportError(`打开会话链接失败：${String(cause)}`));
+  }, [state.isBootstrapping, state.gatewayWorkspaces, openSession, reportError]);
   useEffect(() => {
     let selection: { group: number; editor: typeof editors.activeEditor; connection?: string } | undefined;
     const update = () => {

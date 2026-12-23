@@ -1,16 +1,37 @@
 import { expect, test } from 'bun:test';
-import { extractFile } from '@electron/asar';
+import { createPackage, extractFile } from '@electron/asar';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { chmodSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { inspectComponent } from '../../packages/launcher/src/configuration/component-files.mjs';
 
 const outputRoot = path.resolve('out/tests/packaging/electron/package');
 const runId = randomUUID();
 const entry = new URL('./assemble-distribution.mjs', import.meta.url).href;
 const targetPlatform = ({ win32: 'windows', darwin: 'macos' })[process.platform] ?? process.platform;
 const nsis = process.env.BACKYARD_NSIS_BIN ?? Bun.which('makensis');
+const electron = path.resolve('src/clients/electron/node_modules/electron/dist',
+  process.platform === 'win32' ? 'electron.exe' : process.platform === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron');
+
+test.skipIf(!existsSync(electron))('Electron 与打包进程对同一 ASAR 计算相同的组件摘要与字节数', async () => {
+  const root = path.join(outputRoot, 'workspace', runId, '组件校验');
+  const app = path.join(root, 'app');
+  mkdirSync(app, { recursive: true });
+  writeFileSync(path.join(app, 'main.mjs'), 'export const version = 1;');
+  await createPackage(app, path.join(root, 'app.asar'));
+  const { digest, bytes } = await inspectComponent(root, ['app.asar'], 'windows-x64');
+  const source = new URL('../../packages/launcher/src/configuration/component-files.mjs', import.meta.url);
+  const result = spawnSync(electron, ['--input-type=module', '-e', `
+    import { inspectComponent } from ${JSON.stringify(source.href)};
+    const { digest, bytes } = await inspectComponent(process.cwd(), ['app.asar'], 'windows-x64');
+    console.log(JSON.stringify({ digest, bytes }));
+  `], { cwd: root, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 15_000 });
+  expect(result.status, result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout)).toEqual({ digest, bytes });
+}, 20_000);
+
 const esbuildBinary = process.platform === 'win32' ? undefined
   : createRequire(import.meta.resolve('esbuild')).resolve(`@esbuild/${process.platform}-${process.arch}/bin/esbuild`);
 
@@ -188,7 +209,9 @@ test.skipIf(!nsis)('Windows 完整包与组件可独立生成，失败时不发�
     if (mode !== 'installer') {
       const components = JSON.parse(readFileSync(manifest.componentRelease, 'utf8'));
       expect(components.components).toHaveLength(8);
-      expect(components.executor.id).toBe('windows-executor');
+      expect(components).not.toHaveProperty('executor');
+      expect(components.components.find(({ id }) => id === 'application').paths).toContain('launcher');
+      expect(statSync(path.join(runtimePackage, 'launcher/windows-apply-update.mjs')).size).toBeGreaterThan(0);
     } else {
       expect(manifest.componentRelease).toBeUndefined();
       if (reuse) {

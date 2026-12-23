@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from "node:events";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +7,8 @@ import { promisify } from "node:util";
 import { scheduleComponentUpdate } from "../../../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { readComponentUpdateSource, writeComponentUpdateSource } from "../../../../packages/launcher/src/configuration/component-installation.mjs";
 import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, windowsUpdateDefaultOrigin } from "../../../../packages/launcher/src/configuration/windows-component-plan.mjs";
-import { readWindowsTrial, waitForWindowsUpdateExecutor, windowsTrialPath } from "../../../../packages/launcher/src/configuration/windows-trial.mjs";
+import { readWindowsTrial, windowsTrialPath } from "../../../../packages/launcher/src/configuration/windows-trial.mjs";
+import { readWindowsInstallation } from '../../../../packages/launcher/src/configuration/windows-installation.mjs';
 
 const execute = promisify(execFile);
 
@@ -20,9 +22,12 @@ const execute = promisify(execFile);
  */
 
 const size = new Intl.NumberFormat();
+const offlineInstallNotice = '在线更新需要当前用户的安装登记。旧的系统级安装请先从 Windows 设置卸载旧程序，保留 Home，再用完整安装包按用户安装。';
 
-/** @param {{ installRoot: string, backyardHome: string, userInstall: boolean, tray: import('electron').Tray, dialog: import('electron').Dialog, getWindow: () => import('electron').BrowserWindow | null, executeInstaller?: typeof execute }} options */
-export function installedUpdates({ installRoot, backyardHome, userInstall, tray, dialog, getWindow, executeInstaller = execute }) {
+/** @param {{ installRoot: string, backyardHome: string, userInstall: boolean, tray: import('electron').Tray, dialog: import('electron').Dialog, getWindow: () => import('electron').BrowserWindow | null, getBackendStatus?: () => { status: string, error: string | null }, retryBackend?: () => Promise<boolean>, executeLauncher?: typeof execute }} options */
+export function installedUpdates({ installRoot, backyardHome, userInstall, tray, dialog, getWindow,
+  getBackendStatus = () => ({ status: 'unknown', error: null }), retryBackend = async () => false,
+  executeLauncher = execute }) {
   const changes = new EventEmitter();
   /** @type {InstalledUpdateState} */
   let state = { phase: "idle" };
@@ -32,6 +37,8 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
   let staged;
   /** @type {AbortController | undefined} */
   let operation;
+  /** @type {string | undefined} */
+  let operationId;
   let changingSource = false;
 
   async function readSource() {
@@ -41,9 +48,52 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
     return { defaultUrl: windowsUpdateDefaultOrigin(installation?.trust.channel)?.href ?? null, sourceUrl: source?.href ?? null };
   }
 
+  async function installation() {
+    if (!userInstall) {
+      return { status: 'unsupported', operation: null, version: null,
+        backend_status: getBackendStatus().status, error: offlineInstallNotice };
+    }
+    const [selected, source] = await Promise.all([readWindowsInstallation(installRoot), readSource()]);
+    if (selected.home !== backyardHome || !selected.current) {
+      throw new Error('Windows 安装选择与当前桌面不一致');
+    }
+    const backend = getBackendStatus();
+    const failed = state.phase === 'idle' && !state.error && !operationId ? selected.failure : undefined;
+    return { current_version: selected.current.version, previous_version: selected.previous?.version ?? null,
+      backend_status: backend.status, error: ('error' in state ? state.error : null) ?? backend.error ?? failed?.error ?? null,
+      stage: null,
+      status: failed ? 'failed' : state.phase,
+      operation: selected.pending?.id ?? failed?.operation ?? operationId ?? staged?.id ?? selected.committed_operation ?? null,
+      version: 'release' in state ? state.release.version : failed?.version ?? selected.current.version,
+      source_url: source.sourceUrl ?? source.defaultUrl,
+      rollback_blocked_reason: null,
+      ...('progress' in state && state.progress ? { received_bytes: state.progress.received,
+        planned_bytes: state.progress.planned, reused_bytes: state.progress.reused } : {}) };
+  }
+
+  /** @param {string} version */
+  async function rollback(version) {
+    if (changingSource || operation || !['idle', 'available', 'ready'].includes(state.phase)) throw new Error('安装操作进行中');
+    const id = randomUUID();
+    const previousState = state;
+    const previousId = operationId;
+    operationId = id;
+    publish({ phase: 'preparing', release: { version, commit: '', bytes: 0 } });
+    try {
+      const selected = await readWindowsInstallation(installRoot);
+      if (!selected.previous || selected.previous.version !== version) throw new Error('回退目标不属于本安装上一版');
+      await runUpdate(id, '--prepare-rollback', `${id}:${version}`);
+      await runUpdate(id, '--rollback');
+    } catch (error) {
+      operationId = previousId;
+      publish(previousState);
+      throw error;
+    }
+  }
+
   /** @param {string | null} value */
   async function setSource(value) {
-    if (changingSource || operation || state.phase === "restarting") {
+    if (changingSource || operation || state.phase === "restarting" || state.phase === "preparing") {
       throw new Error("更新操作正在执行，请先取消或等待结算");
     }
     changingSource = true;
@@ -53,6 +103,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
       if (saved !== sourceUrl) {
         plan = undefined;
         staged = undefined;
+        operationId = undefined;
         publish({ phase: "idle" });
       }
       return { defaultUrl, sourceUrl: saved };
@@ -74,10 +125,12 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
 
   async function check(automatic = false) {
     const previous = state;
+    const previousId = operationId;
     if (changingSource || (previous.phase !== "idle" &&
         !(automatic && (previous.phase === "available" || previous.phase === "ready")))) return false;
+    operationId = randomUUID();
     if (!userInstall) {
-      publish({ phase: "idle", error: "在线更新需要当前用户的安装登记。旧的系统级安装请先卸载旧程序，保留 Home，再用完整安装包按用户安装。", backgroundError: automatic });
+      publish({ phase: "idle", error: offlineInstallNotice, backgroundError: automatic });
       return false;
     }
     const controller = new AbortController();
@@ -86,11 +139,12 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
     try {
       readWindowsTrial(installRoot);
       const source = await readComponentUpdateSource(backyardHome);
-      const result = await checkWindowsUpdate(installRoot, { signal: controller.signal, source });
+      const result = await checkWindowsUpdate(installRoot, { signal: controller.signal, source, automatic });
       controller.signal.throwIfAborted();
       if (result.status === "available") {
         if (previous.phase === "ready" && plan?.index.digest === result.index.digest &&
             plan.installed.generation === result.installed.generation) {
+          operationId = previousId;
           publish({ ...previous, error: undefined });
           return false;
         }
@@ -112,6 +166,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
       const detail = controller.signal.aborted ? undefined : String(error);
       if ((previous.phase === "ready" || previous.phase === "available") &&
           plan && Date.parse(plan.index.expires_at) > Date.now()) {
+        operationId = previousId;
         publish({ ...previous, error: detail });
       } else {
         plan = undefined;
@@ -124,27 +179,23 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
     return false;
   }
 
-  /** @param {NonNullable<typeof staged>} candidate @param {"--prepare" | "--restart" | "--when-idle"} mode */
-  async function runInstaller(candidate, mode) {
-    const runRoot = path.join(path.dirname(windowsTrialPath(installRoot)), candidate.id);
+  /**
+   * @param {string} id
+   * @param {"--prepare" | "--restart" | "--when-idle" | "--prepare-rollback" | "--rollback"} mode
+   */
+  async function runUpdate(id, mode, descriptor = id) {
+    const runRoot = path.join(path.dirname(windowsTrialPath(installRoot)), id);
     try {
-      await executeInstaller(path.join(installRoot, "Backyard.exe"), ["--request-component-update", candidate.descriptor, mode],
+      await executeLauncher(path.join(installRoot, "Backyard.exe"), ["--request-component-update", descriptor, mode],
         { cwd: installRoot, windowsHide: true, env: { ...process.env, BACKYARD_HOME: backyardHome, BACKYARD_NO_PAUSE: "1" } });
     } catch (error) {
-      throw new Error(await installerError(runRoot), { cause: error });
+      const detail = await readFile(path.join(runRoot, 'error.txt'), 'utf8').catch(readError => {
+        if (readError.code !== 'ENOENT') throw readError;
+        return error instanceof Error ? error.message : String(error);
+      });
+      throw new Error(detail, { cause: error });
     }
     return runRoot;
-  }
-
-  /** @param {string} runRoot */
-  async function installerError(runRoot) {
-    try {
-      const bytes = await readFile(path.join(runRoot, 'error.txt'));
-      return bytes[0] === 0xff && bytes[1] === 0xfe ? bytes.subarray(2).toString('utf16le') : bytes.toString('utf8');
-    } catch (error) {
-      if (/** @type {{ code?: string }} */ (error).code !== 'ENOENT') throw error;
-      return 'Windows 更新执行器未完成操作，请查看安装日志。';
-    }
   }
 
   async function download(automatic = false) {
@@ -157,7 +208,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
     publish({ phase: "downloading", release, started });
     try {
       const candidate = await stageWindowsUpdate(plan, path.join(backyardHome, "installations", "windows-update"), {
-        signal: controller.signal,
+        signal: controller.signal, id: operationId,
         onProgress(progress) {
           const now = performance.now();
           if (controller.signal.aborted || (now < nextProgressAt && progress.received < progress.planned)) return;
@@ -167,7 +218,11 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
       });
       controller.signal.throwIfAborted();
       publish({ phase: 'preparing', release });
-      await runInstaller(candidate, '--prepare');
+      const runRoot = await runUpdate(candidate.id, '--prepare', candidate.descriptor);
+      const prepared = JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8'));
+      if (prepared.id !== candidate.id || prepared.to !== plan.manifest.version) {
+        throw new Error('更新准备回执与当前候选不一致');
+      }
       staged = candidate;
       publish({ phase: "ready", release });
     } catch (error) {
@@ -191,24 +246,13 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
     publish({ phase: "restarting", release });
     try {
       readWindowsTrial(installRoot);
-      const runRoot = await runInstaller(staged, whenIdle ? '--when-idle' : '--restart');
-      if (!whenIdle) void observeInstaller(runRoot);
+      await runUpdate(staged.id, whenIdle ? '--when-idle' : '--restart');
       return true;
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       publish({ phase: 'idle', error: detail });
       if (whenIdle) throw error;
       return false;
-    }
-  }
-
-  /** @param {string} runRoot */
-  async function observeInstaller(runRoot) {
-    try {
-      await waitForWindowsUpdateExecutor(runRoot);
-      publish({ phase: 'idle', error: await installerError(runRoot) });
-    } catch (error) {
-      publish({ phase: 'idle', error: `读取更新结果失败：${String(error)}` });
     }
   }
 
@@ -288,9 +332,11 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
 
   return {
     get state() { return state; },
-    check, download, restart, cancel, readSource, setSource, startAutomaticChecks,
+    check, download, restart, cancel, readSource, setSource, installation, rollback,
+    backendChanged: (recovered = false) => changes.emit("state", state, recovered),
+    retry: retryBackend, startAutomaticChecks,
     installOnQuit: () => process.env.BACKYARD_AUTO_UPDATE === "0" ? false : restart(true),
-    /** @param {(state: InstalledUpdateState) => void} listener */
+    /** @param {(state: InstalledUpdateState, recovered?: boolean) => void} listener */
     observe(listener) {
       changes.on("state", listener);
       return () => changes.off("state", listener);

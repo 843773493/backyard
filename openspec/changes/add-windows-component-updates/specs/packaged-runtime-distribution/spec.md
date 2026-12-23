@@ -47,9 +47,37 @@ Windows x64 和 Linux x64 GNU 的 npm 平台包 SHALL 携带固定的签名清�
 - **WHEN** 缺失组件下载后不符合签名清单的摘要，或者解包无法安全完成
 - **THEN** 系统报告准备失败，残缺结果不会成为可启动版本，已运行实例继续使用原资源
 
+### Requirement: Windows 桌面保留可独立启动的当前版和上一版
+
+Windows 桌面安装 SHALL 在用户选定的安装目录内按版本隔离程序，以稳定入口选择已提交的完整版本，复用内容、布局和运行要求相同的不可变组件。正常升级提交后 SHALL 仅为用户保留当前版和最近一个可供回退的前版。准备中、切换中、恢复所需及仍在使用的资产 MUST 受保护。完成切换后 SHALL 清理失效缓存、已释放的更早版本及无引用组件。下载缓存生命周期独立于本机回退能力。
+
+#### Scenario: 连续两次升级只改变桌面应用
+
+- **WHEN** 用户从 A 升至 B 再升至 C，三版使用相同的 Electron、Node 和 Chromium
+- **THEN** C 提交后，稳定入口启动 C，B 可离线试启动，A 独有且未被占用的文件被回收。共享组件没有重复下载或重写，已清理下载缓存仍可回退 B
+
+#### Scenario: 候选失败或资源仍在使用
+
+- **WHEN** 用户已从 A 升至 B，准备或试启动 C 失败，或有进程仍持有旧资产
+- **THEN** 原有的 B 与 A 选择保持有效。回收跳过仍受引用的文件，引用释放后再次清理。程序清理保留 Home、迁移备份、工作区和用户自己的离线包
+
+### Requirement: Linux npm 随包交付独立 Web 维护入口
+
+支持在线更新的 Linux npm 运行时代 SHALL 在签名组件覆盖的 Web 资源内提供可独立加载的「软件更新」页及其全部依赖，按原 runtime manifest 定位。维护入口 MUST NOT 依赖 Electron、外部静态资源、业务配置加载、Gateway 或工作区。上一版及其维护资源 SHALL 随同一安装的回退引用保留。
+
+#### Scenario: 断网打开已安装的维护页
+
+- **WHEN** 使用重定位后的运行时代，断开外网并让业务配置初始化失败，以无缓存浏览器从原地址进入
+- **THEN** 页面可显示当前程序、后台故障及可用动作，断网仅影响需要网络的操作。实际资源均来自该代已验证组件，业务服务未被报告为就绪
+
+#### Scenario: 更新组件不完整或已回收下载缓存
+
+- **WHEN** 候选缺少必要的维护页资源，或上一版的下载缓存已被清理
+- **THEN** 资源不完整的候选无法通过试启动。已保留的完整上一版仍可按兼容条件离线回退
+
 ### Requirement: npm 运行时代独立存放并有界回收
 
-Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用、已启用及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
+Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存放在用户安装范围内，独立于 npm 目录，发布后保持不可变。回收 MUST 保护准备中、在用、已启用、上一版回退及切换恢复所需资产，并有界回收无引用资产。安装与回收 MUST 保留用户配置、凭据及业务数据。npm 包移除后 MUST 仍有明确的停止实例和清理安装资源的方式。
 
 #### Scenario: npm 卸载后回收
 
@@ -58,7 +86,7 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 ### Requirement: 公开发布使用对应渠道与独立授权
 
-正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单、执行器和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
+正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
 
 本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 Backyard Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 通过本机设置选择 Insiders 镜像或 GitHub Pre-release 并按原渠道与发行类别验签，npm 组件从配置的 registry 的 `backyard-ai-insiders` 和 `@backyard/insiders-runtime-*` 取得。
 
@@ -91,7 +119,7 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 #### Scenario: 内网镜像发现新版
 
 - **WHEN** 固定 release 工作区的镜像发现正式新版
-- **THEN** 校验 Windows 原签名索引、清单、组件、执行器以及完整包校验和，准备成功后共同切换可见入口
+- **THEN** 校验 Windows 原签名索引、清单、包含 Launcher 的应用组件、其他组件及完整包校验和，准备成功后共同切换可见入口
 - **AND** 镜像继续提供旧的固定组件，清理上一份完整安装包，不生成新的渠道、序号或签名
 
 #### Scenario: 从相同候选发布两个原生目标

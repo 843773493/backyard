@@ -19,6 +19,7 @@ from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.control.router import router as control_router
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes.health_config import router as health_router
+from app.gateway.routes.maintenance import router as maintenance_router
 
 
 def _build_app(tmp_path: Path) -> FastAPI:
@@ -32,6 +33,7 @@ def _build_app(tmp_path: Path) -> FastAPI:
     )
     application.include_router(control_router)
     application.include_router(health_router)
+    application.include_router(maintenance_router)
     return application
 
 
@@ -75,6 +77,29 @@ def test_first_browser_uses_local_credential_without_user_session(gateway_app: F
         assert client.get("/api/gateway/auth/local-credential", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 403
 
 
+def test_installation_updates_are_bound_to_local_origin(
+    gateway_app: FastAPI, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("BACKYARD_LINUX_NPM_UPDATE", "1")
+    monkeypatch.delenv("BACKYARD_LAUNCHER_CONTROL", raising=False)
+    endpoint = "/api/gateway/maintenance/installation-update"
+    credential = "/api/gateway/auth/local-credential"
+    with TestClient(gateway_app, base_url="http://127.0.0.1:18881", client=("127.0.0.1", 32000)) as client:
+        token = client.get(credential).json()["data"]["token"]
+        auth = {"X-Local-Token": token}
+        assert client.get(endpoint, headers=auth).json()["data"]["status"] == "unsupported"
+        assert client.get(endpoint, headers={"X-Backyard-Federation-Token": token}).status_code == 401
+        for route in (endpoint, endpoint + "/events", credential):
+            for headers in ({"Origin": "http://localhost:18881"}, {"Sec-Fetch-Site": "same-site"},
+                            {"Host": "other:18881"}, {"Host": "127.0.0.1:18882"},
+                            {"X-Backyard-Target-Gateway-Id": "other"}):
+                assert client.get(route, headers={**auth, **headers}).status_code == 403
+        assert client.get(endpoint + "?home=other", headers=auth).status_code == 403
+        assert client.post(endpoint, headers=auth, json={
+            "action": "start", "operation": None, "home": "other",
+        }).status_code == 422
+
+
 def test_retired_user_and_settings_routes_are_not_registered() -> None:
     from app.gateway.main import app
 
@@ -86,7 +111,8 @@ def test_retired_user_and_settings_routes_are_not_registered() -> None:
 # 缺凭据必须在依赖注入阶段 fail-closed 返回 401，MUST NOT 返回 200 与业务数据。
 _UNPROTECTED_CONTROL_PLANE_REQUESTS: tuple[tuple[str, str, dict[str, object] | None], ...] = (
     ("GET", "/api/gateway/search/workspaces?query=a", None),
-    ("POST", "/api/gateway/migrations/session-generators", None),
+    ("GET", "/api/gateway/maintenance/installation-update", None),
+    ("POST", "/api/gateway/maintenance/installation-update", {"json": {"action": "start", "operation": None}}),
     ("GET", "/api/gateway/workspace-navigation/nodes/node-1/breadcrumb", None),
 )
 

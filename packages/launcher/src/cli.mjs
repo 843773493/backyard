@@ -52,7 +52,9 @@ function packageVersion() {
 
 export async function main(args, { onReady } = {}) {
   if (args.includes("--version") || args.includes("-v")) {
-    process.stdout.write(`${packageVersion()}\n`);
+    const manifest = process.env.BACKYARD_RUNTIME_MANIFEST;
+    const version = manifest ? (await import("./configuration/runtime-manifest.mjs")).loadRuntimeManifest(manifest).version : packageVersion();
+    process.stdout.write(`${version}\n`);
     return;
   }
   const command = args[0]?.startsWith("-") ? "start" : (args[0] ?? "start");
@@ -89,7 +91,11 @@ export async function main(args, { onReady } = {}) {
   let installedHome = null;
   if (process.platform === "win32" && explicitRuntime?.distribution === "standalone") {
     const { readWindowsInstalledHome } = await import("./configuration/windows-trial.mjs");
-    installedHome = readWindowsInstalledHome(path.dirname(explicitRuntime.runtimeRoot));
+    const generation = path.resolve(explicitRuntime.runtimeRoot, "..");
+    if (path.basename(path.dirname(generation)) === "versions" && /^[a-f0-9]{64}$/.test(path.basename(generation))) {
+      installedHome = readWindowsInstalledHome(path.resolve(generation, "../.."));
+      if (!installedHome) throw new Error("Windows 已安装运行时代缺少本机安装记录");
+    }
   }
   const backyardHome = path.resolve(
     installedHome || environment.BACKYARD_HOME?.trim() || defaultBackyardHome(explicitRuntime?.distribution ?? "npm", undefined, edition),
@@ -130,6 +136,10 @@ export async function main(args, { onReady } = {}) {
     const release = discoverNpmComponentRelease(managedUpdate ? JSON.parse(readFileSync(entry, "utf8")).version : packageVersion(), edition, entry);
     const { enabledNpmRelease, preparedGeneration, prepareRuntimeGeneration } =
       await import("./configuration/component-installation.mjs");
+    if (command === "start" || command === "restart") {
+      const { recoverNpmSwitch } = await import("./npm-switch.mjs");
+      await recoverNpmSwitch(backyardHome, entry, release);
+    }
     const enabled = release.channel ? await enabledNpmRelease(backyardHome, entry, release) : null;
     const selectedRelease = enabled ?? release;
     function onComponent(event) {
@@ -145,12 +155,8 @@ export async function main(args, { onReady } = {}) {
       if (effectiveArgs.length || release.target !== "linux-x64" || !release.channel) {
         throw new Error(`用法：${cliName} update（Linux npm 签名渠道安装）`);
       }
-      const { reportWorkbenchUpdate, updateNpmRuntime } = await import("./npm-switch.mjs");
-      const operation = environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
-      delete environment.BACKYARD_WORKBENCH_UPDATE_OPERATION;
-      const run = () => updateNpmRuntime({ backyardHome, entry, release, current: selectedRelease, environment, onComponent });
-      const result = operation && /^[a-f\d-]{36}$/.test(operation)
-        ? await reportWorkbenchUpdate(backyardHome, operation, run) : await run();
+      const { updateNpmRuntime } = await import("./npm-switch.mjs");
+      const result = await updateNpmRuntime({ backyardHome, entry, release, current: selectedRelease, environment, onComponent });
       process.stdout.write(JSON.stringify(result) + "\n");
       return;
     }
@@ -175,7 +181,8 @@ export async function main(args, { onReady } = {}) {
     }
     if (command === "restart" && process.platform !== "win32") {
       const { switchNpmRuntime } = await import("./npm-switch.mjs");
-      const url = await switchNpmRuntime(runtime, backyardHome, environment);
+      const url = await switchNpmRuntime(runtime, backyardHome, environment, { release });
+      if (!url && running && processIsAlive(running.pid)) throw new Error("运行中的任务暂时阻止切换，请稍后重试");
       if (url) {
         process.stdout.write(`Backyard ${runtime.version} 已启用: ${url}\n`);
         onReady?.(url);
@@ -194,16 +201,6 @@ export async function main(args, { onReady } = {}) {
     }
   }
   const runtime = explicitRuntime ?? discoverRuntime({ environment });
-  if (process.platform === "win32" && runtime.distribution === "standalone" &&
-      (command === "start" || command === "restart" || command === "config")) {
-    const { readWindowsTrial, windowsTrialPath } = await import("./configuration/windows-trial.mjs");
-    const root = path.dirname(runtime.runtimeRoot);
-    const trial = readWindowsTrial(root, command === "config" ? undefined : environment.BACKYARD_WINDOWS_TRIAL_TOKEN);
-    if (trial) {
-      if (trial.backyardHome !== backyardHome || trial.to !== runtime.version) throw new Error("试启动 Home 或目标版本不匹配");
-      environment.BACKYARD_WINDOWS_INSTALLATION_TRIAL = windowsTrialPath(root);
-    }
-  }
   if (command === "doctor") {
     const { buildDoctorReport, printDoctorReport } = await import("./doctor.mjs");
     const invalidDoctorArgs = effectiveArgs.filter((arg) => arg !== "--json");
@@ -279,7 +276,7 @@ export async function main(args, { onReady } = {}) {
   }
   let serviceLog = null;
   let gatewayLog = null;
-  let cancelUpdateCheck;
+  let updates;
   try {
     const applicationRequire = createRequire(path.join(runtime.applicationRoot, "package.json"));
     const [
@@ -305,70 +302,91 @@ export async function main(args, { onReady } = {}) {
       environment.BACKYARD_SERVICE_LOG_PATH = serviceLog.path;
     }
     launcherLogger.info(`日志: ${serviceLog.path}`);
-    const bootstrap = await initializeUserConfiguration({
-      runtime,
-      args: ["--gateway-startup"],
-      environment: {
-        ...environment,
-        BACKYARD_HOME: backyardHome,
-      },
-    });
-    if (bootstrap.output) {
-      launcherLogger.info(`配置: ${bootstrap.output}`);
+    const supportsUpdates = process.platform === "linux" && lock.value.npm_entry && environment.BACKYARD_LINUX_NPM_UPDATE === "1";
+    const options = { backyardHome, runtime, environment, logger: launcherLogger, launcherInstance: lock.value };
+    const token = () => readFileSync(path.join(backyardHome, "state/gateway/credentials/local-token"), "utf8").trim();
+    function authorizeStop(payload) {
+      verifyRuntimeControlToken(payload.token, token());
+      if (payload.pid !== lock.value.pid || payload.launcher_token !== lock.value.token) {
+        throw new Error("停止请求的 Launcher 实例已变化");
+      }
     }
-    gatewayLog = await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment, role: "gateway" });
-    let onNpmUpdate;
-    if (process.platform === "linux" && lock.value.npm_entry && environment.BACKYARD_LINUX_NPM_UPDATE === "1") {
-      const { readWorkbenchUpdate, scheduleNpmUpdate, startNpmUpdate } = await import("./npm-switch.mjs");
-      const { randomUUID } = await import("node:crypto");
-      const updateOptions = { backyardHome, environment, runtime, logger: launcherLogger };
-      if (environment.BACKYARD_NPM_CHANNEL_FOLLOW === "1") cancelUpdateCheck = scheduleNpmUpdate(updateOptions);
-      let updating = false;
-      onNpmUpdate = async payload => {
-        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
-        verifyRuntimeControlToken(payload.token, token);
-        const last = await readWorkbenchUpdate(backyardHome);
-        if (payload.action === "status") return last ?? { status: "idle" };
-        if (payload.action !== "start") throw new Error("未知 Linux 更新操作");
-        if (last?.status === "running") return last;
-        if (updating) throw new Error("Linux 更新正在启动，请稍候再试");
-        updating = true;
-        const operation = randomUUID();
-        try {
-          const { done } = await startNpmUpdate(updateOptions, operation);
-          void done.catch(error => launcherLogger.error(String(error))).finally(() => { updating = false; });
-          return { operation, status: "running" };
-        } catch (error) {
-          updating = false;
-          throw error;
-        }
-      };
+    let openBrowser = !effectiveArgs.includes("--no-open");
+    const ready = url => {
+      onReady?.(url);
+      onReady = undefined;
+    };
+    const maintenance = async (onUpdate, trial) => {
+      const { serveMaintenance } = await import("./gateway/maintenance.mjs");
+      const { openGatewayBrowser } = await import("./gateway/client.mjs");
+      return serveMaintenance({ ...options, authorizeStop, onUpdate, trial, onReady(url) {
+        launcherLogger.error(`业务不可用，可从原地址打开软件更新：${url}`);
+        ready(url);
+        if (openBrowser) void openGatewayBrowser({ url, logger: launcherLogger });
+        openBrowser = false;
+      } });
+    };
+    let resumeMaintenance;
+    if (supportsUpdates) {
+      if (environment.BACKYARD_NPM_SWITCH_TOKEN) resumeMaintenance = environment.BACKYARD_NPM_RESUME_MAINTENANCE;
+      delete environment.BACKYARD_NPM_RESUME_MAINTENANCE;
+      const { npmUpdateService } = await import("./npm-switch.mjs");
+      updates = npmUpdateService(options);
+      const trial = environment.BACKYARD_NPM_TRIAL;
+      if (trial && trial !== environment.BACKYARD_NPM_SWITCH_TOKEN) throw new Error("试启动事务身份不符");
+      delete environment.BACKYARD_NPM_TRIAL;
+      delete environment.BACKYARD_NPM_SWITCH_TOKEN;
+      if (trial) {
+        const outcome = await maintenance(async payload => ({
+          ...await updates.execute(payload), backend_status: "starting",
+        }), trial);
+        if (outcome !== "retry") return;
+      }
+      updates.schedule();
     }
-    const exitCode = await superviseGateway({
-      runtime,
-      environment: bootstrap.environment,
-      openBrowser: !effectiveArgs.includes("--no-open"),
-      onReady,
-      launcherInstance: lock.value,
-      gatewayStdout: gatewayLog.stdout,
-      gatewayStderr: gatewayLog.stderr,
-      logger: launcherLogger,
-      onNpmUpdate,
-      authorizeStop(payload) {
-        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
-        verifyRuntimeControlToken(payload.token, token);
-        if (payload.pid !== lock.value.pid || payload.launcher_token !== lock.value.token) {
-          throw new Error("停止请求的 Launcher 实例已变化");
+    while (true) {
+      try {
+        if (resumeMaintenance) {
+          const failure = resumeMaintenance;
+          resumeMaintenance = undefined;
+          throw new Error(`更新失败，已恢复原维护入口。后台仍需重试：${failure}`);
         }
-      },
-      onRuntimeLogging(payload) {
-        const token = readFileSync(path.join(backyardHome, "state", "gateway", "credentials", "local-token"), "utf8").trim();
-        return runtimeLoggingControl(payload, { service: "launcher", token, contract: logContract, logger: launcherLogger });
-      },
-    });
-    process.exitCode = exitCode;
+        const bootstrap = await initializeUserConfiguration({ runtime, args: ["--gateway-startup"], environment });
+        if (bootstrap.output) launcherLogger.info(`配置: ${bootstrap.output}`);
+        gatewayLog ??= await openServiceLog({ backyardHome, contract: logContract, environment: logEnvironment, role: "gateway" });
+        process.exitCode = await superviseGateway({
+          ...options,
+          environment: bootstrap.environment,
+          openBrowser,
+          onReady(url) { openBrowser = false; ready(url); },
+          gatewayStdout: gatewayLog.stdout,
+          gatewayStderr: gatewayLog.stderr,
+          authorizeStop,
+          onNpmUpdate: updates && (async payload => {
+            verifyRuntimeControlToken(payload.token, token());
+            const data = await updates.execute({ ...payload, operation: payload.expected_operation });
+            return { ...data, cursor: updates.cursorFor(data), backend_status: "ready" };
+          }),
+          onRuntimeLogging(payload) {
+            return runtimeLoggingControl(payload, { service: "launcher", token: token(), contract: logContract, logger: launcherLogger });
+          },
+        });
+        break;
+      } catch (error) {
+        if (!updates || error instanceof AggregateError) throw error;
+        launcherLogger.error(String(error));
+        const outcome = await maintenance(async payload => {
+          const data = await updates.execute(payload);
+          return { ...data, backend_status: "failed", error: [data.error, error.message.slice(-1536)].filter(Boolean).join("\n") };
+        }).catch(failure => {
+          throw new AggregateError([error, failure],
+            `原地址维护入口不可用，请运行 ${cliName} doctor --json 检查安装，排除冲突后再启动：${failure.message}`);
+        });
+        if (outcome === "stop") break;
+      }
+    }
   } finally {
-    cancelUpdateCheck?.();
+    updates?.dispose();
     try {
       try {
         await gatewayLog?.close();

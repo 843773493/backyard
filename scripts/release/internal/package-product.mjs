@@ -32,9 +32,9 @@ export async function packageProduct(product, args = process.argv.slice(2)) {
       ? "后台运行时：npm 包；Windows 还生成后台便携 ZIP 和独立安装器。正式构建随后验收安装与迁移。"
       : "桌面客户端：Windows 正式构建生成含后台的完整 EXE 和在线更新组件。Linux/macOS 生成连接已有 Gateway 的桌面归档。";
     const desktopOptions = product === "desktop" ? `  --windows-artifacts <模式>  Windows 桌面产物
-    release     完整离线 EXE、在线更新组件和执行器（正式构建默认）
+    release     完整离线 EXE 和在线更新组件（正式构建默认）
     installer   仅完整离线 EXE（--development 默认）
-    components  仅在线更新组件、待签名清单和执行器
+    components  仅在线更新组件和待签名清单
     portable    连接已有 Gateway 的 Electron .tar.gz
   --with-standalone-runtime-packages  Windows / Linux x64 额外交付独立后台产物
   --windows-channel-name <名称>       Windows 桌面更新渠道，默认与发行类别一致

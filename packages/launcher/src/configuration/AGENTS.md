@@ -1,9 +1,13 @@
 # 目录用途
 
-存放 Launcher 发行运行时发现和 manifest 校验。用户配置初始化由父目录的 [`../config-bootstrap.mjs`](../config-bootstrap.mjs) 单一持有。
+存放 Launcher 发行运行时发现、清单校验和安装版本选择。用户配置初始化由父目录的 [`../config-bootstrap.mjs`](../config-bootstrap.mjs) 单一持有。
 
 ```text
 configuration/
+├── installation-selection.mjs   npm 和 Windows 共用的提交、回退与跳过规则
+├── component-installation.mjs   组件组装、npm 安装引用与回收
+├── windows-installation.mjs     本机安装记录和版本目录的切换与回收
+├── windows-trial.mjs            试启动身份与中断结算
 ├── runtime-discovery.mjs        按平台选择 runtime 包并加载完整 runtime
 ├── runtime-discovery.test.mjs   显式 manifest 优先级与平台包选择
 ├── runtime-manifest.mjs         校验 manifest、解析资源路径并确认资源存在
@@ -15,7 +19,7 @@ configuration/
 # 可修改内容
 
 - `runtime-discovery.mjs`、`runtime-manifest.mjs`：平台 runtime 选择、manifest 验证与资源解析。
-- 与上述模块直接对应的单元测试。
+- 组件下载与校验、版本引用、试启动回执和安装事务恢复，以及对应的单元测试。
 
 # 不可修改内容
 

@@ -14,7 +14,7 @@ import { assertReleaseSource } from "./source-policy.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
 const versionPath = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
-const immutableObject = /^(?:components\/[a-f\d]{64}\.tar\.gz|executors\/[a-f\d]{64}\.exe|manifests\/windows-x64\/[\d.]+\/[a-f\d]{64}\.json)$/;
+const immutableObject = /^(?:components\/[a-f\d]{64}\.tar\.gz|manifests\/windows-x64\/[\d.]+\/[a-f\d]{64}\.json)$/;
 
 async function atomicWrite(file, bytes) {
   const temporary = file + "." + randomUUID();
@@ -136,8 +136,7 @@ export async function serveUpdateMirror({
     const bytes = await readDocument(base, win.manifest);
     const { document } = readSignedObject(bytes, publicKey, win.manifest_sha256);
     const manifest = readComponentManifest(document, win.target, win.version, edition.id);
-    if (!manifest.executor) throw new Error("Windows 镜像清单缺少更新执行器");
-    for (const component of [...manifest.components, manifest.executor]) {
+    for (const component of manifest.components) {
       const file = path.join(root, component.archive);
       try { await verifyComponentArchive(file, component); }
       catch (error) {

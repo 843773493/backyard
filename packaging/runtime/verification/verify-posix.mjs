@@ -1,3 +1,4 @@
+import { verifyInstalledWorkspace } from "../../../packages/launcher/src/gateway/product-readiness.mjs";
 import { parseArgs } from "node:util";
 import {
   existsSync,
@@ -105,10 +106,6 @@ async function stopLauncher(child) {
 }
 
 async function verifyRunningProduct(child, readLauncherOutput, pluginArchive, expectedToken) {
-  const rootResponse = await fetch(`${gatewayUrl}/`);
-  if (!rootResponse.ok || !(await rootResponse.text()).includes('id="workbench"')) {
-    throw new Error("安装版 Gateway 未提供打包 Web UI");
-  }
   const credentialResponse = await fetch(
     `${gatewayUrl}/api/gateway/auth/local-credential`,
     { headers: { "Sec-Fetch-Site": "same-origin" } },
@@ -128,6 +125,7 @@ async function verifyRunningProduct(child, readLauncherOutput, pluginArchive, ex
   }
   headers["X-Local-Token"] = localToken;
 
+  await verifyInstalledWorkspace(gatewayUrl);
   const workspacePayload = await requestJson("/api/gateway/workspaces");
   const workspace = workspacePayload.data?.items?.find((item) => item.managed);
   if (!workspace) {

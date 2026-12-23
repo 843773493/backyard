@@ -5,8 +5,7 @@ import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
-import { COMPONENT_PROTOCOL, componentChannelObject, readComponentChannel, sha256,
-  windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, componentChannelObject, readComponentChannel, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
@@ -36,7 +35,8 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   `);
   const configuration = "packages/launcher/src/configuration";
   for (const file of ["LICENSE", "scripts/install/prepare-npm-runtime.mjs", ...[
-    "component-manifest.mjs", "component-files.mjs", "component-installation.mjs", "npm-component-packages.mjs", "product-edition.mjs",
+    "component-manifest.mjs", "component-files.mjs", "component-installation.mjs", "installation-selection.mjs",
+    "npm-component-packages.mjs", "product-edition.mjs",
   ].map(name => `${configuration}/${name}`)]) {
     await mkdir(path.join(repository, path.dirname(file)), { recursive: true });
     await copyFile(file, path.join(repository, file));
@@ -63,15 +63,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
       ...(desktop ? ["desktop/electron.exe", "desktop/resources/app.asar"] : [])]) {
       await put(path.join(runtime, file), `${target}/${file}`);
     }
-    const manifest = await buildComponentRelease({ root, output, target, version, commit });
-    if (desktop) {
-      const executor = "fixture-executor";
-      const archive = windowsExecutorObject(sha256(executor));
-      await put(path.join(output, archive), executor);
-      manifest.executor = { id: "windows-executor", archive, archive_sha256: sha256(executor), archive_bytes: executor.length };
-      await put(path.join(output, "manifest.unsigned.json"), JSON.stringify(manifest));
-    }
-    return manifest;
+    return buildComponentRelease({ root, output, target, version, commit });
   }
   await components("linux-x64", path.join(linuxFixture, "component-release"));
   const { npmComponents } = await packLocalRuntimeNpmPackages({
@@ -99,7 +91,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   const destination = path.join(workspace, "mirror");
   const unchanged = path.join(destination, "existing.txt");
   await put(unchanged, "原镜像内容");
-  const archive = path.join(windowsComponents, manifest.executor.archive);
+  const archive = path.join(windowsComponents, manifest.components[0].archive);
   const original = await readFile(archive);
   await writeFile(archive, "corrupted");
   const bin = path.join(workspace, "bin");
@@ -187,7 +179,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   try {
     for (const [object, file] of [
       [componentChannelObject(desktopTarget, edition.id), path.join(destination, componentChannelObject(desktopTarget, edition.id))],
-      [manifest.executor.archive, archive],
+      [manifest.components[0].archive, archive],
       ["installers/latest.exe", installer],
     ]) {
       const response = await fetch(new URL(object, mirror.url));

@@ -10,4 +10,5 @@ const component = release.components.find(item => item.id === id);
 if (!component) throw new Error(`安装包缺少组件：${id}`);
 const archive = path.join(payload, `${id}.tar.gz`);
 await verifyComponentArchive(archive, component);
-await extractComponent(archive, root, component, release.target);
+// nsExec 按最后一次输出计算超时。只在实际解包有进度时续期。
+await extractComponent(archive, root, component, release.target, count => console.log(id, count));

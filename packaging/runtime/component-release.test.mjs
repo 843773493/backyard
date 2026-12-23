@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { access, copyFile, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { access, copyFile, cp, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import * as https from "node:https";
 import { promisify } from "node:util";
@@ -9,8 +9,8 @@ import { c as createTar, t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
-import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256, windowsExecutorObject } from "../../packages/launcher/src/configuration/component-manifest.mjs";
-import { acceptNpmUpdate, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
+import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { acceptNpmUpdate, verifyNpmGeneration, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
 import { scheduleComponentUpdate } from "../../packages/launcher/src/configuration/component-update-schedule.mjs";
 import { checkWindowsUpdate, readWindowsComponentInstallation, stageWindowsUpdate, validateWindowsUpdate } from "../../packages/launcher/src/configuration/windows-component-plan.mjs";
 import { installedUpdates } from "../../src/clients/electron/main/installed-updates.mjs";
@@ -71,12 +71,7 @@ test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发�
     }));
     await writeFile(path.join(runtime, "version.txt"), version);
     const source = path.join(workspace, "unsigned", version);
-    const manifest = await buildComponentRelease({ root, output: source, target, version, commit });
-    const archive = windowsExecutorObject(sha256(version));
-    await mkdir(path.join(source, "executors"), { recursive: true });
-    await writeFile(path.join(source, archive), version);
-    manifest.executor = { id: "windows-executor", archive, archive_sha256: sha256(version), archive_bytes: version.length };
-    await writeFile(path.join(source, "manifest.unsigned.json"), JSON.stringify(manifest));
+    await buildComponentRelease({ root, output: source, target, version, commit });
     return publishComponentRelease({ source, destination: origin, privateKey,
       channel: { name: edition.id, sequence, expiresAt: new Date(Date.now() + 60_000).toISOString() } });
   }
@@ -297,8 +292,12 @@ test.each(["stable", "insiders"])("npm registry %s 安装精确组件，Linux �
     const enabled = await enabledNpmRelease(backyardHome, entry, release);
     expect(enabled.manifest_sha256).toBe(next.signed.digest);
     expect(await readFile(path.join(newer, "web/index.html"), "utf8")).toBe("新版工作台");
-    await expect(access(older)).rejects.toHaveProperty("code", "ENOENT");
+    // 同一安装的上一代在清理下载缓存后仍可离线回退。
+    expect(await readFile(path.join(older, "web/index.html"), "utf8")).toBe("web/index.html");
     await expect(registry.candidate(release, enabled)).resolves.toBeNull();
+    expect(await verifyNpmGeneration(backyardHome, release)).toBe(older);
+    await writeFile(path.join(older, "web/index.html"), "已损坏");
+    await expect(verifyNpmGeneration(backyardHome, release)).rejects.toThrow("上一版组件损坏");
   } finally {
     await server.stop(true);
   }
@@ -413,7 +412,7 @@ test.each([
   ["chromium", "runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
   ["desktop-app", "runtime/desktop/resources/app.asar", "Backyard app"],
   ["electron-runtime", "runtime/desktop/backyard.exe", "Electron"],
-])("Windows 增量渠道只传输变更的 %s 组件及执行器", async (updatedRuntime, runtimeEntry, previousContents) => {
+])("Windows 增量渠道只传输变更的 %s 组件", async (updatedRuntime, runtimeEntry, previousContents) => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "staging");
   const previous = path.join(workspace, "previous");
@@ -423,7 +422,7 @@ test.each([
   const commit = "b".repeat(40);
   const manifestPath = path.join(previous, "manifest.unsigned.json");
   for (const [entry, content] of [
-    ["Backyard.exe", "launcher"], ["runtime/python/python.exe", "Python"], ["runtime/python/Lib/site-packages/package.py", "Dependency"],
+    ["Backyard.exe", "launcher"], ["BackyardDoctor.exe", "doctor"], ["runtime/python/python.exe", "Python"], ["runtime/python/Lib/site-packages/package.py", "Dependency"],
     ["runtime/node/node.exe", "Node"], ["runtime/chromium/chromium-1273/chrome-win64/chrome.exe", "Chromium"],
     ["runtime/runtime-manifest.json", JSON.stringify({ chromium_executable: "chromium\\chromium-1273\\chrome-win64\\chrome.exe" })],
     ["runtime/THIRD_PARTY_LICENSES.json", JSON.stringify({ node_runtime: { version: "22.17.0", abi: "127" } })],
@@ -491,16 +490,7 @@ test.each([
     else expect(component).toEqual(before);
   }
   const { privateKey } = generateKeyPairSync("ed25519");
-  // 只验签及下载准备，执行器在这个隔离测试中不运行。
-  const executor = Buffer.from("installer fixture");
-  const executorDigest = sha256(executor);
-  const executorObject = windowsExecutorObject(executorDigest);
-  await mkdir(path.join(rebuildOutput, "executors"));
-  await writeFile(path.join(rebuildOutput, executorObject), executor);
-  rebuilt.executor = {
-    id: "windows-executor", archive: executorObject, archive_sha256: executorDigest, archive_bytes: executor.length,
-  };
-  await writeFile(path.join(rebuildOutput, "manifest.unsigned.json"), JSON.stringify(rebuilt));
+  expect(rebuilt).not.toHaveProperty("executor");
   const source = path.join(workspace, "signed");
   const published = await publishComponentRelease({
     source: rebuildOutput, destination: source, privateKey: privateKey.export({ format: "pem", type: "pkcs8" }),
@@ -526,9 +516,9 @@ test.each([
   await expect(access(path.join(failed, "manifest.unsigned.json"))).rejects.toHaveProperty("code", "ENOENT");
 }, 30_000);
 
-async function verifyLocalChannel({ source, published, root, newer, rebuilt, workspace,
+async function verifyLocalChannel({ source, published, root: staging, newer, rebuilt, workspace,
   updatedRuntime, runtimeEntry, previousContents, rebuiltContents }) {
-  const paths = new Set(["channels/test.json", published.object, ...rebuilt.components.map(item => item.archive), rebuilt.executor.archive]);
+  const paths = new Set(["channels/test.json", published.object, ...rebuilt.components.map(item => item.archive)]);
   const requests = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -541,24 +531,30 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     },
   });
   try {
-    const trustFile = path.join(root, "runtime/.backyard-update-trust.json");
-    const record = path.join(root, "runtime/.backyard-components.ini");
-    const installation = [
-      "[installation]", "target=windows-x64", "protocol=1", `version=${newer.version}`, `commit=${newer.commit}`,
-      `generation={${randomUUID()}}`, "[sha256-v1]",
-      ...newer.components.map(component => `${component.id}=${component.content_sha256}`),
-    ].join("\n");
-    await writeFile(record, installation.replace("protocol=1", "protocol=2"));
-    async function trust(public_key) {
-      await writeFile(trustFile, JSON.stringify({
-        // 既有安装曾把镜像写进信任文件，当前地址选择不应读取这个字段。
-        protocol: 1, base_url: server.url.href, channel: "test", public_key,
-      }));
+    const root = path.join(workspace, "program files");
+    const backyardHome = path.join(workspace, "desktop-home");
+    const selection = path.join(root, "installation.json");
+    const state = { protocol: 2, home: backyardHome, edition: 'stable' };
+    async function install(manifest) {
+      const bytes = JSON.stringify(manifest);
+      state.current = { version: manifest.version, commit: manifest.commit, manifest_sha256: sha256(bytes) };
+      const versionRoot = path.join(root, 'versions', state.current.manifest_sha256);
+      await mkdir(versionRoot, { recursive: true });
+      await cp(staging, versionRoot, { recursive: true });
+      await writeFile(path.join(versionRoot, '.backyard-release.json'), bytes);
+      await writeFile(selection, JSON.stringify(state));
+      return versionRoot;
     }
-    await trust(published.publicKey);
     await expect(checkWindowsUpdate(root)).resolves.toEqual({ status: "offline-required" });
+    const versionRoot = await install(newer);
+    for (const executable of ['Backyard.exe', 'BackyardDoctor.exe']) {
+      await copyFile(path.join(staging, executable), path.join(root, executable));
+    }
+    async function trust(public_key, channel = 'test') {
+      state.trust = { protocol: 1, channel, public_key };
+      await writeFile(selection, JSON.stringify(state));
+    }
     expect(requests).toEqual([]);
-    await writeFile(record, installation);
     const wrong = generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" });
     await trust(wrong);
     await expect(checkWindowsUpdate(root, { source: server.url })).rejects.toThrow("发行签名无效");
@@ -567,43 +563,36 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const plan = await checkWindowsUpdate(root, { source: server.url });
     expect(plan).toMatchObject({ status: "available", installed: { version: newer.version }, manifest: { version: rebuilt.version } });
     expect(plan.required.map(({ id }) => id)).toEqual([updatedRuntime]);
-    if (updatedRuntime === "desktop-app") {
-      const splitRecord = await readFile(record, "utf8");
-      const { digest } = await inspectComponent(root, ["runtime/desktop"], "windows-x64");
-      const legacyRecord = splitRecord.split("\n")
-        .filter(line => !line.startsWith("desktop-app=") && !line.startsWith("electron-runtime="));
-      await writeFile(record, [...legacyRecord, `desktop=${digest}`].join("\n"));
-      const firstSplit = await checkWindowsUpdate(root, { source: server.url });
-      expect(firstSplit.required.map(({ id }) => id).sort()).toEqual(["desktop-app", "electron-runtime"]);
-      await writeFile(record, splitRecord);
-    }
+    state.skipped_digest = sha256(JSON.stringify(plan.manifest));
+    await writeFile(selection, JSON.stringify(state));
+    expect((await checkWindowsUpdate(root, { source: server.url, automatic: true })).status).toBe('skipped');
+    expect((await checkWindowsUpdate(root, { source: server.url })).status).toBe('available');
+    state.skipped_digest = null;
+    await writeFile(selection, JSON.stringify(state));
+    expect(plan.bytes).toBe(plan.required[0].archive_bytes);
     const changed = plan.required[0];
     const archive = path.join(source, changed.archive);
     const original = await readFile(archive);
     const broken = Buffer.from(original);
     broken[0] ^= 1;
     const cache = path.join(workspace, "download-cache");
+    await expect(stageWindowsUpdate({ ...plan, required: [{ ...changed, content_bytes: Number.MAX_SAFE_INTEGER }] },
+      cache)).rejects.toThrow('安装盘空间不足');
     try {
       await writeFile(archive, broken);
       await expect(stageWindowsUpdate(plan, cache)).rejects.toThrow("SHA-256");
     } finally {
       await writeFile(archive, original);
     }
-    const executorFile = path.join(source, plan.manifest.executor.archive);
-    const executor = await readFile(executorFile);
-    await writeFile(executorFile, Buffer.alloc(executor.length));
-    try {
-      await expect(stageWindowsUpdate(plan, cache)).rejects.toThrow("SHA-256");
-    } finally {
-      await writeFile(executorFile, executor);
-    }
+    const initial = await stageWindowsUpdate(plan, cache);
+    expect(initial.received).toBe(changed.archive_bytes);
     const oldPlan = path.join(cache, (plan.index.digest === "a".repeat(64) ? "b" : "a").repeat(64));
     await mkdir(oldPlan);
     const localInstaller = path.join(cache, "saved-installer.exe");
     await writeFile(localInstaller, "offline installer");
     const progress = [];
     const staged = await stageWindowsUpdate(plan, cache, { onProgress: sample => progress.push(sample) });
-    const transfer = { received: 0, planned: plan.manifest.executor.archive_bytes, reused: changed.archive_bytes };
+    const transfer = { received: 0, planned: 0, reused: changed.archive_bytes };
     expect(progress[0]).toEqual(transfer);
     expect(progress.at(-1)).toEqual({ ...transfer, received: transfer.planned });
     expect(staged.received).toBe(transfer.planned);
@@ -619,54 +608,33 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await writeVerifiedComponentArchive(createReadStream(cached), protectedCopy, changed);
     await extractComponent(protectedCopy, extracted, changed, plan.manifest.target);
     expect(await readFile(path.join(extracted, runtimeEntry), "utf8")).toBe(rebuiltContents);
-    expect(await readFile(path.join(root, runtimeEntry), "utf8")).toBe(previousContents);
+    expect(await readFile(path.join(versionRoot, runtimeEntry), "utf8")).toBe(previousContents);
     expect(requests.filter(file => file.startsWith("components/"))).toEqual([changed.archive, changed.archive]);
 
     if (updatedRuntime === 'workbench' && process.platform === 'linux') {
-      const backyardHome = path.join(workspace, 'prepare-home');
       const prepareCache = path.join(backyardHome, 'installations', 'windows-update');
-      const node = path.join(root, 'runtime', 'node', 'prepare-node');
       const systemRoot = path.join(workspace, 'system');
       const powershell = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-      const python = path.join(root, 'runtime', 'python', 'python.exe');
-      const previousPython = await readFile(python);
-      const application = path.join(root, 'runtime', 'application');
-      await mkdir(application, { recursive: true });
       await mkdir(path.dirname(powershell), { recursive: true });
       await writeFile(powershell, '#!/bin/sh\nprintf "%s" "$BACKYARD_TEST_REGISTRATION"\n', { mode: 0o700 });
-      await writeFile(path.join(root, 'runtime', '.backyard-install-home'), backyardHome, 'utf16le');
-      await copyFile(Bun.which('node'), node);
       const entry = path.resolve('packaging/installers/windows-apply-update.mjs');
-      const execute = promisify(execFile);
-      const env = { ...process.env, SystemRoot: systemRoot,
-        BACKYARD_TEST_REGISTRATION: JSON.stringify({ location: root, version: newer.version }) };
-      try {
-        await rm(python);
-        await writeFile(python, '#!/bin/sh\necho "来源版本未知" >&2\nexit 1\n', { mode: 0o700 });
-        const rejected = await stageWindowsUpdate(plan, prepareCache);
-        const rejectedRoot = path.join(root, '.backyard-updates', rejected.id);
-        await expect(execute(node, [entry, rejected.descriptor, '--prepare'], { env })).rejects.toThrow();
-        expect(await readFile(path.join(rejectedRoot, 'error.txt'), 'utf8')).toContain('来源版本未知');
-        await expect(access(path.join(rejectedRoot, 'receipt-plan.json'))).rejects.toHaveProperty('code', 'ENOENT');
-
-        await writeFile(python, '#!/bin/sh\necho \'{"read_only":true,"upgrade_required":false}\'\n');
-        const prepared = await stageWindowsUpdate(plan, prepareCache);
-        const runRoot = path.join(root, '.backyard-updates', prepared.id);
-        await execute(node, [entry, prepared.descriptor, '--prepare'], { env });
-        await expect(access(rejectedRoot)).rejects.toHaveProperty('code', 'ENOENT');
-        expect(JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8')))
-          .toMatchObject({ id: prepared.id, backyardHome, to: rebuilt.version });
-        expect(await readFile(path.join(runRoot, 'payload', runtimeEntry), 'utf8')).toBe(rebuiltContents);
-        expect(await readFile(path.join(root, runtimeEntry), 'utf8')).toBe(previousContents);
-        await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
-        await expect(execute(node, [entry, prepared.descriptor, '--restart'], { env })).rejects.toThrow();
-        expect(await readFile(path.join(runRoot, 'error.txt'), 'utf8')).toContain('无法启动更新安装器');
-        await expect(access(path.join(runRoot, 'transaction.ini'))).rejects.toHaveProperty('code', 'ENOENT');
-      } finally {
-        await rm(node);
-        await rm(python);
-        await writeFile(python, previousPython);
-      }
+      const prepared = await stageWindowsUpdate(plan, prepareCache);
+      const runRoot = path.join(root, '.backyard-updates', prepared.id);
+      const execute = () => promisify(execFile)(Bun.which('node'), [entry, prepared.descriptor, '--prepare', root], {
+        env: { ...process.env, SystemRoot: systemRoot, BACKYARD_TEST_REGISTRATION: root },
+      });
+      // 使用不可执行的 Python 占位文件，准备程序不依赖业务预检。
+      await execute();
+      await execute();
+      const receipt = JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8'));
+      expect(receipt).toMatchObject({ id: prepared.id, home: backyardHome, to: rebuilt.version });
+      const target = path.join(root, 'versions', receipt.digest);
+      expect(await readFile(path.join(target, runtimeEntry), 'utf8')).toBe(rebuiltContents);
+      expect(await readFile(path.join(versionRoot, runtimeEntry), 'utf8')).toBe(previousContents);
+      const shared = 'runtime/python/python.exe';
+      expect((await stat(path.join(target, shared))).ino).toEqual((await stat(path.join(versionRoot, shared))).ino);
+      expect(JSON.parse(await readFile(selection, 'utf8')).current).toEqual(state.current);
+      await rm(prepareCache, { recursive: true });
     }
 
     const tooltips = [];
@@ -676,10 +644,11 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const allowPreparation = Promise.withResolvers();
     let rejectPreparation = false;
     const legacy = installedUpdates({
-      installRoot: root, backyardHome: path.join(workspace, "desktop-home"), userInstall: false,
+      installRoot: path.join(workspace, 'system-install'), backyardHome: path.join(workspace, "desktop-home"), userInstall: false,
       getWindow: () => null, tray: { isDestroyed: () => true }, dialog: {},
     });
     const beforeLegacyCheck = requests.length;
+    expect(await legacy.installation()).toMatchObject({ status: 'unsupported', error: expect.stringContaining('Windows 设置') });
     await legacy.check();
     await legacy.download();
     expect(legacy.state).toMatchObject({ phase: "idle", error: expect.stringContaining("当前用户的安装登记") });
@@ -689,20 +658,30 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
       getWindow: () => null,
       tray: { isDestroyed: () => false, setToolTip: message => tooltips.push(message) },
       dialog: { showMessageBox: async prompt => { prompts.push(prompt); return { response: 1 }; } },
-      executeInstaller: async (executable, [command, descriptor, mode]) => {
+      executeLauncher: async (executable, [command, descriptor, mode]) => {
         expect(executable).toBe(path.join(root, 'Backyard.exe'));
         expect(command).toBe('--request-component-update');
-        expect(JSON.parse(await readFile(descriptor, 'utf8')).manifest).toBeTruthy();
+        if (mode === '--prepare-rollback') {
+          expect(descriptor).toBe(`${(await updates.installation()).operation}:${newer.version}`);
+          return { stdout: '', stderr: '' };
+        }
+        if (mode === '--rollback') {
+          expect(descriptor).toBe((await updates.installation()).operation);
+          throw new Error('原生引导程序拒绝回退');
+        }
+        const id = mode === '--prepare' ? path.basename(descriptor).slice(5, -5) : descriptor;
+        const runRoot = path.join(root, '.backyard-updates', id);
+        await mkdir(runRoot, { recursive: true });
+        if (mode === '--prepare') expect(JSON.parse(await readFile(descriptor, 'utf8')).manifest).toBeTruthy();
         actions.push(mode);
         if (mode === '--prepare' && !rejectPreparation) {
           preparing.resolve();
           await allowPreparation.promise;
+          await writeFile(path.join(runRoot, 'receipt-plan.json'), JSON.stringify({ id, to: rebuilt.version }));
           return { stdout: '', stderr: '' };
         }
-        const runRoot = path.join(root, '.backyard-updates', path.basename(descriptor).slice(5, -5));
-        await mkdir(runRoot, { recursive: true });
         await writeFile(path.join(runRoot, 'error.txt'),
-          mode === '--prepare' ? '只读升级预检失败' : '准备后原安装已变化');
+          mode === '--prepare' ? '候选组件校验失败' : '准备后原安装已变化');
         throw new Error('原生引导程序拒绝切换');
       },
     });
@@ -718,7 +697,7 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await updates.check(true);
     expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("发行签名无效"), backgroundError: true });
     await trust(published.publicKey);
-    await writeFile(record, installation.replace(`version=${newer.version}`, "version=0.0.61"));
+    await install({ ...newer, version: '0.0.61' });
     const beforeOlderChannel = requests.length;
     expect(await updates.check(true)).toBe(true);
     expect(await updates.check()).toBe(true);
@@ -730,9 +709,11 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     expect(requests.slice(beforeOlderChannel)).toEqual(["channels/test.json", "channels/test.json"]);
     await expect(validateWindowsUpdate(await readWindowsComponentInstallation(root), plan.indexBytes, plan.manifestBytes))
       .rejects.toThrow("拒绝从 0.0.61 降级到 0.0.60");
-    await writeFile(record, installation);
+    await install(newer);
     await updates.check();
     expect(updates.state).toMatchObject({ phase: "available", release: { bytes: plan.bytes } });
+    const checked = await updates.installation();
+    expect(checked.operation).toMatch(/^[a-f0-9-]{36}$/);
     const interrupted = updates.download();
     updates.cancel();
     await interrupted;
@@ -740,18 +721,20 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     const preparingDownload = updates.download();
     await preparing.promise;
     expect(updates.state.phase).toBe('preparing');
+    expect((await updates.installation()).operation).toBe(checked.operation);
     expect(await updates.restart()).toBe(false);
     expect(prompts).toHaveLength(0);
     expect(actions).toEqual(['--prepare']);
     allowPreparation.resolve();
     await preparingDownload;
+    expect((await updates.installation()).operation).toBe(checked.operation);
     expect(updates.state.phase).toBe("ready");
     expect(tooltips.at(-1)).toBe("Backyard · 更新已准备好");
     expect(prompts).toHaveLength(0);
     updates.menu.click();
     expect(prompts[0]).toMatchObject({ message: `Backyard ${rebuilt.version} 更新已准备好`, buttons: ['立即重启', '稍后'] });
     const progressStates = mainStates.filter(state => state.phase === "downloading" && state.progress);
-    const bytes = changed.archive_bytes + plan.manifest.executor.archive_bytes;
+    const bytes = changed.archive_bytes;
     expect(progressStates.at(-1)?.progress).toEqual({ received: bytes, planned: bytes, reused: 0 });
     expect(tooltips).toContain(`Backyard ${rebuilt.version} 下载中（100%）`);
     const beforeRefresh = requests.length;
@@ -762,18 +745,22 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await updates.check(true);
     expect(updates.state).toMatchObject({ phase: "ready", error: expect.stringContaining("发行签名无效") });
     await trust(published.publicKey);
-    const registration = await readFile(record, "utf8");
-    await writeFile(record, registration.replace(/generation=.+/, `generation={${randomUUID()}}`));
+    await install({ ...newer, commit: 'e'.repeat(40) });
     await updates.check(true);
     expect(updates.state.phase).toBe("available");
     await updates.download();
     await updates.restart();
     expect(actions).toEqual(['--prepare', '--prepare', '--restart']);
     expect(updates.state).toEqual({ phase: 'idle', error: '准备后原安装已变化' });
+    state.previous = { version: newer.version, commit: newer.commit, manifest_sha256: sha256(JSON.stringify(newer)) };
+    await writeFile(selection, JSON.stringify(state));
+    const beforeRollback = await updates.installation();
+    await expect(updates.rollback(newer.version)).rejects.toThrow('原生引导程序拒绝回退');
+    expect(await updates.installation()).toEqual(beforeRollback);
     const accepted = { sequence: plan.index.sequence, digest: plan.index.digest };
     await mkdir(path.join(root, ".backyard-updates"), { recursive: true });
-    const acceptedFile = path.join(root, ".backyard-updates", "accepted.json");
-    await writeFile(acceptedFile, JSON.stringify(accepted));
+    state.accepted = accepted;
+    await trust(published.publicKey);
     expect(await updates.setSource(new URL("mirror", server.url).href))
       .toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: new URL("mirror/", server.url).href });
     expect(updates.state.phase).toBe("idle");
@@ -782,14 +769,13 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     await expect(updates.setSource(null)).rejects.toThrow("更新操作正在执行");
     await pending;
     expect(updates.state.phase).toBe("ready");
-    expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
+    expect(JSON.parse(await readFile(selection, "utf8")).accepted).toEqual(accepted);
     rejectPreparation = true;
     await updates.setSource(server.url.href);
     await updates.check(true);
     await updates.download(true);
-    expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('只读升级预检失败'), backgroundError: true });
-    await writeFile(trustFile, JSON.stringify({ protocol: 1, edition: "insiders", channel: "insiders",
-      base_url: server.url.href, public_key: published.publicKey }));
+    expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('候选组件校验失败'), backgroundError: true });
+    await trust(published.publicKey, 'insiders');
     expect(await updates.setSource(null)).toEqual({ defaultUrl: null, sourceUrl: null });
     const beforeDefault = requests.length;
     const download = spyOn(https, "get").mockImplementation(() => { throw new Error("隔离测试停止外部请求"); });
@@ -808,12 +794,10 @@ async function verifyLocalChannel({ source, published, root, newer, rebuilt, wor
     } finally {
       download.mockRestore();
     }
-    expect(JSON.parse(await readFile(acceptedFile, "utf8"))).toEqual(accepted);
+    expect(JSON.parse(await readFile(selection, "utf8")).accepted).toEqual(accepted);
     expect(auxiliaryStates).toEqual(mainStates);
     disposeAuxiliary();
     disposeMain();
-    await rm(trustFile);
-    await rm(record);
   } finally {
     server.stop(true);
   }

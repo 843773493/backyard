@@ -33,11 +33,6 @@ export function componentObject(digest) {
   return `components/${digest}.tar.gz`;
 }
 
-export function windowsExecutorObject(digest) {
-  if (!digestPattern.test(digest)) throw new Error("Windows 更新执行器 SHA-256 无效");
-  return `executors/${digest}.exe`;
-}
-
 export function manifestObject(target, version, digest) {
   if (!Object.hasOwn(componentTargets, target) || !versionPattern.test(version) || !digestPattern.test(digest)) {
     throw new Error("固定版本清单地址无效");
@@ -143,12 +138,7 @@ export function readComponentManifest(manifest, target, version, edition) {
     }
   }
   if (installed.size !== paths.length) throw new Error("组件安装路径重复");
-  if (manifest.executor !== undefined && (target !== "windows-x64" ||
-      manifest.executor.id !== "windows-executor" ||
-      !Number.isSafeInteger(manifest.executor.archive_bytes) || manifest.executor.archive_bytes < 1 ||
-      manifest.executor.archive !== windowsExecutorObject(manifest.executor.archive_sha256))) {
-    throw new Error("Windows 更新执行器声明无效");
-  }
+  if (manifest.executor !== undefined) throw new Error("组件清单不再接受在线安装执行器");
   return manifest;
 }
 

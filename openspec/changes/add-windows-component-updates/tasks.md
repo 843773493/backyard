@@ -1,3 +1,5 @@
+> 第 1 至 8 节记录原交付范围和已执行验收。按用户要求，本轮跳过 7.4、7.6、8.4 的正式发布验收，保留隔离实测证据，跳过项不计入通过数。正式发布仍需另行授权。涉及 Windows 原位替换、NSIS 在线执行器、Web 入口限制、业务预检及就绪回执的已勾选项只代表当时的实现。新合同的实施和验收以第 9 至 13 节为准，历史证据不计入新验收。
+
 ## 1. 组件清单与发布
 
 - [x] 1.1 从各目标的最终组装目录统一生成组件清单与独立归档。将随版本更新的 SDK 归到应用组件，核对同平台的 Python、Node、Chromium 的相同内容跨构建仍命中摘要。
@@ -28,7 +30,12 @@
   - 真实 Workbench／Gateway 复用 Electron 更新桥接口验证了帮助菜单、标题栏先显示预算再下载、进度、取消、安装反馈和普通 Web 无更新入口。明暗浮层各检查 10 项文字对比度，均无告警（`workbench-update-probe-r8.log`）。桌面更新控制器复用真实签名 HTTP 源，同时观察托盘和两位订阅者，核对真实字节、错钥、取消和重试（`windows-component-controller-r1.log`）。原生 Windows 的跨窗口升级操作和实际安装由 5.8 验收。
 
 - [x] 3.4 拆分后台准备和重启切换，验签、解包及只读预检完成后才发布就绪。签名组件测试覆盖准备失败、旧程序保持可用和重启交接失败，NSIS 装具覆盖桌面拒绝退出及失败回执。
-- [ ] 3.5 在原生 Windows 核对帮助菜单、管理菜单、标题栏和托盘。覆盖后台查到最新版、手动检查只在发起入口提示且重开窗口不重放、准备好后无需弹窗即可从更新入口重启。完成更新并读取既有会话，覆盖旧系统级安装的离线提示。
+- [x] 3.5 在原生 Windows 核对帮助菜单、管理菜单、标题栏和托盘。覆盖后台查到最新版、手动检查只在发起入口提示且重开窗口不重放、准备好后无需弹窗即可从更新入口重启。完成更新并读取既有会话，覆盖旧系统级安装的离线提示。
+  - `win-h-current.oDdS.log` 在两个原生工作台中仅操作窗口收到最新版提示。`win-h-reopen.wTWl.log` 确认新窗口未重放，准备后直接重启及会话复验见 11.1。
+  - `win-tray-native.NqYj.log` 在 hyf_win 的交互用户下用随包 Electron 创建真实 Tray 与 Menu。用菜单项的 click 驱动真实控制器并拦截系统消息框。1.0.19 后台和手动检查均返回当前版本，两名观察者只收 checking/idle，托盘手动操作仅一次提示，晚订阅零重放。无用户安装登记的视图和托盘均提示先手动卸载旧程序。
+  - `update-suite-post.lbz8.log` 275 通过，包含无用户安装记录时直接打开更新视图，提示系统级旧版从 Windows 设置卸载并保留 Home。`electron-legacy.pkZl.log` 类型检查通过。
+  - `win-mirror-f.dxB2.log` 记录 05:59:35 UTC 的定时请求，`win-c-autostatus.piRE.log` 和 `win-c-preparing.yRiJ.log` 分别记录检查及标题栏准备状态，两个阶段均无打开的对话框。
+  - `win-c-help.N8Vd.log` 与 `win-c-manage.WkR5.log` 已在 Windows 实际菜单确认检查入口。
 
 ## 4. Linux x64 GNU npm 安装与启用
 
@@ -73,7 +80,7 @@
 - [x] 6.5 在原生 Windows 的非管理员账户用两个真实桌面候选及独立签名渠道验收默认首装和自定义盘静默更新。自定义程序和 Home 分开，从渠道自动下载，正常退出后无 UAC 原位应用；核对快捷方式、实际执行路径、原 Home、会话、下载与解包、原进程释放及新工作台就绪。覆盖不可写目录、可回退失败和 Home 保留，记录安装与事务日志。
   - 隔离 Windows 标准账户在 `Q:\Custom Programs\Backyard` 首装 0.0.85，并使用独立的 C 盘 Home。20:09:53 UTC 启动后，20:15:28 首次自动检查并下载 0.0.86，仅获取应用、桌面、Workbench 和执行器，共 374168443 字节。从托盘退出后，执行器在 Q 盘准备候选，未出现 UAC。旧 Backend 报告 ASGI 关闭完成，Gateway 仍未在 8 秒内等到整组退出。安装器中止替换并重启 0.0.85，原工作区和会话可读。证据见 `windows-native-user-qa/` 下的 `automatic-origin.log`、`guest-stop-trace.log`、`guest-trial-evidence.log` 和 `guest-recovered-session.json`。
 
-  - 原生重试进入新版试启动。配置初始化失败后，候选桌面等待用户关闭错误弹窗，自动更新回滚也只等待其退出，Restart Manager 最终仍报告占用。见 `guest-trial-startup-error.mXzi1O.png` 和 `guest-trial-cutover.qugz33.ps1.log`。桌面现通过原事务回执报告试启动错误并退出，回滚复用安装退出请求。Electron 类型检查及安装装具 17 项通过，含实际 NSIS 编译和失败回执（`windows-trial-failure.mHSBOj.log`）。修复后升级仍待原生验证。
+  - 原生重试进入新版试启动。配置初始化失败后，候选桌面等待用户关闭错误弹窗，自动更新回滚也只等待其退出，Restart Manager 最终仍报告占用。见 `guest-trial-startup-error.mXzi1O.png` 和 `guest-trial-cutover.qugz33.ps1.log`。桌面现通过原事务回执报告试启动错误并退出，回滚复用安装退出请求。Electron 类型检查及安装装具 17 项通过，含实际 NSIS 编译和失败回执（`windows-trial-failure.mHSBOj.log`）。修复后的原生切换证据见 11.1。
 
   - 试启动原始错误为旧 Gateway 代次仍在运行。Windows 现场记录的 PID 已由 `svchost.exe` 复用，其启动时间晚于原代次登记。启动预检与离线提交共用代次存活判定，保留对实际存活旧代的阻断。27 项定向测试通过（`gateway-reused-pid-r2.7Sv2hq.log`）。修复随隔离候选 0.0.87（`bd268ef8d`）构建，原生在线更新验收待完成。
 
@@ -93,15 +100,129 @@
 - [x] 7.1 Windows 桌面本机设置可保存及恢复下载地址，保留原公钥、渠道和防降级记录。覆盖换源后的合法下载、旧序号拒绝和 Windows 下载期间的变更互斥。
 - [x] 7.2 GitHub 发布为 Windows 桌面版准备签名索引及附件，经 Draft 完成后公开。验签后下载使用固定版本标签。
 - [x] 7.3 固定 release 工作区提供 Windows 桌面内网镜像入口。隔离验证原签名字节、完整包切换和旧完整包清理。
-- [ ] 7.4 首个带组件附件的正式 GitHub Release 发布后，通过实际地址运行镜像，并从正式 Windows 安装验证恢复默认地址、跨源检查和安装。当前 GitHub Latest 接口返回 404。
+- **7.4 本轮跳过**　首个带组件附件的正式 GitHub Release 发布后，通过实际地址运行镜像，并从正式 Windows 安装验证恢复默认地址、跨源检查和安装。
+  - `candidate-gh.mEGQ.log` 复查 GitHub Latest 返回 HTTP 404，`candidate-list.jjS7.log` 的发布登记为空。尚无经用户验收并获准发布的固定候选。
 
 - [x] 7.5 两个平台的 npm 组件经 registry 分发。Linux 由内置 npm CLI 检查 `latest`，验证签名和序号并复用未变组件。使用隔离 registry 和真实 npm CLI 验证精确安装及准备，切换新版只取得变更组件。
-- [ ] 7.6 从正式 Windows 原生候选复验 npm registry 首装和 `npm update` 后重启。
+- **7.6 本轮跳过**　从正式 Windows 原生候选复验 npm registry 首装和 `npm update` 后重启。
+  - `hyf_win` 非提权用户在独立 npm prefix、Home 和回环 registry 上安装 Insiders 1.0.11，在旧进程 40116 运行时执行 `npm update -g` 升至 1.0.15。`win-npm-b-pinned.x8lv.log` 记录选用新版、运行旧版，重启后 `win-npm-final-d.Fp2v.log` 为 1.0.15 ready，`win-npm-verify-d.7BgO.log` 中 PID 8976 读取原会话 `ses_01a2a172d6c17753b016576d6d47e9c3`。`win-npm-stop-d.ifVh.log` 退出 0。仍缺正式候选。
 
 ## 8. Insiders 与手动正式发布
 
 - [x] 8.1 在同一打包入口生成独立 Insiders 安装身份、默认 Home、运行端口、npm 包和 Windows 更新信任。
 - [x] 8.2 复用组件签名、npm 发布和镜像入口，核对同一候选的原生产物后准备 Insiders 源，显式选择时发布测试 npm 包。
 - [x] 8.3 正式 GitHub 工作流从 `main` 按人工指定的 SHA 创建固定发布分支，两个原生构建和标签使用同一提交，沿受保护环境签发并发布。
-- [ ] 8.4 使用实际 Windows Insiders 安装版、npm 测试包和内网镜像走完跨版本更新；从 GitHub 对已验收候选实际执行正式发布。
+- **8.4 本轮跳过正式发布**　保留 Windows Insiders 安装版、npm 测试包和内网镜像的跨版本更新证据，未从 GitHub 执行正式发布。
+  - Windows 独立 QA 安装与 npm 测试包已分别跨版，见 11.1 和 7.6。测试签名仅用于隔离镜像，正式发布未获授权。
 - [x] 8.5 正式工作流保留两平台打包产物，由托管 Ubuntu 签发。通过本地 Insiders 入口复验末尾桌面组件签发失败后保留原始包和原镜像，且可复用已构建产物完成签发。
+  - `ci-release-check.i85K.log` 本地 5 文件 51 项通过，覆盖打包入口、缓存、发布资产、失败重试和镜像。GitHub 发布命令使用测试替身，未发布。
+
+## 9. 稳定入口与共用版本切换
+
+- [x] 9.1 核对已验收发布来源、候选提交、安装协议和签名清单。明确旧布局进入新布局的完整包路径、协议不匹配提示与失败恢复，在缺少基线时使用隔离候选记录实验结果。
+  - `bun run release:policy list` 无已验收来源。隔离 Linux npm A/B/C 为 `739b1c8fc`、`bef9a4388`、`0b49f56a3`，仅实验签名。Windows 安装记录 protocol 2，npm 选择随组件协议 1。无已验证来源的旧布局不在线覆盖，保留程序与 Home，需用支持该来源的完整包或卸载旧程序后按用户安装。
+- [x] 9.2 把已有 Launcher 的组件准备、版本选择、互斥、提交和中断恢复收敛为共享实现。按原安装协议登记版本选择格式及所属 owner，区分 Windows 桌面与 Linux npm 的就绪条件。
+  - 两端均使用 `installation-selection.mjs` 提交选择和记录拒绝。Windows 由安装互斥与 Electron 试启动回执结算，Linux 由 Launcher 准入锁、试启动进程和原址只读维护页结算。`update-suite.cPmP.log` 共 275 通过，Linux 提交两侧真实中断见 13.3，Windows 选择记录恢复见 9.4。
+- [x] 9.3 Windows 在实际安装盘组装独立版本，复用不可变组件。让启动器、CLI、快捷方式、通知、诊断及卸载统一定位本机安装和已提交代，覆盖自定义盘、独立 Home、正式版与 Insiders。
+  - `win-native-real.254M.log` 复现 Windows PowerShell 默认代码页破坏中文路径。`win-nsis-diag.cQbl.log` 另复现 nsExec 退出码 0 但标准输出为空。路径查询改用 UTF-8，安装器从私有临时目录独占新建的 UTF-16LE 回执读取当前代摘要。`win-digest-negative.poR7.log` 在 hyf_win 的「测试 Launcher」目录核对真实进程 PID、C 和 Node 入口，编译运行模板中的升级、卸载共用宏，两者定位同一代，缺少目标 Node 或预置有效旧回执均拒绝。此轮只执行版本定位，完整安装包验收见 9.5 的在先构建。
+  - `win-t-remove.MTE5.log` 实测卸载 QAST01，核对快捷方式、程序文件、版本、暂存和 HKCU 卸载记录移除，Home 保留。`win-t-unmap.B0bH.log` 复核盘符目标及专属标识后撤销 Q 映射。同期 Insiders 仍在独立事务中。
+  - `win-t-full.Uzqb.log` 安装 1.0.24（`7776ff9b2627`），`win-t-toast-link.EeRc.log` 触发一次真实通知后复核 QAST01 的 AppID、CLSID、快捷方式与 COM 命令行，两条均指向 `Q:\Custom Programs\Backyard QAST01\Backyard.exe`，保留托盘与显示窗口参数。
+  - `win-s-full.Fnss.log`、`win-s-links.UVie.log` 和 `win-s-doctor.SwGL.log` 在同一台 Windows 的独立 stable 测试环境验证 1.0.23，安装于 `Q:\Custom Programs\Backyard QAST01`，Home 为 `.bkyd-qast01`。Q 是测试子目录的临时逻辑盘，机器只有一块物理盘。`win-s-toast-link.XpSn.log`、`win-s-toast-reg.r5Oe.log` 暴露 Electron 异步注册覆盖了快捷方式和 COM 启动路径。
+  - `win-g-links.VU2A.log` 在同版修复后实读用户桌面、开始菜单与 Doctor 的快捷方式目标和参数，三个入口均在独立安装根，注册版本与提交版本同为 1.0.18。
+  - `win-back-doctor.8ZkR.log` 在 1.0.17 → 1.0.14 后核对了同一 HKCU 卸载目录和版本、Doctor 和 CLI 两个入口。
+  - `win-f-doctor.CJpb.log` 在故意提供错误环境 Home 时，`BackyardDoctor.exe` 与 `Backyard.exe doctor --json` 均识别安装登记的 QA Home 和已提交 1.0.17。早期实验 1.0.14 的切换进程未刷新卸载版本，现将此投影放在安装选择提交与中断恢复入口。
+- [x] 9.4 由独立 Launcher 切换进程复用已有退出和占用检查，处理保存否决、任务忙、无锁、外来实例、并发切换及断电重入。用提交前后两处中断验证重复启动结果。
+  - `win-watch.ucIc.log` 记录真实切换时旧桌面 33340 和两个业务监听均已释放，`win-watch.IZZO.log` 记录新桌面 27992。提交两侧中断分别在 Windows 选择层与 Linux 真实进程复测，见 13.3。
+  - `win-native-test.fqpu.log` 在 hyf_win 运行 Windows 选择与恢复测试，6 通过。`busy-gateway.OwkY.log` 真实双挂载中另一工作区有活动任务时拒绝停机，两边均继续接单。任务完成后保留实时订阅仍可停机。
+  - `launcher-recovery.eE2X.log` 用独立目录覆盖提交前、提交后、写入 pending 尚未发布试启动凭据、关闭请求中断、保存否决及重复恢复。`windows-next.aYIW.log` 覆盖无锁、异主、否决与持有进程。Windows 真实切换和故障回退见 11.1。
+- [x] 9.5 将 Windows 在线切换迁出 NSIS。迁齐签名清单、打包、发布、内网镜像、下载预算和维护入口，移除专用在线执行器及原位切换分支，复验完整 EXE 首装、同版修复、升级和卸载。
+  - `win-unicode-actual.SZjE.log` 复现 Electron 把 app.asar 当虚拟目录，导致 138 字节的变化预计下载 440 字节。按物理文件校验后，`win-digest-actual.9I6D.log` 的 1.0.2 → 1.0.3 小型签名样本只传输 Workbench，预计和实收均为 138 字节。损坏暂存文件再请求重启，停机前拒绝，原选择不变。
+  - `desktop-package-before.bfsQ.log` 复现旧打包测试仍访问已移除的 executor。改为核对应用组件包含 Launcher 和实际生成的更新程序，`desktop-package-now.ulFa.log` 5 项通过。使用本机 NSIS 构建，Electron 下载和平台 bundle 为替身。
+  - `win-t-stop.oBAT.log` 与 `win-t-remove.MTE5.log` 记录稳定入口退出后原生 NSIS 卸载 1.0.24 返回 0，保留独立 Home，配合首次安装、同版修复、升级完成完整包验收。
+  - `win-repair-g.IGmC.log` 在原目录重新执行同一 1.0.18 完整包，保留 previous=1.0.14。`win-g-session.S7gd.log` 经 Gateway 41268 读到最初创建的同一会话。
+  - `win-full-g.Vg6q.log` 记录原目录离线完整 EXE 从 1.0.14 升到 1.0.18，HKCU 登记同步，previous=1.0.14，pending 为空。
+  - `hyf_win` 用户级隔离安装 `Backyard QA01A2`，自定义目录 `%LOCALAPPDATA%\bqa01` 和独立 Home `%USERPROFILE%\.bkyd-qa01a2`。修复重复扫描和长时间解包缺少进度导致的两处超时后，离线包 `3030294e5c70…` 首装 1.0.10（`6a7d16a939ca`）通过，见 `win-rebuild-a3.k907.log`、`win-setup-a3.rh5X.log`。
+- [x] 9.6 按安装引用回收程序、组件和暂存。验证 A → B → C 只留 C 和 B，C 失败保留 B 和 A，回收避开在用资产；核对共享字节、峰值空间和下载缓存清理。
+  - `win-k-assets.VjCM.log`、`win-k-used.R5Fy.log` 确认失败后只有 1.0.21 与 1.0.20 两个版本目录，Node 硬链接数从 3 降到 2。保留这一计划可重试的 210,762,781 字节归档与描述，未提交失败候选。成功提交清空下载缓存见 1.0.17。卸载后已移除本次测试归档。
+  - `win-k-peak2.ham8.log` 记录 1.0.20、1.0.21 和准备中的 1.0.22 同时存在，Node 三个硬链接。按组件内容去重计 3,660,717,719 字节，加归档和计划共 3,871,480,500 字节。该数值为准备末期的内容字节，不含 NTFS 元数据和分配取整。
+  - `win-f-cache.hk7j.log` 记录 1.0.10 → 1.0.14 → 1.0.17 后只剩后两代，下载缓存 0，Node 硬链接数 2，本次新增 713717429 字节，共享 1519543350 字节。失败场景的保留与回收见 1.0.22 记录。
+  - `win-c-assets.P3sc.log` 记录 1.0.10 → 1.0.14 的新增 713714643 字节，下载 210740539 字节，复用 1519543350 字节，Node 硬链接数 2。此版提交后仍有一份下载缓存，调整为清理完成再销毁试启动窗口。`update-suite-recheck.OZGs.log` 覆盖下载前空间不足时零归档请求、缓存命中及安装盘复核。
+
+## 10. 桌面试启动、持续更新与用户回退
+
+- [x] 10.1 从真实 Workbench 复用「软件更新」页和受信 IPC，在试启动中验证本机更新入口、版本、来源与状态。禁止连接业务后台、迁移、恢复业务标签、改写用户视图或请求发布源。覆盖断网、未设置镜像和无工作区。
+  - `win-trial-g.ndiz.log` 使用随包 Electron、preload、实际维护页与只读 Launcher，1.0.18 试启 PID 42708 成功，Home 内无业务配置或状态。`win-f-offline.ouHP.log` 在三个组件下载后关闭源。
+  - `win-a-check.l3wi.log` 留存未配置更新源和未初始化工作区时的真实试启动回执，PID 16224，事务 `0958fb3a-7d5d-4c87-a868-9273a0d59a26`。静默安装结算后无业务端口。普通启动另由 `win-a-open.iuTn.log`、`win-cdp.Cfib.log` 和 `win-a-page2.q03o.log` 核对原生工作台与更新页。
+- [x] 10.2 将桌面试启动回执绑定原用户、Home、安装、事务、目标清单和实际进程。验证白屏、桥损坏、页面不可用、超时与错误回执均无法提交，候选退出后恢复原版。
+  - `win-trial-h.0HSh.log` 在 1.0.19 复验先读 Launcher 再开维护页，真实启动 13.486 秒，损坏的 Launcher 在 2.198 秒内退出 1，安装选择不变。
+  - `win-trial-g.ndiz.log` 在 1.0.18 实际进程验证错误回执无法提交，更新入口损坏、缺页、断桥和白屏全部退出 1，保留原选择。`win-bind-again.KPy6.log` 10 通过，包含 Home、回执路径、清单和索引身份替换被拒绝。
+  - `win-trials.34hr.log` 在独立解包目录运行实际 Windows Electron。正常回执 PID 39040，缺页 PID 28600 退出 1，断桥及白屏 PID 42764、14988 均在约 76 秒退出 1，失败后原选择仍为 1.0.10。上述故障注入单独检验试启动，不替代 11.1 的完整签名切换。
+- [x] 10.3 从 Windows 程序准备、试启动和回退流程中移除正向数据迁移预检、首次迁移写入标志及业务就绪门槛。提交后再进入普通启动，保留业务 owner 的版本核对、备份、按需迁移及原诊断。
+  - `win-setup-a3.rh5X.log`、`win-a-check.l3wi.log` 验证未初始化 Home 的桌面先提交，普通启动后再经 Gateway 建立会话。`backend.0XeB.log` 验证迁移入口，`win-transaction.qhsD.log` 10 通过，离线包在提交前保留原更新信任。
+- [x] 10.4 在原更新页区分当前程序、后台状态和实际错误。实现重试后台及连接恢复，核对多个窗口并发重试、后台从未启动、迁移中断后仍能换源和安装修复版。
+  - `win-t-failed.WuAX.log` 使用未完成迁移复现冷启动故障。`win-t-dual-retry.XGCy.log` 双窗口同时重试；`win-t-connection.d3Nz.log` 一次 Gateway 启动、一次工作区启动和两条 WS 连接。`win-t-recovered2.rqs9.log` 两个原窗口重读目录均 200，`win-t-old.c71L.log` 原会话可读，`win-t-new.QhUX.log` 新建一次，`win-t-lists.eNR1.log` 两个原窗口的会话树均从一条同步为两条。
+  - `win-h-ready-i4.nsfL.log`、`win-h-click-i` 在迁移故障下准备并触发重启，`win-h-to-i.Z9hH.log` 提交 1.0.20。独立的中断恢复测试 `win-s-dual-retry`、`win-s-recovered`、`win-s-read` 暴露后端可读、窗口仍停在首次错误的问题，已接入后台恢复事件重读导航。
+  - `win-h-page.88cd.log`、`win-h-missing.Al4F.log` 在无可用业务后台时仍显示实际 SQL 错误。`win-h-retry-main.rdEC.log` 两个原生窗口同时重试，`win-h-pre-dual` 与 `win-h-retry-count.IK5j.log` 记录只多一份备份，原库未改。`win-h-sources.CG2o.log` 从故障页面切换回环镜像地址并恢复。
+- [x] 10.5 允许在原更新页确认回退上一版。由原 owner 提供兼容结果，停写后复核，覆盖兼容、延迟迁移、升级后新增数据、迁移未完成和兼容性未知。验证只切程序、回退试启动失败恢复当前版。
+  - `ci-launcher.ZESE.log` 3 文件 21 项通过，`ci-launcher-types.v90C.log` Electron 类型检查通过。桌面更新和回退共用同一 Launcher 调用。`win-digest-sync.4Lcb.log` 的隔离快照 `13e652d29b69` 在 hyf_win 用 Electron 45.1.0 的 Node 模式、真实 C 入口及随版 worker 复验。回退 1.0.2 → 1.0.1 的两阶段身份一致，缺启动器时返回 ENOENT，注入 worker 故障时读到原错误，两次均恢复原状态（`win-digest-negative.poR7.log`）。完整 GUI 切换使用下列在先构建。
+  - `win-t-rollback.c6Ha.log` 从软件更新确认回退；`win-t-prevent.6Ozs.log` 在已进入回退事务后临时独占上一版试启动脚本，收到 EBUSY，文件摘要不变。`win-t-postrollback.EdYj.log` 仍为 1.0.24、上一版 1.0.23，桌面 PID 14116。`win-t-retained0.9xYw.log`、`win-t-older.RDoN.log` 从自动恢复的 Gateway 9732 分别读到升级后的新会话和原会话。未知版本见 11.2，未完成迁移见 13.3，延迟历史由原 `--rollback-check` 检查。
+  - `win-f-rollback.c0go.log` 记录真实更新页确认操作，`win-back-c.SIlv.log` 记录断网回退提交 `3ff72e53-a49c-4982-a964-27718c461235`，上一版本已清空。`win-back-session.VCFc.log` 从新 Gateway 28256 读到原会话，`win-back-stop.oYg9.log` 停止后端口已释放。
+- [x] 10.6 回退或试启动失败后跳过同一目标的自动重装，验证显式重试、后续更高发布、旧索引拒绝和换源后的防降级记录。
+  - `npm-skip.w5ZI.log` 回退 1.0.19 至 1.0.17 后，真实五分钟定时检查跳过 1.0.19，没有传输组件。切换镜像至 1.0.20 后传输 121465098 字节并启用。首次读取会话超过探针 8 秒上限；`npm-blocked-fixed.2yhu.log` 复验 1.0.20 冷开和更高版 1.0.21，工作区就绪后原会话可读。`update-suite-recheck.OZGs.log` 覆盖显式重试、换源保留序号、同序冲突及降级拒绝。
+
+## 11. 新方案验收与旧链路清理
+
+- [x] 11.1 在隔离 Windows 从原生打包的连续三个签名候选实测手动及定时切换、断网试启动、失败自动回退和从「软件更新」离线手动回退。记录候选、实际路径、共享组件、下载与落盘字节以及进程退出证据。
+  - `win-k-restored1.p5b7.log` 记录目标失败后 1.0.21 自动恢复，桌面 24256、Gateway 22476、Backend 26040。`win-k-old.vRnf.log` 和 `win-k-extra.nbaQ.log` 在镜像关闭后读取两条会话。`win-k-intact.l933.log` 校验 v5 数据和原备份。`win-j-final-stop.pk0k.log`、`win-j-remove.heRH.log` 与 `win-post-clean.SLU1.log` 证明两套测试安装均正常退出、卸载，未留 QA 监听、程序、计划任务或卸载登记。
+  - `win-sign-k.DigA.log` 签发 1.0.22（`e48a7d23a37b`），`win-j-ready-k4.trcC.log` 确认 210,743,034 字节更新已准备，`win-k-source-off.1X9O.log` 关闭镜像。故意破坏维护页试启动入口，`win-j-to-k.Euh0.log` 观察到待定 1.0.22 后报「试启动页面未提交更新入口回执」，观察命令按预期退出 1。当前和上一版保持 1.0.21 与 1.0.20。
+  - 同一隔离安装 1.0.17 → 1.0.14 断网回退后确认原会话、后台与登记，见 10.5。
+  - `win-c-ready.WRST.log` 自动准备 1.0.17（`ded39b057456`）完成时无弹窗，`win-restart-f.6y0z.log` 点击重启，`win-c-to-f.lJ72.log` 记录 `4ec047ab-de68-4972-98cd-11badeb6996b`。`win-f-cache.hk7j.log` 试启 PID 23136。业务启动早期 health 503，随后 `win-f-session-ready.5TbL.log` 从 Gateway 31516 读到原会话。
+  - `win-ready-real.lcuX.log`、`win-offline-now.l8nv.log` 和 `win-restart-c.YJZ7.log` 记录在真实软件更新页点击重启前关闭镜像，事务 `268d0676-34ca-475b-92c2-4bc1ec1a2d5c` 的试启动 PID 为 39704，`win-session-c.iDnu.log` 记录 Gateway 32820 读取 `ses_01a2a14d441e70729a0583e519a968b0`。
+  - 同机实验签名镜像仅监听回环，首装后通过实际 Gateway 创建对照会话（`win-fixture-a.wupB.log`）。1.0.14（`f3363a19ce35`）从 1.0.10 只下载应用、桌面应用和工作台，三个归档合计 210740539 字节（`win-sign-c.Ino3.log`、`win-phase.8x7X.log`）。此为下载证据，未据此判定切换通过。
+- [x] 11.2 在隔离数据上复现缺失迁移和中间步骤失败，从故障桌面安装修复版并继续升级。另验已提交错误通过后续正向迁移修复，现有对话、升级后新增写入及备份均可核对。
+  - `win-j-no-step.RsTd.log` 独立复制 v5 数据，按两版真实 `--gateway-startup` 依次执行。缺少迁移的 1.0.20 拒绝，1.0.21 接受，副本摘要未变。实际故障桌面升级覆盖的是第 4 步执行中断，缺步拒绝与其分开验证。
+  - `win-j-repaired.xLmH.log` 在 1.0.21（`0f503a1b72ef`）上核对迁移至 v5、`(1, repaired)` 与 `(2, later)`、v2/v4 备份及 quick_check。`win-j-prev-check.Fwja.log` 调用 1.0.20 的原版只读预检，因缺少第 5 步拒绝（current=5, supported=4）。`win-j-confirm.YY97.log`、`win-j-extra.ymj9.log` 分别从 Gateway 读回原对话及升级后的写入。
+  - `win-i-db` 验证修正版 1.0.20（`01ebc423173f`）从 v2 迁至 v4，保留 v2 备份。`win-i-old.nJGw.log` 读原会话，`win-i-new.Yard.log` 新建 `ses_01a2a1c3b4ee73738c88c65e8f71defd`，`win-i-later.yS1n.log` 在已提交错误行 `(1, bad)` 后添加 `(2, later)`。
+  - `win-gr-to-h.Ro9G.log` 原生提交 1.0.19（`c00619e151d7`）后，实验迁移第 3 步建表、第 4 步引用缺失表，`win-h-after.up2M.log` 证明 v2 原库摘要一致、无实验表、quick_check 正常并生成 v2 备份。
+  - `win-memory-baseline.PfbL.log` 在 1.0.18 正常业务停机时读取同一 QA Home，确认 `agent-memory.sqlite` 迁移账本为 1、2，quick_check 正常，未含实验表。
+  - `startup-final.Zv7D.log` 配置升级与控制面鉴权 100 通过。`sql-repair.LNo9.log` 对临时 SQLite 运行实际迁移，覆盖中途失败与备份、已有错误提交后保留新增写入并正向修复。Windows 故障安装证据见本项。
+- [x] 11.3 验证外部损坏的工作区显示业务错误且不阻断程序更新。健康样本仍在发行验收中通过 Gateway 打开工作区、读取权威目录和原有会话，核对实际工作台与工具可用性。
+  - `win-i-to-j.tGyt.log` 在损坏时提交 1.0.21。`win-j-damage.xm2C.log` 校验损坏文件与原备份摘要均未改变。停机还原测试原件后，首次冷开后台未在 120 秒就绪，`win-j-runtime-start.Ary1.log` 通过该工作区的启动接口重试。`win-j-confirm.YY97.log` 和 `win-j-extra.ymj9.log` 验证真实工作台、权威目录、两条会话。`win-j-product.atbS.log` 通过 Gateway 打开浏览器工具，返回 running 和页面 ID。
+  - `win-i-damage.QkZB.log` 在 QA 完全停机后保全 `workspace.sqlite`，放入损坏样本（SHA-256 前缀 `F2356BC27D9D`）。`win-i-err1.mS78.log` 桌面显示 `sqlite3.DatabaseError: file is not a database`，`win-i-begin-j.VSrt.log` 在同一窗口发起更新。
+- [x] 11.4 用 npm 原生入口回归 Linux 的准备、试启动、服务就绪、恢复和回收，以及 Windows 后台 npm 更新。清理新流程已替代的调用和测试，更新已有架构与安装指引，执行 OpenSpec 严格校验。
+  - `digest-regression.CLCl.log` 覆盖 33 个文件，282 通过，含实际 MinGW 与 NSIS 编译。`digest-types.33xG.log` Electron 类型检查通过。`win-digest-clean.1i7f.log` 和 `win-digest-status.vUYR.log` 确认本轮临时登记、测试目录、进程和探针脚本已清理，原 Gateway 仍在运行。
+  - 双窗口恢复及通知修正后，`resume-types2.g66G.log`、`electron-toast2.cQCS.log` 类型检查和 `resume-build.0CIU.log` 全量构建通过，`resume-contrast.YCp9.log` 两组零告警。首轮遇到类型检查内存上限和 NSIS 图标用例超时，降低 Go 内存目标重跑类型检查，并单测图标和重跑整套。`resume-full.42jO.log` 32 个文件 275 通过。
+  - Linux 原生 npm 的断网回退、实际试启动、原会话和回收见 12.5、13.1、13.3，Windows 后台 npm 首装、运行中更新与重启见 7.6。`update-suite-recheck.OZGs.log` 32 个文件 275 通过，`electron-final.RwdQ.log` 类型检查通过，`strict-final.DYKd.log` 严格校验通过。
+
+## 12. Web 与桌面共享更新入口
+
+- [x] 12.1 归并 Launcher 的定时、CLI、桌面和 Web 更新操作。按现有安装协议登记快照和回执格式，区分安装目标、操作身份、真实进度、启用版本、后台就绪和失败原因，核对并发准入、重启续读及过期动作拒绝。
+  - `npm-race.Quui.log` 中两次并发分别由两个 Chromium 页面发起、CLI 与两个页面发起。当次所有请求共享同一真实操作，每次只查一次 registry，旧操作拒绝。重启恢复见 13.3。
+  - `desktop-identity.zA0a.log` Electron 类型检查及组件与代理回归 15 通过，核对桌面检查、准备与就绪身份一致，已建立连接的 Gateway 停止监听后代理回报连接拒绝。
+- [x] 12.2 让 Linux npm 在配置初始化前建立更新能力。沿用原实例锁和控制通道，在配置失败、Gateway 启动失败或意外退出时接管原回环地址。实现维护状态诊断、停止、后台重试和端口交还。正常运行保留 Gateway 直连。
+  - 隔离 npm 安装通过 Chromium 在 Gateway 被终止和配置初始化中断后访问原地址，分别验证重试成功与持续失败、doctor、stop 和监听释放。证据在 `out/tests/temp/2026/12/23/update_launcher/artifacts/npm-first.{m6ts,RSiF}.log`。
+- [x] 12.3 正常和维护模式复用同源安装更新协议、本机凭据规则与请求 ID。接入正常实时观察和断连后的有界补读。验证无凭据、跨源、联邦、端口冲突、凭据损坏和跨安装请求均无法越权。
+  - `tests/unit/gateway/test_control_plane_auth.py` 10 通过，`packages/launcher/src/gateway/maintenance.test.mjs` 21 个断言通过，覆盖回环地址、同源与路由隔离、联邦凭据、端口冲突、损坏凭据、非法试启动写入、API 503 与响应身份。真实正常与故障入口均拒绝无本机凭据和跨来源请求。
+- [x] 12.4 将桌面和 Web 的「软件更新」视图、菜单及状态统一，按宿主能力提供动作。Linux 随包交付可独立加载的维护页，移除单独的 Linux 更新交互和轮询逻辑。验证 npm 来源展示不泄漏凭据，Web 无桌面安装权限。
+  - `contrast-identity.QLfz.log` 验证共享桌面与维护页、取消和来源编辑、脱敏与主题，16 和 19 项文字均无警告。Web 更新请求受同源授权与 npm 入口限制。`win-c-help.N8Vd.log`、`win-c-manage.WkR5.log` 核对实际帮助、管理菜单，桌面保留原生更新操作和设置入口。
+- [x] 12.5 Linux npm 用目标维护页与已认证只读状态取代切换时的业务就绪判据。清理切换中的迁移预检和写入标志，提交后走原业务启动链，保留真实业务健康诊断和发行验收。复用上一版保留、兼容性核验、回退及防重复安装规则。
+  - `npm-autoc.jIhc.log` 通过。清空 npm 缓存并切断测试源后，真实 Workbench 确认 1.0.12 → 1.0.11，原会话和回退前新增会话均可读取，上一版入口清空。候选维护资源、目标身份、提交前后重入及撤销版本跳过见 `launcher-retest.iyN7.log`。回退启动预检与延迟迁移覆盖见 `backend.0XeB.log`。
+
+## 13. Linux npm Web 恢复验收
+
+- [x] 13.1 用真实 npm、隔离签名渠道及三个固定候选，复现配置迁移失败、Gateway 未启动与意外退出。从无缓存浏览器访问原地址，验证故障提示、后台重试、连续失败、安装修复版、原会话及新增数据读取。覆盖无浏览器和 `--no-open` 时的定时更新。
+  - 隔离 npm A → B → C 的维护页安装修复版后，`npm-first.b3oR.log` 记录到已启用 1.0.11，首轮页面补读提前耗尽。重新打开原地址的 `npm-first.2vbj.log` 确认同一会话可见、完整 URL 与 history 不变、新建成功、仅保留 B/C。修正后的自动返回见 13.4。
+  - 同一 registry 复测 `npm-autoc.hdXl.log` 通过。无浏览器、`--no-open` 的 1.0.11 → 1.0.13（`f4c1b53a9`）仅一次版本查询，传输 121464655 字节。候选先提交，业务故障后原址仍可安装 1.0.14（`96db940c4`）。恢复及读写见 13.4。
+- [x] 13.2 两个独立浏览器并发观察、点击、关闭和重连，核对只执行一次检查与下载、忙时阻止切换、空闲无轮询、断连不重发、恢复订阅及未保存内容保护。复验原生桌面和 Web 菜单、明暗主题、窄屏、键盘及对比度。
+  - `npm-menu-key.orwF.log` 实测长错误在 360 px 窗口溢出。`npm-menu-stop.P4re.log` 使用修正后工作台资源通过 Alt+H 进入更新页，内容宽度与可用宽度均为 322 px，Tab、Escape 正常。`wrap-types.rqLV.log`、`wrap-build.XWAO.log` 和 `contrast-wrap.ly2K.log` 通过，两种界面分别 16、19 项零告警。Windows 原生入口见 3.5。
+  - `update-narrow-retry.eYq0.log` 在 Chromium 320 px 视口以 Tab、Enter 和空格操作取消、回退确认及编辑来源，两种配色均无横向溢出。`workbench-go.AucJ.log`、`workbench-newconfirm.TPOD.log` 和 `contrast-confirm.6gee.log` 通过真实类型检查、完整构建与对比度检查（16、19 项，均无警告）。
+  - `npm-draft.WD3j.log` 中两个独立 Chromium 空闲 6.5 秒无新增读取，关闭第二端后终止隔离 Gateway，首端只发一次重试并恢复订阅，Monaco 未保存正文仍在。`npm-race.Quui.log`、`busy-gateway.OwkY.log` 补并发、过期动作和忙时停机。
+  - 实机 `win-checking.XHwp.log` 发现原版操作窗口等待 IPC 时停在「待检查」。修正后 `wb-type.P9hV.log`、`wb-build.pqAD.log` 和 `ui-regression.M7mE.log` 通过。Chromium 模拟长操作，验证检查中、取消下载、再次准备、重启及维护页重试，桌面视图与维护页分别判定 16、19 项文字对比度，零告警。
+  - `npm-first.21N8.log` 两个独立上下文同时提交，返回同一操作 af084fb9-3f62-444b-a419-96bfec87cdf7，一端关闭不影响准备，仅一次版本检查。桌面入口核对见 3.5。
+- [x] 13.3 验证候选维护资源损坏、错误回执与提交前后断电，分别从正常和维护模式恢复。断网清缓存后验证上一版回退、兼容性阻塞、跳过已撤销版本及更高发布恢复。核对正式版、Insiders、不同 Home 与 npm 入口互不影响，显式停止后无残留监听。
+  - `linux-isolation.4ooO.log` 记录 stable 1.0.22 与 Insiders 1.0.21 分别查询各自 npm 包，同入口切换 Home、替换 npm 目录时相互隔离。另一实例 PID 及原会话不变，结束后端口与锁释放。定时跳过、更高版本恢复见 10.6。
+  - `npm-blocked-fixed.2yhu.log` 在 1.0.21 启用后注入未结算的配置迁移，回退 1.0.20 被拒，原会话仍可读取，终止后锁和端口均已释放。`npm-blocked.mzM3.log` 最初暴露长堆栈截掉末尾原因，修复后回执中可读到「模型方案迁移尚未完成」。
+  - 修复后 `npm-pin.xHPc.log` 证实 1.0.17 拒绝 1.0.18 后仅保留原代。`npm-power-before.GXdN.log`、`npm-power-after.eq49.log` 在 CLI 原子替换选择文件之前及之后分别向切换进程注入 SIGKILL。前者重开仍为 1.0.17 并显示中断，后者为 1.0.19（`d647e6a05`），上一版 1.0.17。两次均可读取同一会话，停止后端口和实例锁释放。该实验覆盖进程突然终止，不模拟物理断电丢失写缓存。
+  - 正常模式拒绝维护资源损坏的 1.0.15（`94edeb8bd`），故障入口拒绝回执身份错误的 1.0.16（`897bef03b`）。`npm-autoc.ae7W.log`、`npm-autoc.BElG.log` 均确认当前 1.0.14、上一版 1.0.13 保持不变，记录跳过摘要，恢复后原会话可读，停止后端口和锁释放。两轮发现失效候选仍留在磁盘，补充回收与固定引用释放。
+- [x] 13.4 用真实浏览器从首页书签和带查询参数、片段的会话深链接进入，覆盖故障冷开、刷新、重试失败及修复后原址重载。逐步核对完整 URL 和浏览历史，确认无需额外入口即可回到原会话，API 请求不会误收维护页。
+  - `npm-first.21N8.log` 验证故障冷开、原址刷新和持续失败。修正后的 `npm-autoc.pJZl.log` 验证修复版自动回到原会话及完整 URL，附加的空闲第二标签无操作等待超时。按维护页空闲不轮询的合同，另用 `npm-autoc.QtUa.log` 实测两个独立 Chromium 上下文。首页重试成功后自动回到工作台，另一端点「刷新状态」回到对应会话，两处 history.length 均保持 2，查询参数与 #resume 保留。业务 API 503 返回 JSON，恢复后读取权威目录并新建会话成功。

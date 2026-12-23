@@ -1,13 +1,36 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { access, lstat, mkdir, realpath, unlink, writeFile } from 'node:fs/promises';
+import { access, lstat, mkdir, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
-import { appendFileSync, existsSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+
+// Windows PowerShell 默认用系统代码页输出，两个安装入口统一按 UTF-8 交换路径。
+/** @param {string} script */
+export function queryWindows(script) {
+  const systemRoot = process.env.SystemRoot;
+  if (!systemRoot) throw new Error('无法确定 Windows 系统目录');
+  return execFileSync(path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-Command',
+      `$ErrorActionPreference='Stop';[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false);${script}`],
+    { encoding: 'utf8', windowsHide: true, timeout: 15_000 }).trim();
+}
+
+/** @param {string} executable @param {number} pid */
+export function matchesWindowsProcess(executable, pid) {
+  const actual = queryWindows(`$p=Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}';if ($p) {$p.ExecutablePath}`);
+  return actual.toLowerCase() === executable.toLowerCase();
+}
+
+/** @param {string} versionRoot */
+export function versionOccupants(versionRoot) {
+  return queryWindows(`$r='${versionRoot.replaceAll("'", "''")}';` +
+    `Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($r+'\\',[StringComparison]::OrdinalIgnoreCase) } | Select-Object -ExpandProperty ProcessId`);
+}
 
 /** @typedef {'accepted' | 'no-instance' | 'close-vetoed' | 'save-failed'} DesktopQuitStatus */
 const desktopQuitFailures = new Map([
@@ -30,31 +53,19 @@ function desktopQuitChannel(id) {
   return `\\\\.\\pipe\\Backyard-desktop-quit-${id}`;
 }
 
-/** @param {string} root @param {string} backyardHome @param {string} [candidate] */
-export function previewWindowsStartupUpgrade(root, backyardHome, candidate = path.join(root, '.backyard-incoming')) {
-  const incoming = path.join(candidate, 'runtime');
-  /** @param {...string} parts */
-  const stagedOrRetained = (...parts) => {
-    const staged = path.join(incoming, ...parts);
-    return existsSync(staged) ? staged : path.join(root, 'runtime', ...parts);
-  };
-  const application = stagedOrRetained('application');
-  // 每个路径都按候选计划选取；仅更新运行时也可复用原应用和配置。
-  const preview = execFileSync(stagedOrRetained('python', 'python.exe'),
-    ['-I', '-S', '-B', '-X', 'utf8', '-c',
-      'import sys, site; site.addsitedir(sys.argv.pop()); sys.path.insert(0, sys.argv.pop()); from configs.cli import main; main()',
-      'migrate', '--preview', '--project-root', application, application,
-      stagedOrRetained('python', 'Lib', 'site-packages')],
-    { cwd: application, env: { ...process.env, BACKYARD_HOME: backyardHome,
-      BACKYARD_RUNTIME_MANIFEST: stagedOrRetained('runtime-manifest.json') }, encoding: 'utf8',
-      windowsHide: true, timeout: 120_000, stdio: ['ignore', 'pipe', 'pipe'] });
-  const report = JSON.parse(preview);
-  if (report.read_only !== true || typeof report.upgrade_required !== 'boolean') {
-    throw new Error('目标数据预检缺少明确的只读结果');
+/** @param {string} root */
+function currentProgramRoot(root) {
+  const file = path.join(root, 'installation.json');
+  if (!existsSync(file)) return root;
+  const state = JSON.parse(readFileSync(file, 'utf8'));
+  const digest = state.current?.manifest_sha256;
+  if (state.protocol !== 2 || !/^[a-f0-9]{64}$/.test(digest)) {
+    throw new Error(`Windows 安装选择无效：${file}`);
   }
-  return report.upgrade_required;
+  return path.join(root, 'versions', digest);
 }
 
+/** @param {string} root @param {string} backyardHome @param {string} [candidate] */
 /** @param {{id: string, desktopQuitReceipt?: boolean} | null} transaction @param {DesktopQuitStatus} status */
 export async function reportWindowsDesktopQuit(transaction, status) {
   if (!transaction?.desktopQuitReceipt) return;
@@ -77,6 +88,11 @@ export async function closeInstalledDesktop(root, backyardHome, updateId, closin
     throw new Error('安装事务目录不能重定向');
   }
   const active = path.join(updateRoot, 'active.json');
+  const trial = closingTrial ? JSON.parse(readFileSync(active, 'utf8')) : null;
+  if (closingTrial && (trial.id !== updateId || trial.backyardHome !== backyardHome ||
+      !/^[a-f0-9]{64}$/.test(trial.manifestSha256))) {
+    throw new Error('试启动退出请求与安装事务不一致');
+  }
   const id = updateId ?? randomUUID();
   const channel = desktopQuitChannel(id);
   const wait = new AbortController();
@@ -112,7 +128,7 @@ export async function closeInstalledDesktop(root, backyardHome, updateId, closin
   try {
     // TODO: 已验收升级基线均有退出回执后，去掉无回执的诊断分支。0.0.60 及以前
     // 不发送回执，但仍通过同一个事务授权关闭，并以原进程句柄退出为成功条件。
-    if (!updateId) await writeFile(active, JSON.stringify({ id, backyardHome, desktopQuitReceipt: true }), { flag: 'wx' });
+    if (!updateId) await writeFile(active, JSON.stringify({ id, backyardHome, desktopQuitReceipt: true, closeOnly: true }), { flag: 'wx' });
     try {
       // NSIS 的工作目录包含原生 System.dll，不能交给 Add-Type 解析 .NET 引用。
       await promisify(execFile)(path.join(systemDirectory, 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
@@ -201,7 +217,8 @@ export async function closeInstalledDesktop(root, backyardHome, updateId, closin
       `], { cwd: systemDirectory, windowsHide: true, timeout: 60_000, signal: wait.signal,
         env: { ...process.env, BACKYARD_NO_PAUSE: '1',
         BACKYARD_INSTALL_LAUNCHER: path.join(root, 'Backyard.exe'),
-        BACKYARD_INSTALL_DESKTOP: path.join(root, 'runtime', 'desktop', 'backyard.exe'), BACKYARD_INSTALL_QUIT: id,
+        BACKYARD_INSTALL_DESKTOP: path.join(closingTrial ? root : currentProgramRoot(root),
+          ...(closingTrial ? ['versions', trial.manifestSha256] : []), 'runtime', 'desktop', 'backyard.exe'), BACKYARD_INSTALL_QUIT: id,
         BACKYARD_INSTALL_QUIT_PIPE: channel,
       } }).catch(error => {
         if (wait.signal.aborted) throw wait.signal.reason;
@@ -250,10 +267,10 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
       throw new Error(`BACKYARD_HOME 位于待替换程序目录内，停止安装以保留用户数据：${backyardHome}`);
     }
   }
-  const owner = await loadOwner(root);
+  const owner = await loadOwner(currentProgramRoot(root));
   const lock = owner.readLauncherLock(backyardHome);
   if (lock === null) return true;
-  const manifest = path.join(root, 'runtime/runtime-manifest.json');
+  const manifest = path.join(currentProgramRoot(root), 'runtime/runtime-manifest.json');
   if (path.relative(manifest, path.resolve(lock.value.manifest_path)) !== '') {
     if (owner.processIsAlive(lock.value.pid)) {
       throw new Error(`同一 Home 的后台属于其它安装，未停止：${lock.value.manifest_path}。请先关闭该实例再安装。`);
@@ -270,25 +287,49 @@ export async function stopInstalledWindowsLauncher({ installationRoot, environme
 if (!process.versions.electron && process.argv[1] && path.basename(process.argv[1]) === 'windows-lifecycle.mjs' &&
     import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const [, , installationRoot, mode, installLog] = process.argv;
-  if (!installationRoot || !['--close-desktop', '--preview-upgrade', '--stop', '--stop-when-idle'].includes(mode) ||
+  if (!installationRoot || !['--close-desktop', '--close-trial', '--current-digest', '--remove-versions', '--stop', '--stop-when-idle'].includes(mode) ||
       (mode === '--close-desktop' ? installLog !== undefined : !installLog) || process.argv.length > 5) {
-    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> --close-desktop | (--preview-upgrade|--stop|--stop-when-idle) <安装日志>');
+    throw new Error('用法：windows-lifecycle.mjs <已安装程序目录> --close-desktop | --current-digest <回执路径> | (--close-trial|--remove-versions|--stop|--stop-when-idle) <安装日志或事务 ID>');
   }
   // 默认 Home 跟随实际用户目录。Windows 的目录短名或联接不能成为另一个 Electron 实例身份。
   const backyardHome = path.resolve(process.env.BACKYARD_HOME?.trim() || path.join(await realpath(homedir()), '.backyard'));
-  if (mode === '--close-desktop') {
+  if (mode === '--current-digest') {
+    const root = path.resolve(installationRoot);
+    const selected = currentProgramRoot(root);
+    if (selected === root) throw new Error('当前安装缺少已提交版本');
+    await writeFile(installLog, path.basename(selected), { encoding: 'utf16le', flag: 'wx' });
+  } else if (mode === '--close-desktop') {
     await closeInstalledDesktop(path.resolve(installationRoot), backyardHome).catch(error => {
       console.error(error instanceof Error ? error.message : String(error));
       process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
     });
+  } else if (mode === '--close-trial') {
+    await closeInstalledDesktop(path.resolve(installationRoot), backyardHome, installLog, true).catch(error => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = error instanceof DesktopQuitError ? error.exitCode : 1;
+    });
+  } else if (mode === '--remove-versions') {
+    try {
+      const root = path.resolve(installationRoot);
+      const state = JSON.parse(readFileSync(path.join(root, 'installation.json'), 'utf8'));
+      if (state.protocol !== 2 || state.home !== backyardHome || state.pending) {
+        throw new Error('安装记录 Home 或事务状态不一致');
+      }
+      const versions = path.join(root, 'versions');
+      for (const entry of await readdir(versions, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) {
+          throw new Error(`版本目录存在未登记资产：${entry.name}`);
+        }
+        await rm(path.join(versions, entry.name), { recursive: true });
+      }
+    } catch (error) {
+      console.error(error);
+      process.exitCode = 1;
+    }
   } else {
     try {
-      if (mode === '--preview-upgrade') {
-        previewWindowsStartupUpgrade(path.resolve(installationRoot), backyardHome);
-      } else {
-        const stopped = await stopInstalledWindowsLauncher({ installationRoot, backyardHome, requireIdle: mode === '--stop-when-idle' });
-        if (!stopped) process.exitCode = 25;
-      }
+      const stopped = await stopInstalledWindowsLauncher({ installationRoot, backyardHome, requireIdle: mode === '--stop-when-idle' });
+      if (!stopped) process.exitCode = 25;
     } catch (error) {
       // nsExec 的返回文本受代码页和 NSIS 字符串长度限制；直接写入同一份 UTF-16 安装日志。
       const stderr = /** @type {{ stderr?: string }} */ (error)?.stderr;

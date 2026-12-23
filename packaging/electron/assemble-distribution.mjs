@@ -1,6 +1,6 @@
 import { packager } from '@electron/packager';
 import { createPackageFromFiles } from '@electron/asar';
-import { access, readFile, readdir, writeFile, mkdir, rm, cp, stat, rename, mkdtemp } from 'node:fs/promises';
+import { access, readFile, readdir, writeFile, mkdir, rm, cp, rename, mkdtemp } from 'node:fs/promises';
 import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join, basename } from 'node:path';
@@ -11,7 +11,6 @@ import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { compileWindowsInstaller } from '../installers/windows-package.mjs';
 import { buildComponentRelease, storeWindowsDesktopComponentCache } from '../runtime/component-release.mjs';
-import { windowsExecutorObject } from '../../packages/launcher/src/configuration/component-manifest.mjs';
 import { build } from 'esbuild';
 import { desktopInstallerFilename, productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
@@ -144,18 +143,6 @@ for (const bundle of bundles) {
       }
       if (online) {
         componentRelease = join(componentOutput, 'manifest.unsigned.json');
-        const transaction = join(componentOutput, 'install-online.exe');
-        await compileWindowsInstaller({
-          projectRoot, packageRoot, version: product.version, output: transaction, release: components, online: true, edition,
-        });
-        const archiveSha = await writeChecksum(transaction);
-        const archive = windowsExecutorObject(archiveSha);
-        const { size } = await stat(transaction);
-        await mkdir(join(componentOutput, 'executors'), { recursive: true });
-        await rename(transaction, join(componentOutput, archive));
-        await rm(transaction + '.sha256');
-        components.executor = { id: 'windows-executor', archive, archive_sha256: archiveSha, archive_bytes: size };
-        await writeFile(componentRelease, JSON.stringify(components, null, 2) + '\n');
         await rm(offlineCache, { recursive: true, force: true });
       }
     } finally {

@@ -60,6 +60,7 @@ def _prepare_startup_configuration(
     project_root: Path | None,
     preview: bool = False,
     allow_incompatible_workspaces: bool = False,
+    include_deferred_rollouts: bool = False,
 ) -> dict[str, object]:
     from configs.maintenance.layout import (
         migrate_legacy_user_configuration,
@@ -157,6 +158,7 @@ def _prepare_startup_configuration(
         backyard_home=backyard_home, project_root=project_root or Path.cwd(),
         gateway_root=gateway_root, workspaces=tuple(roots),
         preview=preview, allow_incompatible_workspaces=allow_incompatible_workspaces,
+        include_deferred_rollouts=include_deferred_rollouts,
     )
     return {"migrated_user_layout": migrated_user, "migrated_workspace_layout": migrated_workspace,
             "upgrades": upgrades,
@@ -298,6 +300,7 @@ def main() -> None:
     parser.add_argument("--migration-workspace", type=Path, action="append", default=[])
     parser.add_argument("--preview", action="store_true")
     parser.add_argument("--gateway-startup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--rollback-check", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--verify-remote", action="store_true", help="身份预检时通过既有凭据和 SSH 隧道只读核验远端，不自动配对或启动服务")
     parser.add_argument("--recovery-output", type=Path, help="身份迁移成功后导出供客户端显式导入的恢复材料")
     parser.add_argument("--restore", action="store_true", help="恢复对应维护操作最近一次迁移的原件")
@@ -314,6 +317,8 @@ def main() -> None:
         args.action not in {"initialize", "install-source-development"} or args.preview or args.force or args.workspace
     ):
         parser.error("--gateway-startup 仅用于启动所属 Gateway，不执行显式维护")
+    if args.rollback_check and (args.action != "migrate" or not args.preview):
+        parser.error("--rollback-check 仅用于回退前的只读兼容检查")
     if args.verify_remote and args.action not in {"preview-workspace-identity", "migrate-workspace-identity"}:
         parser.error("--verify-remote 只用于工作区身份维护")
     if args.recovery_output is not None and args.action != "migrate-workspace-identity":
@@ -358,12 +363,14 @@ def main() -> None:
             gateway_root=gateway_root,
             workspace=args.workspace,
             project_root=project_root,
-            preview=args.preview,
-            allow_incompatible_workspaces=args.action != "migrate",
+            allow_incompatible_workspaces=args.action != "migrate", preview=args.preview,
+            include_deferred_rollouts=args.rollback_check,
         )
         if args.preview:
             print(json.dumps({"action": args.action, "read_only": True,
-                              "upgrade_required": bool(startup["upgrades"]), **startup}, ensure_ascii=False))
+                              "upgrade_required": bool(startup["upgrades"]),
+                              **({"rollback_check": 1} if args.rollback_check else {}),
+                              **startup}, ensure_ascii=False))
             return
     if args.action in {"preview-workspace-identity", "migrate-workspace-identity"}:
         from configs.maintenance.workspace_identity_migration import (

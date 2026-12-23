@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
-import { lstat, mkdir, readdir, readlink, rename, rm } from "node:fs/promises";
+import fs from "node:fs";
 import { get as httpGet } from "node:http";
 import { get as httpsGet } from "node:https";
 import path from "node:path";
@@ -8,6 +7,11 @@ import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { x as extractTar } from "tar";
 import { componentAssetUrl, componentPath, componentTargets } from "./component-manifest.mjs";
+
+// Electron 将 app.asar 映射成虚拟目录。组件摘要按打包时的物理文件计算。
+const disk = process.versions.electron ? process.getBuiltinModule("original-fs") : fs;
+const { createReadStream, createWriteStream } = disk;
+const { lstat, mkdir, readdir, readlink, rename, rm } = disk.promises;
 
 function owns(paths, entry) {
   return paths.some((root) => entry === root || entry.startsWith(root + "/"));
@@ -32,7 +36,7 @@ export async function inspectComponent(root, paths, target) {
   const stats = new Map();
   const seen = new Set();
   let bytes = 0;
-  async function visit(entry) {
+  async function inspect(entry) {
     componentPath(entry, target);
     const identity = windows ? entry.toLowerCase() : entry;
     if (seen.has(identity)) throw new Error(`组件路径重复: ${entry}`);
@@ -45,7 +49,6 @@ export async function inspectComponent(root, paths, target) {
     // 发行文件只保留需要的执行位，避免构建机权限及硬链接改变归档。
     stat.mode = (stat.mode & ~0o7777) | (type !== "file" || executable ? 0o755 : 0o644);
     stat.nlink = 1;
-    stats.set(absolute, stat);
     let content = null;
     if (type === "link") {
       content = await readlink(absolute);
@@ -54,12 +57,22 @@ export async function inspectComponent(root, paths, target) {
       bytes += stat.size;
       content = await sha256File(absolute);
     }
-    hash.update(JSON.stringify([entry, type, executable, content]) + "\n");
-    if (type === "directory") {
-      for (const name of (await readdir(absolute)).sort()) await visit(`${entry}/${name}`);
+    return { entry, absolute, stat, row: JSON.stringify([entry, type, executable, content]) + "\n" };
+  }
+  // 同层限量并行读取，按原来的深度优先顺序计算摘要和生成归档目录。
+  async function visit(entries) {
+    for (let i = 0; i < entries.length; i += 8) {
+      const batch = await Promise.all(entries.slice(i, i + 8).map(inspect));
+      for (const { entry, absolute, stat, row } of batch) {
+        stats.set(absolute, stat);
+        hash.update(row);
+        if (stat.isDirectory()) {
+          await visit((await readdir(absolute)).sort().map(name => `${entry}/${name}`));
+        }
+      }
     }
   }
-  for (const entry of [...paths].sort()) await visit(entry);
+  await visit([...paths].sort());
   return { digest: hash.digest("hex"), bytes, stats };
 }
 
@@ -150,7 +163,7 @@ export async function fetchComponent(base, component, file, { signal, onBytes } 
 }
 
 // root 必须是安装方创建且当前没有别的写入方的暂存目录。
-export async function extractComponent(file, root, component, target) {
+export async function extractComponent(file, root, component, target, onProgress) {
   const windows = componentTargets[target]?.os === "win32";
   await mkdir(root, { recursive: true, mode: 0o700 });
   const seen = new Set();
@@ -172,6 +185,7 @@ export async function extractComponent(file, root, component, target) {
           throw new Error(`组件归档条目类型无效: ${entry} (${header.type})`);
         }
         size += header.size;
+        if (seen.size % 1000 === 0) onProgress?.(seen.size);
         if (size > component.content_bytes) throw new Error(`组件解包超出清单大小: ${component.id}`);
         return true;
       } catch (error) {
@@ -181,6 +195,7 @@ export async function extractComponent(file, root, component, target) {
     },
   });
   if (invalid) throw invalid;
+  onProgress?.(seen.size);
   const actual = await inspectComponent(root, component.paths, target);
   if (actual.bytes !== component.content_bytes || actual.digest !== component.content_sha256) {
     throw new Error(`解包后组件内容不匹配: ${component.id}`);

@@ -52,6 +52,22 @@ _DIRECTORY_FULL_SORT_THRESHOLD = 1024
 MANAGED_RUNTIME_RESTORE_WAIT_BUDGET_SECONDS = 120.0
 
 
+def require_installation_origin(request: Request) -> None:
+    if request.query_params or any(header in request.headers for header in (
+        TARGET_GATEWAY_ID_HEADER, "X-Backyard-Gateway-Connection-Id", "X-Backyard-Workspace-Id",
+    )):
+        raise HTTPException(403, "安装入口不接受目标路由")
+    origin = request.headers.get("origin")
+    if (request.headers.get("sec-fetch-site") not in {None, "same-origin"}
+            or (origin and origin != f"{request.url.scheme}://{request.headers.get('host')}")
+            or (os.environ.get("BACKYARD_LINUX_NPM_UPDATE") == "1" and (
+                request.url.hostname not in {"127.0.0.1", "localhost"}
+                or not request.client or request.client.host != "127.0.0.1"
+                or not request.scope.get("server") or request.url.port != request.scope["server"][1]
+            ))):
+        raise HTTPException(403, "安装操作只接受同源请求")
+
+
 def _gateway_root() -> Path:
     return get_gateway_root()
 

@@ -246,6 +246,7 @@ class _StreamPartState:
     fallback_item_ids: dict[int, str] | None = None
     reasoning_summary_provider_ids: set[str] = field(default_factory=set)
     responses_tool_calls: dict[int, _ResponsesToolCall] = field(default_factory=dict)
+    responses_text_lengths: dict[tuple[int, int], int] = field(default_factory=dict)
     last_reasoning_alias_type: str | None = None
     last_reasoning_alias_text: str | None = None
 

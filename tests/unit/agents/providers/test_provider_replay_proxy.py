@@ -159,10 +159,11 @@ async def test_failed_model_pool_close_keeps_retry_and_releases_the_other_pool(
     ("basic-text", "chat_completions", "/chat/completions", "基础回放", "openrouter"),
     ("basic-text", "chat_completions", "/chat/completions", "基础回放", "deepseek"),
     ("responses-basic-text", "responses", "/responses", "响应文本", "openai"),
-    ("anthropic-reasoning-stream", "anthropic_messages", "/v1/messages", "Anthropic Messages 验证结论。", "anthropic"),
+    ("anthropic-reasoning-stream", "anthropic_messages", "/v1/messages",
+     "Anthropic Messages 会先说明观察结果，再指出消息边界和展示关系，最后给出 Anthropic Messages 验证结论。", "anthropic"),
 ])
 async def test_actual_adapters_replay_without_creating_live_transports(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture,
     asynchronous: bool, proxy_policy: str, scenario_id: str, protocol: str, suffix: str, expected: str, adapter: str,
 ):
     """真实构建、SDK 解码和流消费；所有代理／上游 transport 的创建都禁止。"""
@@ -209,7 +210,8 @@ async def test_actual_adapters_replay_without_creating_live_transports(
             text = "".join([chunk.text async for chunk in model.astream("hi")])
         else:
             text = "".join(chunk.text for chunk in model.stream("hi"))
-        assert expected in text
+        assert text == expected
+        assert not any("正文增量与结束帧不一致" in entry.getMessage() for entry in caplog.records)
         assert controller.transport.request_urls == (request.url,)
         assert controller.transport.hit_counts == {0: 1}
     finally:

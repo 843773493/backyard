@@ -47,6 +47,38 @@ def test_responses_terminal_preserves_summary_completion_state(status):
     assert chunk.message.response_metadata["incomplete_details"] == (details or {})
 
 
+@pytest.mark.parametrize(("delta", "final_text", "expected"), [
+    ("工具前的正文", "工具前的正文", None),
+    ("工具前", "工具前的正文", "delivered_chars=3 final_chars=6 final_text_type=str"),
+    ("工具前", {"unexpected": "私密正文"}, "delivered_chars=3 final_chars=None final_text_type=dict"),
+])
+def test_responses_text_done_reports_drift_without_logging_text(caplog, delta, final_text, expected) -> None:
+    model = BackyardOpenAIResponsesModel(
+        model="gpt-test", api_key="test-key", provider_id="fixture", custom_llm_provider="openai",
+        proxy_routes=DIRECT_PROXY_ROUTES,
+    )
+    state = _StreamPartState()
+    index, output_index, sub_index, chunk = model._convert_response_event(
+        SimpleNamespace(type="response.output_text.delta", output_index=0, content_index=0, delta=delta),
+        current_index=-1, current_output_index=-1, current_sub_index=-1, part_state=state, original_schema=None,
+    )
+    assert chunk.message.text == delta
+    model._convert_response_event(
+        SimpleNamespace(type="response.output_text.done", output_index=0, content_index=0,
+                        item_id="msg_test", text=final_text),
+        current_index=index, current_output_index=output_index, current_sub_index=sub_index,
+        part_state=state, original_schema=None,
+    )
+    diagnostics = [record.getMessage() for record in caplog.records if "正文增量与结束帧不一致" in record.getMessage()]
+    if expected is not None:
+        assert len(diagnostics) == 1
+        assert f"provider=fixture model=gpt-test output_index=0 content_index=0 {expected}" in diagnostics[0]
+        assert "工具前" not in diagnostics[0]
+        assert "私密正文" not in diagnostics[0]
+    else:
+        assert diagnostics == []
+
+
 @pytest.fixture
 def responses_function_events():
     def build(mode: str):

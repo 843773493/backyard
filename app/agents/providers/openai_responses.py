@@ -533,6 +533,23 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 generation_chunk,
                 part_state,
             )
+        if event_type == "response.output_text.delta":
+            # 核对实际进入 canonical 链路的长度，避免在日志里复制模型正文。
+            key = (event.output_index, event.content_index)
+            delivered = generation_chunk.message.text if generation_chunk is not None else ""
+            part_state.responses_text_lengths[key] = part_state.responses_text_lengths.get(key, 0) + len(delivered)
+        elif event_type == "response.output_text.done":
+            key = (event.output_index, event.content_index)
+            delivered_length = part_state.responses_text_lengths.pop(key, 0)
+            final_text = getattr(event, "text", None)
+            final_length = len(final_text) if isinstance(final_text, str) else None
+            if final_length != delivered_length:
+                logger.warning(
+                    "Responses 正文增量与结束帧不一致: provider=%s model=%s "
+                    "output_index=%d content_index=%d delivered_chars=%d final_chars=%s final_text_type=%s",
+                    self.provider_id or self.custom_llm_provider, self.model,
+                    *key, delivered_length, final_length, type(final_text).__name__,
+                )
         return (
             current_index,
             current_output_index,

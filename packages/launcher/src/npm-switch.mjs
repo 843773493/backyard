@@ -6,6 +6,7 @@ import path from "node:path";
 import { watch } from "node:fs";
 import { verifyRollback } from "./rollback.mjs";
 import { writeInstallationRecord } from "./configuration/installation-selection.mjs";
+import { legacyCompletedNpmUpdate } from "./configuration/migrations/v1_json_to_v2_json.mjs";
 import { COMPONENT_PROTOCOL, sha256 } from "./configuration/component-manifest.mjs";
 import { loadRuntimeManifest, assertRuntimeResources, resolveNodeExecutable } from "./configuration/runtime-manifest.mjs";
 import {
@@ -29,6 +30,16 @@ export async function readWorkbenchUpdate(backyardHome, entry) {
     if (error.code !== "ENOENT") throw error;
     return null;
   });
+  // TODO：受支持的更新来源都写入带入口的回执后，移除旧 Workbench 的结算读取。
+  if (receipt && !Object.hasOwn(receipt, "protocol") && !Object.hasOwn(receipt, "entry")) {
+    const legacy = legacyCompletedNpmUpdate(receipt);
+    if (!legacy) return null;
+    const active = readLauncherLock(backyardHome)?.value;
+    if (!active || active.npm_entry !== entry || active.version !== legacy.version) return null;
+    const { current } = await npmSelection(backyardHome, entry);
+    return current?.version === legacy.version && path.dirname(active.manifest_path) ===
+      generationLocation(backyardHome, { target: "linux-x64", ...current }) ? legacy : null;
+  }
   if (!receipt || receipt.entry !== entry) return null;
   if (receipt.protocol !== COMPONENT_PROTOCOL) throw new Error("安装更新回执协议不支持");
   const { pid, entry: _entry, protocol: _protocol, ...status } = receipt;

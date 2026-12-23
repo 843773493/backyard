@@ -5,7 +5,7 @@ import path from "node:path";
 import { enableNpmRelease, enabledNpmRelease, generationLocation, npmSelection } from "./configuration/component-installation.mjs";
 import { sha256 } from "./configuration/component-manifest.mjs";
 import { automaticCandidateAllowed, writeInstallationRecord } from "./configuration/installation-selection.mjs";
-import { npmSwitchPath, readNpmSwitch } from "./instance-lock.mjs";
+import { acquireLauncherLock, npmSwitchPath, readNpmSwitch } from "./instance-lock.mjs";
 import { readWorkbenchUpdate, recoverNpmSwitch } from "./npm-switch.mjs";
 
 const root = path.resolve("out/tests/packages/launcher/src/npm-switch/workspace");
@@ -134,4 +134,21 @@ test("未知 npm 安装记录或缺失运行时代时保留原件", async () => 
   await writeInstallationRecord(file, state);
   await expect(npmSelection(home, entry)).rejects.toThrow("身份或协议无效");
   expect(JSON.parse(await readFile(file, "utf8"))).toEqual(state);
+});
+
+test("旧 Workbench 只能接续已提交到同一安装入口的成功回执", async () => {
+  const { home, entry, pending } = await fixture();
+  const receipt = path.join(home, "installations/last-workbench-update.json");
+  const old = { operation: pending.operation, pid: process.pid, status: "updated", version: c.version };
+  await writeInstallationRecord(receipt, old);
+  expect(await readWorkbenchUpdate(home, entry)).toBeNull();
+  await enableNpmRelease(home, entry, a, c, { operation: pending.operation });
+  acquireLauncherLock({ backyardHome: home, npmEntry: entry, runtime: {
+    distribution: "npm", version: c.version, manifestPath: pending.to,
+  } });
+  expect(await readWorkbenchUpdate(home, entry + "-other")).toBeNull();
+  expect(await readWorkbenchUpdate(home, entry)).toMatchObject({ status: "updated", operation: pending.operation, version: c.version });
+  await enableNpmRelease(home, entry, a, b, { rollback: true });
+  expect(await readWorkbenchUpdate(home, entry)).toBeNull();
+  expect(JSON.parse(await readFile(receipt, "utf8"))).toEqual(old);
 });

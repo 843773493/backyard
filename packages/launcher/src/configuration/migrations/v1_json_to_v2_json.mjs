@@ -22,3 +22,12 @@ export function migrateNpmSelection(record, file, expectedEntry) {
   if (!/^[a-f\d]{64}$/.test(npm_digest)) throw invalid();
   return { protocol: COMPONENT_PROTOCOL, entry, channels, npm_digest, current: { version, manifest_sha256 }, enabled };
 }
+
+// 旧更新进程退出后，旧 Workbench 仍按此操作 ID 等待成功回执。
+export function legacyCompletedNpmUpdate(record) {
+  const { operation, pid, status, version } = record;
+  if (Object.keys(record).length !== 4 || status !== "updated" ||
+      !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(operation) ||
+      !Number.isSafeInteger(pid) || pid < 1 || typeof version !== "string") return null;
+  return { operation, status, version, action: "start", stage: null };
+}

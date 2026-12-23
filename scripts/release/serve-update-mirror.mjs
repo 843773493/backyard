@@ -107,15 +107,21 @@ export async function serveUpdateMirror({
     return Response.json({ error: "包不在当前 Insiders 镜像中" }, { status: 404 });
   }
 
-  async function sync() {
-    if (linux) {
+  async function syncLinux() {
+    try {
       const bytes = await readDocument(upstream, linux);
       const next = readComponentChannel(bytes, { target: "linux-x64", channel, publicKey, accepted: linuxIndex });
       if (!(await Bun.file(path.join(localRelease, "npm", `${next.version}.json`)).exists())) {
         throw new Error(`Linux Insiders ${next.version} 缺少 npm 发行元数据`);
       }
       linuxIndex = next;
+    } catch (error) {
+      if (error.code !== "ENOENT" || linuxIndex) console.error("刷新 Linux Insiders 镜像失败", error);
     }
+  }
+
+  async function sync() {
+    if (linux) await syncLinux();
     const winBytes = await readDocument(upstream, windows);
     const win = readIndex(winBytes, current?.win);
     if (current?.win.digest === win.digest) {

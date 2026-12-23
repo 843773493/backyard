@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime
 
 from app.domain.background_work import BackgroundTaskHandle, BackgroundTaskSummary
 from app.schemas.internal_v2.session_resource import (
@@ -184,11 +184,10 @@ def browser_to_session_resource(
     )
 
 
-
 def parse_datetime(value: object, field_name: str, resource_id: str) -> datetime:
     if not isinstance(value, str):
         raise RuntimeError(f"resource {resource_id} 缺少时间字段: {field_name}")
-    return normalize_datetime(datetime.fromisoformat(value.replace("Z", "+00:00")))
+    return datetime.fromisoformat(value)
 
 
 def parse_optional_datetime(
@@ -200,10 +199,4 @@ def parse_optional_datetime(
         return None
     if not isinstance(value, str):
         raise RuntimeError(f"resource {resource_id} 时间字段格式错误: {field_name}")
-    return normalize_datetime(datetime.fromisoformat(value.replace("Z", "+00:00")))
-
-
-def normalize_datetime(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value
-    return value.astimezone(UTC).replace(tzinfo=None)
+    return datetime.fromisoformat(value)

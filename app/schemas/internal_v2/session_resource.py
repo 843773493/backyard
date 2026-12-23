@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, field_validator
 
 from app.schemas.public_metadata import PublicResourceMetadata
 
@@ -23,12 +23,17 @@ class SessionResourceDTO(BaseModel):
     kind: SessionResourceKind
     name: str
     status: str
-    created_at: datetime
-    updated_at: datetime
-    started_at: datetime | None = None
-    ended_at: datetime | None = None
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    started_at: AwareDatetime | None = None
+    ended_at: AwareDatetime | None = None
     available_actions: list[SessionResourceAction] = Field(default_factory=list)
     metadata: PublicResourceMetadata = Field(default_factory=dict)
+
+    @field_validator("created_at", "updated_at", "started_at", "ended_at")
+    @classmethod
+    def normalize_time(cls, value: datetime | None) -> datetime | None:
+        return value.astimezone(UTC) if value is not None else None
 
 
 class SessionResourceListDTO(BaseModel):

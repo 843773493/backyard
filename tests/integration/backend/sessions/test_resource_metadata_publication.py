@@ -1,15 +1,18 @@
-"""真实 PTY 展示元数据允许原生路径，显式 runtime cwd 合同仍由 owner 校验。"""
+"""通过真实资源 owner 验证会话资源的时间和展示元数据。"""
 
 from __future__ import annotations
 
 import asyncio
 import os
 from collections.abc import AsyncIterator
+from datetime import datetime, timedelta
+from pathlib import Path
 
 import httpx
 import pytest
 
 from app import main
+from app.core.path_utils import workspace_context
 from app.schemas.internal_v2.session_resource import (
     SessionResourceAction,
     SessionResourceDTO,
@@ -23,6 +26,8 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     source_case as source_case,  # noqa: PLC0414 - 沿当前文件路径隔离真实 Terminal。
 )
+from tests.support.background_work import spawn_waiting_task
+from tests.support.ports import integration_ports_for_file
 from tests.support.terminal_runtime.attachment_shell import (
     process_running,
 )
@@ -35,6 +40,41 @@ async def publication_client(source_case: RuntimeSourceCase) -> AsyncIterator[ht
         base_url="http://workspace.test", headers=source_case.client.headers,
     ) as client:
         yield client
+
+
+@pytest.mark.parametrize("source_case", [{"terminal": True, "browser": True, "managed_gateway": True}], indirect=True)
+async def test_session_resource_list_sorts_terminal_browser_and_persisted_task(
+    source_case: RuntimeSourceCase, request: pytest.FixtureRequest,
+) -> None:
+    case = source_case
+    session_id, thread_id, _ = await _target(case)
+    port = integration_ports_for_file(Path(request.node.path)).port(12)
+    owner = {"session_id": session_id, "thread_id": thread_id, "retention_scope": "workspace"}
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{port}", headers=case.client.headers, timeout=30,
+    ) as client:
+        terminal = await client.post("/api/v1/resources/terminals", json=owner)
+        assert terminal.status_code == 200, terminal.text
+        browser = await client.post("/api/v1/resources/browsers", json={**owner, "url": "about:blank"})
+        assert browser.status_code == 200, browser.text
+        with workspace_context(case.container.workspace_id, case.workspace, session_catalog=case.container.session_catalog):
+            task = await spawn_waiting_task(
+                case.container.background_task_registry, case.workspace / ".bkyd" / "sessions", session_id,
+            )
+        listing = await client.get(f"/api/v1/sessions/{session_id}/resources")
+        assert listing.status_code == 200, listing.text
+
+    items = listing.json()["data"]["items"]
+    assert [(item["kind"], item["resource_id"]) for item in items] == [
+        ("background_task", task.task_id),
+        ("browser", browser.json()["data"]["resource_id"]),
+        ("terminal", terminal.json()["data"]["resource_id"]),
+    ]
+    created = [datetime.fromisoformat(item["created_at"]) for item in items]
+    assert all(value.utcoffset() == timedelta(0) for value in created)
+    assert created[0] > created[1] > created[2]
+    assert created[0] == task.created_at
+    case.write_actual("mixed-session-resources", {"status_code": listing.status_code, "items": items})
 
 
 @pytest.mark.parametrize("source_case", [{"terminal": True, "browser": True, "managed_gateway": True}], indirect=True)

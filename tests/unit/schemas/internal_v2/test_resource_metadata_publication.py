@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Literal
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticSerializationError
 
 from app.schemas.internal_v2.session_resource import (
@@ -48,6 +48,26 @@ def resource(request: pytest.FixtureRequest) -> Resource:
         "thread_associations": [], "owner_revision": 1, "status": "running", "reconciliation_status": "verified",
         "unattached_since": None, "reclaim_at": None, "available_actions": [], "metadata": {},
         "created_at": stamp, "updated_at": stamp, "error": None})
+
+
+def test_session_resource_requires_an_offset_and_normalizes_it_to_utc() -> None:
+    stamp = "2026-11-01T09:00:00+09:00"
+    payload = {
+        "resource_id": "terminal-test", "session_id": SESSION_A, "kind": "terminal",
+        "name": "终端", "status": "running", "created_at": stamp, "updated_at": stamp,
+        "started_at": stamp,
+    }
+    resource = SessionResourceDTO.model_validate(payload)
+    assert resource.created_at.isoformat() == "2026-11-01T00:00:00+00:00"
+    assert resource.updated_at.tzinfo is UTC
+    assert resource.started_at is not None and resource.started_at.tzinfo is UTC
+    assert resource.ended_at is None
+
+    with pytest.raises(ValidationError) as caught:
+        SessionResourceDTO.model_validate({**payload, "ended_at": "2026-11-01T00:00:00"})
+    assert [(error["loc"], error["type"]) for error in caught.value.errors()] == [
+        (("ended_at",), "timezone_aware"),
+    ]
 
 
 @pytest.mark.parametrize("metadata", DISPLAY_METADATA)

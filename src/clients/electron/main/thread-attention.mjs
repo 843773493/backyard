@@ -42,7 +42,7 @@ function overlayIcon(count) {
  * @param {Electron.BrowserWindow} window
  * @param {string} origin
  * @param {string} icon
- * @param {(() => boolean) | undefined} registerWindowsShortcut
+ * @param {(() => Promise<void>) | undefined} registerWindowsShortcut
  * @param {() => void} openWorkbench
  */
 export function attachThreadAttention(window, origin, icon, registerWindowsShortcut, openWorkbench) {
@@ -88,12 +88,13 @@ export function attachThreadAttention(window, origin, icon, registerWindowsShort
       });
       return;
     }
-    // isSupported 也会初始化 Electron 的通知注册，须先保存带启动参数的快捷方式。
-    if (!registerWindowsShortcut?.() || !Notification.isSupported()) return;
-    const notification = new Notification({ title, body: subtitle, icon, silent: !sound });
-    notification.once('click', openWorkbench);
-    notification.once('failed', (_event, error) => console.error('显示新回复通知失败', error));
-    notification.show();
+    void registerWindowsShortcut?.().then(() => {
+      if (pending.signal.aborted) return;
+      const notification = new Notification({ title, body: subtitle, icon, silent: !sound });
+      notification.once('click', openWorkbench);
+      notification.once('failed', (_event, error) => console.error('显示新回复通知失败', error));
+      notification.show();
+    }).catch(error => console.error('登记 Windows 新回复通知失败', error));
   });
   contents.on('did-navigate', () => render(0, ''));
   // Linux 的徽标属于应用，关闭窗口时也要清除。

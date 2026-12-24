@@ -436,7 +436,8 @@ function ArchivedSessionList({ target, onOpen, onRestore, onDelete }: {
     }
     return { ...page, items: page.items.map(item => ({ ...item, catalogRevision: page.catalog_revision })) };
   }, [target, archiveQuery]);
-  const archive = useArchivePage(true, `${expectedRevision}:${reconnects}`, readArchive);
+  const archive = useArchivePage(true, JSON.stringify([target.gateway_id, target.gateway_connection_id, target.workspace_id, archiveQuery]),
+    `${expectedRevision}:${reconnects}`, readArchive);
   useEffect(() => {
     const controller = new AbortController();
     let connected = false;

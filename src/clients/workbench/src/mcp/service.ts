@@ -276,7 +276,7 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
   }
 
   /** 会话只展示精确工作区的待授权操作，和管理视图共用同一目录观察。 */
-  observeAuthorization(workspaceKey: string, onChange: (href?: string) => void): IDisposable {
+  observeAuthorization(workspaceKey: string, onChange: (href: string | undefined, confirmed: boolean) => void): IDisposable {
     const request = workspaceRequestTargetFromKey(workspaceKey);
     const ownerKey = gatewayWorkspaceKey(request);
     let current: WorkspaceMcpCatalog | undefined;
@@ -310,12 +310,20 @@ export class WorkspaceMcpService extends Disposable implements IMcpService {
       else this.authorizationObservers.delete(current);
     };
     const emit = () => {
-      if (!current || this.scopes.get(current.key)?.catalog !== current || !current.needsAuthorization) {
-        onChange(undefined); return;
+      const { workspaces, error } = workspaceContext.getSnapshot();
+      if (error && workspaces.some(item => gatewayWorkspaceKey(item) === ownerKey)) {
+        onChange(undefined, false); return;
+      }
+      if (!current || this.scopes.get(current.key)?.catalog !== current) {
+        onChange(undefined, true); return;
+      }
+      const pending = current.needsAuthorization;
+      if (!pending) {
+        onChange(undefined, pending === false); return;
       }
       const query = new URLSearchParams({ mcp_workspace: ownerKey });
       if (current.target.gateway_connection_id) query.set('gateway_connection_id', current.target.gateway_connection_id);
-      onChange(`/?${query}`);
+      onChange(`/?${query}`, true);
     };
     const store = new DisposableStore();
     store.add(this.onChange(emit));

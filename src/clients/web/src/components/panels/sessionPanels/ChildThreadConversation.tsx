@@ -19,7 +19,7 @@ import MessageSkillSnapshots from "../../chat/turn/MessageSkillSnapshots";
 import { nodeAttributes, type ReadingAnchor } from "../../../state/timeline/transcriptNodes";
 import { turnUserNode } from "../../chat/transcriptItems";
 import { InternalExecutionActivity, TurnActivitySummary } from "../../chat/turn/TurnActivitySummary";
-import { TranscriptProcessRetentionContext, TranscriptViewContext, useTranscriptView } from "../../chat/TranscriptViewContext";
+import { TranscriptProcessRetentionContext, TranscriptViewContext, TranscriptVisibilityContext, useTranscriptView } from "../../chat/TranscriptViewContext";
 import { readProcessPage } from "../../chat/transcriptHistoryReading";
 import { anchorContentPoint, captureReadingAnchor, findTranscriptNode } from "../../chat/transcriptGeometry";
 import type { LoadTurnDetails } from "../../../api/session/sessionTurnHistory";
@@ -173,6 +173,7 @@ const ChildConversationTimeline = memo(function ChildConversationTimeline({
 export default function ChildThreadConversation({ thread, conversation, onFork }: { thread: ChildThreadSummary; conversation: Conversation; onFork?: (threadId: string, point: SessionForkSourceSelection) => void }) {
   const fork = onFork ? (point: SessionForkSourceSelection) => onFork(thread.thread_id, point) : undefined;
   const { snapshot } = conversation;
+  const visible = useContext(TranscriptVisibilityContext);
   const page = snapshot[snapshot.view];
   const showMenu = useContext(ChatItemMenuContext);
   const canReport = !!thread.report_turn_id && !!thread.report_status && thread.report_status !== "unknown";
@@ -202,7 +203,7 @@ export default function ChildThreadConversation({ thread, conversation, onFork }
         {page?.has_before ? <button type="button" onClick={() => void conversation.loadEarlier()} disabled={snapshot.loading}>{t("child.earlier")}</button> : null}
       </div>
       <ChatItemOwnerContext.Provider value={conversation.owner}>
-        <TranscriptProcessRetentionContext.Provider value={conversation.retainProcess}>
+        <TranscriptProcessRetentionContext.Provider value={visible ? conversation.retainProcess : null}>
           <ChildConversationTimeline page={page} threadId={thread.thread_id} loading={snapshot.loading} onFork={fork}
             media={conversation.media} stream={conversation.stream}
             report={snapshot.view === "report"}

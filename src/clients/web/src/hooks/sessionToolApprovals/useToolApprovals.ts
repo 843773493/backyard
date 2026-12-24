@@ -15,7 +15,7 @@ export function toolApprovalWaits(conversations: readonly ConversationView[], se
       : []);
 }
 
-export function useToolApprovals(port: number, workspaceId: string | null | undefined, sessionId: string, threadId: string) {
+export function useToolApprovals(port: number, workspaceId: string | null | undefined, sessionId: string, threadId: string, enabled = true) {
   const [approvals, setApprovals] = useState<ToolApproval[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,15 +38,20 @@ export function useToolApprovals(port: number, workspaceId: string | null | unde
     setBusy(false);
     setError(null);
     setReceipt(null);
-    void refresh().catch((failure) => {
-      if (!controller.signal.aborted) setError(errorMessage(failure));
-    });
     return () => controller.abort();
   }, [refresh]);
 
+  useEffect(() => {
+    const signal = lifetime.current?.signal;
+    if (!enabled || !signal || signal.aborted) return;
+    void refresh().catch((failure) => {
+      if (!signal.aborted) setError(errorMessage(failure));
+    });
+  }, [enabled, refresh]);
+
   const submit = useCallback(async (jobId: string, payload: ToolApprovalSubmitRequest) => {
     const signal = lifetime.current?.signal;
-    if (!signal || signal.aborted || submitting.current === signal) return;
+    if (!enabled || !signal || signal.aborted || submitting.current === signal) return;
     submitting.current = signal;
     readVersion.current += 1;
     setBusy(true);
@@ -68,11 +73,12 @@ export function useToolApprovals(port: number, workspaceId: string | null | unde
       if (submitting.current === signal) submitting.current = undefined;
       if (!signal.aborted) setBusy(false);
     }
-  }, [port, workspaceId, refresh]);
+  }, [enabled, port, workspaceId, refresh]);
 
   const retry = useCallback(async () => {
+    if (!enabled) return;
     try { await refresh(); setError(null); }
     catch (failure) { if (!lifetime.current?.signal.aborted) setError(errorMessage(failure)); }
-  }, [refresh]);
+  }, [enabled, refresh]);
   return { approvals, error, busy, receipt, submit, retry };
 }

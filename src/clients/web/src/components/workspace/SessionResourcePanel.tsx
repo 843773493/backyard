@@ -1,5 +1,5 @@
 import { t } from "../../../../shared/core/i18n/index.js";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { WorkspaceFileNode } from "../../types/backend";
 import WorkspaceFileTreeWithFavorites from "./fileTree/WorkspaceFileTreeWithFavorites";
 import type { WorkspaceFileTreeReveal } from "./fileTree/WorkspaceFileTree";
@@ -69,6 +69,8 @@ export default function SessionResourcePanel({
   registerFileDropTarget,
   onStatusChange,
 }: SessionResourcePanelProps) {
+  const [visitedTasks, setVisitedTasks] = useState(tab === "tasks");
+  if (tab === "tasks" && !visitedTasks) setVisitedTasks(true);
   return (
     <aside
       className={`thread-resource-panel${visible ? "" : " preserve-mounted-hidden"}`}
@@ -156,7 +158,7 @@ export default function SessionResourcePanel({
         role="tabpanel"
         aria-label={t("workspace.auxiliary.tasks")}
       >
-        {tab === "tasks" ? taskPanel : null}
+        {visitedTasks || tab === "tasks" ? taskPanel : null}
       </div>
       <div
         className={`thread-resource-view-body thread-resource-debug-body${tab === "debug" ? "" : " preserve-mounted-hidden"}`}

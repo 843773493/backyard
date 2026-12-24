@@ -77,7 +77,7 @@ function ThreadDeleteTree({ targets }: { targets: readonly ThreadDeleteTargetDTO
 }
 
 /** 复用会话文件树与资源界面，原生编辑器按需读取 Git 差异。 */
-export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, attachment, filePreview, fileTreeReveal, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
+export function ResourceView({ input, state, availability, setArchived, refreshSessionResources, controlSessionResource, editors, groupId, commands, notifications, active, editorVisible, attachment, filePreview, fileTreeReveal, ratio, onUpdate, showFileTreeMenu, taskIntent, onForkThread, onError,
   childrenSnapshot: children, archiveScope, onToggleArchiveScope, teams, teamId, onSelectTeam, onBrowserViewChange }: {
   state: Pick<AppState, 'gatewayWorkspaces' | 'threadSelection' | 'currentSession' | 'sessionResources'
     | 'sessionResourcesLoading' | 'sessionResourcesError' | 'sessionResourcesLoadedAt'>;
@@ -85,7 +85,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   setArchived: (threadId: string, archived: boolean) => Promise<void>;
   refreshSessionResources: ReturnType<typeof useSessionResourceLoader>['refreshSessionResources'];
   controlSessionResource: ReturnType<typeof useSessionResourceLoader>['controlSessionResource'];
-  input: ThreadInput; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
+  input: ThreadInput; editors: IEditorService; groupId: number; commands: ICommandService; active: boolean; editorVisible: boolean; attachment: AttachmentRef | null; ratio: number; onUpdate: () => void;
   notifications: INotificationService;
   filePreview: ReturnType<typeof useWorkspacePreviewTabs>;
   fileTreeReveal?: WorkspaceFileTreeReveal;
@@ -134,7 +134,8 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     input.resourceTab = value;
     onUpdate();
   };
-  const visible = input.resourcesVisible && active;
+  const visible = input.resourcesVisible && editorVisible;
+  const observing = visible && active;
   const [markdownSource, setMarkdownSource] = useState(false);
   const filePreviewVisible = tab === 'files' && filePreview.visible;
   const threadsVisible = visible && tab === 'threads';
@@ -145,8 +146,8 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
   const readArchive = useCallback((cursor: string | undefined, signal: AbortSignal) =>
     listThreadDirectory(0, requestKey, owner.sessionId, { scope: archiveScope ? 'archived' : 'all', query, cursor, signal }),
     [requestKey, owner.sessionId, archiveScope, query]);
-  const archive = useArchivePage(threadsVisible && showDirectory && availability.connection === null,
-    `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
+  const archive = useArchivePage(active && threadsVisible && showDirectory && availability.connection === null,
+    JSON.stringify([requestKey, owner.sessionId, archiveScope, query]), `${selection?.session_node_revision}:${selection?.thread_catalog_revision}`, readArchive);
   const { deletion, submit, retry, dismissPreview } = useThreadDeletion(requestKey, owner.sessionId);
   const removeThread = async (threadId: string, title: string, previewOperationId?: string) => {
     try {
@@ -199,8 +200,8 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     {deleteFeedback}
   </>;
   const childConversation = useInlineThreadConversation({ apiPort: 0, workspaceId: requestKey, sessionId: owner.sessionId,
-    threads: children.threads, enabled: threadsVisible && !showDirectory });
-  useSessionResourceObservation({ apiPort: 0, active: visible && tab === 'connections', workspaceRequestKey: requestKey,
+    threads: children.threads, enabled: active && threadsVisible && !showDirectory });
+  useSessionResourceObservation({ apiPort: 0, active: observing && tab === 'connections', workspaceRequestKey: requestKey,
     sessionId: owner.sessionId, refresh: refreshSessionResources, onStatusChange: reportResourceStatus });
   const openRuntime = (kind: 'terminal' | 'browser', id: string, created = false) => {
     setBrowserMaximized(false);
@@ -229,7 +230,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
     }), groupId).catch((cause: unknown) => onError(String(cause)));
   };
   if (browser) return <div className="native-thread-resources native-thread-browser" style={{ flexGrow: ratio }}>
-    {active ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
+    {editorVisible ? <WorkspaceRuntimePreviewArea tab={browser} onClose={async () => setPreview(null)}
       browserWorkspaceTarget={requestKey}
       onChooseBrowserHtml={() => commands.executeCommand<string | undefined>(CHOOSE_BROWSER_HTML, owner, workspaceRequestTargetFromKey(requestKey))}
       onBrowseBrowserCaptures={() => void commands.executeCommand(BROWSE_BROWSER_CAPTURES, owner, workspaceRequestTargetFromKey(requestKey))}
@@ -246,7 +247,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
         } }} /> : null}
   </div>;
   return <div className="native-thread-resources" hidden={!input.resourcesVisible} style={{ flexGrow: ratio }}>
-    {threadsVisible && deletePreview && deletion ? <WarmActionDialog key={deletePreview.operation_id} open danger
+    {active && threadsVisible && deletePreview && deletion ? <WarmActionDialog key={deletePreview.operation_id} open danger
       title={t('thread.deletion.confirmCascade')} confirmText={t('thread.deletion.action')}
       onClose={() => dismissPreview(deletePreview.operation_id)}
       onConfirm={() => removeThread(deletePreview.thread_id, deletion.title, deletePreview.operation_id)}>
@@ -281,7 +282,7 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       }}
       onClose={() => { if (filePreview.activePath) void filePreview.closeWorkspaceFilePreview(filePreview.activePath); }} /> : null}
     <SessionResourcePanel visible={visible} flexRatio={1} tab={tab} apiPort={0} workspaceId={requestKey}
-      workspaceFileTreeReady={visible} registerFileDropTarget={registerFileDropTarget} workspaceName={workspaceName}
+      workspaceFileTreeReady={observing} registerFileDropTarget={registerFileDropTarget} workspaceName={workspaceName}
       sessionId={owner.sessionId} activeFilePath={filePreviewVisible ? filePreview.activePath : fileTreeReveal?.path ?? filePreview.activePath}
       fileTreeReveal={fileTreeReveal}
       searchOpen={search} collapseVersion={collapse} settingsVersion={fileTreeSettingsVersion}
@@ -290,10 +291,11 @@ export function ResourceView({ input, state, availability, setArchived, refreshS
       onOpenFile={filePreview.openWorkspaceFilePreview} showFileTreeMenu={showFileTreeMenu} onStatusChange={reportResourceStatus}
       attachmentPreview={attachment ? <WorkspaceAttachmentPreview key={JSON.stringify([requestKey, owner.sessionId, owner.threadId, attachment.file_id])} attachment={attachment} apiPort={0} workspaceId={requestKey} sessionId={owner.sessionId} threadId={owner.threadId}
         onDirectoryShortcutUpdated={() => setFileTreeSettingsVersion(value => value + 1)} /> : null}
-      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={visible && tab === 'tasks'} intent={taskIntent} />}
+      taskPanel={<TaskView owner={owner} sessionId={owner.sessionId} editors={editors} active={observing && tab === 'tasks'} intent={taskIntent} />}
       runtimePreview={preview?.previewType === 'terminal' ? <WorkspaceRuntimePreviewArea tab={preview} onClose={async () => setPreview(null)} /> : null}
-      debugPanel={visible && tab === 'debug' ? <ThreadDebugSummary
-        key={JSON.stringify([owner.workspaceKey, owner.sessionId, owner.threadId])} owner={owner} commands={commands} /> : null}
+      debugPanel={<ThreadDebugSummary
+        key={JSON.stringify([requestKey, owner.sessionId, owner.threadId])} owner={owner}
+        active={observing && tab === 'debug'} commands={commands} />}
       teamPanel={visible && tab === 'teams' ? <SessionTeamPanel {...teams} workspaceId={requestKey} sessionId={owner.sessionId}
         teamId={teamId} onSelect={onSelectTeam} onOpenThread={openThread} /> : null}
       threadPanel={showDirectory ? <ArchivedThreadDirectory archive={archive} archiveButton={archiveButton}

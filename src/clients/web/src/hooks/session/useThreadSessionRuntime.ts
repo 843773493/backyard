@@ -48,10 +48,11 @@ export interface ThreadSessionSeed {
 }
 
 /** 一个固定 owner 的会话实例；所有写入、历史与订阅均复用原 Web 链路。 */
-export function useThreadSessionRuntime({ owner, seed, active, viewOverride, conversationCovered, readInitialAnchor, onSessionCreated, onError }: {
+export function useThreadSessionRuntime({ owner, seed, active, editorVisible = active, viewOverride, conversationCovered, readInitialAnchor, onSessionCreated, onError }: {
   owner: ThreadSessionOwner;
   seed: ThreadSessionSeed;
   active: boolean;
+  editorVisible?: boolean;
   viewOverride?: ConversationContentView;
   conversationCovered: boolean;
   readInitialAnchor?: () => InitialHistoryAnchor | undefined;
@@ -154,8 +155,9 @@ export function useThreadSessionRuntime({ owner, seed, active, viewOverride, con
     return () => { window.removeEventListener("pagehide", flush); flush(); };
   }, [cacheOwner]);
   const threadExists = !availability.deletion && !readDenied;
-  const transcriptVisible = active && threadExists && !conversationCovered
+  const retainsTranscript = editorVisible && threadExists && !conversationCovered
     && showsConversation(viewOverride ?? state.contentView);
+  const transcriptVisible = active && retainsTranscript;
   const bodyScope = JSON.stringify([requestKey, owner.sessionId, owner.threadId]);
   const retainProcess = useCallback((key: string, open: boolean, reading?: () => ReadonlySet<string>) => ({
     dispose: threadHistoryCache.watchProcess(bodyScope, key, open, reading),
@@ -171,16 +173,17 @@ export function useThreadSessionRuntime({ owner, seed, active, viewOverride, con
     });
   }, [scopeKey]);
   useLayoutEffect(() => {
-    if (transcriptVisible) return threadHistoryCache.observeProcesses(bodyScope, releaseProcesses);
+    if (retainsTranscript) return threadHistoryCache.observeProcesses(bodyScope, releaseProcesses);
     releaseProcesses();
-  }, [bodyScope, releaseProcesses, transcriptVisible]);
+  }, [bodyScope, releaseProcesses, retainsTranscript]);
   useEffect(() => {
-    if (!transcriptVisible || !timeline) return;
+    if (!retainsTranscript || !timeline) return;
     const turns = new Set([...Object.values(timeline.turnsById), ...Object.values(timeline.summaryTurnsById), timeline.latestTurn]);
     threadHistoryCache.measureProcesses(bodyScope, releaseProcesses, measureProcessBodies(turns, timeline.internalExecutions));
-  }, [bodyScope, releaseProcesses, timeline, transcriptVisible]);
+  }, [bodyScope, releaseProcesses, timeline, retainsTranscript]);
   const history = useSessionTurnHistory({
     resumeLoadedWindow: true,
+    retainsReadingWindow: retainsTranscript,
     readInitialAnchor,
     apiPort: transcriptVisible ? 0 : null, sessionId: owner.sessionId, threadId: owner.threadId,
     workspaceId: requestKey, sessionCacheKey: scopeKey, getCurrentTimeline: getCurrentTurnTimeline,
@@ -223,12 +226,13 @@ export function useThreadSessionRuntime({ owner, seed, active, viewOverride, con
     workspaceId: requestKey, observationWorkspaceId: owner.workspaceKey, sessionCacheKey: scopeKey, setState,
   });
   useLayoutEffect(() => {
-    if (transcriptVisible) return;
+    // 窗口后台时只暂停订阅，保留当前阅读中的活动正文和审批等待。
+    if (retainsTranscript) return;
     setRuntimeState(previous => {
       if (!previous.messageStreamsByTurnStream?.size) return previous;
       return { ...previous, messageStreamsByTurnStream: new Map() };
     });
-  }, [transcriptVisible]);
+  }, [retainsTranscript]);
   const content = useContentViewLoader({ apiPort: 0, currentSession: threadExists ? state.currentSession : null,
     currentSessionGatewayWorkspaceId: requestKey, setState });
   useContentViewEffects({ contentView: threadExists ? state.contentView : "default", sessionId: owner.sessionId,
@@ -273,7 +277,7 @@ export function useThreadSessionRuntime({ owner, seed, active, viewOverride, con
   const requireWrite = useCallback(() => { availability.requireAction("write"); }, [availability.requireAction]);
   const requireSubmit = useCallback(() => { availability.requireAction("submit"); }, [availability.requireAction]);
   const conversations = useMemo(() => getConversationsForSession(owner.sessionId, state, scopeKey), [owner.sessionId, state, scopeKey]);
-  return { state, availability, setArchived, acceptSession, setStatus, timeline, conversations, transcriptVisible, retainProcess, composerPredictionEvent,
+  return { state, availability, setArchived, acceptSession, setStatus, timeline, conversations, transcriptVisible, retainsTranscript, retainProcess: retainsTranscript ? retainProcess : null, composerPredictionEvent,
     composerValue: { ...composerValue, threadWrite: { reason: availability.write, require: requireWrite, submitReason: availability.submit, requireSubmit } },
     history, actions, lifecycle, selectionIntentRef, content, traces, traceHistory, receivedEvents, scopeKey, refreshStatus,
     persistentTasks: goal.persistentTasks };

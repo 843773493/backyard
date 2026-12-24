@@ -293,6 +293,7 @@ function useProgressiveMarkdown(
   value: string,
   streaming: boolean,
   renderMode: MarkdownRenderMode,
+  expanded: boolean,
 ): boolean {
   const shouldDefer = value.length >= LARGE_MARKDOWN_DEFER_THRESHOLD;
   const [enhancedValue, setEnhancedValue] = useState<string | null>(() =>
@@ -300,6 +301,7 @@ function useProgressiveMarkdown(
   );
 
   useEffect(() => {
+    if (expanded && !streaming && renderMode === "progressive") return;
     if (renderMode === "plain" || (shouldDefer && streaming)) {
       setEnhancedValue(null);
       return;
@@ -314,10 +316,10 @@ function useProgressiveMarkdown(
     return scheduleMarkdownEnhancement(() => {
       startTransition(() => setEnhancedValue(value));
     });
-  }, [enhancedValue, renderMode, shouldDefer, streaming, value]);
+  }, [enhancedValue, renderMode, shouldDefer, streaming, value, expanded]);
 
   return renderMode === "progressive"
-    && (!shouldDefer || (!streaming && enhancedValue === value));
+    && (!shouldDefer || (!streaming && (expanded || enhancedValue === value)));
 }
 
 export interface MarkdownContentProps {
@@ -355,7 +357,7 @@ function MarkdownContent({
       ? renderedValue.slice(-LARGE_MARKDOWN_PREVIEW_LENGTH).replace(/^[\uDC00-\uDFFF]/, "")
       : truncateDisplayText(renderedValue, LARGE_MARKDOWN_PREVIEW_LENGTH)
     : renderedValue;
-  const renderMarkdown = useProgressiveMarkdown(displayValue, streaming, renderMode);
+  const renderMarkdown = useProgressiveMarkdown(displayValue, streaming, renderMode, expanded);
   useEffect(() => {
     if (!anchor || !renderMarkdown) return;
     let id: string;
@@ -369,7 +371,7 @@ function MarkdownContent({
       .find(candidate => candidate.dataset.markdownHeading === id
         && candidate.closest(".chat-markdown") === anchor.root) : anchor.root;
     if (!heading && bounded) {
-      setExpanded(true);
+      startTransition(() => setExpanded(true));
       return;
     }
     if (heading) {
@@ -407,7 +409,7 @@ function MarkdownContent({
             type="button"
             className="chat-markdown-show-full button-with-icon"
             aria-expanded={expanded}
-            onClick={() => setExpanded(!expanded)}
+            onClick={() => startTransition(() => setExpanded(value => !value))}
           >
             {expanded ? t("chat.markdown.collapse")
               : t("chat.markdown.full", formatNumber(renderedValue.length))}

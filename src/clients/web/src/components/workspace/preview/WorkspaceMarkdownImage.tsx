@@ -92,17 +92,13 @@ export function WorkspaceFileMarkdownImage({
     };
   }, [apiPort, isWithinPreloadMargin, target.fragment, target.path, workspaceId]);
 
-  if (error) {
-    return <span className="workspace-markdown-image-error failure-summary" role="alert">{failureSummary(error, alt)}</span>;
-  }
-  if (!resolvedSrc) {
-    return (
-      <span ref={placeholderRef} className="workspace-markdown-image-loading">
+  return <span className="workspace-markdown-image-frame" aria-busy={!error && !resolvedSrc}>
+    {error ? <span className="workspace-markdown-image-error failure-summary" role="alert">{failureSummary(error, alt)}</span>
+      : resolvedSrc ? renderImage ? renderImage(resolvedSrc) : <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />
+      : <span ref={placeholderRef} className="workspace-markdown-image-loading">
         {t("workspace.markdown.image.loadingNearViewport", alt)}
-      </span>
-    );
-  }
-  return renderImage ? renderImage(resolvedSrc) : <img src={resolvedSrc} alt={alt} title={title} loading="lazy" />;
+      </span>}
+  </span>;
 }
 
 export default function WorkspaceMarkdownImage({
@@ -121,7 +117,7 @@ export default function WorkspaceMarkdownImage({
   }
 
   if (target.kind === "external") {
-    return <img src={target.href} alt={alt} title={title} loading="lazy" />;
+    return <span className="workspace-markdown-image-frame"><img src={target.href} alt={alt} title={title} loading="lazy" /></span>;
   }
   if (target.kind === "anchor") {
     return <span className="workspace-markdown-image-error" role="alert">{t("workspace.markdown.image.anchorOnly", alt, src)}</span>;

@@ -15,6 +15,17 @@ try {
   browser = await chromium.launch({ executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true });
   context = await browser.newContext({ viewport: { width: 1600, height: 1050 } });
   page = await context.newPage();
+  let holdSelection = false;
+  const selectionFrames = [];
+  await page.routeWebSocket("**/api/gateway/realtime*", socket => {
+    const server = socket.connectToServer();
+    socket.onMessage(message => server.send(message));
+    server.onMessage(message => {
+      if (holdSelection && JSON.parse(message.toString()).event === "thread_selection") {
+        selectionFrames.push(() => socket.send(message));
+      } else socket.send(message);
+    });
+  });
   const errors = [];
   const approvalReads = [];
   page.on("request", (request) => {
@@ -154,8 +165,30 @@ try {
   await actions.nth(0).getByLabel("参数 JSON").fill('{"proof":"approved-in-browser"}');
   await actions.nth(1).getByLabel("操作决定").selectOption("reject");
   await actions.nth(1).getByLabel("拒绝原因").fill("浏览器明确拒绝第二个调用");
+  const submit = panel.getByRole("button", { name: "提交审批决定", exact: true });
+  const setVisibility = visible => page.evaluate(visible => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: visible ? "visible" : "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, visible);
+  const composer = thread.locator("footer.composer");
+  const height = await composer.evaluate(element => element.getBoundingClientRect().height);
+  holdSelection = true;
+  await setVisibility(false);
+  await expect(submit).toBeDisabled();
+  await setVisibility(true);
+  await expect.poll(() => selectionFrames.length).toBeGreaterThan(0);
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  await expect(submit).toBeDisabled();
+  await expect(authorization).toBeVisible();
+  assert.equal(await composer.evaluate(element => element.getBoundingClientRect().height), height);
+  await page.screenshot({ path: path.join(artifacts, "approval-reconnecting.png"), fullPage: true });
+  holdSelection = false;
+  for (const release of selectionFrames.splice(0)) release();
+  await expect(submit).toBeEnabled();
+  await expect(actions.nth(0).getByLabel("参数 JSON")).toHaveValue('{"proof":"approved-in-browser"}');
+  await expect(actions.nth(1).getByLabel("拒绝原因")).toHaveValue("浏览器明确拒绝第二个调用");
   const submitted = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/v1/jobs/${jobId}/approvals` && response.request().method() === "POST");
-  await panel.getByRole("button", { name: "提交审批决定", exact: true }).click();
+  await submit.click();
   const result = await submitted;
   const body = await result.json();
   assert.equal(result.status(), 200, JSON.stringify(body));

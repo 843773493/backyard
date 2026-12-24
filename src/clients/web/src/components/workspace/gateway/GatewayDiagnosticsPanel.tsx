@@ -3,6 +3,7 @@ import { useActionFeedback } from '../../feedback/ActionButton.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t } from "../../../../../shared/core/i18n/index.js";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { HttpRequestError } from "../../../api/http";
 import { getGatewayDiagnostics, type GatewayLogTarget } from "../../../gatewayApi";
 import type { GatewayRequestTarget } from "../../../api/workspaceIdentity";
 import type {
@@ -21,6 +22,7 @@ import GatewayInstanceResourcesView from "./GatewayInstanceResourcesView";
 
 interface GatewayDiagnosticsPanelProps {
   apiPort: number;
+  visible?: boolean;
   target?: GatewayRequestTarget;
   scopeControl?: ReactNode;
   onOpenRetention?: (target: GatewayRequestTarget) => void | Promise<void>;
@@ -45,6 +47,7 @@ function diagnosticsStatusLabel(status: GatewayDiagnostics["status"]): string {
 
 export default function GatewayDiagnosticsPanel({
   apiPort,
+  visible = true,
   target,
   scopeControl, onOpenRetention,
   onOpenLog,
@@ -77,6 +80,7 @@ export default function GatewayDiagnosticsPanel({
 
   const loadDiagnostics = useCallback(
     async () => {
+      if (!visible) return;
       requestRef.current?.abort();
       const controller = new AbortController();
       requestRef.current = controller;
@@ -94,11 +98,12 @@ export default function GatewayDiagnosticsPanel({
         setDiagnostics(next);
       } catch (loadError) {
         if (controller.signal.aborted) return;
+        if (loadError instanceof HttpRequestError && [401, 403, 404, 410].includes(loadError.status)) setDiagnostics(null);
         setError(loadError);
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
-    }, [apiPort, gatewayId, gatewayConnectionId, workspaceId],
+    }, [apiPort, gatewayId, gatewayConnectionId, workspaceId, visible],
   );
 
   useEffect(() => {
@@ -206,7 +211,7 @@ export default function GatewayDiagnosticsPanel({
             <p>{t("gateway.observation.scope", diagnostics.gateway_id)}</p>
             <GatewayInstanceResourcesView
               key={JSON.stringify([apiPort, diagnostics.gateway_id, diagnostics.gateway_connection_id])}
-              port={apiPort} gatewayId={diagnostics.gateway_id}
+              port={apiPort} visible={visible} gatewayId={diagnostics.gateway_id}
               connectionId={diagnostics.gateway_connection_id ?? undefined}
             />
             {diagnostics.observation ? <GatewayRuntimeObservation observation={diagnostics.observation} />

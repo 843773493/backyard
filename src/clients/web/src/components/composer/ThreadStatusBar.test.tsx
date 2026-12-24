@@ -156,6 +156,11 @@ test("MCP 授权入口使用标题，等待原因和工作区授权动作在详�
   const details = panel(renderer, "mcp-authorization");
   expect(details.findByType("p").children).toEqual(["当前工作区有 MCP 连接等待授权。"]);
   expect(details.findByType("a").props.href).toBe(href);
+  act(() => renderer.update(<ThreadStatusBar {...props()} mcpAuthorizationHref={href} backendBlocked />));
+  expect(visiblePanels(renderer)).toEqual(["mcp-authorization"]);
+  expect(panel(renderer, "mcp-authorization").findAllByType("a")).toHaveLength(0);
+  act(() => renderer.update(<ThreadStatusBar {...props()} mcpAuthorizationHref={href} />));
+  expect(panel(renderer, "mcp-authorization").findByType("a").props.href).toBe(href);
   act(() => renderer.unmount());
 });
 
@@ -184,10 +189,10 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
     observe() {}
     disconnect() {}
   } } } };
-  async function render(conversations: ConversationView[], threadId = "thread-main") {
+  async function render(conversations: ConversationView[], threadId = "thread-main", blocked = false) {
     await act(async () => {
       const element = <ChatItemMenuContext.Provider value={request => { menu = request; }}>
-        <ThreadStatusBar {...props()} conversations={conversations} mcpAuthorizationHref="/mcp/authorization"
+        <ThreadStatusBar {...props()} conversations={conversations} mcpAuthorizationHref="/mcp/authorization" backendBlocked={blocked} active={!blocked}
           threadOwner={{ port: 8014, workspaceKey: "workspace-long", sessionId: "session-long", threadId }} />
       </ChatItemMenuContext.Provider>;
       if (renderer) renderer.update(element);
@@ -224,6 +229,9 @@ test("只有当前线程的活动确认等待才读取，终态与历史不触�
     await render([waiting]);
     expect(read).toHaveBeenCalledTimes(1);
     const firstSignal = read.mock.calls[0][4];
+    await render([waiting], "thread-main", true);
+    expect(visiblePanels(renderer!)).toEqual(["approval"]);
+    expect(read).toHaveBeenCalledTimes(1);
     const next = { ...waiting, messageStream: { ...waiting.messageStream!, activities: [{ ...activity, activity_id: "wait-two" }] } };
     await render([next]);
     expect(firstSignal?.aborted).toBe(true);
@@ -927,7 +935,7 @@ test("重连读取原排队消息，迟到回执不能撤销本次连接的乐�
 });
 
 test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或提示块", () => {
-  const callbacks = { onControl() {}, onRefreshControl() {}, onSend() {}, onSteer() {} };
+  const callbacks = { onControl() {}, onRefreshControl() {}, onSend() {} };
   const controls = { ...callbacks, hasContent: false, sendBlocked: false, hasActiveJob: true, controlReady: true,
     pausing: false, canResume: false, defaultStopAction: "pause" as const, defaultEnterAction: "queue" as const,
   };
@@ -947,7 +955,7 @@ test("停止请求只改变原停止按钮的忙碌状态，不增加菜单或�
 test("主按钮在发送、暂停和继续之间复用；默认选择和执行分开", () => {
   const calls: string[] = [];
   const callbacks = { onControl(action: string) { calls.push(action); }, onRefreshControl() {},
-    onSend() { calls.push("send"); }, onSteer() {},
+    onSend() { calls.push("send"); },
     onSetDefaultStopAction(action: string) { calls.push(`default:${action}`); },
     onSetDefaultEnterAction(action: string) { calls.push(`enter:${action}`); },
   };
@@ -963,7 +971,7 @@ test("主按钮在发送、暂停和继续之间复用；默认选择和执行�
   const buttons = () => renderer.root.findAllByType("button");
   const primary = () => buttons().find(node => node.props["data-testid"] === "composer-send")!;
   const openMenu = () => act(() => primary().props.onContextMenu({ preventDefault() {} }));
-  expect(buttons()).toHaveLength(2);
+  expect(buttons()).toHaveLength(1);
   expect(primary().props["aria-label"]).toBe("暂停");
   for (const hasActiveJob of [false, true]) {
     act(() => renderer.update(view({ hasContent: false, hasActiveJob })));

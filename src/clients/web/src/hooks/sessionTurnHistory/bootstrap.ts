@@ -1,4 +1,4 @@
-import { useEffect, useRef, type MutableRefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type MutableRefObject } from "react";
 import { HttpRequestError, isTransientNetworkError } from "../../api/http";
 import { getSessionTurnBootstrap } from "../../api/session/sessionTurnHistory";
 import { listThreadPendingRequests } from "../../pendingRequestsApi";
@@ -40,6 +40,7 @@ export function partialBootstrapPollDelay(attempt: number): number {
 export function useTurnBootstrap({
   initialBootstrap,
   resumeLoadedWindow,
+  retainsReadingWindow,
   readInitialAnchor,
   requestSignal,
   confirmWindow,
@@ -59,6 +60,7 @@ export function useTurnBootstrap({
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
   resumeLoadedWindow?: boolean;
+  retainsReadingWindow?: boolean;
   readInitialAnchor?: () => InitialHistoryAnchor | undefined;
   requestSignal: AbortSignal;
   confirmWindow: (signal: AbortSignal) => void;
@@ -80,11 +82,18 @@ export function useTurnBootstrap({
   const lastProjectionEpochRef = useRef<number | null>(null);
   const lastScopeKeyRef = useRef<string | null>(null);
   const suspendedRef = useRef(false);
+  const mountedWindowScopeRef = useRef<string | null>(null);
   const visitedScopeKeysRef = useRef(new Set<string>());
   const lastReloadNonceByScopeRef = useRef(new Map<string, number>());
   const lastManualReloadNonceByScopeRef = useRef(new Map<string, number>());
   const readers = useRef({ readInitialAnchor, getCurrentTimeline, setState, loadInitialTurns });
   readers.current = { readInitialAnchor, getCurrentTimeline, setState, loadInitialTurns };
+
+  useLayoutEffect(() => {
+    if (!retainsReadingWindow || mountedWindowScopeRef.current !== sessionCacheKey) {
+      mountedWindowScopeRef.current = null;
+    }
+  }, [retainsReadingWindow, sessionCacheKey]);
 
   useEffect(() => {
     if (apiPort === null || !sessionId || !sessionCacheKey) {
@@ -104,11 +113,12 @@ export function useTurnBootstrap({
     );
     const isInitialScope = lastScopeKeyRef.current === null;
     const resumed = suspendedRef.current;
+    const resumingMountedWindow = resumed && mountedWindowScopeRef.current === sessionCacheKey;
     suspendedRef.current = false;
     const readingAnchor = isInitialScope || resumed ? readInitialAnchor?.() : undefined;
     const cachedTimeline = getCurrentTimeline();
     const hasReadyCachedTimeline = cachedTimeline?.scopeKey === sessionCacheKey
-      && cachedTimeline.phase === "ready"
+      && (cachedTimeline.phase === "ready" || (resumingMountedWindow && cachedTimeline.phase === "bootstrapping"))
       && cachedTimeline.projectionState === "ready";
     const automaticReload = previousReloadNonce !== undefined && previousReloadNonce !== reloadNonce;
     const reloadRequested = automaticReload || (
@@ -203,13 +213,15 @@ export function useTurnBootstrap({
         }
         const projectionState = bootstrap.projection_state ?? "ready";
         const reuseWindow = (reconcilingWindow || checkingCurrentWindow)
-          && (!readingAnchor || Boolean(readingAnchor.anchor_turn_id && !readingAnchor.anchor_context
+          && projectionState === "ready"
+          && (!readingAnchor || resumingMountedWindow || Boolean(readingAnchor.anchor_turn_id && !readingAnchor.anchor_context
             && cachedTimeline.turnsById[readingAnchor.anchor_turn_id]
             && !cachedTimeline.turnsById[readingAnchor.anchor_turn_id].bodyEvicted))
           && cachedTimeline.projectionEpoch === bootstrap.projection_epoch
           && (bootstrap.latest_turn
             ? cachedTimeline.historyViewRevision === bootstrap.latest_turn.source_view_revision
             : cachedTimeline.historyViewRevision === null && cachedTimeline.eventCursor === (bootstrap.event_cursor ?? null));
+        if (!reuseWindow && mountedWindowScopeRef.current === sessionCacheKey) mountedWindowScopeRef.current = null;
         if (
           lastProjectionEpochRef.current !== null
           && lastProjectionEpochRef.current !== bootstrap.projection_epoch
@@ -374,7 +386,10 @@ export function useTurnBootstrap({
         }
         if (projectionState === "ready") {
           await initialHistoryLoad;
-          if (!controller.signal.aborted && generationRef.current === targetGeneration) confirmWindow(requestSignal);
+          if (!controller.signal.aborted && generationRef.current === targetGeneration) {
+            if (retainsReadingWindow) mountedWindowScopeRef.current = sessionCacheKey;
+            confirmWindow(requestSignal);
+          }
         }
         if (projectionState === "partial") {
           pollTimer = globalThis.setTimeout(() => {
@@ -453,6 +468,7 @@ export function useTurnBootstrap({
     invalidatedTurnIdsRef,
     manualReloadNonce,
     resumeLoadedWindow,
+    retainsReadingWindow,
     reloadNonce,
     reconcileOnReload,
     sessionCacheKey,

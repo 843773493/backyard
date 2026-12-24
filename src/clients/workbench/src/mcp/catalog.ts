@@ -1,3 +1,4 @@
+import { HttpRequestError } from '../../../web/src/api/http.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import {
   watchMcpCatalog, cancelMcpOperation, getMcpCatalog, listMcpOperations, submitMcpOperation,
@@ -95,9 +96,11 @@ export class WorkspaceMcpCatalog {
   server(serverId: string): McpServerDTO | undefined { return this.snapshot.catalog?.data.find(server => server.server_id === serverId); }
   operation(serverId: string): McpConnectionOperationDTO | undefined { return this.snapshot.operations.find(operation => operation.server_id === serverId); }
   get pending(): boolean { return this.snapshot.operations.some(pendingMcpOperation); }
-  get needsAuthorization(): boolean {
-    return this.operationsObserved && !this.snapshot.error
-      && this.snapshot.operations.some(operation => operation.action === 'connect' && operation.status === 'waiting_user');
+  get needsAuthorization(): boolean | undefined {
+    const { error, operations } = this.snapshot;
+    if (error instanceof HttpRequestError && [401, 403, 404, 410].includes(error.status)) return false;
+    if (!this.operationsObserved || error) return undefined;
+    return operations.some(operation => operation.action === 'connect' && operation.status === 'waiting_user');
   }
   get isBusy(): boolean { return this.busy; }
 

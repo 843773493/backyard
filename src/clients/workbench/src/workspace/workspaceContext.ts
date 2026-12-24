@@ -3,6 +3,7 @@ import { getBrowserUiSettings } from "../../../web/src/hooks/settings/browserUiS
 import type { GatewayWorkspace, GatewayWorkspaceList, WebUiSettings } from '../../../web/src/types/backend.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
 import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
+import { HttpRequestError } from '../../../web/src/api/http.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import { browserGatewayId } from '../../../web/src/hooks/settings/browserUiSettings.js';
 import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
@@ -65,7 +66,9 @@ export const workspaceContext = {
     directoryChanged.fire({ directory, applySelection });
   },
   reportDirectoryFailure(cause: unknown): void {
-    this.publish({ ...snapshot, loading: false, error: errorMessage(cause) });
+    const denied = cause instanceof HttpRequestError && (cause.status === 401 || cause.status === 403);
+    this.publish({ ...snapshot, ...(denied ? { workspaces: [], directoryCursor: null, activeId: null } : {}),
+      loading: false, error: errorMessage(cause) });
   },
   refresh(): Promise<void> {
     if (refreshing) return refreshing;

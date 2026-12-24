@@ -9,6 +9,70 @@ import { appState, emptyPendingResponse, bootstrap, emptyHistoryPageResponse, in
 
 afterEach(restoreTurnHistoryTestGlobals);
 
+test.each(['mounted', 'unmounted', 'revision', 'rapid'] as const)('恢复带 Item 锚点的阅读窗口（%s）', async change => {
+  installWindow(9152);
+  let state = appState();
+  const previous = turnDetail(1);
+  state.turnTimelinesByThreadScope.set(SCOPE_KEY, { ...upsertTurns(createSessionTurnTimeline(SCOPE_KEY), [previous]),
+    threadId: THREAD_ID, phase: 'ready', projectionEpoch: 1, historyViewRevision: previous.source_view_revision });
+  const historyReads: unknown[] = [];
+  let bootstrapReads = 0;
+  let finishCancelledBootstrap: (() => void) | undefined;
+  globalThis.fetch = Object.assign(async (...args: Parameters<typeof fetch>) => {
+    const path = new URL(String(args[0]), 'http://127.0.0.1:9152').pathname;
+    if (path === '/api/gateway/auth/local-credential') return Response.json({ data: { token: 'resume-reading' } });
+    if (path.endsWith('/pending-requests')) return emptyPendingResponse();
+    if (path.endsWith('/bootstrap')) {
+      const revision = previous.source_view_revision + Number(++bootstrapReads > 1 && change === 'revision');
+      const response = Response.json({ code: 0, message: 'ok', request_id: 'resume-reading', data: {
+        ...bootstrap('ready', 1), latest_turn: { ...latestTurn(), source_view_revision: revision },
+      } });
+      if (change === 'rapid' && bootstrapReads === 2) {
+        return new Promise<Response>(resolve => { finishCancelledBootstrap = () => resolve(response); });
+      }
+      return response;
+    }
+    if (path.endsWith('/history')) {
+      historyReads.push(JSON.parse(String(args[1]?.body)));
+      return emptyHistoryPageResponse('around-item', 1);
+    }
+    throw new Error(`未声明的请求：${path}`);
+  }, { preconnect: originalFetch.preconnect });
+  const current = () => state.turnTimelinesByThreadScope.get(SCOPE_KEY)!;
+  function Harness({ visible, retained }: { visible: boolean; retained: boolean }) {
+    useSessionTurnHistory({ apiPort: visible ? 9152 : null, sessionId: SESSION_ID, threadId: THREAD_ID,
+      workspaceId: WORKSPACE_KEY, sessionCacheKey: SCOPE_KEY, getCurrentTimeline: current, reloadNonce: 0,
+      resumeLoadedWindow: true, retainsReadingWindow: retained,
+      readInitialAnchor: () => visible && bootstrapReads === 0 ? undefined : { anchor_item_id: 'reading-item' },
+      setState: update => { state = typeof update === 'function' ? update(state) : update; } });
+    return null;
+  }
+  let renderer!: ReactTestRenderer;
+  try {
+    await act(async () => { renderer = create(<Harness visible retained />); await wait(20); });
+    await act(async () => {
+      renderer.update(<Harness visible={false} retained={change !== 'unmounted'} />);
+      await wait(20);
+    });
+    await act(async () => { renderer.update(<Harness visible retained />); await wait(20); });
+    if (change === 'rapid') {
+      expect(current().phase).toBe('bootstrapping');
+      await act(async () => { renderer.update(<Harness visible={false} retained />); await wait(20); });
+      await act(async () => { renderer.update(<Harness visible retained />); await wait(20); });
+    }
+    expect(bootstrapReads).toBe(change === 'rapid' ? 3 : 2);
+    if (change === 'mounted' || change === 'rapid') {
+      expect(historyReads).toHaveLength(0);
+      expect(current().turnsById.job_latest).toBe(previous);
+    } else {
+      expect(historyReads).toEqual([expect.objectContaining({ direction: 'around', anchor_item_id: 'reading-item' })]);
+    }
+  } finally {
+    act(() => renderer.unmount());
+    finishCancelledBootstrap?.();
+  }
+});
+
 test.each(['unchanged', 'revision', 'epoch'] as const)('失败操作校准按权威版本决定是否保留窗口（%s）', async change => {
   installWindow(9151);
   const original = bootstrap('ready', 1);

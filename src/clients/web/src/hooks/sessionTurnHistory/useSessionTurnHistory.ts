@@ -33,6 +33,7 @@ import {
 export function useSessionTurnHistory({
   initialBootstrap,
   resumeLoadedWindow,
+  retainsReadingWindow,
   readInitialAnchor,
   apiPort,
   sessionId,
@@ -46,6 +47,7 @@ export function useSessionTurnHistory({
 }: {
   initialBootstrap?: Promise<SessionTurnBootstrap>;
   resumeLoadedWindow?: boolean;
+  retainsReadingWindow?: boolean;
   readInitialAnchor?: () => InitialHistoryAnchor | undefined;
   apiPort: number | null;
   sessionId: string | null;
@@ -237,6 +239,7 @@ export function useSessionTurnHistory({
   useTurnBootstrap({
     initialBootstrap,
     resumeLoadedWindow,
+    retainsReadingWindow,
     readInitialAnchor,
     requestSignal: requestScopeController.signal,
     confirmWindow,

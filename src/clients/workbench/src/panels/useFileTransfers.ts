@@ -21,10 +21,11 @@ export function useFileTransfers(visible: boolean, owners: { value: string; labe
   const targets = JSON.stringify(owners);
 
   useEffect(() => {
-    if (!visible) { setTracked(null); return; }
-    setReceipts({});
-    setProblems({});
-  }, [visible, targets]);
+    const observed = new Set((JSON.parse(targets) as typeof owners).map(owner => owner.value));
+    setReceipts(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => observed.has(key))));
+    setProblems(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => observed.has(key))));
+    setSnapshots(previous => Object.fromEntries(Object.entries(previous).filter(([key]) => observed.has(key))));
+  }, [targets]);
   useEffect(() => {
     if (!visible) return;
     const observed = JSON.parse(targets) as typeof owners;

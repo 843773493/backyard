@@ -1,3 +1,4 @@
+import PanelFeedback from '../../../web/src/components/feedback/PanelFeedback.js';
 import ListFeedback from '../../../web/src/components/feedback/ListFeedback.js';
 import { Codicon } from '../../upstream/src/vs/base/common/codicons.js';
 import { toAction } from '../../upstream/src/vs/base/common/actions.js';
@@ -77,10 +78,11 @@ class GatewayServiceView extends ViewPane {
 
   private renderContent(): void {
     if (!this.surface) return;
-    if (!this.isBodyVisible()) { this.surface.render(null); return; }
+    const visible = this.isBodyVisible();
     this.diagnosticsWorkspaceKey?.set(workspaceDiagnostics);
     const snapshot = workspaceContext.getSnapshot();
     let body;
+    let directoryProblem: string | undefined;
     if (!snapshot.gatewayId) body = snapshot.error
       ? <ListFeedback kind="error" message={snapshot.error} />
       : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
@@ -89,11 +91,11 @@ class GatewayServiceView extends ViewPane {
       let workspace;
       let selectionError: string | undefined;
       if (this.id === runtimeViewId || workspaceDiagnostics) {
-        if (snapshot.error) selectionError = snapshot.error;
-        else if (!snapshot.loading) {
+        if (!snapshot.loading) {
           try { workspace = managementWorkspace('panel', target); }
-          catch (error) { selectionError = errorSummary(error); }
+          catch (error) { selectionError = snapshot.error ?? errorSummary(error); }
         }
+        if (workspace) directoryProblem = snapshot.error ?? undefined;
       }
       const workspaceUnavailable = selectionError ? <ListFeedback kind="error" message={selectionError} />
         : <ListFeedback kind="loading" message={t('gateway.control.loadingPage')} />;
@@ -139,7 +141,7 @@ class GatewayServiceView extends ViewPane {
           </label>;
         body = workspaceDiagnostics && !workspace ? <>{scopeControl}{workspaceUnavailable}</>
             : <GatewayDiagnosticsPanel scopeControl={scopeControl} key={JSON.stringify([scopeKey, workspaceDiagnostics ? workspace?.workspace_id : undefined])}
-              apiPort={0} target={{ ...target, workspace_id: workspaceDiagnostics ? workspace?.workspace_id : undefined }}
+              apiPort={0} visible={visible} target={{ ...target, workspace_id: workspaceDiagnostics ? workspace?.workspace_id : undefined }}
               onOpenRetention={owner => void this.commands.executeCommand('backyard.settings.openTarget', { ...target, ...owner },
                 { source_scope: 'gateway' }, { settingsCategory: 'observability' })
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openRetentionFailed', errorSummary(error))))}
@@ -147,7 +149,9 @@ class GatewayServiceView extends ViewPane {
                 .catch(error => this.notifications.error(t('gateway.diagnostics.openOutputFailed', errorSummary(error))))} />;
       }
     }
-    this.surface.render(<div className="gateway-service-view" data-testid={this.id === runtimeViewId ? gatewayServicePanels.runtime : gatewayServicePanels.diagnostics}>{body}</div>);
+    this.surface.render(<div className="gateway-service-view" data-testid={this.id === runtimeViewId ? gatewayServicePanels.runtime : gatewayServicePanels.diagnostics}>{body}{directoryProblem && <div className="gateway-service-problem">
+      <PanelFeedback message={directoryProblem} retry={() => void workspaceContext.refresh().catch(error => this.notifications.error(error))} />
+    </div>}</div>);
   }
 }
 

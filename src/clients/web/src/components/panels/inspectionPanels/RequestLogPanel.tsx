@@ -173,8 +173,8 @@ function RequestLogEntry({ summary, apiPort, workspaceId, active, chronologicalI
   active: boolean; chronologicalIndex: number;
 }) {
   const [open, setOpen] = useState(false);
-  const { log, error } = useRequestLogDetail(apiPort, workspaceId, summary.session_id, summary.file_name, open && active);
-  if (open && active && log) return <RequestLogCard log={log} chronologicalIndex={chronologicalIndex}
+  const { log, error } = useRequestLogDetail(apiPort, workspaceId, summary.session_id, summary.file_name, open, active);
+  if (open && log) return <RequestLogCard log={log} chronologicalIndex={chronologicalIndex}
     initiallyOpen onClose={() => setOpen(false)} />;
   return <article className={`panel-card request-log-card${open ? " is-open" : ""}`}>
     <button type="button" className="request-log-card-summary request-log-collapse-summary"

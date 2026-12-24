@@ -400,9 +400,10 @@ try {
 
       const steeringText = '把检查范围缩到本工作区';
       await composer(page).fill(steeringText);
+      await expect(section(page).locator('.composer-actions').getByRole('button', { name: '引导', exact: true })).toHaveCount(0);
       const steerResponse = page.waitForResponse(messageResponse);
       const steerStarted = performance.now();
-      await section(page).getByRole('button', { name: '引导', exact: true }).click();
+      await composer(page).press('Control+Enter');
       const steerHttp = await steerResponse;
       expect(steerHttp.status()).toBe(200);
       const steer = (await steerHttp.json()).data;
@@ -586,7 +587,7 @@ try {
     url.searchParams.set('theme-contrast-probe', 'steering');
     history.replaceState(history.state, '', url);
   });
-  const selector = '.backyard-react-surface >> .chat-pending-direction-button';
+  const selector = '.backyard-react-surface >> .composer-actions, .chat-pending-direction-button';
   for (const [theme, name, scheme] of [['dark', 'Dark Modern', 'vs-dark'], ['light', 'Light Modern', 'vs']]) {
     await selectTheme(name, scheme);
     await expect(row(page, transfer).getByRole('button', { name: '引导', exact: true })).toBeVisible();

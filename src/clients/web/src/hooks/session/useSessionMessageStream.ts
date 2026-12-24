@@ -172,7 +172,7 @@ export function observeTranscript(
   }
   observations.set(key, { add, restart, handoff(turn) {
     if (!current?.executionId || !turn.source_view_id || current.turnId !== turn.turn_id || current.executionId !== turn.execution_id) return;
-    if (isTerminalStatus(current.streamStatus) && TERMINAL_TURN_STATUSES.has(turn.status)) {
+    if (TERMINAL_TURN_STATUSES.has(turn.status)) {
       current = null;
     } else {
       const next = releaseHistoricalBlocks(current, turn);
@@ -219,7 +219,8 @@ export function useSessionMessageStream({
       const turn = historyTimeline.turnsById[stream.turnId];
       if (!turn?.source_view_id || turn.execution_id !== stream.executionId) return false;
       handoffTranscriptHistory(apiPort, owner, turn);
-      return isTerminalStatus(stream.streamStatus) && TERMINAL_TURN_STATUSES.has(turn.status);
+      // 窗口暂停期间可能错过终态帧，已确认的同一执行历史仍可接管。
+      return TERMINAL_TURN_STATUSES.has(turn.status);
     });
     if (!settled.length) return;
     setState(previous => {

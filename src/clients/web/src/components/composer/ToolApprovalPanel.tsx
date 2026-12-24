@@ -6,10 +6,11 @@ import { useToolApprovals } from "../../hooks/sessionToolApprovals/useToolApprov
 import type { ToolApproval } from "../../types/backend";
 import ToolApprovalForm from "./approval/ToolApprovalForm";
 
-export default function ToolApprovalPanel({ apiPort, workspaceId, sessionId, threadId }: {
-  apiPort: number; workspaceId: string; sessionId: string; threadId: string;
+export default function ToolApprovalPanel({ apiPort, workspaceId, sessionId, threadId, disabled = false }: {
+  apiPort: number; workspaceId: string; sessionId: string; threadId: string; disabled?: boolean;
 }) {
-  const state = useToolApprovals(apiPort, workspaceId, sessionId, threadId);
+  const state = useToolApprovals(apiPort, workspaceId, sessionId, threadId, !disabled);
+  const retry = disabled ? undefined : state.retry;
   const batches = new Map<string, ToolApproval[]>();
   for (const approval of state.approvals) {
     const key = `${approval.job_id}:${approval.checkpoint_id}`;
@@ -21,9 +22,9 @@ export default function ToolApprovalPanel({ apiPort, workspaceId, sessionId, thr
     {acceptedCheckpoint ? <p role="status">{t("chat.approval.accepted")}</p> : null}
     {!state.error && !acceptedCheckpoint && batches.size === 0 ? <p role="status">{t("chat.approval.waiting")}</p> : null}
     {state.error && (batches.size
-      ? <span className="feedback-corner"><PanelFeedback message={state.error} summary={failureSummary(state.error)} retry={state.retry} /></span>
-      : <ListFeedback kind="error" message={failureSummary(state.error)} retry={state.retry} />)}
+      ? <span className="feedback-corner"><PanelFeedback message={state.error} summary={failureSummary(state.error)} retry={retry} /></span>
+      : <ListFeedback kind="error" message={failureSummary(state.error)} retry={retry} />)}
     {[...batches].map(([key, approvals]) => <ToolApprovalForm key={key} approvals={approvals}
-      disabled={state.busy || acceptedCheckpoint === approvals[0].checkpoint_id} onSubmit={state.submit} />)}
+      disabled={disabled || state.busy || acceptedCheckpoint === approvals[0].checkpoint_id} onSubmit={state.submit} />)}
   </aside>;
 }

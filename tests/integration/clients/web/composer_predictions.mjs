@@ -46,7 +46,8 @@ try {
   const bootstrap = `${root}/bootstrap?thread_id=${id}`;
   const surface = page.locator(`.backyard-thread[data-thread-id="${id}"]`);
   const input = surface.getByTestId('composer-input');
-  const suggestion = surface.locator('.composer-prediction');
+  const suggestion = surface.locator('.composer-prediction-mirror');
+  const composerHeight = () => surface.locator('.composer-surface').evaluate(element => element.getBoundingClientRect().height);
   const messagePosts = [];
   const predictionPosts = [];
   page.on('request', request => {
@@ -119,7 +120,7 @@ try {
     await operation;
     await expect(page.locator('.monaco-workbench')).toHaveClass(new RegExp(`(?:^| )${scheme}(?: |$)`));
   };
-  const checkContrast = async (name, selector = '.composer-prediction') => {
+  const checkContrast = async (name, selector = '.composer-prediction-mirror') => {
     await page.mouse.move(4, 4);
     const contrast = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
       `http://127.0.0.1:${cdpPort}`, '--selector', `.backyard-react-surface >> ${selector}`], {
@@ -198,8 +199,10 @@ try {
   await input.press('Backspace');
   await input.fill(draftPrefix);
   expect(predictionPosts.map(body => body.draft)).toEqual(['', draftPrefix]);
+  const draftHeight = await composerHeight();
   await testControl({ action: 'release', ...continuationGate });
   await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(draftSuffix.trim());
+  expect(await composerHeight()).toBe(draftHeight);
   await input.press('Tab');
   await expect(input).toHaveValue(draftPrefix + draftSuffix);
   await input.fill(draftPrefix);
@@ -215,14 +218,7 @@ try {
   await page.setViewportSize({ width: 840, height: 860 });
   await chooseTheme('Light Modern', 'vs');
   await sendAndObserve('请核对索引。', calls[3], predictions[1]);
-  const accept = suggestion.getByRole('button', { name: '使用建议' });
-  expect(await accept.evaluate(button => {
-    const range = button.ownerDocument.createRange();
-    range.selectNodeContents(button);
-    const [label] = range.getClientRects();
-    const bounds = button.getBoundingClientRect();
-    return range.getClientRects().length === 1 && label.left >= bounds.left && label.right <= bounds.right;
-  })).toBe(true);
+  await expect(surface.getByRole('button', { name: '使用建议' })).toHaveCount(0);
   await checkContrast('prediction-light');
   const history = async () => (await api(`${root}/threads/${id}/history`, {
     direction: 'tail', turns: 10, include: ['user', 'assistant'],
@@ -231,6 +227,7 @@ try {
   await input.press('Tab');
   await expect(suggestion).toHaveCount(0);
   await expect(input).toHaveValue(predictions[1]);
+  await expect(input).toBeFocused();
   expect(messagePosts).toHaveLength(2);
   expect(await history()).toEqual(beforeAccept);
   evidence.interactions.push('tab', 'accept-keeps-history');
@@ -288,11 +285,11 @@ try {
   })))).toBe(true);
   await expect(input).toHaveValue('');
   await command('editor.action.toggleTabFocusMode');
-  await suggestion.getByRole('button').click();
+  await input.press('Tab');
   await expect(input).toHaveValue(predictions[2]);
   await expect(suggestion).toHaveCount(0);
   expect(messagePosts).toHaveLength(3);
-  evidence.interactions.push('workbench-tab-focus-mode', 'accept-button', 'separate-send');
+  evidence.interactions.push('workbench-tab-focus-mode', 'separate-send');
 
   evidence.phase = 'switch-composer-owners';
   await sendAndObserve(undefined, calls[7], predictions[3]);
@@ -303,7 +300,7 @@ try {
   for (let change = 0; change < 2; change++) {
     await command('_workbench.open', otherResource);
     await expect(otherInput).toBeEditable();
-    await expect(otherSurface.locator('.composer-prediction')).toHaveCount(0);
+    await expect(otherSurface.locator('.composer-prediction-mirror')).toHaveCount(0);
     await expect(otherInput).toHaveValue(change === 0 ? '' : '仅在另一 Thread 保存的草稿');
     await otherInput.fill('仅在另一 Thread 保存的草稿');
     await command('_workbench.open', resource);

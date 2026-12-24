@@ -7,15 +7,14 @@
 }
 
 .composer-text-entry {
+  position: relative;
   display: grid;
   min-width: 0;
 }
 
-.composer-prediction {
-  display: contents;
-}
-
 .composer-prediction-mirror {
+  position: absolute;
+  inset: 0;
   pointer-events: none;
   overflow: hidden;
   color: var(--bkyd-chat-input-placeholder);
@@ -23,19 +22,6 @@
 
 .composer-prediction-prefix {
   visibility: hidden;
-}
-
-.composer-prediction > button {
-  justify-self: end;
-  white-space: nowrap;
-  color: var(--bkyd-button-secondary-foreground);
-  background: var(--bkyd-button-secondary-background);
-  border: 1px solid var(--bkyd-button-border, transparent);
-  border-radius: var(--bkyd-radius-small);
-}
-
-.composer-prediction > button:hover {
-  background: var(--bkyd-button-secondary-hover-background);
 }
 
 .composer-attachments {
@@ -336,8 +322,6 @@
 
 .composer-text-entry > textarea,
 .composer-prediction-mirror {
-  grid-area: 1 / 1;
-  align-self: start;
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
@@ -352,7 +336,6 @@
 }
 
 .composer-text-entry > textarea {
-  position: relative;
   resize: none;
   border: 0;
   border-radius: 0;

@@ -211,8 +211,12 @@ test("Goal通知保留历史续页游标，断线或缺口快照仍补读最新�
   expect(history.mock.calls.length).toBe(reads);
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["older", "latest"]);
   expect(value.history?.nextBefore).toBe("older");
+  await act(async () => { streams[0].publish({ ...snapshot(records), history_invalidated: true }); });
+  expect(history.mock.calls.slice(reads).map(call => call[4])).toEqual([undefined, "latest"]);
+  expect(value.history?.runs.map(item => item.run_id)).toEqual(["older", "latest"]);
+  expect(value.history?.nextBefore).toBe("older");
   history.mockResolvedValueOnce({ items: [run("new-after-gap", 3)] });
   await act(async () => { streams[0].publish({ ...snapshot(records), history_invalidated: true }); });
-  expect(history.mock.calls.length).toBe(reads + 1);
+  expect(history.mock.calls.length).toBe(reads + 3);
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["new-after-gap"]);
 });

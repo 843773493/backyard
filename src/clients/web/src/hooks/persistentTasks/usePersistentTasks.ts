@@ -84,14 +84,25 @@ export function usePersistentTasks(port: number, target: GatewayWorkspaceRequest
       runs: previous.scope === scope && previous.taskId === taskId ? previous.runs : [],
       nextBefore: previous.scope === scope && previous.taskId === taskId ? previous.nextBefore : undefined,
       loading: true, error: null }));
-    void api.listPersistentTaskRuns(port, owner, taskId, controller.signal, before).then((page) => {
+    const read = async () => {
+      let page = await api.listPersistentTaskRuns(port, owner, taskId, controller.signal, before);
+      const items = [...page.items];
+      // 恢复观察时重新核对已读范围，避免回到页签后只剩最新一页。
+      const alreadyRead = baseline.scope === scope && baseline.taskId === taskId ? baseline.runs.length : 0;
+      while (!before && !controller.signal.aborted && page.next_before && items.length < alreadyRead) {
+        page = await api.listPersistentTaskRuns(port, owner, taskId, controller.signal, page.next_before);
+        items.push(...page.items);
+      }
+      return {items, nextBefore: page.next_before, oldest: page.items[0]?.run_sequence};
+    };
+    void read().then(({items, nextBefore, oldest}) => {
         if (!controller.signal.aborted && current.current === scope) setHistory((previous) => {
           // 请求期间到达的实时更新优先，避免较早开始的分页响应覆盖新状态。
           for (const run of previous.runs) if (!baseline.runs.includes(run)) updates.set(run.run_id, run);
           const runs = new Map((before ? previous.runs : []).map((run) => [run.run_id, run]));
-          for (const run of page.items) runs.set(run.run_id, updates.get(run.run_id) ?? run);
-          for (const run of updates.values()) if (!page.items.length || run.run_sequence >= page.items[0].run_sequence) runs.set(run.run_id, run);
-          return { scope, taskId, runs: [...runs.values()].sort((a, b) => a.run_sequence - b.run_sequence), nextBefore: page.next_before, loading: false, error: null };
+          for (const run of items) runs.set(run.run_id, updates.get(run.run_id) ?? run);
+          for (const run of updates.values()) if (oldest === undefined || run.run_sequence >= oldest) runs.set(run.run_id, run);
+          return { scope, taskId, runs: [...runs.values()].sort((a, b) => a.run_sequence - b.run_sequence), nextBefore, loading: false, error: null };
         });
       }, (cause: unknown) => {
         if (!controller.signal.aborted && current.current === scope) setHistory((previous) => ({ ...previous, loading: false, error: errorMessage(cause) }));

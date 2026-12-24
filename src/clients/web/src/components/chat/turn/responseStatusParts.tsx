@@ -140,10 +140,12 @@ function CompactionPart({item, parentNode, menu, load}: {
   React.useEffect(() => { if (containsTarget) setOpen(true); }, [navigationTarget, containsTarget, setOpen]);
   return <section ref={focus.root} className="chat-compaction-summary" {...menu}>
     <button ref={focus.header} type="button" {...nodeAttributes(key, parentNode)} data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
-      aria-expanded={open} aria-busy={loading} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>{t("chat.status.compactionSummary")}</button>
+      aria-expanded={open} aria-busy={loading} aria-description={loading ? t("chat.activity.loading") : undefined}
+      onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
+      {loading ? <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" /> : null}
+      {t("chat.status.compactionSummary")}</button>
     {open ? <div {...nodeAttributes(bodyKey, key)} data-transcript-pending={pending ? loading ? "loading" : "true" : undefined}>
-      {pending ? error ? null : <span role="status">{t(loading ? "chat.activity.loading" : "chat.output.pending")}</span>
-        : <MarkdownContent value={item.text} renderMode="plain" />}
+      {item.text && <MarkdownContent value={item.text} renderMode="plain" />}
       {error && <PanelFeedback message={error} summary={failureSummary(error)} retry={read} />}
     </div> : null}
   </section>;

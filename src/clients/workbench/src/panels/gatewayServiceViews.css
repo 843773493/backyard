@@ -1,3 +1,4 @@
 :host { background: var(--bkyd-panel-background); }
-.gateway-service-view { box-sizing: border-box; height: 100%; min-width: 0; overflow: auto; padding: 0 12px; font-size: 13px; }
+.gateway-service-view { position: relative; box-sizing: border-box; height: 100%; min-width: 0; overflow: auto; padding: 0 12px; font-size: 13px; }
 .gateway-service-diagnostics-scope { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; cursor: pointer; }
+.gateway-service-problem { position: absolute; inset-inline-end: 12px; inset-block-end: 8px; z-index: 1; }

@@ -5,25 +5,26 @@ import { watchGatewayInstanceResources, type GatewayInstanceResources } from "..
 import { errorDiagnostic, errorSummary } from "../../../utils/errorMessage";
 import { formatByteSize, formatLocalTimestamp } from "../../../utils/format";
 
-export default function GatewayInstanceResourcesView({ port, gatewayId, connectionId }: {
+export default function GatewayInstanceResourcesView({ port, gatewayId, connectionId, visible }: {
   port: number;
+  visible: boolean;
   gatewayId: string;
   connectionId?: string;
 }) {
   const [snapshot, setSnapshot] = useState<GatewayInstanceResources | null>(null);
   const [error, setError] = useState<unknown>(null);
   useEffect(() => {
-    setSnapshot(null); setError(null);
+    if (!visible) return;
     const controller = new AbortController();
     void watchGatewayInstanceResources(port, { gateway_id: gatewayId, gateway_connection_id: connectionId },
-      controller.signal, setSnapshot, () => setSnapshot(null)).catch(cause => {
+      controller.signal, next => { setSnapshot(next); setError(null); }, () => setSnapshot(null)).catch(cause => {
       if (!controller.signal.aborted) {
         setSnapshot(null);
         setError(cause);
       }
     });
     return () => controller.abort();
-  }, [port, gatewayId, connectionId]);
+  }, [port, gatewayId, connectionId, visible]);
 
   const unknown = t("gateway.observation.unknown");
   const sample = snapshot?.status === "sample" ? snapshot : null;

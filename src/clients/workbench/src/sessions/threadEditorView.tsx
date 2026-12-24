@@ -63,8 +63,8 @@ export interface ThreadViewportController extends TranscriptViewportController {
   showConversation(preview?: boolean): void;
 }
 
-function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, seed, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu, toolbar, selectedSystemNotice, clearSystemNotice }: {
-  input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; seed: ThreadSessionSeed; active: boolean; editors: IEditorService; groupId: number; onUpdate: () => void;
+function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, seed, active, editorVisible, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu, toolbar, selectedSystemNotice, clearSystemNotice }: {
+  input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; seed: ThreadSessionSeed; active: boolean; editorVisible: boolean; editors: IEditorService; groupId: number; onUpdate: () => void;
   commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService;
   onPickModel(request: ModelPickerRequest): Promise<void>;
   showFileTreeMenu: ShowFileTreeMenu;
@@ -125,7 +125,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
     if (address?.item) return { anchor_item_id: address.item.item_id };
     if (address?.turnId) return { anchor_turn_id: address.turnId, anchor_context: address.context };
   }, [readViewportPosition]);
-  const runtime = useThreadSessionRuntime({ owner, seed, active, viewOverride, readInitialAnchor,
+  const runtime = useThreadSessionRuntime({ owner, seed, active, editorVisible, viewOverride, readInitialAnchor,
     conversationCovered: maximizingBrowser, onSessionCreated, onError });
   const reportResourceStatus = useResourceStatus(notifications);
   const persistFilePreview = useCallback((layout: WebUiLayoutSettings) => { input.filePreviewLayout = layout; }, [input]);
@@ -183,8 +183,9 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
     setNavigationNotice(undefined);
     setReplayFeedback(undefined);
   }, [accessDenied, clearSystemNotice]);
+  const hasConfirmedHistory = timeline?.historyViewRevision != null && !timeline.restoredFromCache;
   const historyAvailability = threadHistoryAvailability({ cached: Boolean(timeline?.restoredFromCache),
-    initializing: runtime.transcriptVisible && !history.windowReady,
+    initializing: !hasConfirmedHistory && runtime.transcriptVisible && !history.windowReady,
     error: timeline?.error, retry: history.refreshTurnHistory });
   const connection = availability.connection;
   const composerAvailability: ThreadStatusAvailability | undefined = archive ? {
@@ -199,16 +200,16 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
         void restore.catch(error => onError(String(error)));
       },
     } : undefined,
-  } : connection && (connection.status !== 'checking' || historyAvailability?.kind !== 'cached') ? {
+  } : connection && (connection.status !== 'checking' || !hasConfirmedHistory && historyAvailability?.kind !== 'cached') ? {
     kind: 'connection',
     message: connection.message,
     action: connection.status === 'failed' || connection.status === 'denied'
       ? { label: t('thread.connection.retry'), run: availability.retry } : undefined,
   } : historyAvailability;
-  const threadsVisible = active && input.resourcesVisible && input.resourceTab === 'threads';
+  const showingThreads = input.resourcesVisible && input.resourceTab === 'threads';
   const [archiveScope, setArchiveScope] = useState(false);
   const canObserveDirectory = active && !accessDenied && !timeline?.restoredFromCache && !availability.deletion;
-  const showThreads = !accessDenied && threadsVisible && !archiveScope && availability.archived === null;
+  const showThreads = !accessDenied && showingThreads && !archiveScope && availability.archived === null;
   const reportThread = !accessDenied && owner.threadId !== seed.session.thread_id ? owner.threadId : undefined;
   const directorySource = { port: 0, workspaceId: requestKey, sessionId: owner.sessionId };
   const children = useChildThreadLoader(directorySource, canObserveDirectory && Boolean(showThreads || reportThread),
@@ -220,12 +221,24 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
   const openTeam = (id: string) => {
     setTeamId(id); input.resourcesVisible = true; input.resourceTab = 'teams'; onUpdate();
   };
-  const [mcpAuthorizationHref, setMcpAuthorizationHref] = useState<string>();
-  const observeMcpAuthorization = active && !archive && !connection;
+  const [mcpAuthorization, setMcpAuthorization] = useState<{ key: string; href: string; confirmed: boolean }>();
+  const showMcpAuthorization = !availability.archived && !archive && !accessDenied;
+  const observeMcpAuthorization = active && showMcpAuthorization && !connection;
+  useLayoutEffect(() => {
+    if (!showMcpAuthorization) setMcpAuthorization(undefined);
+    else if (!observeMcpAuthorization) setMcpAuthorization(previous => previous?.confirmed
+      ? { ...previous, confirmed: false } : previous);
+  }, [showMcpAuthorization, observeMcpAuthorization]);
   useEffect(() => {
-    setMcpAuthorizationHref(undefined);
     if (!observeMcpAuthorization) return;
-    const subscription = mcp.observeAuthorization(requestKey, setMcpAuthorizationHref);
+    const subscription = mcp.observeAuthorization(requestKey, (href, confirmed) => {
+      setMcpAuthorization(previous => {
+        if (href) return previous?.key === requestKey && previous.href === href && previous.confirmed === confirmed
+          ? previous : { key: requestKey, href, confirmed };
+        if (confirmed || previous?.key !== requestKey) return undefined;
+        return previous.confirmed ? { ...previous, confirmed: false } : previous;
+      });
+    });
     return () => subscription.dispose();
   }, [mcp, observeMcpAuthorization, requestKey]);
   const contentView = viewOverride ?? state.contentView;
@@ -239,8 +252,9 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
   }, [content.switchContentView, onError, state.contentView]);
   const suspendedViewport = useRef(false);
   useLayoutEffect(() => {
-    if (!runtime.transcriptVisible) suspendedViewport.current = true;
-  }, [runtime.transcriptVisible]);
+    // 最小化只暂停观察。已挂载的阅读位置不需要再次执行原生标签页恢复。
+    if (!runtime.retainsTranscript) suspendedViewport.current = true;
+  }, [runtime.retainsTranscript]);
   const connectViewport = useCallback((controller: TranscriptViewportController | undefined) => {
     const resumed = Boolean(controller && runtime.transcriptVisible && suspendedViewport.current);
     if (resumed) suspendedViewport.current = false;
@@ -381,7 +395,8 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
               });
             },
           },
-          mcpAuthorizationHref: observeMcpAuthorization ? mcpAuthorizationHref : undefined,
+          mcpAuthorizationHref: showMcpAuthorization && mcpAuthorization?.key === requestKey ? mcpAuthorization.href : undefined,
+          mcpAuthorizationPending: !mcpAuthorization?.confirmed,
           threadOwner: { port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onWithdraw: actions.withdrawPendingRequests,
             onSteer: actions.steerPendingInput, onReorder: actions.reorderPendingRequests } }} />
@@ -413,7 +428,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
         }, () => { stopResize.current = null; }, event.currentTarget.ownerDocument);
       }} /> : null}
       {!accessDenied && <ResourceView input={input} state={state} availability={availability} setArchived={runtime.setArchived}
-        refreshSessionResources={content.refreshSessionResources} controlSessionResource={content.controlSessionResource} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} attachment={input.selectedAttachment ?? null} filePreview={filePreview} fileTreeReveal={fileTreeReveal} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
+        refreshSessionResources={content.refreshSessionResources} controlSessionResource={content.controlSessionResource} editors={editors} groupId={groupId} commands={commands} notifications={notifications} active={active} editorVisible={editorVisible} attachment={input.selectedAttachment ?? null} filePreview={filePreview} fileTreeReveal={fileTreeReveal} ratio={splitRatio} onBrowserViewChange={setBrowserView} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError}
         childrenSnapshot={children} archiveScope={archiveScope} onToggleArchiveScope={() => setArchiveScope(value => !value)}
         teams={teams} teamId={teamId} onSelectTeam={setTeamId}
         taskIntent={taskIntent} onForkThread={(threadId, point) => fork({ ...point, threadId })} />}</div></div>
@@ -421,7 +436,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
     </TranscriptEditorContext.Provider></ComposerContext.Provider></ContextNoticeContinuationContext.Provider>;
 }
 
-export function ThreadEditorView({ input, initialDisclosures, initialProcessAnchors, initialSession, initialWorkspaces, presentation, active, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; readViewportPosition: () => TranscriptViewportPosition | undefined; onViewportReady: (controller: ThreadViewportController | undefined, resumed?: boolean) => void; onDraftReady: (controller: ComposerEditorController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
+export function ThreadEditorView({ input, initialDisclosures, initialProcessAnchors, initialSession, initialWorkspaces, presentation, active, editorVisible, editors, groupId, commands, notifications, mcp, onPickModel, onUpdate, showFileTreeMenu, onError, onChooseThread, navigation, readViewportPosition, onViewportReady, onDraftReady, onPositionChange, onCloseNavigation, onLocateSystemNotice, onCloseItemMenu }: { input: ThreadInput; initialDisclosures?: DisclosureOverrides; initialProcessAnchors?: TranscriptViewportPosition['processAnchors']; initialSession?: Session; initialWorkspaces: GatewayWorkspace[]; presentation: ReturnType<ThreadInput['getPresentation']>; active: boolean; editorVisible: boolean; editors: IEditorService; groupId: number; commands: ICommandService; notifications: INotificationService; mcp: WorkspaceMcpService; onPickModel(request: ModelPickerRequest): Promise<void>; onUpdate: () => void; showFileTreeMenu: ShowFileTreeMenu; onError: (message: string) => void; onChooseThread: (anchor: HTMLElement, browse: () => void) => void; navigation?: SearchNavigation; readViewportPosition: () => TranscriptViewportPosition | undefined; onViewportReady: (controller: ThreadViewportController | undefined, resumed?: boolean) => void; onDraftReady: (controller: ComposerEditorController | undefined) => void; onPositionChange: (position: TranscriptViewportPosition, reason: TranscriptViewportChangeReason) => void; onCloseNavigation: () => void; onLocateSystemNotice: (key: TranscriptNodeKey) => void; onCloseItemMenu: () => void }) {
   const owner = input.owner;
   const requestKey = workspaceRequestKey(owner);
   const { gatewayId, workspaceId, sessionId, threadId, workspaceKey } = owner;
@@ -514,7 +529,7 @@ export function ThreadEditorView({ input, initialDisclosures, initialProcessAnch
     </button>
   </header>;
   return <OpenHistoricalNoticeContext.Provider value={openHistoricalNotice}><div className="thread-history-host">
-    {seed ? <WarmConfirmProvider><ThreadConversation input={input} initialDisclosures={initialDisclosures} initialProcessAnchors={initialProcessAnchors} seed={seed} active={active} editors={editors} groupId={groupId} commands={commands} notifications={notifications} mcp={mcp} onPickModel={onPickModel} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError} navigation={navigation} readViewportPosition={readViewportPosition} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} onCloseItemMenu={onCloseItemMenu} toolbar={toolbar} selectedSystemNotice={selectedSystemNotice} clearSystemNotice={clearSystemNotice} /></WarmConfirmProvider>
+    {seed ? <WarmConfirmProvider><ThreadConversation input={input} initialDisclosures={initialDisclosures} initialProcessAnchors={initialProcessAnchors} seed={seed} active={active} editorVisible={editorVisible} editors={editors} groupId={groupId} commands={commands} notifications={notifications} mcp={mcp} onPickModel={onPickModel} onUpdate={onUpdate} showFileTreeMenu={showFileTreeMenu} onError={onError} navigation={navigation} readViewportPosition={readViewportPosition} onViewportReady={onViewportReady} onDraftReady={onDraftReady} onPositionChange={onPositionChange} onCloseNavigation={onCloseNavigation} onLocateSystemNotice={onLocateSystemNotice} onCloseItemMenu={onCloseItemMenu} toolbar={toolbar} selectedSystemNotice={selectedSystemNotice} clearSystemNotice={clearSystemNotice} /></WarmConfirmProvider>
       : <div className="native-thread-conversation">{toolbar()}{!readDenied && cached && <CachedThreadHistory owner={owner} timeline={cached} />}
         <ThreadStatusBar conversations={[]} timeline={null} activeJobId={null} active={active} backendBlocked
           systemNotices={{ selected: readDenied ? undefined : selectedSystemNotice, onCloseHistoricalNotice: clearSystemNotice }}

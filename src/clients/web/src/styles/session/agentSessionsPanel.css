@@ -101,10 +101,10 @@
   gap: 8px;
 }
 
-/* 滚动条按需显示，不为未出现的滚动条永久预留空间。 */
+/* 展开跨过滚动阈值时保留会话行的可用宽度。 */
 .agent-sessions-panel-body {
   scrollbar-color: var(--bkyd-scrollbar-background) transparent;
-  scrollbar-gutter: auto;
+  scrollbar-gutter: stable;
   scrollbar-width: thin;
 }
 

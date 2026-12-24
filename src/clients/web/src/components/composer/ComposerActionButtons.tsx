@@ -2,7 +2,6 @@ import { t } from "../../../../shared/core/i18n/index.js";
 import { useContext, useState } from "react";
 import type { ExecutionControlAction } from "../../api/jobs";
 import { ChatItemMenuContext, type ChatItemMenuAction } from "../chat/itemContextMenu";
-import TooltipButton from "../overlays/TooltipButton";
 import { ComposerSendButton } from "./ComposerInput";
 
 const STOP_DEFAULTS = ["pause", "interrupt"] as const;
@@ -22,11 +21,12 @@ const CONTROL_DECORATION = {
 export default function ComposerActionButtons({
   hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
   controlReady, defaultStopAction, onSetDefaultStopAction, onControl, onRefreshControl,
-  defaultEnterAction, onSetDefaultEnterAction, onSend, onSteer, backendBlocked,
+  defaultEnterAction, onSetDefaultEnterAction, onSend, backendBlocked, blockedReason,
 }: {
   hasContent: boolean;
   sendBlocked: boolean;
   backendBlocked?: boolean;
+  blockedReason?: string | null;
   slashSubmitLabel?: string;
   hasActiveJob: boolean;
   stopPending: boolean;
@@ -40,7 +40,6 @@ export default function ComposerActionButtons({
   onControl: (action: ExecutionControlAction) => void;
   onRefreshControl: () => void;
   onSend: () => void;
-  onSteer: () => void;
 }) {
   const showMenu = useContext(ChatItemMenuContext);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -102,19 +101,14 @@ export default function ComposerActionButtons({
     if (!controlReady) onRefreshControl();
   };
 
-  return <>
-    {hasContent && !slashSubmitLabel && <TooltipButton type="button" className="chat-pending-direction-button"
-      disabled={backendBlocked || !canSend} aria-label={t("composer.steer.action")} tooltip={t("composer.steer.hint")}
-      onClick={onSteer}>
-      <span className="codicon codicon-send chat-pending-policy-icon" aria-hidden="true" />
-      <span className="chat-pending-compact-label">{t("composer.steer.action")}</span>
-    </TooltipButton>}
+  return (
     <ComposerSendButton
       id={action === "pause" || action === "interrupt" ? "interruptButton" : "sendButton"}
       data-testid="composer-send"
       type="button"
       label={label}
-      tooltip={menuOpen ? "" : menuAvailable ? t("composer.execution.menuHint", primaryHint) : primaryHint}
+      tooltip={menuOpen ? "" : blockedReason ?? (menuAvailable ? t("composer.execution.menuHint", primaryHint) : primaryHint)}
+      aria-description={blockedReason ?? undefined}
       aria-disabled={!primaryEnabled}
       aria-busy={busy}
       aria-haspopup={menuAvailable ? "menu" : undefined}
@@ -137,5 +131,5 @@ export default function ComposerActionButtons({
       {busy ? <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" /> :
         action === "send" ? null : <span className={`codicon codicon-${CONTROL_DECORATION[action].icon}`} aria-hidden="true" />}
     </ComposerSendButton>
-  </>;
+  );
 }

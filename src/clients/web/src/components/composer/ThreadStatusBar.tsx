@@ -39,6 +39,7 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   teams?: { items: Pick<TeamBoardSummaryDTO, "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
   threadOwner?: UserQuestionOwner;
   mcpAuthorizationHref?: string;
+  mcpAuthorizationPending?: boolean;
   availability?: ThreadStatusAvailability;
   onFocusComposer?: () => void;
   onRetrySync?: () => void;
@@ -101,7 +102,7 @@ function statusTitle(item: StatusItem): string {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, submission, tasks, teams, threadOwner, mcpAuthorizationHref, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -340,21 +341,22 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     content: <ComposerTaskList {...tasks} disabled={backendBlocked} />,
   });
   // 等待事件和恢复快照是唯一入口；空闲 Thread 不读取审批。
-  const approvalOwner = backendBlocked ? undefined : noticeOwner;
+  const approvalOwner = availability?.kind === "archived" ? undefined : threadOwner;
+  const approvalEnabled = Boolean(noticeOwner) && !backendBlocked;
   const approvalWaits = approvalOwner ? toolApprovalWaits(input.conversations, approvalOwner.sessionId, approvalOwner.threadId) : [];
   if (approvalOwner && approvalWaits.length) items.push({
     id: "approval", hint: t("chat.approval.panel"), announcement: t("chat.approval.waiting"), attention: true,
     content: <ToolApprovalPanel key={JSON.stringify([approvalOwner, approvalWaits])}
       apiPort={approvalOwner.port} workspaceId={approvalOwner.workspaceKey}
-      sessionId={approvalOwner.sessionId} threadId={approvalOwner.threadId} />,
+      sessionId={approvalOwner.sessionId} threadId={approvalOwner.threadId} disabled={!approvalEnabled} />,
   });
-  if (mcpAuthorizationHref && !backendBlocked) {
+  if (mcpAuthorizationHref) {
     const message = t("thread.status.mcpAuthorizationRequired");
     items.push({
       id: "mcp-authorization", attention: true,
       hint: message, announcement: message,
-      content: <><p>{message}</p><a className="thread-status-link" target="_blank" rel="noopener noreferrer"
-        href={mcpAuthorizationHref}>{t("thread.status.openMcpAuthorization")}</a></>,
+      content: <><p>{message}</p>{backendBlocked || !input.active || mcpAuthorizationPending ? null : <a className="thread-status-link" target="_blank" rel="noopener noreferrer"
+        href={mcpAuthorizationHref}>{t("thread.status.openMcpAuthorization")}</a>}</>,
     });
   }
   const recoveryCount = submission?.rows.length ?? 0;

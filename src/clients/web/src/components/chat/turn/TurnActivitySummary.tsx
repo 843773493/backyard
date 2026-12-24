@@ -148,15 +148,15 @@ function ActivityItem({ item, load, onForkItem, parent }: {
   return <section ref={focus.root} className="chat-activity-item" data-chat-item-id={item.id} {...menu}>
     <button ref={focus.header} type="button" className="chat-thinking-toggle" {...nodeAttributes(itemPresentationNode(item, "header"), parent)}
       data-transcript-members={JSON.stringify(item.responseSources?.flatMap(responseNodeMembers) ?? [key])}
-      aria-expanded={open} aria-busy={loading} onClick={toggle}>
-      <span className={`codicon ${item.redacted ? "codicon-lock" : "codicon-lightbulb"}`} aria-hidden="true" />
+      aria-expanded={open} aria-busy={loading} aria-description={loading ? t("chat.activity.loading") : undefined} onClick={toggle}>
+      <span className={`codicon ${loading ? "codicon-loading codicon-modifier-spin" : item.redacted ? "codicon-lock" : "codicon-lightbulb"}`} aria-hidden="true" />
       <span className="chat-activity-summary">{t("chat.process.thinking")}</span>
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div {...nodeAttributes(key, itemPresentationNode(item, "header"))} data-transcript-pending={preview ? loading ? "loading" : "true" : undefined}>
       {error ? <div role="alert" className="chat-inline-error bkyd-error-notice">{failureSummary(error)}</div> : item.redacted ? <span>{t("chat.thinking.redacted")}</span>
-        : loading ? <span role="status">{t("chat.activity.loading")}</span>
-          : <MarkdownContent value={item.text} responseSources={JSON.stringify(item.responseSources)} />}
+        : item.text ? <MarkdownContent value={item.text} renderMode={preview ? "plain" : "progressive"}
+          responseSources={JSON.stringify(item.responseSources)} /> : null}
     </div> : null}
   </section>;
 }
@@ -282,7 +282,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   const targetRef = React.useRef(target);
   targetRef.current = target;
   React.useLayoutEffect(() => {
-    if (!visible || !retainProcess || process.kind === "stream") return;
+    if (!retainProcess || process.kind === "stream") return;
     const root = focus.root.current;
     const scroller = root?.closest<HTMLElement>(transcriptScrollerSelector);
     const { dispose, readingChanged } = retainProcess(`${process.kind}:${process.id}`, open, () => {
@@ -300,7 +300,7 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
       root.removeEventListener("focusout", readingChanged);
       root.ownerDocument.removeEventListener("selectionchange", readingChanged);
     };
-  }, [visible, retainProcess, process.kind, process.id, open, focus.root]);
+  }, [retainProcess, process.kind, process.id, open, focus.root]);
   // 只把连续位于末尾的最终响应留在折叠外，避免把中途正文挪过后续活动。
   let finalStart = groups.length;
   while (finalStart > 0 && isFinalResponse(groups[finalStart - 1])) finalStart--;

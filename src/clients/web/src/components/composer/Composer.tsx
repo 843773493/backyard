@@ -510,7 +510,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       && !current.attachments.length && !current.skills.length
       ? { ...current, revision, content, caret: [content.length, content.length] } : current,
     acceptedDraftRevision).catch(() => {});
-    element.focus();
   };
   onInputOpen.current = text => {
     references.reset();
@@ -706,15 +705,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
 
   return (
     <>
-      <footer className="composer" onFocus={event => {
-        setPredictionFocus(event.target === textareaRef.current
-          || event.target instanceof Element && event.target.hasAttribute("data-composer-prediction-accept"));
-      }} onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) {
-          setPredictionFocus(false);
-          setComposing(false);
-        }
-      }}>
+      <footer className="composer">
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
           received={received}
           deferredSubmissionId={deferredSubmissionId} selectionRevision={state.threadSelection?.revision}
@@ -791,7 +782,14 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             },
             onKeyDown: handleKeyDown,
             onKeyUp: event => setAtEnd(caretAtEnd(event.currentTarget)),
-            onFocus: event => setAtEnd(caretAtEnd(event.currentTarget)),
+            onFocus: event => {
+              setAtEnd(caretAtEnd(event.currentTarget));
+              setPredictionFocus(true);
+            },
+            onBlur: () => {
+              setPredictionFocus(false);
+              setComposing(false);
+            },
             onCompositionStart: () => setComposing(true),
             onCompositionEnd: event => { setComposing(false); setAtEnd(caretAtEnd(event.currentTarget)); },
             onSelect: event => {
@@ -813,16 +811,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             hint={matchingSlashCommands.length > 8 ? t("composer.slash.more") : undefined}
             empty={{ command: `/${slashMenuQuery}`, title: t("composer.slash.missing"), description: t("composer.slash.hint") }}
           /> : references.menu}
-          prediction={prediction.suggestion ? {
-            suffix: prediction.suggestion,
-            action: <button type="button" data-composer-prediction-accept=""
-              onClick={acceptPrediction} onKeyDown={event => {
-                if (event.key !== "Escape") return;
-                event.stopPropagation();
-                prediction.dismiss();
-                textareaRef.current?.focus();
-              }}>{t("composer.prediction.accept")}</button>,
-          } : undefined}
+          prediction={prediction.suggestion}
           afterInput={<ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />}
           toolbarLeft={<>
             <ComposerViewControl
@@ -836,7 +825,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               onSelect={handleViewSelect}
               onKeyDown={handleViewMenuKeyDown}
             />
-            {backendBlocked ? null : slashInput
+            {slashInput
               ? <TooltipText className="composer-hint composer-slash-status" role="status"
                   tooltip={hintedSlashCommand?.disabled ? slashHint : hintedSlashCommand?.description}>{slashHint}</TooltipText>
               : <div className="composer-hint">{hasActiveJob
@@ -848,6 +837,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             key={currentThreadScopeKey}
             hasContent={hasContent}
             backendBlocked={backendBlocked}
+            blockedReason={threadWrite?.submitReason ?? threadWrite?.reason}
             sendBlocked={selectionLocked || !entry && pendingDraft || (!slashInput && (!draft.ready || submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
@@ -863,7 +853,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             onControl={action => { void executionControls.control(action).catch(cause => setComposerError(errorMessage(cause))); }}
             onRefreshControl={refreshExecutionControls}
             onSend={() => handleSend()}
-            onSteer={() => handleSend("start_or_steer_turn")}
           />} />
       </footer>
       <SessionNameDialog

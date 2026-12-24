@@ -21,7 +21,7 @@ export default function ComposerInput({
   agentButtonId?: string;
   beforeInput?: ReactNode;
   afterInput?: ReactNode;
-  prediction?: { suffix: string; action: ReactNode };
+  prediction?: string;
   toolbarLeft?: ReactNode;
   actions: ReactNode;
   hidden?: boolean;
@@ -83,14 +83,11 @@ export default function ComposerInput({
             event.stopPropagation();
             if (!disabled) onAttachFiles(files);
           }} />
-          {prediction && <div className="composer-prediction">
-            <div className="composer-prediction-mirror">
-              <div style={{ transform: `translateY(${-scrollTop}px)` }}>
-                <span className="composer-prediction-prefix" aria-hidden="true">{input.value}</span>
-                <span className="composer-prediction-suffix" aria-live="polite">{prediction.suffix}</span>
-              </div>
+          {prediction && <div className="composer-prediction-mirror">
+            <div style={{ transform: `translateY(${-scrollTop}px)` }}>
+              <span className="composer-prediction-prefix" aria-hidden="true">{input.value}</span>
+              <span className="composer-prediction-suffix" aria-live="polite">{prediction}</span>
             </div>
-            {prediction.action}
           </div>}
         </div>
         <ComposerAttachmentTray {...attachments} disabled={disabled} />

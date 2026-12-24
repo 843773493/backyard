@@ -94,49 +94,53 @@ export function useRequestLogLoader({
   };
 }
 
-/** 单条正文只在展开期间持有；隐藏面板、折叠或切换 owner 时取消读取。 */
+/** 展开期间保留已读正文，暂停隐藏面板的在途读取。 */
 export function useRequestLogDetail(apiPort: number, workspaceId: string | null,
-  sessionId: string, fileName: string, active: boolean) {
-  const [state, setState] = useState<{ log?: LLMRequestLogRecord; error?: string }>({});
+  sessionId: string, fileName: string, expanded: boolean, active: boolean) {
+  const key = JSON.stringify([apiPort, workspaceId, sessionId, fileName]);
+  const [state, setState] = useState<{ key: string; log?: LLMRequestLogRecord; error?: string }>();
+  const current = state?.key === key ? state : undefined;
   useEffect(() => {
-    setState({});
-    if (!active) return;
+    if (!expanded) { setState(undefined); return; }
+    if (!active || current) return;
     const controller = new AbortController();
     void getLLMRequestLog(apiPort, sessionId, fileName, workspaceId, controller.signal).then(
-      (log) => { if (!controller.signal.aborted) setState({ log }); },
-      (error: unknown) => { if (!controller.signal.aborted) setState({ error: errorMessage(error) }); },
+      (log) => { if (!controller.signal.aborted) setState({ key, log }); },
+      (error: unknown) => { if (!controller.signal.aborted) setState({ key, error: errorMessage(error) }); },
     );
     return () => controller.abort();
-  }, [apiPort, workspaceId, sessionId, fileName, active]);
-  return state;
+  }, [apiPort, workspaceId, sessionId, fileName, key, expanded, active, current]);
+  return {
+    log: expanded ? current?.log : undefined,
+    error: expanded ? current?.error : undefined,
+  };
 }
 
 /** 请求链路按用户操作读取最近一页，不将正文长期保存在列表状态中。 */
 export function useRequestLogChain(logs: LLMRequestLogSummaryDTO[], apiPort: number,
   workspaceId: string | null, active: boolean) {
-  const [selection, setSelection] = useState<LLMRequestLogSummaryDTO[]>();
-  const [flow, setFlow] = useState<RequestLogKeyFlow>();
-  const [error, setError] = useState<string>();
+  const [selection, setSelection] = useState<{ items: LLMRequestLogSummaryDTO[]; apiPort: number; workspaceId: string | null }>();
+  const [result, setResult] = useState<{ selection: typeof selection; flow?: RequestLogKeyFlow; error?: string }>();
+  const current = selection?.apiPort === apiPort && selection.workspaceId === workspaceId ? selection : undefined;
+  const settled = current && result?.selection === current ? result : undefined;
   useEffect(() => {
-    setFlow(undefined);
-    setError(undefined);
-    if (!active) { setSelection(undefined); return; }
-    if (!selection) return;
+    if (!active || !current || settled) return;
     const controller = new AbortController();
     const load = async () => {
       // 即使列表已加载多页，每次操作也只顺序读取最近一页的正文。
       const records: LLMRequestLogRecord[] = [];
-      for (const summary of selection) {
+      for (const summary of current.items) {
         if (controller.signal.aborted) return;
         records.push(await getLLMRequestLog(apiPort, summary.session_id, summary.file_name, workspaceId, controller.signal));
       }
-      if (!controller.signal.aborted) setFlow(buildRequestLogKeyFlow(records));
+      if (!controller.signal.aborted) setResult({ selection: current, flow: buildRequestLogKeyFlow(records) });
     };
     void load().catch((error: unknown) => {
-      if (!controller.signal.aborted) setError(errorMessage(error));
+      if (!controller.signal.aborted) setResult({ selection: current, error: errorMessage(error) });
     });
     return () => controller.abort();
-  }, [selection, active, apiPort, workspaceId]);
-  return { count: Math.min(logs.length, REQUEST_LOG_PAGE_SIZE), loading: !!selection && !flow && !error,
-    load: () => setSelection(logs.slice(0, REQUEST_LOG_PAGE_SIZE)), flow, error };
+  }, [current, active, settled, apiPort, workspaceId]);
+  return { count: Math.min(logs.length, REQUEST_LOG_PAGE_SIZE), loading: Boolean(current && !settled),
+    load: () => setSelection({ items: logs.slice(0, REQUEST_LOG_PAGE_SIZE), apiPort, workspaceId }),
+    flow: settled?.flow, error: settled?.error };
 }

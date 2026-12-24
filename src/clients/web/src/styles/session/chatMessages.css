@@ -291,16 +291,31 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   width: fit-content;
 }
 
-.transcript-preview-image {
+.chat-output-content:has(> .transcript-media-image-frame) {
+  inline-size: min(100%, 440px);
+}
+
+.transcript-media-image-frame {
   display: block;
-  max-inline-size: 100%;
-  max-block-size: min(360px, 45vh);
+  position: relative;
+  inline-size: min(100%, 440px);
+  block-size: clamp(120px, 35vh, 280px);
+  min-inline-size: 0;
+}
+
+.transcript-preview-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
   object-fit: contain;
   cursor: zoom-in;
 }
 
 .chat-read-images {
   min-inline-size: 0;
+  --chat-read-image-height: 80px;
 }
 
 .chat-read-images-toggle {
@@ -311,14 +326,19 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 .chat-read-images-strip:not([hidden]) {
   display: flex;
   gap: 8px;
+  box-sizing: border-box;
+  block-size: calc(var(--chat-read-image-height) + 16px);
   overflow-x: auto;
-  padding: 4px 3px 6px;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  padding: 4px 3px 0;
 }
 
 .chat-read-image {
-  flex: 0 0 min(144px, 100%);
+  flex: none;
+  box-sizing: border-box;
+  block-size: var(--chat-read-image-height);
   min-inline-size: 0;
-  aspect-ratio: 16 / 9;
   display: grid;
   place-items: center;
   background: var(--bkyd-surface-raised);
@@ -326,10 +346,27 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   border-radius: 6px;
 }
 
+.chat-read-image .transcript-media-image-frame {
+  display: contents;
+}
+
 .chat-read-image .transcript-preview-image {
-  inline-size: 100%;
-  block-size: 100%;
+  position: static;
+  inline-size: auto;
+  block-size: calc(var(--chat-read-image-height) - 2px);
   border-radius: inherit;
+}
+
+.chat-read-image > [role="img"] {
+  inline-size: 56px;
+  max-inline-size: 100%;
+  text-align: center;
+}
+
+.chat-read-image > [role="alert"] {
+  inline-size: 10ch;
+  max-inline-size: 100%;
+  overflow: hidden;
 }
 
 .transcript-preview-image:focus-visible {
@@ -342,7 +379,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   max-width: 100%;
 }
 
-.chat-output-content :is(img, video) {
+.chat-output-content :is(img:not(.transcript-preview-image), video) {
   height: auto;
   max-height: 70vh;
   object-fit: contain;
@@ -351,6 +388,12 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 .chat-output-content pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.chat-compaction-summary > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
 }
 
 .chat-user-bubble.is-internal {

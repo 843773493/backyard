@@ -10293,7 +10293,7 @@ async function runTeamMemberMessage(surface) {
     const [sent] = await Promise.all([
       owner.page.waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${member.threadId}/messages`),
-      memberSurface.getByRole("button", { name: "引导", exact: true }).click(),
+      memberSurface.getByTestId("composer-input").press("Control+Enter"),
     ]);
     assert.equal(sent.status(), 200, await sent.text());
     const messagePayload = sent.request().postDataJSON();

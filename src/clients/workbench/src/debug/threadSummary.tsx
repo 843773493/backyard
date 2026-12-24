@@ -11,24 +11,31 @@ import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { ICommandService } from '../../upstream/src/vs/platform/commands/common/commands.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
 
-export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; commands: ICommandService }) {
+export function ThreadDebugSummary({ owner, commands, active }: { owner: ThreadOwner; commands: ICommandService; active: boolean }) {
   const { sessionId, threadId } = owner;
   const workspaceKey = workspaceRequestKey(owner);
   const [state, setState] = useState<NodeDebugThreadSummaryDTO>();
   const [error, setError] = useState<string>();
+  const [reconnecting, setReconnecting] = useState(true);
   useEffect(() => {
-    setState(undefined);
-    setError(undefined);
+    if (!active) return;
+    setReconnecting(true);
     const controller = new AbortController();
-    void observeNodeDebugSummary(0, workspaceKey, sessionId, threadId, controller.signal, setState,
-      () => setState(undefined)).catch((cause: unknown) => {
-      if (!controller.signal.aborted) setError(errorMessage(cause));
+    void observeNodeDebugSummary(0, workspaceKey, sessionId, threadId, controller.signal, next => {
+      setState(next);
+      setError(undefined);
+      setReconnecting(false);
+    }, () => setReconnecting(true)).catch((cause: unknown) => {
+      if (!controller.signal.aborted) {
+        setError(errorMessage(cause));
+        setReconnecting(false);
+      }
     });
     return () => controller.abort();
-  }, [workspaceKey, sessionId, threadId]);
+  }, [workspaceKey, sessionId, threadId, active]);
 
   const status = state?.status;
-  const canAttach = (status === 'paused' || status === 'running') ? state?.run_id : undefined;
+  const canAttach = !reconnecting && !error && (status === 'paused' || status === 'running') ? state?.run_id : undefined;
   const problem = error || state?.error_message;
   const location = state?.paused_path ?? state?.script_path;
   const label = status === 'execution_lost' || status === 'reconcile_required' ? t('debug.status.reconcile')
@@ -46,7 +53,7 @@ export function ThreadDebugSummary({ owner, commands }: { owner: ThreadOwner; co
   };
 
   return <section className="panel-view" aria-label={t('debug.panel.aria')}>
-    <div role="status" aria-busy={!status && !error}>
+    <div role="status" aria-busy={reconnecting}>
       {state?.configuration_name ? <strong>{state.configuration_name}</strong> : null}
       <div>{label} {status && problem && <PanelFeedback message={problem} />}</div>
       {location ? <code><PathLabel path={state?.paused_line ? `${location}:${state.paused_line}` : location} /></code> : null}

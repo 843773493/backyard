@@ -86,6 +86,13 @@ export function useComposerPrediction({ eventId, eligible, editing, owner, port,
   }, [eventId, eligible, input, owner]);
 
   const opportunity = current.current;
+  useLayoutEffect(() => {
+    if (!opportunity || opportunity.hiddenRevision === undefined || opportunity.hiddenRevision === revision) return;
+    // 空草稿可以在存储中被删除，同一个空版本号会在后续编辑后再次出现。
+    opportunity.hiddenRevision = undefined;
+    setChange(value => value + 1);
+  }, [opportunity, revision]);
+
   const document = input.current?.ownerDocument;
   const applicable = eligible && editing && opportunity?.eventId === eventId && opportunity?.owner === owner
     && document?.visibilityState === "visible" && document.hasFocus()

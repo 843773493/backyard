@@ -30,7 +30,8 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
   const version = pinnedComponentOrigin(latest, "0.0.81");
   const prerelease = new URL("https://github.com/example/backyard/releases/download/v0.0.81-insiders/");
   expect(pinnedComponentOrigin(prerelease, "0.0.81")).toBe(prerelease);
-  expect(componentAssetUrl(prerelease, "channels/insiders.json").href).toBe(prerelease.href + "channels--insiders.json");
+  expect(componentAssetUrl(prerelease, componentChannelObject("windows-x64", "insiders")).href)
+    .toBe(prerelease.href + "channels--windows-x64--insiders.json");
   expect(componentAssetUrl(version, `manifests/windows-x64/0.0.81/${"a".repeat(64)}.json`).href)
     .toBe(`https://github.com/843773493/backyard/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
   expect(componentAssetUrl(version, componentObject("b".repeat(64))).pathname)
@@ -864,7 +865,7 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
       await updates.check();
       expect(download).toHaveBeenCalledTimes(1);
       expect(download.mock.calls[0][0].href).toBe(
-        "https://github.com/example/backyard/releases/download/v0.1.2-insiders/channels--insiders.json");
+        "https://github.com/example/backyard/releases/download/v0.1.2-insiders/channels--windows-x64--insiders.json");
       expect(requests).toHaveLength(beforeDefault);
     } finally {
       download.mockRestore();

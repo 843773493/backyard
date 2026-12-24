@@ -4,6 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import path from 'node:path';
 import { compileWindowsInstaller } from './windows-package.mjs';
 import { inspectComponent } from '../../packages/launcher/src/configuration/component-files.mjs';
+import { productEdition } from '../../packages/launcher/src/configuration/product-edition.mjs';
 
 test.skipIf(!Bun.which(process.env.BACKYARD_NSIS_BIN ?? 'makensis'))('版本目录安装模板可以编译为真实 NSIS 安装包', async () => {
   const workspace = path.resolve('out/tests/packaging/installers/windows/workspace', randomUUID());
@@ -38,6 +39,14 @@ test.skipIf(!Bun.which(process.env.BACKYARD_NSIS_BIN ?? 'makensis'))('版本目�
   expect(existsSync(output)).toBe(true);
   expect(readFileSync(output).subarray(0, 2).toString()).toBe('MZ');
   expect(readFileSync('packaging/installers/windows.nsi', 'utf8')).not.toContain('ONLINE_UPDATE');
+  const componentOutput = path.join(workspace, 'component-release');
+  const archive = path.join(componentOutput, release.components[0].archive);
+  mkdirSync(path.dirname(archive), { recursive: true });
+  writeFileSync(archive, '归档');
+  const insidersInstaller = path.join(artifacts, 'backyard-insiders-installer.exe');
+  await compileWindowsInstaller({ projectRoot: process.cwd(), packageRoot, version: release.version,
+    output: insidersInstaller, release, componentOutput, edition: productEdition('insiders') });
+  expect(readFileSync(insidersInstaller).subarray(0, 2).toString()).toBe('MZ');
   rmSync(path.join(packageRoot, 'runtime/desktop/backyard.exe'));
   const runtimePaths = paths.filter(entry => entry !== 'runtime/desktop/backyard.exe');
   const runtimeContent = await inspectComponent(packageRoot, runtimePaths, 'windows-x64');

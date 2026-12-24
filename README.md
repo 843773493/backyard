@@ -1,6 +1,8 @@
-# Backyard
+# Backyard — 开源 AI 编程工作台
 
 Backyard 是一个面向本地项目的开源 AI 编程工作台。从排查一个报错到实现一项改动，你可以和 AI 助手一起工作，并在同一个窗口检查代码和验证结果。
+
+Backyard is an open-source AI coding workbench.
 
 [发行版本](https://github.com/843773493/backyard/releases) · [反馈问题](https://github.com/843773493/backyard/issues)
 

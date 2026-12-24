@@ -47,8 +47,8 @@ export function componentChannelObject(target, channel, sequence) {
   if (sequence !== undefined && (!Number.isSafeInteger(sequence) || sequence < 1)) {
     throw new Error("组件更新渠道序号无效");
   }
-  // Windows 沿用安装包内的渠道地址。Linux 的同名渠道可以独立推进。
-  const root = target === "windows-x64" ? "channels" : `channels/${target}`;
+  // Windows Insiders 使用目标路径，旧地址留给 1.0.7 的一次性首跳。
+  const root = target === "windows-x64" && channel !== "insiders" ? "channels" : `channels/${target}`;
   return sequence === undefined ? `${root}/${channel}.json` : `${root}/${channel}/${sequence}.json`;
 }
 

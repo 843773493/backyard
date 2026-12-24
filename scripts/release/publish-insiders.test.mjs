@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { copyFile, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { generateKeyPairSync, randomUUID, sign } from "node:crypto";
+import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
-import { COMPONENT_PROTOCOL, componentChannelObject, readComponentChannel, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, componentChannelObject, manifestObject, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
@@ -174,11 +174,40 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
       { object: installerName + ".sha256", name: installerName + ".sha256" },
     ].map(async ({ object, name }) => [name, sha256(await readFile(path.join(destination, object)))]))));
   }
-  const mirror = await serveUpdateMirror({ root: path.join(workspace, "served"), publicKey: publicPem,
-    host: "127.0.0.1", port: 0, channel: edition.id, localRelease: destination });
+  const windowsIndex = componentChannelObject(desktopTarget, edition.id);
+  const regular = readComponentChannel(await readFile(path.join(destination, windowsIndex)), {
+    target: desktopTarget, channel: edition.id, publicKey: publicPem,
+  });
+  const windowsFirstHop = path.join(workspace, "windows-first-hop");
+  const oldIndex = "channels/insiders.json";
+  const executor = { id: "windows-executor", archive: `executors/${installerDigest}.exe`,
+    archive_sha256: installerDigest, archive_bytes: Buffer.byteLength("fixture-installer") };
+  const signed = document => {
+    const payload = Buffer.from(JSON.stringify(document));
+    return JSON.stringify({ payload: payload.toString("base64"), signature: sign(null, payload, privateKey).toString("base64") });
+  };
+  const { document } = readSignedObject(await readFile(path.join(destination, regular.manifest)), publicPem, regular.manifest_sha256);
+  const legacyManifest = signed({ ...document, executor });
+  const legacyManifestSha = sha256(legacyManifest);
+  const legacyManifestPath = manifestObject(desktopTarget, version, legacyManifestSha);
+  const legacy = { protocol: COMPONENT_PROTOCOL, target: desktopTarget, product: "desktop", channel: edition.id,
+    version, sequence: 2, manifest_sha256: legacyManifestSha };
+  const activeIndex = signed({ ...legacy, expires_at: new Date(Date.now() + 300_000).toISOString() });
+  await put(path.join(windowsFirstHop, oldIndex), activeIndex);
+  await put(path.join(windowsFirstHop, legacyManifestPath), legacyManifest);
+  await put(path.join(windowsFirstHop, executor.archive), await readFile(installer));
+  for (const asset of manifest.components) {
+    await put(path.join(windowsFirstHop, asset.archive), await readFile(path.join(destination, asset.archive)));
+  }
+  const serve = () => serveUpdateMirror({ root: path.join(workspace, "served"), publicKey: publicPem,
+    host: "127.0.0.1", port: 0, channel: edition.id, localRelease: destination, windowsFirstHop });
+  const mirror = await serve();
   try {
     for (const [object, file] of [
-      [componentChannelObject(desktopTarget, edition.id), path.join(destination, componentChannelObject(desktopTarget, edition.id))],
+      [windowsIndex, path.join(destination, windowsIndex)],
+      [oldIndex, path.join(windowsFirstHop, oldIndex)],
+      [legacyManifestPath, path.join(windowsFirstHop, legacyManifestPath)],
+      [executor.archive, installer],
       [manifest.components[0].archive, archive],
       ["installers/latest.exe", installer],
     ]) {
@@ -195,5 +224,14 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
     expect(Buffer.from(await tarball.arrayBuffer())).toEqual(await readFile(path.join(linux, "tarballs", `${edition.npmPackage}-${version}.tgz`)));
   } finally {
     await mirror.stop();
+  }
+  await put(path.join(windowsFirstHop, oldIndex), signed({ ...legacy, expires_at: new Date(1).toISOString() }));
+  await rm(path.join(windowsFirstHop, executor.archive));
+  const afterExpiry = await serve();
+  try {
+    expect((await fetch(new URL(oldIndex, afterExpiry.url))).status).toBe(404);
+    expect((await fetch(new URL(windowsIndex, afterExpiry.url))).status).toBe(200);
+  } finally {
+    await afterExpiry.stop();
   }
 }, 80_000);

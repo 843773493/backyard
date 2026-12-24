@@ -56,6 +56,11 @@ Var InstallPrepared
 Var TransactionId
 Var ProgramLocation
 Var HomeLocation
+Var ComponentExtractTimeout
+!if "${EDITION}" == "insiders"
+  Var LegacyInsiders107
+  Var CreatedLegacyHomeMarker
+!endif
 !define INSTALL_RECORD "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT_NAME}"
 
 !macro LogFunction PREFIX
@@ -157,6 +162,7 @@ FunctionEnd
 Function .onInit
   SetRegView 64
   SetShellVarContext current
+  StrCpy $ComponentExtractTimeout 300000
   ReadRegStr $PreviousInstall HKCU "${INSTALL_RECORD}" "InstallLocation"
   ${If} $PreviousInstall == ""
     ReadRegStr $0 HKLM "${INSTALL_RECORD}" "InstallLocation"
@@ -188,6 +194,33 @@ Function .onInit
     ${EndIf}
   ${Else}
     Call ReadInstallHome
+    !if "${EDITION}" == "insiders"
+      ; TODO: 1.0.7 原位安装转入 Launcher 布局后退役此发行入口。
+      ${If} $InstallHome == ""
+      ${AndIf} $PreviousVersion == "1.0.7"
+      ${AndIfNot} ${FileExists} "$INSTDIR\installation.json"
+      ${AndIfNot} ${FileExists} "$INSTDIR\.backyard-install-home"
+        ReadINIStr $0 "$INSTDIR\runtime\.backyard-components.ini" "installation" "version"
+        ReadINIStr $1 "$INSTDIR\runtime\.backyard-components.ini" "installation" "commit"
+        ReadINIStr $2 "$INSTDIR\runtime\.backyard-components.ini" "installation" "protocol"
+        ReadINIStr $3 "$INSTDIR\runtime\.backyard-components.ini" "installation" "target"
+        ${If} $0 == "1.0.7"
+        ${AndIf} $1 == "c96c9a8959fcb9f1f97ed0c06c2d8d113e741888"
+        ${AndIf} $2 == "1"
+        ${AndIf} $3 == "windows-x64"
+          ClearErrors
+          FileOpen $0 "$INSTDIR\runtime\.backyard-install-home" r
+          ${IfNot} ${Errors}
+            FileReadUTF16LE $0 $InstallHome
+            FileClose $0
+            ${If} $InstallHome != ""
+              StrCpy $LegacyInsiders107 1
+              StrCpy $ComponentExtractTimeout 900000
+            ${EndIf}
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+    !endif
     ${If} $InstallHome == ""
       !insertmacro Fail "" "当前安装缺少新布局 Home 登记；旧布局来源未核验，请使用支持该来源的完整维护包。原程序保留。"
     ${EndIf}
@@ -584,6 +617,11 @@ Function RollbackInstallation
       RMDir "$INSTDIR\components"
       Delete "$INSTDIR\.backyard-install-home"
     ${EndIf}
+    !if "${EDITION}" == "insiders"
+      ${If} $CreatedLegacyHomeMarker == 1
+        Delete "$INSTDIR\.backyard-install-home"
+      ${EndIf}
+    !endif
   ${EndIf}
 FunctionEnd
 
@@ -699,7 +737,15 @@ Section "${PRODUCT_NAME}" MainSection
     StrCpy $LifecycleNode "$PLUGINSDIR\node.exe"
   System::Call 'kernel32::SetEnvironmentVariableW(w "BACKYARD_HOME", w "$InstallHome")'
   ${If} $PreviousInstall != ""
+    !if "${EDITION}" == "insiders"
+      ${If} $LegacyInsiders107 == 1
+        StrCpy $CurrentVersionRoot "$INSTDIR"
+      ${Else}
+        !insertmacro ReadCurrentVersion ""
+      ${EndIf}
+    !else
       !insertmacro ReadCurrentVersion ""
+    !endif
       StrCpy $LifecycleScript "$PLUGINSDIR\windows-lifecycle.mjs"
       Call CloseInstalledApplications
   ${EndIf}
@@ -737,6 +783,14 @@ Section "${PRODUCT_NAME}" MainSection
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     ClearErrors
     FileOpen $0 "$INSTDIR\.backyard-install-home" w
+    ${If} ${Errors}
+      !insertmacro Fail "" "无法打开安装 Home 记录。"
+    ${EndIf}
+    !if "${EDITION}" == "insiders"
+      ${If} $LegacyInsiders107 == 1
+        StrCpy $CreatedLegacyHomeMarker 1
+      ${EndIf}
+    !endif
     FileWriteUTF16LE $0 "$InstallHome"
     FileClose $0
     ${If} ${Errors}
@@ -816,6 +870,13 @@ Section "${PRODUCT_NAME}" MainSection
   ${If} $RemovalFailed == 1
       MessageBox MB_ICONEXCLAMATION|MB_OK "新版已安装，旧程序清理未完成：$Backup。用户数据未删除。" /SD IDOK
   ${EndIf}
+  !if "${EDITION}" == "insiders"
+    ${If} $LegacyInsiders107 == 1
+    ${AndIf} ${Silent}
+      StrCpy $LaunchArguments "--desktop-after-switch --installed-tray --show-client"
+      Call StartApplication
+    ${EndIf}
+  !endif
 SectionEnd
 
 Function un.onInit

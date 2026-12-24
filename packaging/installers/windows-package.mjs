@@ -55,7 +55,7 @@ async function writePayload(packageRoot, directory, release, componentOutput, ed
         `  File /oname=${id}.tar.gz "${input}"`, '  SetCompress auto', `  AddSize ${extraKiB}`,
         '  \${If} \${Errors}', `    !insertmacro Fail "" "无法暂存 ${id} 归档，原程序未修改。"`, '  \${EndIf}',
         '  StrCpy $LifecycleNode "$Incoming\\runtime\\node\\node.exe"',
-        `  nsExec::ExecToStack /TIMEOUT=300000 '"$LifecycleNode" "$PLUGINSDIR\\extract.mjs" "$Incoming" "$PLUGINSDIR" ${id}'`,
+        `  nsExec::ExecToStack /TIMEOUT=$ComponentExtractTimeout '"$LifecycleNode" "$PLUGINSDIR\\extract.mjs" "$Incoming" "$PLUGINSDIR" ${id}'`,
         '  Pop $4', '  Pop $1', '  \${If} $4 != 0',
         '    Push "$1"', '    Call LogMessage',
         `    !insertmacro Fail "" "组件 ${id} 解包失败（$4），原程序未修改。"`,

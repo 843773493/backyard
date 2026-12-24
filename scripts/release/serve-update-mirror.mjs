@@ -15,6 +15,30 @@ import { desktopInstallerFilename, productEdition } from "../../packages/launche
 
 const versionPath = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const immutableObject = /^(?:components\/[a-f\d]{64}\.tar\.gz|manifests\/windows-x64\/[\d.]+\/[a-f\d]{64}\.json)$/;
+// TODO: 1.0.7 首跳退出支持范围后，删除旧地址及镜像选项。
+const firstHopIndex = "channels/insiders.json";
+
+async function readWindowsFirstHop(directory, publicKey) {
+  const target = "windows-x64";
+  const index = await readFile(path.join(directory, firstHopIndex));
+  const release = readComponentChannel(index, { target, channel: "insiders", publicKey, now: 0 });
+  const expires = Date.parse(release.expires_at);
+  if (expires <= Date.now()) return;
+  const manifest = await readFile(path.join(directory, release.manifest));
+  const { document: { executor, ...components } } = readSignedObject(manifest, publicKey, release.manifest_sha256);
+  readComponentManifest(components, target, release.version, "insiders");
+  if (executor?.id !== "windows-executor" || !Number.isSafeInteger(executor.archive_bytes) || executor.archive_bytes < 1 ||
+      !/^[a-f\d]{64}$/.test(executor.archive_sha256) ||
+      executor.archive !== `executors/${executor.archive_sha256}.exe`) {
+    throw new Error("Windows Insiders 1.0.7 首跳执行器声明无效");
+  }
+  const objects = [release.manifest, executor.archive, ...components.components.map(component => component.archive)];
+  const files = new Map(objects.map(object => [object, path.join(directory, object)]));
+  for (const asset of [executor, ...components.components]) {
+    await verifyComponentArchive(files.get(asset.archive), asset);
+  }
+  return { index, files, version: release.version, expires };
+}
 
 async function atomicWrite(file, bytes) {
   const temporary = file + "." + randomUUID();
@@ -50,13 +74,18 @@ async function prepareInstaller(base, file, digest, localRelease) {
 }
 
 export async function serveUpdateMirror({
-  root, publicKey, host, port, channel = "stable", localRelease, upstream = componentOrigin(DEFAULT_COMPONENT_ORIGIN),
+  root, publicKey, host, port, channel = "stable", localRelease, windowsFirstHop,
+  upstream = componentOrigin(DEFAULT_COMPONENT_ORIGIN),
 }) {
   const target = "windows-x64";
   const edition = productEdition(channel === "insiders" ? channel : "stable");
   const installerName = version => desktopInstallerFilename(version, edition);
   const windows = componentChannelObject(target, channel);
   const linux = channel === "insiders" && localRelease && componentChannelObject("linux-x64", channel);
+  if (windowsFirstHop && !(channel === "insiders" && localRelease)) {
+    throw new Error("Windows Insiders 首跳只适用于有本地发行产物的 Insiders 镜像");
+  }
+  const firstHop = windowsFirstHop && await readWindowsFirstHop(windowsFirstHop, publicKey);
   const readIndex = (bytes, accepted, now) => readComponentChannel(bytes, { target, publicKey, channel, accepted, now });
   const readDocument = (base, object) => localRelease
     ? readFile(path.join(localRelease, object))
@@ -185,8 +214,16 @@ export async function serveUpdateMirror({
     const object = new URL(request.url).pathname.slice(1);
     if (!current) return new Response("尚未镜像任何发行版本", { status: 503 });
     if (localRelease && channel === "insiders" && object.startsWith("npm/")) return serveLocalNpm(request, object);
+    const bridge = firstHop && Date.now() < firstHop.expires &&
+      compareReleaseVersions(current.win.version, firstHop.version) >= 0 ? firstHop : undefined;
+    if (bridge && object === firstHopIndex) {
+      return new Response(request.method === "HEAD" ? null : bridge.index, { headers: {
+        "Content-Length": String(bridge.index.byteLength), "Content-Type": "application/octet-stream", "Cache-Control": "no-cache",
+      } });
+    }
     let file, filename;
     if (object === windows) file = path.join(current.directory, object);
+    else if (bridge?.files.has(object)) file = bridge.files.get(object);
     else if (immutableObject.test(object)) file = path.join(root, object);
     else if (object === "installers/latest.exe" || object === "installers/latest.exe.sha256") {
       filename = installerName(current.win.version) + (object.endsWith(".sha256") ? ".sha256" : "");
@@ -196,7 +233,8 @@ export async function serveUpdateMirror({
     return bytes && await bytes.exists()
       ? new Response(request.method === "HEAD" ? null : bytes, { headers: {
         "Content-Length": String(bytes.size), "Content-Type": "application/octet-stream",
-        "Cache-Control": immutableObject.test(object) ? "public, max-age=31536000, immutable" : "no-cache",
+        "Cache-Control": immutableObject.test(object) || bridge?.files.has(object)
+          ? "public, max-age=31536000, immutable" : "no-cache",
         ...(filename && { "Content-Disposition": `attachment; filename="${filename}"` }),
       } })
       : new Response(null, { status: 404 });
@@ -228,12 +266,14 @@ if (import.meta.main) {
   const publicKey = process.env.BACKYARD_COMPONENT_PUBLIC_KEY;
   if (!publicKey) throw new Error("请在镜像的 out/update-mirror/.env 中设置原发行公钥 BACKYARD_COMPONENT_PUBLIC_KEY");
   const localRelease = process.env.BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE;
+  const windowsFirstHop = process.env.BACKYARD_UPDATE_MIRROR_WINDOWS_FIRST_HOP;
   const channel = process.env.BACKYARD_UPDATE_MIRROR_CHANNEL?.trim() || "stable";
   if (channel !== "stable" && !localRelease) throw new Error("测试渠道需要设置 BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE");
   const mirror = await serveUpdateMirror({
     root: path.join(project, "out", channel === "insiders" ? "update-mirror-insiders" : "update-mirror"),
     publicKey, host: "0.0.0.0", port, channel,
     localRelease: localRelease ? path.resolve(project, localRelease) : undefined,
+    windowsFirstHop: windowsFirstHop ? path.resolve(project, windowsFirstHop) : undefined,
   });
   console.log(`内网更新源 ${mirror.url}，Windows 完整安装包 ${new URL("installers/latest.exe", mirror.url)}`);
 }

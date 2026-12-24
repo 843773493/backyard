@@ -104,8 +104,9 @@ class _AgentLoopReadyThenNeverFinishExecutor:
 
 
 class _ShortMessageExecutor:
-    def __init__(self) -> None:
+    def __init__(self, final_reply: str) -> None:
         self.calls = 0
+        self.final_reply = final_reply
 
     async def run(self, state: object) -> str:
         reporter = getattr(state, "progress_reporter", None)
@@ -115,7 +116,7 @@ class _ShortMessageExecutor:
         reporter("agent_start")
         reporter("agent_loop_ready")
         reporter("model")
-        return f"short-message-ok-{self.calls}"
+        return "第一轮完成" if self.calls == 1 else self.final_reply
 
 
 class _CodedFailure(RuntimeError):
@@ -569,11 +570,12 @@ async def test_agent_loop_ready_uses_event_watchdog_not_startup_watchdog(job_ser
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("final_reply", ["最后一轮完成", ""])
 async def test_two_short_messages_start_and_converge_after_previous_turn(job_service_factory,
-    session_lifecycle_guard,
+    session_lifecycle_guard, final_reply: str,
 ) -> None:
     bus = _RecordingBus()
-    executor = _ShortMessageExecutor()
+    executor = _ShortMessageExecutor(final_reply)
     service = job_service_factory(
         job_event_bus=bus,
         job_executor=executor,
@@ -582,6 +584,13 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
         session_lifecycle_guard=session_lifecycle_guard,
     )
     session_id = "session_two_short_messages"
+    thread_id = job_fixture_thread_id(session_id)
+    settlements = []
+    service.bind_thread_settlement(
+        wake_continuations=lambda: False,
+        publish=lambda *settlement: settlements.append(settlement),
+        composer_prediction_enabled=lambda _agent: True,
+    )
 
     jobs: list[JobState] = []
     for index in range(2):
@@ -593,21 +602,24 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
             message_created_at="2026-09-01T00:00:00+00:00",
             agent_id="default",
             status=JobStatus.queued,
-            thread_id=job_fixture_thread_id(session_id),
+            thread_id=thread_id,
             execution_binding=_binding(f"job_short_message_{index}", f"msg_short_message_{index}", {}),
         )
         jobs.append(job)
         service._jobs[job.job_id] = job
         enqueue_job(service, job, "after_execution")
 
-    assert await service._dispatch_next_queued_execution(session_id, thread_id=job_fixture_thread_id(session_id)) is True
+    assert await service._dispatch_next_queued_execution(session_id, thread_id=thread_id) is True
     for job in jobs:
         assert job.task is not None
         await job.task
 
     assert executor.calls == 2
     assert [(await service.get(job.job_id)).status for job in jobs] == [JobStatus.completed, JobStatus.completed]
-    assert service._thread_current_job.get((session_id, job_fixture_thread_id(session_id))) is None
+    assert service._thread_current_job.get((session_id, thread_id)) is None
+    last = jobs[-1]
+    assert isinstance(last.execution_binding, TurnExecutionIdentity)
+    assert settlements == [(session_id, thread_id, last.job_id, last.execution_binding.turn_id if final_reply else None)]
 
 
 @pytest.mark.asyncio

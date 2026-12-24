@@ -70,6 +70,7 @@ class _PredictionDispatch:
     call: tuple[str, str, str]
     instruction: str
     source: str
+    draft: str
     authorize_send: Callable[[], None]
     sent: bool = False
 
@@ -89,12 +90,12 @@ def _protect_prediction_sdk_logs() -> None:
 
 @contextmanager
 def composer_prediction_dispatch_scope(
-    call: tuple[str, str, str], instruction: str, source: str, authorize_send: Callable[[], None],
+    call: tuple[str, str, str], instruction: str, source: str, draft: str, authorize_send: Callable[[], None],
 ) -> Iterator[None]:
     if _SEALED_ASSEMBLY_DISPATCH.get() is not None or _PREDICTION_DISPATCH.get() is not None:
         raise RuntimeError("输入预测需要独立的内存派生作用域")
     _protect_prediction_sdk_logs()
-    token = _PREDICTION_DISPATCH.set(_PredictionDispatch(call, instruction, source, authorize_send))
+    token = _PREDICTION_DISPATCH.set(_PredictionDispatch(call, instruction, source, draft, authorize_send))
     try:
         yield
     finally:
@@ -108,9 +109,11 @@ def current_composer_prediction_call() -> tuple[str, str, str] | None:
 
 def validate_composer_prediction_messages(messages: list[BaseMessage]) -> None:
     binding = _PREDICTION_DISPATCH.get()
-    if (binding is None or len(messages) != 2 or type(messages[0]) is not SystemMessage
-            or type(messages[1]) is not HumanMessage or messages[0].content != binding.instruction
-            or messages[1].content != binding.source or any(message.additional_kwargs for message in messages)):
+    if (binding is None or len(messages) != 3 or type(messages[0]) is not SystemMessage
+            or type(messages[1]) is not HumanMessage or type(messages[2]) is not HumanMessage
+            or (messages[0].content, messages[1].content, messages[2].content)
+               != (binding.instruction, binding.source, binding.draft)
+            or any(message.additional_kwargs for message in messages)):
         raise ValueError("输入预测的模型请求与已授权的内存输入不一致")
 
 

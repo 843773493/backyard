@@ -6,22 +6,27 @@
   position: relative;
 }
 
-.composer-prediction {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 8px;
-  color: var(--bkyd-chat-input-foreground);
+.composer-text-entry {
+  display: grid;
+  min-width: 0;
 }
 
-.composer-prediction > span {
-  flex: 1 1 12em;
-  min-width: 0;
-  overflow-wrap: anywhere;
+.composer-prediction {
+  display: contents;
+}
+
+.composer-prediction-mirror {
+  pointer-events: none;
+  overflow: hidden;
+  color: var(--bkyd-chat-input-placeholder);
+}
+
+.composer-prediction-prefix {
+  visibility: hidden;
 }
 
 .composer-prediction > button {
-  flex: none;
+  justify-self: end;
   white-space: nowrap;
   color: var(--bkyd-button-secondary-foreground);
   background: var(--bkyd-button-secondary-background);
@@ -329,23 +334,39 @@
   padding: 8px 10px 0;
 }
 
-.sessions-chat-editor > textarea {
+.composer-text-entry > textarea,
+.composer-prediction-mirror {
+  grid-area: 1 / 1;
+  align-self: start;
+  box-sizing: border-box;
   width: 100%;
-  resize: none;
   min-height: 36px;
   max-height: 180px;
+  padding: 0;
+  font: inherit;
+  line-height: 20px;
+  font-size: var(--bkyd-font-size);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  scrollbar-gutter: stable;
+}
+
+.composer-text-entry > textarea {
+  position: relative;
+  resize: none;
   border: 0;
   border-radius: 0;
   background: transparent;
   color: var(--bkyd-chat-input-foreground);
-  padding: 0;
   outline: none;
-  line-height: 20px;
-  font-size: var(--bkyd-font-size);
 }
 
-.sessions-chat-editor > textarea::placeholder {
+.composer-text-entry > textarea::placeholder {
   color: var(--bkyd-chat-input-placeholder);
+}
+
+.has-composer-prediction > textarea::placeholder {
+  color: transparent;
 }
 
 .sessions-chat-toolbar {

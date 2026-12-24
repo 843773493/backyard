@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from codecs import utf_8_decode
 from collections.abc import Iterable, Iterator, Mapping
 from zlib import compress, decompressobj
 
+from app.domain.context_compaction import UTF8_BYTES_PER_ESTIMATED_TOKEN
 from app.domain.itemized.derived_execution import (
+    DEFAULT_COMPOSER_PREDICTION_HISTORY,
     BoundedDerivedText,
+    ComposerPredictionHistoryPolicy,
     ComposerPredictionSource,
     DerivedTextField,
 )
@@ -187,14 +191,18 @@ def pack_projection_text(text: str) -> str | bytes:
     return packed if len(packed) < len(raw) else text
 
 
-def unpack_projection_text(value: str | bytes) -> str:
+def unpack_projection_text(value: str | bytes, *, prefix_bytes: int | None = None) -> str:
     if isinstance(value, bytes):
         decoder = decompressobj()
-        raw = decoder.decompress(value, _VISIBLE_TEXT_LIMIT * 4)
-        if not decoder.eof:
+        limit = prefix_bytes if prefix_bytes is not None else _VISIBLE_TEXT_LIMIT * 4
+        raw = decoder.decompress(value, limit)
+        if not decoder.eof and (prefix_bytes is None or len(raw) != prefix_bytes):
             raise RuntimeError("item_projections 压缩文本不完整或超过单条预览上限")
-        return raw.decode("utf-8")
-    return strict_text(value, field="item_projections.content", allow_empty=True)
+        return utf_8_decode(raw, "strict", decoder.eof)[0]
+    text = strict_text(value, field="item_projections.content", allow_empty=True)
+    if prefix_bytes is None:
+        return text
+    return utf_8_decode(text[:prefix_bytes].encode("utf-8")[:prefix_bytes], "strict", False)[0]
 
 
 def download_confirmation_preview(text: str) -> str:
@@ -491,8 +499,9 @@ class RolloutProjectionMixin:
 
     def read_composer_prediction_source(
         self, session_id: str, thread_id: str, *, turn_id: str, job_id: str,
+        policy: ComposerPredictionHistoryPolicy = DEFAULT_COMPOSER_PREDICTION_HISTORY,
     ) -> ComposerPredictionSource | None:
-        """在同一只读快照内按当前选集和精确终态取最多四份正文。"""
+        """在同一只读快照内按已提交选集和精确终态有界取材。"""
         try:
             with self.open_read_snapshot(session_id, thread_id) as snapshot:
                 cut = self._view_text_cut(snapshot.connection)
@@ -500,7 +509,7 @@ class RolloutProjectionMixin:
                     return None
                 view_id, upper = cut
                 return self._read_composer_prediction_fields(
-                    session_id, thread_id, turn_id, job_id, view_id, upper, snapshot,
+                    session_id, thread_id, turn_id, job_id, view_id, upper, snapshot, policy,
                 )
         except RolloutNotMaterializedError:
             return None
@@ -534,7 +543,7 @@ class RolloutProjectionMixin:
 
     def _read_composer_prediction_fields(
         self, session_id: str, thread_id: str, turn_id: str, job_id: str,
-        view_id: str, upper: int, snapshot: RolloutReadSnapshot,
+        view_id: str, upper: int, snapshot: RolloutReadSnapshot, policy: ComposerPredictionHistoryPolicy,
     ) -> ComposerPredictionSource | None:
         connection = snapshot.connection
         identity = {"view": view_id, "turn": turn_id, "job": job_id, "session": session_id, "thread": thread_id}
@@ -554,35 +563,68 @@ class RolloutProjectionMixin:
             return None
         if not root[4] <= question[3] <= upper:
             raise RuntimeError(f"预测来源的当前需求超出 Turn 范围: {turn_id}/{question[0]}")
-        before_root = root[4] - 1
-        prior = root if question[0] != root[0] else connection.execute(_READ_VIEW_TEXT["question"], {
-            "view": view_id, "facet": "question", "cutoff": before_root, "length_only": False,
-        }).fetchone()
-        if question[0] == root[0] and prior is not None and (prior[2] in {None, turn_id} or prior[4] != "canonical"):
-            prior = None
-        # 准备本轮请求时采用的摘要，逻辑位置可以在用户根消息之后。
+        # [] 及作为 content 的外引号占四字节，其余按追加的 JSON 行计算。
+        remaining = policy.history_tokens * UTF8_BYTES_PER_ESTIMATED_TOKEN - policy.wire_bytes("[]")
+        scope = (session_id, thread_id)
+
+        def read_field(name: str, row: tuple, *, raw_limit: int | None = None,
+                       reserve: int = 0) -> DerivedTextField | None:
+            nonlocal remaining
+            available = remaining - reserve
+            if available <= policy.wire_bytes(policy.encode([name, ""])):
+                return None
+            item_id, packed = row[:2]
+            if item_id is None or packed is None:
+                raise RuntimeError(f"预测来源缺少 Item 文本投影: {view_id}/{name}/{turn_id}")
+            text = self.read_projection_texts(
+                *scope, ((item_id, packed),), snapshot=snapshot, prefix_bytes=min(available, raw_limit or available),
+            )[item_id]
+
+            def cost(prefix: str) -> int:
+                return policy.wire_bytes(policy.encode([name, prefix])) - 1  # 替换外引号为行分隔
+
+            if cost(text) > available:
+                low, high = 0, len(text)
+                while low < high:
+                    mid = (low + high + 1) // 2
+                    if cost(text[:mid]) <= available:
+                        low = mid
+                    else:
+                        high = mid - 1
+                text = text[:low]
+            if not text.strip():
+                return None
+            remaining -= cost(text)
+            return DerivedTextField(name=name, item_id=item_id, text=text)
+
+        user_bytes = policy.user_tokens * UTF8_BYTES_PER_ESTIMATED_TOKEN
+        final_reserve = policy.wire_bytes(policy.encode(["final_reply", "字"])) + 4
+        latest = read_field("question", question, raw_limit=user_bytes, reserve=final_reserve)
+        reply = read_field("final_reply", final)
+        if latest is None or reply is None:
+            return None
+
+        # 已采用摘要的逻辑位置可以在用户根消息之后；投影保存摘要正文。
         summary = connection.execute(_READ_VIEW_TEXT["summary"], {
             "view": view_id, "facet": "summary", "cutoff": final[4] - 1, "length_only": False,
         }).fetchone()
-        selected = (("question", 4096, question), ("final_reply", 6144, final),
-                    ("previous_intent", 2048, prior), ("applied_summary", 2048, summary))
-        bodies: dict[str, str | bytes] = {}
-        for facet, _, row in selected:
-            if row is not None:
-                if row[0] is None or row[1] is None:
-                    raise RuntimeError(f"预测来源缺少 Item 文本投影: {view_id}/{facet}/{turn_id}")
-                bodies[row[0]] = row[1]
-        texts = self.read_projection_texts(session_id, thread_id, bodies.items(), snapshot=snapshot)
-        fields = []
-        for name, limit, row in selected:
-            if row is None:
-                continue
-            excerpt = texts[row[0]].encode("utf-8")[:limit].decode("utf-8", errors="ignore").strip()
-            if excerpt:
-                fields.append(DerivedTextField(name=name, item_id=row[0], text=excerpt))
-            elif name in {"question", "final_reply"}:
-                return None
-        return ComposerPredictionSource(view_id=view_id, last_included_ordinal=upper, fields=tuple(fields))
+        adopted = read_field("applied_summary", summary) if summary is not None else None
+        prior_fields = []
+        cutoff = question[3] - 1
+        for _ in range(policy.user_messages - 1):
+            if cutoff < 1 or remaining <= policy.wire_bytes(policy.encode(["previous_intent", ""])):
+                break
+            prior = connection.execute(_READ_VIEW_TEXT["question"], {
+                "view": view_id, "facet": "question", "cutoff": cutoff, "length_only": False,
+            }).fetchone()
+            if prior is None or prior[3] is None or prior[4] != "canonical":
+                break
+            cutoff = prior[3] - 1
+            field = read_field("previous_intent", prior, raw_limit=user_bytes)
+            if field is not None:
+                prior_fields.append(field)
+        fields = (*((adopted,) if adopted is not None else ()), *reversed(prior_fields), latest, reply)
+        return ComposerPredictionSource(view_id=view_id, last_included_ordinal=upper, fields=fields)
 
     def _insert_item_projection(
         self,
@@ -648,8 +690,9 @@ class RolloutProjectionMixin:
         checkpoint_ns: str = "",
         snapshot: RolloutReadSnapshot | None = None,
         connection: sqlite3.Connection | None = None,
+        prefix_bytes: int | None = None,
     ) -> dict[str, str]:
-        """只补读调用方已选定的短 canonical Item，复用同一 rollout 快照。"""
+        """只补读已选定的短 canonical Item，可按字节上限解码正文前缀。"""
         packed = dict(bodies)
         ids = tuple(item_id for item_id, body in packed.items() if body == CANONICAL_PROJECTION_BODY)
         if ids:
@@ -658,7 +701,7 @@ class RolloutProjectionMixin:
                 connection=connection, max_item_bytes=_CANONICAL_BODY_LIMIT,
             ):
                 packed[item.item_id] = canonical_projection_content(item)
-        return {item_id: unpack_projection_text(body) for item_id, body in packed.items()}
+        return {item_id: unpack_projection_text(body, prefix_bytes=prefix_bytes) for item_id, body in packed.items()}
 
     def read_item_projections(
         self,

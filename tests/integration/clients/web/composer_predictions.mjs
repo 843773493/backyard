@@ -48,10 +48,12 @@ try {
   const input = surface.getByTestId('composer-input');
   const suggestion = surface.locator('.composer-prediction');
   const messagePosts = [];
+  const predictionPosts = [];
   page.on('request', request => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith(`/threads/${id}/messages`)) {
-      messagePosts.push(request.postDataJSON());
-    }
+    if (request.method() !== 'POST') return;
+    const path = new URL(request.url()).pathname;
+    if (path.endsWith(`/threads/${id}/messages`)) messagePosts.push(request.postDataJSON());
+    if (path.endsWith(`/threads/${id}/composer-predictions`)) predictionPosts.push(request.postDataJSON());
   });
 
   evidence.phase = 'cold-open';
@@ -69,15 +71,24 @@ try {
 
   const replies = ['已核对备份。', '已核对索引。', '已完成操作。', '已整理核对清单。', '已完成复查。'];
   const predictions = ['请给出恢复步骤。', '请给出索引大小。', '请给出最终核对清单。', '请标出待完成项。', '请列出复查发现。'];
+  const draftPrefix = '下一步\n请说明';
+  const draftSuffix = ' 需要核对哪些细节。';
   const calls = await planChatCalls(session.session_id, id, [
     { label: 'first', text: replies[0] }, { label: 'first-prediction', text: predictions[0] },
+    { label: 'continue-existing-draft', text: draftSuffix },
     { label: 'second', text: replies[1] }, { label: 'second-prediction', text: predictions[1] },
     { label: 'third', text: replies[2] }, { label: 'third-prediction', text: predictions[2] },
     { label: 'fourth', text: replies[3] }, { label: 'fourth-prediction', text: predictions[3] },
     { label: 'fifth', text: replies[4] }, { label: 'fifth-prediction', text: predictions[4] },
   ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
 
-  const sendAndObserve = async (text, operation, expected) => {
+  const armPrediction = async operationId => {
+    const gate = { operation_id: operationId, phase: 'model.response_ready' };
+    await testControl({ action: 'arm', ...gate });
+    run.addCleanup(operationId, () => testControl({ action: 'release', ...gate }));
+    return gate;
+  };
+  const sendAndObserve = async (text, operation, expected, whilePredicting) => {
     const phase = 'model.response_ready';
     await testControl({ action: 'arm', operation_id: operation, phase });
     run.addCleanup(operation, () => testControl({ action: 'release', operation_id: operation, phase }));
@@ -91,6 +102,7 @@ try {
       { timeout: 15_000 });
     const started = performance.now();
     await testControl({ action: 'release', operation_id: operation, phase });
+    if (whilePredicting) await whilePredicting();
     const returned = await response;
     const responseJson = await returned.json();
     evidence.predictions.push({ elapsedMs: performance.now() - started, requestId: returned.headers()['x-request-id'],
@@ -120,8 +132,16 @@ try {
 
   evidence.phase = 'predict-and-dismiss';
   await chooseTheme('Dark Modern', 'vs-dark');
-  await sendAndObserve('请核对备份。', calls[0], predictions[0]);
+  const emptyGate = await armPrediction(calls[1]);
+  await sendAndObserve('请核对备份。', calls[0], predictions[0], async () => {
+    await testControl({ action: 'acknowledged', ...emptyGate });
+    await input.fill('临时输入');
+    await input.fill('');
+    expect(predictionPosts.map(body => body.draft)).toEqual(['']);
+    await testControl({ action: 'release', ...emptyGate });
+  });
   expect(messagePosts).toHaveLength(1);
+  await expect(page.getByText('有新回复', { exact: true })).toHaveCount(0);
   await checkContrast('prediction-dark');
   await input.dispatchEvent('keydown', { key: 'Tab', isComposing: true, bubbles: true });
   await expect(input).toHaveValue('');
@@ -137,22 +157,64 @@ try {
   await expect(input).toHaveValue('请核对备份。');
   await input.press('Escape');
   await expect(input).toHaveValue('');
+  await page.clock.install();
   await input.fill('/');
   await expect(page.getByRole('listbox', { name: /斜杠指令|Slash commands/ })).toBeVisible();
   await input.press('Escape');
   await expect(input).toHaveValue('/');
+  await page.clock.fastForward(300);
+  expect(predictionPosts.map(body => body.draft)).toEqual(['']);
   await input.fill('@');
   await expect(page.getByRole('listbox', { name: /引用工作区文件|Reference workspace files/i })).toBeVisible();
   await input.press('Escape');
   await expect(input).toHaveValue('@');
+  await page.clock.fastForward(300);
+  expect(predictionPosts.map(body => body.draft)).toEqual(['']);
   await input.fill('');
   expect(messagePosts).toHaveLength(1);
   evidence.interactions.push('ime', 'shift-tab', 'escape', 'history', 'slash', 'reference');
 
+  evidence.phase = 'resume-and-continue-draft';
+  await expect(suggestion).toContainText(predictions[0]);
+  await input.fill(predictions[0].slice(0, 2));
+  await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(predictions[0].slice(2));
+  expect(predictionPosts.map(body => body.draft)).toEqual(['']);
+  await input.selectText();
+  await expect(suggestion).toHaveCount(0);
+  await input.evaluate(element => element.setSelectionRange(element.value.length, element.value.length));
+  await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(predictions[0].slice(2));
+
+  await page.clock.fastForward(31_000);
+  await input.fill('草'.repeat(1400));
+  await expect(suggestion).toHaveCount(0);
+  await page.clock.fastForward(300);
+  expect(predictionPosts.map(body => body.draft)).toEqual(['']);
+
+  const continuationGate = await armPrediction(calls[2]);
+  const continuationStarted = performance.now();
+  await input.fill(draftPrefix);
+  await testControl({ action: 'acknowledged', ...continuationGate });
+  await input.fill(`${draftPrefix}临时输入`);
+  await input.press('Backspace');
+  await input.fill(draftPrefix);
+  expect(predictionPosts.map(body => body.draft)).toEqual(['', draftPrefix]);
+  await testControl({ action: 'release', ...continuationGate });
+  await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(draftSuffix.trim());
+  await input.press('Tab');
+  await expect(input).toHaveValue(draftPrefix + draftSuffix);
+  await input.fill(draftPrefix);
+  await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(draftSuffix.trim());
+  await input.fill('');
+  await expect(suggestion).toContainText(predictions[0]);
+  expect(predictionPosts.map(body => body.draft)).toEqual(['', draftPrefix]);
+  evidence.interactions.push('empty-in-flight-return', 'candidate-prefix', 'overflow-pauses',
+    'elapsed-30s-reuse', 'full-draft-upload', 'continuation-in-flight-return', 'continuation-cached-tab');
+  evidence.continuation = { elapsedMs: performance.now() - continuationStarted, predictionPosts: predictionPosts.length };
+
   evidence.phase = 'predict-accept-send';
   await page.setViewportSize({ width: 840, height: 860 });
   await chooseTheme('Light Modern', 'vs');
-  await sendAndObserve('请核对索引。', calls[2], predictions[1]);
+  await sendAndObserve('请核对索引。', calls[3], predictions[1]);
   const accept = suggestion.getByRole('button', { name: '使用建议' });
   expect(await accept.evaluate(button => {
     const range = button.ownerDocument.createRange();
@@ -206,9 +268,9 @@ try {
   const send = surface.getByTestId('composer-send');
   await expect(send).toBeEnabled();
   await chooseTheme('Dark High Contrast', 'hc-black');
-  const finalGate = { operation_id: calls[4], phase: 'model.response_ready' };
+  const finalGate = { operation_id: calls[5], phase: 'model.response_ready' };
   await testControl({ action: 'arm', ...finalGate });
-  run.addCleanup(calls[4], () => testControl({ action: 'release', ...finalGate }));
+  run.addCleanup(calls[5], () => testControl({ action: 'release', ...finalGate }));
   await send.click();
   await expect.poll(() => messagePosts.length).toBe(3);
   await expect(input).toHaveValue('');
@@ -233,7 +295,7 @@ try {
   evidence.interactions.push('workbench-tab-focus-mode', 'accept-button', 'separate-send');
 
   evidence.phase = 'switch-composer-owners';
-  await sendAndObserve(undefined, calls[6], predictions[3]);
+  await sendAndObserve(undefined, calls[7], predictions[3]);
   const { data: other } = await api('/api/v1/sessions', { title: '独立草稿' }, headers);
   const otherResource = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${other.session_id}/threads/${other.thread_id}`;
   const otherSurface = page.locator(`.backyard-thread[data-thread-id="${other.thread_id}"]`);
@@ -253,12 +315,85 @@ try {
   evidence.interactions.push('repeated-thread-switch-preserves-owner-drafts-and-clears-prediction');
 
   evidence.phase = 'cross-context-reconnect-and-revoke';
-  await sendAndObserve('请复查结果。', calls[8], predictions[4]);
+  await sendAndObserve('请复查结果。', calls[9], predictions[4]);
   await peer.context().setOffline(false);
   await expect(peer.getByText(replies[4], { exact: true })).toBeVisible({ timeout: 20_000 });
   await expect.poll(() => [...peerRealtime.active.keys()].filter(watchesThread).length).toBe(1);
   expect(new Set(peerRealtime.active.values()).size).toBe(1);
   expect(peerPosts).toEqual([]);
+  evidence.phase = 'prediction-timeout-and-cache-capacity';
+  await page.bringToFront();
+  await input.focus();
+  const refillInputs = Array.from({ length: 16 }, (_, index) => `缓存边界第 ${index + 1} 项`);
+  const refilledEmpty = '请重新核对当前清单。';
+  const [timedOut, ...refills] = await planChatCalls(session.session_id, id, [
+    { label: 'prediction-timeout', text: '本次候选应超时。' },
+    ...refillInputs.map((_, index) => ({ label: `refill-${index}`, text: ` 的后续 ${index}。` })),
+    { label: 'empty-candidate-recreated', text: refilledEmpty },
+  ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
+  const timedGate = await armPrediction(timedOut);
+  const priorPostCount = predictionPosts.length;
+  const failedRequest = page.waitForEvent('requestfailed', {
+    predicate: request => request.url().endsWith('/composer-predictions'),
+  });
+  await input.fill('会超时的采样');
+  await testControl({ action: 'acknowledged', ...timedGate });
+  await page.clock.fastForward(5100);
+  await failedRequest;
+  await testControl({ action: 'release', ...timedGate });
+  await expect(suggestion).toHaveCount(0);
+  await page.clock.fastForward(750);
+  expect(predictionPosts).toHaveLength(priorPostCount + 1);
+
+  for (const [index, draft] of refillInputs.entries()) {
+    await input.fill(draft);
+    await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(`的后续 ${index}。`);
+    expect(predictionPosts).toHaveLength(priorPostCount + 2 + index);
+  }
+  await input.fill('');
+  await expect(suggestion).toContainText(refilledEmpty);
+  expect(predictionPosts.map(body => body.draft).slice(priorPostCount)).toEqual(['会超时的采样', ...refillInputs, '']);
+  evidence.capacity = { ...evidence.capacity, inputs: refillInputs.length, providerCalls: [timedOut, ...refills] };
+  evidence.interactions.push('five-second-timeout-without-retry', 'edit-after-timeout', 'candidate-capacity-eviction');
+
+  evidence.phase = 'prediction-draft-write-race';
+  const lastDraft = refillInputs.at(-1);
+  await input.fill(lastDraft);
+  await expect(suggestion).toContainText('的后续 15。');
+  // 先提交另一窗口的草稿，暂缓跨窗口通知，使 Tab 使用的仍是旧版本。
+  const competingDraft = '其'.repeat(1400);
+  await page.evaluate(({ thread, lastDraft, competingDraft }) => new Promise((resolve, reject) => {
+    const open = indexedDB.open('backyard-browser-views');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const transaction = db.transaction('views', 'readwrite');
+      const range = IDBKeyRange.bound('draft:', 'draft:\uffff');
+      const cursor = transaction.objectStore('views').openCursor(range);
+      let replaced = false;
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) return;
+        if (!String(row.key).endsWith(`::thread:${thread}`) || row.value.content !== lastDraft) {
+          row.continue();
+          return;
+        }
+        row.update({ ...row.value, revision: crypto.randomUUID(), content: competingDraft,
+          caret: [competingDraft.length, competingDraft.length] });
+        replaced = true;
+      };
+      transaction.oncomplete = () => { db.close(); replaced ? resolve() : reject(new Error('找不到已保存的草稿')); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), { thread: id, lastDraft, competingDraft });
+  await input.press('Tab');
+  await expect(input).toHaveValue(competingDraft);
+  await expect(suggestion).toHaveCount(0);
+  expect(predictionPosts).toHaveLength(priorPostCount + 18);
+  await input.fill('');
+  await expect(suggestion).toContainText(refilledEmpty);
+  evidence.interactions.push('tab-reconciles-newer-committed-draft');
+
   const changed = await api('/api/v1/agents/default/workspace-default-model-plan', {
     model_plan_id: 'prediction-test-secondary',
   }, headers, peer, 'PUT');
@@ -266,10 +401,19 @@ try {
   await expect(suggestion).toHaveCount(0);
   await expect(input).toHaveValue('');
   expect(messagePosts).toHaveLength(5);
+  // 从已完成第五轮且已清除预测的 Thread 观察空闲，避免和后续命名场景的历史收敛重叠。
+  evidence.phase = 'idle-business-requests';
   const idle = [];
   const recordIdle = request => {
     if (new URL(request.url()).pathname.startsWith('/api/')) idle.push([request.method(), new URL(request.url()).pathname]);
   };
+  page.on('request', recordIdle);
+  await new Promise(resolve => setTimeout(resolve, 5000));
+  page.off('request', recordIdle);
+  evidence.reconnectedOwner = { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id,
+    configRequestId: changed.requestId, idleSampleMs: 5000, idleBusinessRequests: idle };
+  expect(idle).toEqual([]);
+
   evidence.phase = 'name-suggestion-and-confirm';
   await page.bringToFront();
   const title = '工作区核对清单';
@@ -382,15 +526,7 @@ try {
       automatic, requestId: policy.requestId });
   }
 
-  // 两端都已渲染同一目录提交，从这个业务边界开始观察闲置请求。
-  evidence.phase = 'idle-business-requests';
   await peer.context().close();
-  page.on('request', recordIdle);
-  await new Promise(resolve => setTimeout(resolve, 5000));
-  page.off('request', recordIdle);
-  evidence.reconnectedOwner = { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id,
-    configRequestId: changed.requestId, idleSampleMs: 5000, idleBusinessRequests: idle };
-  expect(idle).toEqual([]);
 
   evidence.phase = 'warm-bootstrap';
   for (let i = 0; i < 20; i++) {
@@ -492,6 +628,16 @@ try {
     if (summaryFailed) expect(observations).toContain('failed');
     evidence.idleCompaction.push({ historyJobId, summaryCall, resumeCall, observations, summaryFailed });
   }
+  evidence.phase = 'prediction-provider-disclosure';
+  await command('backyard.settings.agents', { gatewayId: owner.gateway_id, workspaceId: owner.workspace_id }, 'default');
+  const agentSettings = page.locator('.configuration-entities[data-definition-kind="agents"]');
+  const derived = agentSettings.locator('details').filter({ has: page.getByText('派生任务', { exact: true }) });
+  await derived.locator('summary').click();
+  const predictionSettings = derived.getByText(/当前未发送的草稿正文发往方案的首选 Provider/).locator('..');
+  await expect(predictionSettings).toContainText('预测测试次选方案');
+  await expect(predictionSettings).toContainText('browser-chat-tool-loop-stub');
+  await checkContrast('prediction-provider-disclosure', '.configuration-agents .configuration-definition-details[open]');
+  evidence.providerDisclosure = await predictionSettings.innerText();
   expect(evidence.errors).toEqual([]);
   evidence.phase = 'complete';
 } catch (error) {

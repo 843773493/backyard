@@ -103,7 +103,7 @@
   "configuration.derivedTasks.atDeadline": "When the idle duration elapses",
   "configuration.derivedTasks.nextActivity": "Before the next reply",
   "configuration.derivedTasks.predictions": "Suggest a next message in the composer",
-  "configuration.derivedTasks.predictionData": "Sends excerpts of the user’s recent messages, the latest final reply, and the applied context summary to the plan’s primary provider. A failed request does not switch providers.",
+  "configuration.derivedTasks.predictionData": "Sends recent user messages, the latest final reply, the applied context summary, and any current unsent draft text to the plan’s primary provider. A failed request does not switch providers.",
   "configuration.naming.choosePlan": "Choose a model plan",
   "configuration.naming.builtin": "Built-in",
   "configuration.naming.inputScope": "Context sent",

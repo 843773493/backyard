@@ -1595,7 +1595,7 @@ class JobService:
 
         await run_cleanup_shielded(finalize)
 
-    async def _dispatch_after_execution(self, finished_job: JobState) -> None:
+    async def _dispatch_after_execution(self, finished_job: JobState, *, has_final_text: bool = False) -> None:
         # 任何终态都是 after_execution 语义下的已提交终止边界；取消同样会把
         # Session 交还给队列，否则该会话的 FIFO 队首将永久无人消费。
         if finished_job.status not in TERMINAL_JOB_STATUSES:
@@ -1624,7 +1624,7 @@ class JobService:
                 thread_id=finished_job.thread_id,
                 completed_execution_id=finished_job.queue_record.cursor.admission.execution_id,
             )
-            if (finished_job.status in {JobStatus.completed, JobStatus.succeeded}
+            if (has_final_text and finished_job.status in {JobStatus.completed, JobStatus.succeeded}
                     and isinstance(finished_job.execution_binding, TurnExecutionIdentity)
                     and self._composer_prediction_enabled is not None
                     and self._composer_prediction_enabled(finished_job.agent_id)):
@@ -1669,6 +1669,7 @@ class JobService:
         startup_ready = asyncio.Event()
         cancelled = False
         cancellation_failure = None
+        has_final_text = False
 
         try:
             if job.status == JobStatus.cancelling:
@@ -1868,6 +1869,8 @@ class JobService:
                     startup_ready_task,
                     return_exceptions=True,
                 )
+            final_text = execution_task.result()
+            has_final_text = isinstance(final_text, str) and bool(final_text.strip())
             transition_job_status(job, JobStatus.completed)
             job.progress = 100
             job.current_step = None
@@ -1915,7 +1918,7 @@ class JobService:
                 if cancelled:
                     await self._finalize_cancelled_job(job, failure=cancellation_failure)
                 else:
-                    await self._dispatch_after_execution(job)
+                    await self._dispatch_after_execution(job, has_final_text=has_final_text)
 
             await run_cleanup_shielded(release_job)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
@@ -35,6 +36,30 @@ class DerivedTextField(BaseModel):
     text: str = Field(min_length=1, max_length=256 * 1024)
 
 
+COMPOSER_PREDICTION_DRAFT_BYTES = 4096
+# JSON 控制字符最多用六字节转义，另给身份和结构留空间。
+COMPOSER_PREDICTION_BODY_BYTES = COMPOSER_PREDICTION_DRAFT_BYTES * 6 + 512
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerPredictionHistoryPolicy:
+    history_tokens: int = 16_384
+    user_tokens: int = 1024
+    user_messages: int = 20
+
+    @staticmethod
+    def encode(value: object) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    @classmethod
+    def wire_bytes(cls, value: str) -> int:
+        # 历史本身是 JSON，作为一条消息的 content 在协议上再转义一次。
+        return len(cls.encode(value).encode("utf-8"))
+
+
+DEFAULT_COMPOSER_PREDICTION_HISTORY = ComposerPredictionHistoryPolicy()
+
+
 @dataclass(frozen=True, slots=True)
 class ComposerPredictionSource:
     """当前选集中的有界预测资料，只在受理请求内存中使用。"""
@@ -42,6 +67,9 @@ class ComposerPredictionSource:
     view_id: str
     last_included_ordinal: int
     fields: tuple[DerivedTextField, ...]
+
+    def render(self) -> str:
+        return ComposerPredictionHistoryPolicy.encode([[field.name, field.text] for field in self.fields])
 
 
 class BoundedDerivedText(BaseModel):

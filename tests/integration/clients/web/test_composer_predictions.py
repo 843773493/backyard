@@ -44,13 +44,13 @@ async def test_composer_predictions_in_workbench(chat_backend, chat_backend_back
         extra_env={"BACKYARD_WEB_ASSETS": str(chat_loop_web_assets)},
     )
     command = [
-        *bounded_command_args(run.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "175", "--",
+        *bounded_command_args(run.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "235", "--",
         "node", "tests/integration/clients/web/composer_predictions.mjs",
     ]
     try:
         with chromium_temporary_environment(run.runtime_root_for_node(request.node.nodeid) / "chromium-tmp") as temporary:
             completed = await asyncio.to_thread(
-                subprocess.run, command, cwd=run.project_root, capture_output=True, text=True, timeout=190, check=False,
+                subprocess.run, command, cwd=run.project_root, capture_output=True, text=True, timeout=250, check=False,
                 env={**os.environ, **temporary, **replay.environment,
                      "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                      "BACKYARD_BROWSER_BASE_URL": f"http://127.0.0.1:{gateway.port}",

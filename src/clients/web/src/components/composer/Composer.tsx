@@ -33,7 +33,7 @@ import ComposerInput from "./ComposerInput";
 import MessageSubmissionRecovery from "./MessageSubmissionRecovery";
 import ComposerSuggestionMenu from "./ComposerSuggestionMenu";
 import { messageSkills, type ComposerSkill } from "../../api/composerReferences";
-import { ComposerSkillChips, useComposerReferences } from "./ComposerReferences";
+import { ComposerSkillChips, composerReferenceAt, useComposerReferences } from "./ComposerReferences";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
 import { TooltipText } from "../overlays/TooltipButton";
@@ -52,6 +52,8 @@ import { latestThreadExecution, queuedThreadMessages, threadExecutionNotice, typ
 import { observedSubmissions } from "../../state/messageSubmissions/projection";
 
 const appleKeyboard = typeof navigator !== "undefined" && /^(Mac|iPad|iPhone)/.test(navigator.platform);
+const caretAtEnd = (element: HTMLTextAreaElement) =>
+  element.selectionStart === element.value.length && element.selectionEnd === element.value.length;
 
 
 interface ComposerUserPreferences {
@@ -154,27 +156,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const input = entry?.content ?? visibleDraft.content;
   const attachments = entry?.attachments ?? visibleDraft.attachments;
   const skills = entry?.skills ?? visibleDraft.skills;
-  const draftRevision = draft.value.revision;
-  const prediction = useComposerPrediction({
-    eventId: predictionEvent, port: state.apiPort ?? DEFAULT_BACKEND_PORT,
-    workspace: currentWorkspaceId, session: currentSessionId, thread: selectedThreadId,
-    owner: JSON.stringify([draftScopeKey, draftRevision, state.threadSelection?.revision]),
-    enabled: Boolean(draft.ready && inputHistory.ready && !entry && !input && !attachments.length && !skills.length
-      && !pendingDraft && !readOnly && !accessDenied && !historyReadBlocked && !backendBlocked && !submitBlocked
-      && (status?.active ?? true)),
-    input: textareaRef, onError: reportDiagnostic,
-  });
-  const acceptPrediction = () => {
-    const text = prediction.suggestion;
-    if (!text) return;
-    const expected = acceptedDraftRevision ? EMPTY_COMPOSER_DRAFT.revision : draftRevision;
-    const revision = crypto.randomUUID();
-    prediction.dismiss();
-    void draft.edit(current => current.revision === expected && !current.content && !current.attachments.length
-      && !current.skills.length ? { ...current, revision, content: text, caret: [text.length, text.length] } : current,
-    acceptedDraftRevision).catch(() => {});
-    textareaRef.current?.focus();
-  };
   const setInput: Dispatch<SetStateAction<string>> = action => {
     if (entry) {
       inputHistory.edit(entry.id, current => ({ ...current, state: current.state === "recent" ? "editing" : current.state,
@@ -216,7 +197,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     attachments, setAttachments, inputId: entry?.id, setError: setComposerError, reportDiagnostic, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
-    prediction.dismiss();
     setComposerNotice("");
     if (!draft.ready) { setComposerError(t("composer.draft.restoring")); return; }
     attachmentUpload.addFiles(files);
@@ -492,6 +472,46 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const references = useComposerReferences({ port: state.apiPort ?? DEFAULT_BACKEND_PORT, workspace: currentWorkspaceId,
     scope: draftScopeKey, text: input, setText: setInput, skills, setSkills, anchorRef: textareaRef,
     disabled: backendBlocked || selectionLocked || Boolean(slashInput) });
+  const [predictionFocus, setPredictionFocus] = useState(false);
+  const [composing, setComposing] = useState(false);
+  const [atEnd, setAtEnd] = useState(true);
+  useLayoutEffect(() => {
+    const element = textareaRef.current;
+    if (!element) return;
+    const update = () => setAtEnd(caretAtEnd(element));
+    // Workbench 的 ShadowRoot 中，React 的委托 onSelect 不一定能定位真实焦点。
+    element.addEventListener("selectionchange", update);
+    element.addEventListener("select", update);
+    return () => {
+      element.removeEventListener("selectionchange", update);
+      element.removeEventListener("select", update);
+    };
+  }, []);
+  const prediction = useComposerPrediction({
+    eventId: predictionEvent, port: state.apiPort ?? DEFAULT_BACKEND_PORT,
+    workspace: currentWorkspaceId, session: currentSessionId, thread: selectedThreadId,
+    owner: JSON.stringify([draftScopeKey, state.threadSelection?.revision]),
+    eligible: Boolean(!readOnly && !accessDenied && !historyReadBlocked
+      && !backendBlocked && !submitBlocked && (status?.active ?? true)),
+    editing: draft.ready && inputHistory.ready && predictionFocus && atEnd && !composing && !entry && !pendingDraft
+      && !attachments.length && !skills.length && !slashInput
+      && !composerReferenceAt(input, input.length, input.length),
+    input: textareaRef, draft: input, revision: visibleDraft.revision, onError: reportDiagnostic,
+  });
+  const acceptPrediction = () => {
+    const suffix = prediction.suggestion;
+    const element = textareaRef.current;
+    if (!suffix || composing || !element || element.value !== input || !caretAtEnd(element)) return;
+    const expected = visibleDraft.revision;
+    const revision = crypto.randomUUID();
+    prediction.dismiss(revision);
+    const content = input + suffix;
+    void draft.edit(current => current.revision === expected && current.content === input
+      && !current.attachments.length && !current.skills.length
+      ? { ...current, revision, content, caret: [content.length, content.length] } : current,
+    acceptedDraftRevision).catch(() => {});
+    element.focus();
+  };
   onInputOpen.current = text => {
     references.reset();
     setDismissedSlashDraft(text);
@@ -576,6 +596,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (revision && pendingDraft) return;
     const key = JSON.stringify([draftScopeKey, entry?.id ?? revision]);
     if (sending.current.has(key)) return;
+    prediction.close();
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
     const execution = executionControls.snapshot;
     if (delivery !== "start_or_steer_turn" && execution?.state === "idle" && !execution.advancement_paused
@@ -657,7 +678,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       return;
     }
     if (prediction.suggestion && (e.key === "Escape" || (
-      e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !tabMovesFocus?.()
+      e.key === "Tab" && caretAtEnd(e.currentTarget)
+      && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && !tabMovesFocus?.()
     ))) {
       e.preventDefault();
       e.stopPropagation();
@@ -684,8 +706,14 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
 
   return (
     <>
-      <footer className="composer" onBlur={event => {
-        if (!event.currentTarget.contains(event.relatedTarget)) prediction.dismiss();
+      <footer className="composer" onFocus={event => {
+        setPredictionFocus(event.target === textareaRef.current
+          || event.target instanceof Element && event.target.hasAttribute("data-composer-prediction-accept"));
+      }} onBlur={event => {
+        if (!event.currentTarget.contains(event.relatedTarget)) {
+          setPredictionFocus(false);
+          setComposing(false);
+        }
       }}>
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
           received={received}
@@ -754,7 +782,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             id: "input", "data-testid": "composer-input", placeholder: t("composer.placeholder"), value: input,
             readOnly: selectionLocked,
             onChange: event => {
-              prediction.dismiss();
+              setAtEnd(caretAtEnd(event.target));
               setInput(event.target.value);
               references.capture(true);
               setDismissedSlashDraft(null);
@@ -762,7 +790,15 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               setComposerError("");
             },
             onKeyDown: handleKeyDown,
-            onSelect: event => { inputHistory.saveCaret(event.currentTarget); references.capture(); },
+            onKeyUp: event => setAtEnd(caretAtEnd(event.currentTarget)),
+            onFocus: event => setAtEnd(caretAtEnd(event.currentTarget)),
+            onCompositionStart: () => setComposing(true),
+            onCompositionEnd: event => { setComposing(false); setAtEnd(caretAtEnd(event.currentTarget)); },
+            onSelect: event => {
+              setAtEnd(caretAtEnd(event.currentTarget));
+              inputHistory.saveCaret(event.currentTarget);
+              references.capture();
+            },
           }}
           onAttachFiles={attachFiles}
           attachments={{ attachments, apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT, workspaceId: currentWorkspaceId,
@@ -777,19 +813,17 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             hint={matchingSlashCommands.length > 8 ? t("composer.slash.more") : undefined}
             empty={{ command: `/${slashMenuQuery}`, title: t("composer.slash.missing"), description: t("composer.slash.hint") }}
           /> : references.menu}
-          afterInput={<>
-            <ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />
-            {prediction.suggestion && <div className="composer-prediction">
-              <span aria-live="polite">{prediction.suggestion}</span>
-              <button type="button"
-                onClick={acceptPrediction} onKeyDown={event => {
-                  if (event.key !== "Escape") return;
-                  event.stopPropagation();
-                  prediction.dismiss();
-                  textareaRef.current?.focus();
-                }}>{t("composer.prediction.accept")}</button>
-            </div>}
-          </>}
+          prediction={prediction.suggestion ? {
+            suffix: prediction.suggestion,
+            action: <button type="button" data-composer-prediction-accept=""
+              onClick={acceptPrediction} onKeyDown={event => {
+                if (event.key !== "Escape") return;
+                event.stopPropagation();
+                prediction.dismiss();
+                textareaRef.current?.focus();
+              }}>{t("composer.prediction.accept")}</button>,
+          } : undefined}
+          afterInput={<ComposerSkillChips skills={skills} onRemove={id => setSkills(current => current.filter(skill => skill.id !== id))} />}
           toolbarLeft={<>
             <ComposerViewControl
               controlRef={viewMenuRef}

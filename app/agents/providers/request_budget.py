@@ -11,7 +11,11 @@ from langchain_core.messages.utils import count_tokens_approximately
 
 from app.agents.provider_api_mode import ApiProtocol
 from app.agents.providers.request_parameters import output_token_reservation
-from app.domain.context_compaction import InputTokenEstimate, ModelCapacity
+from app.domain.context_compaction import (
+    InputTokenEstimate,
+    ModelCapacity,
+    estimate_utf8_text_tokens,
+)
 from app.domain.itemized.hashing import sha256_jcs
 
 if TYPE_CHECKING:
@@ -136,7 +140,7 @@ def estimate_wire_input(wire_request: Mapping[str, object]) -> InputTokenEstimat
     """按 UTF-8 字节估算最终输入，包含少量 JSON 结构开销。"""
     rendered, unknown = _render_visible_input(wire_request)
     return InputTokenEstimate(
-        known_tokens=(len(rendered.encode("utf-8")) + 3) // 4,
+        known_tokens=estimate_utf8_text_tokens(rendered),
         unknown_parts=unknown, source="utf8-approximate-final-wire:v1",
     )
 

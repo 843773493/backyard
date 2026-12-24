@@ -260,7 +260,8 @@ class MessageStreamRetirementBatch:
 @dataclass(slots=True)
 class _ThreadObservation:
     listeners: set[asyncio.Event] = field(default_factory=set)
-    live_listeners: int = 0
+    live_listeners: set[asyncio.Event] = field(default_factory=set)
+    prediction: ComposerPredictionEvent | None = None
     generation: int = 0
     internal_execution_id: str | None = None
     history_read: asyncio.Task[TranscriptHistoryVersionDTO | None] | None = None
@@ -415,12 +416,13 @@ class ComposerPredictionEvent:
     job_id: str
     turn_id: str
     expires_at: float
+    observers: set[asyncio.Event] = field(compare=False, repr=False)
+    closed: asyncio.Future[None] = field(compare=False, repr=False)
 
+    def close(self) -> None:
+        if not self.closed.done():
+            self.closed.set_result(None)
 
-@dataclass(frozen=True, slots=True)
-class _RecentThreadSettlement:
-    job_id: str
-    prediction: ComposerPredictionEvent | None
 
 
 class MessageStreamStore:
@@ -454,7 +456,7 @@ class MessageStreamStore:
         self._active_thread_streams: dict[tuple[str, str], str] = {}
         self._thread_observers: dict[tuple[str, str], _ThreadObservation] = {}
         # 只为短暂断线保留每个近期 Thread 的最后一次实时收敛，不是历史或未读存储。
-        self._settled_threads: OrderedDict[tuple[str, str], _RecentThreadSettlement] = OrderedDict()
+        self._settled_threads: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._thread_replies: set[tuple[str, str]] = set()
         self._event_ids: dict[str, dict[str, dict[str, Any]]] = {}
         self._event_ids_loaded: set[str] = set()
@@ -2517,7 +2519,7 @@ class MessageStreamStore:
             if not set(locations.get(thread_id, {}).values()) <= streams:
                 raise MessageStreamError(f"Thread 删除缺少已登记的流身份: {thread_id}")
             self._set_active_thread_stream(session_id, thread_id, None)
-            self._settled_threads.pop((session_id, thread_id), None)
+            self._forget_thread_settlement((session_id, thread_id))
             self._thread_replies.discard((session_id, thread_id))
             for stream_id in sorted(streams):
                 if task := self._snapshot_tasks.get(stream_id):
@@ -2644,7 +2646,7 @@ class MessageStreamStore:
             del self._active_thread_streams[key]
         else:
             self._active_thread_streams[key] = stream_id
-            self._settled_threads.pop(key, None)
+            self._forget_thread_settlement(key)
         if observation := self._thread_observers.get(key):
             if stream_id is not None:
                 observation.internal_execution_id = None
@@ -2657,9 +2659,9 @@ class MessageStreamStore:
         self, session_id: str, thread_id: str, *, internal_execution_id: str | None = None,
     ) -> None:
         key = (session_id, thread_id)
-        if (settled := self._settled_threads.get(key)) is not None and settled.prediction is not None:
-            self._settled_threads[key] = replace(settled, prediction=None)
         if observation := self._thread_observers.get(key):
+            if observation.prediction is not None:
+                self.invalidate_composer_prediction(session_id, thread_id, observation.prediction.event_id)
             observation.internal_execution_id = internal_execution_id
             observation.generation += 1
             for observer in observation.listeners:
@@ -2668,16 +2670,16 @@ class MessageStreamStore:
     def publish_thread_settled(self, session_id: str, thread_id: str, job_id: str, turn_id: str | None = None) -> bool:
         key = (session_id, thread_id)
         observation = self._thread_observers.get(key)
-        prediction = None
+        self._forget_thread_settlement(key)
         if turn_id is not None and observation is not None and observation.live_listeners and key not in self._active_thread_streams:
-            prediction = ComposerPredictionEvent(
+            observation.prediction = ComposerPredictionEvent(
                 event_id=uuid4().hex, job_id=job_id, turn_id=turn_id,
                 expires_at=monotonic() + COMPOSER_PREDICTION_EVENT_SECONDS,
+                observers=set(observation.live_listeners), closed=asyncio.get_running_loop().create_future(),
             )
         reply_available = key in self._thread_replies
         self._thread_replies.discard(key)
-        self._settled_threads[key] = _RecentThreadSettlement(job_id, prediction)
-        self._settled_threads.move_to_end(key)
+        self._settled_threads[key] = job_id
         if len(self._settled_threads) > TRANSCRIPT_SETTLED_CACHE_MAX_THREADS:
             self._settled_threads.popitem(last=False)
         if observation is not None:
@@ -2685,26 +2687,25 @@ class MessageStreamStore:
                 observer.set()
         return reply_available
 
+    def _forget_thread_settlement(self, key: tuple[str, str]) -> None:
+        self._settled_threads.pop(key, None)
+        if (observation := self._thread_observers.get(key)) is not None and observation.prediction is not None:
+            observation.prediction.close()
+            observation.prediction = None
+
     def composer_prediction_event(self, session_id: str, thread_id: str, event_id: str) -> ComposerPredictionEvent | None:
-        key = (session_id, thread_id)
-        settled = self._settled_threads.get(key)
-        observation = self._thread_observers.get(key)
-        if settled is None or observation is None or not observation.live_listeners:
-            return None
-        source = settled.prediction
-        if source is not None and source.event_id == event_id and monotonic() < source.expires_at:
-            return source
-        return None
+        observation = self._thread_observers.get((session_id, thread_id))
+        source = observation.prediction if observation is not None else None
+        return source if source is not None and source.event_id == event_id and source.observers else None
 
     def invalidate_composer_prediction(self, session_id: str, thread_id: str, event_id: str) -> None:
-        key = (session_id, thread_id)
-        settled = self._settled_threads.get(key)
-        if settled is None or settled.prediction is None or settled.prediction.event_id != event_id:
+        observation = self._thread_observers.get((session_id, thread_id))
+        if observation is None or observation.prediction is None or observation.prediction.event_id != event_id:
             return
-        self._settled_threads[key] = replace(settled, prediction=None)
-        if observation := self._thread_observers.get(key):
-            for observer in observation.listeners:
-                observer.set()
+        observation.prediction.close()
+        observation.prediction = None
+        for observer in observation.listeners:
+            observer.set()
 
     async def thread_records(
         self, *, session_id: str, thread_id: str, turn_stream_id: str | None, after_seq: int,
@@ -2718,9 +2719,8 @@ class MessageStreamStore:
         observation = self._thread_observers.setdefault(key, _ThreadObservation())
         observation.listeners.add(changed)
         if not history_only:
-            observation.live_listeners += 1
+            observation.live_listeners.add(changed)
         previous_position: TranscriptPositionDTO | None = None
-        settled_at_attach = self._settled_threads.get(key)
         previous_settlement: TranscriptSettledDTO | None = None
         initial = True
 
@@ -2750,18 +2750,28 @@ class MessageStreamStore:
                 if changed.is_set():
                     continue
                 if current is None:
-                    settled = self._settled_threads.get(key)
-                    if settled is not None and not history_only:
-                        source = settled.prediction
-                        live = (source is not None and monotonic() < source.expires_at
-                                and (settled_at_attach is None or settled_at_attach.job_id != settled.job_id))
+                    source = observation.prediction
+                    settled_job_id = source.job_id if source is not None else self._settled_threads.get(key)
+                    if settled_job_id is not None and not history_only:
+                        live = (source is not None and changed in source.observers and (
+                            monotonic() < source.expires_at or (
+                                previous_settlement is not None and previous_settlement.prediction_event_id == source.event_id
+                            )
+                        ))
+                        if source is not None and not live:
+                            source.observers.discard(changed)
+                            if not source.observers:
+                                self.invalidate_composer_prediction(session_id, thread_id, source.event_id)
                         settlement = TranscriptSettledDTO(
-                            job_id=settled.job_id,
+                            job_id=settled_job_id,
                             prediction_event_id=source.event_id if live else None,
                         )
                         if settlement != previous_settlement:
                             previous_settlement = settlement
                             yield settlement
+                    elif previous_settlement is not None and previous_settlement.prediction_event_id is not None:
+                        previous_settlement = previous_settlement.model_copy(update={"prediction_event_id": None})
+                        yield previous_settlement
                     await changed.wait()
                     continue
                 if history_only:
@@ -2807,7 +2817,11 @@ class MessageStreamStore:
         finally:
             observation.listeners.remove(changed)
             if not history_only:
-                observation.live_listeners -= 1
+                observation.live_listeners.discard(changed)
+                if (source := observation.prediction) is not None:
+                    source.observers.discard(changed)
+                    if not source.observers:
+                        self.invalidate_composer_prediction(session_id, thread_id, source.event_id)
             if not observation.listeners:
                 del self._thread_observers[key]
                 if observation.pending_reads:

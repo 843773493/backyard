@@ -25,6 +25,8 @@ from app.core.execution_admission_context import execution_admission_scope
 from app.core.job_event_bus import EventType
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.context_compaction import estimate_utf8_text_tokens
+from app.domain.itemized.derived_execution import ComposerPredictionHistoryPolicy
 from app.domain.itemized.enums import (
     CanonicalItemStatus,
     PayloadKind,
@@ -219,6 +221,16 @@ def test_composer_prediction_reads_a_bounded_projection_inside_large_turn(
             items = tuple(_assistant_item(f"prediction-unselected-{index}")
                           for index in range(start, start + 5000))
             saver.append_items(SESSION_ID, items, thread_id=thread)
+        if history_size == 100_000:
+            adopted_users = tuple(CanonicalItemRecord.create(
+                item_sequence=1, item_id=f"prediction-user-{index}", semantic_kind=SemanticKind.USER_INPUT,
+                payload_kind=PayloadKind.TEXT, status=CanonicalItemStatus.COMPLETED,
+                producer_ref={"producer_kind": "user", "producer_id": f"user-{index}"},
+                payload="长" * 1800 if index == 20 else f"已经采用的用户补充 {index}",
+                turn_id="turn-user-1", turn_scope=TurnScope.TURN_MEMBER,
+                message_group_id=f"prediction-user-{index}", wire_role="user",
+            ) for index in range(23))
+            saver.append_items(SESSION_ID, adopted_users, thread_id=thread)
     # 不可压缩到短预览的正文会按 Item 定位回读 canonical 文件。
     final_text = "".join(sha256(str(index).encode()).hexdigest() for index in range(120))
     final_text = final_text[:6143] + "界" + final_text[6143:]
@@ -264,12 +276,26 @@ def test_composer_prediction_reads_a_bounded_projection_inside_large_turn(
         "sqlite_steps_lower_bound": vm_ticks * 1000, "canonical_reads": reads,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     assert source is not None
-    assert [(field.name, field.item_id) for field in source.fields] == [
-        ("question", "item-user-1"), ("final_reply", final.item_id),
-    ]
-    assert source.fields[-1].text == final_text[:6143]
-    assert len(body_queries) == 6
+    users = source.fields[:-1]
+    expected_ids = (["item-user-1"] if history_size == 50_000
+                    else [f"prediction-user-{index}" for index in range(3, 23)])
+    assert [field.item_id for field in users] == expected_ids
+    assert users[-1].name == "question"
+    assert source.fields[-1].item_id == final.item_id
+    assert source.fields[-1].text == final_text
+    assert 5 <= len(body_queries) <= 25
     assert reads == [((final.item_id,), 32 * 1024)]
+    assert estimate_utf8_text_tokens(json.dumps(source.render(), ensure_ascii=False)) <= 16_384
+    if history_size == 100_000:
+        assert next(field.text for field in users if field.item_id == "prediction-user-20") == "长" * (4096 // 3)
+        tight = saver.read_composer_prediction_source(
+            SESSION_ID, thread, turn_id="turn-user-1", job_id="job-user-1",
+            policy=ComposerPredictionHistoryPolicy(history_tokens=1400),
+        )
+        assert tight is not None
+        assert [field.name for field in tight.fields] == ["question", "final_reply"]
+        assert final_text.startswith(tight.fields[-1].text)
+        assert estimate_utf8_text_tokens(json.dumps(tight.render(), ensure_ascii=False)) <= 1400
 
 
 @pytest.mark.parametrize(

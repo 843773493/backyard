@@ -36,6 +36,7 @@ from app.abstractions.terminal.resources import TerminalCompletionSuperseded
 from app.agents import middleware_assembly
 from app.agents.graph_binding import compute_capability_profile_hash
 from app.agents.model_call_execution import ModelCallExecution
+from app.agents.providers.request_budget import estimate_wire_input
 from app.container import AppContainer
 from app.core import identifier, phase_observer
 from app.core.checkpoint_config import build_checkpoint_config
@@ -392,7 +393,7 @@ def _enable_idle_compaction(workspace: Path, trigger: str, *, known_capacity: bo
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def _enable_composer_predictions(workspace: Path, *, agent_default: bool = False) -> None:
+def _enable_composer_predictions(workspace: Path, *, agent_default: bool = False, capacity: int | None = None) -> None:
     config_path = workspace / ".bkyd/workspace.jsonc"
     config = commentjson.loads(config_path.read_text(encoding="utf-8"))
     settings = config["settings"]["workspace"]
@@ -410,6 +411,9 @@ def _enable_composer_predictions(workspace: Path, *, agent_default: bool = False
     else:
         prediction["model_plan_id"] = "default"
     settings["agents"]["default"].setdefault("derived_tasks", {})["composer_predictions"] = prediction
+    if capacity is not None:
+        options = config["profiles"]["provider.primary"]["settings"]["model_options"]
+        options["api_mode"]["model_info"]["max_input_tokens"] = capacity
     settings.setdefault("logging", {}).setdefault("llm_requests", {})["retention"] = {
         "max_records": 9_007_199_254_740_991, "max_bytes": 9_007_199_254_740_991,
     }
@@ -454,7 +458,8 @@ async def source_case(
         config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["supports_vision"] = True
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if options.get("composer_predictions"):
-        _enable_composer_predictions(workspace, agent_default=options["composer_predictions"] == "agent-default")
+        _enable_composer_predictions(workspace, agent_default=options["composer_predictions"] == "agent-default",
+                                     capacity=options.get("prediction_capacity"))
     if idle_trigger := options.get("idle_compaction"):
         _enable_idle_compaction(workspace, idle_trigger, known_capacity=not options.get("unknown_capacity"))
     if "capacity_summary" in options:
@@ -1232,9 +1237,9 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
     source = history.read_composer_prediction_source(session, thread, turn_id=latest.turn_id, job_id=second["job_id"])
     assert source is not None
     assert [(field.name, field.text) for field in source.fields] == [
-        ("question", "需" * (4096 // 3)), ("final_reply", "答" * (6144 // 3)), ("previous_intent", first_text),
+        ("previous_intent", first_text), ("question", "需" * (4096 // 3)), ("final_reply", reply),
     ]
-    assert source.fields[1].item_id == final_id
+    assert source.fields[-1].item_id == final_id
     assert history.read_composer_prediction_source(session, thread, turn_id=latest.turn_id, job_id=first["job_id"]) is None
     assert history.read_composer_prediction_source(session, thread, turn_id=prior.turn_id, job_id=first["job_id"]) is None
 
@@ -1273,9 +1278,10 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
     )
     assert source is not None
     assert [(field.name, field.text) for field in source.fields] == [
-        ("question", steer_text), ("final_reply", final_text), ("previous_intent", root_text),
+        ("previous_intent", first_text), ("previous_intent", "需" * (4096 // 3)),
+        ("previous_intent", root_text), ("question", steer_text), ("final_reply", final_text),
     ]
-    assert source.fields[0].item_id == f'item-{receipt["message_id"]}'
+    assert source.fields[-2].item_id == f'item-{receipt["message_id"]}'
 
     assert case.gateway_id is not None
     case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
@@ -1301,23 +1307,28 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
     )
     assert child_source is not None
     assert [(field.name, field.text) for field in child_source.fields] == [
-        ("question", child_text), ("final_reply", child_reply), ("previous_intent", steer_text),
+        ("previous_intent", first_text), ("previous_intent", "需" * (4096 // 3)),
+        ("previous_intent", root_text), ("previous_intent", steer_text),
+        ("question", child_text), ("final_reply", child_reply),
     ]
 
     case.sql(session, child, "DELETE FROM item_projections WHERE item_sequence=(SELECT item_sequence "
-             "FROM item_catalog WHERE item_id=?)", (child_source.fields[1].item_id,))
+             "FROM item_catalog WHERE item_id=?)", (child_source.fields[-1].item_id,))
     with pytest.raises(RuntimeError, match="预测来源缺少 Item 文本投影.*final_reply"):
         history.read_composer_prediction_source(session, child, turn_id=accepted["turn_id"], job_id=child_job["job_id"])
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source_case,prediction_protocol,prediction_status", [
+@pytest.mark.parametrize("source_case,prediction_protocol,prediction_status,capacity", [
     ({"managed_gateway": True, "composer_predictions": True, "model_protocol": protocol,
-      "fallback_protocol": protocol if status != 200 else None}, protocol, status)
-    for protocol, status in (("chat_completions", 200), ("responses", 200), ("chat_completions", 400))
+      "fallback_protocol": protocol if status != 200 else None, "prediction_capacity": capacity},
+     protocol, status, capacity)
+    for protocol, status, capacity in (("chat_completions", 200, None), ("responses", 200, None),
+                                       ("chat_completions", 400, None), ("responses", 200, 20_000))
 ], indirect=["source_case"])
 async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
-    source_case: RuntimeSourceCase, prediction_protocol: str, prediction_status: int, caplog: pytest.LogCaptureFixture,
+    source_case: RuntimeSourceCase, prediction_protocol: str, prediction_status: int,
+    capacity: int | None, caplog: pytest.LogCaptureFixture,
 ) -> None:
     case = source_case
     caplog.set_level("DEBUG")
@@ -1332,7 +1343,8 @@ async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
         session_id=session, thread_id=thread, turn_stream_id=None, after_seq=0, read_history_version=history_position,
     )) as records:
         await anext(records)
-        await case.plan(session, [{"content": "资料核对已经完成，可以继续修订。"}], thread_id=thread)
+        final = "资料核对已经完成，可以继续修订。" + ("答" * 21_000 if capacity else "")
+        await case.plan(session, [{"content": final}], thread_id=thread)
         await _composer_job(case, await _send(case, session, "请检查备份。"))
         async for record in records:
             if isinstance(record, TranscriptSettledDTO):
@@ -1343,7 +1355,7 @@ async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
                  else {"prompt_tokens": 19, "completion_tokens": 5, "total_tokens": 24})
         call, = await case.plan(session, [{"content": suggestion}], thread_id=thread, status=prediction_status, usage=usage)
         path = f"/api/v1/sessions/{session}/threads/{thread}/composer-predictions"
-        payload = {"event_id": record.prediction_event_id}
+        payload = {"event_id": record.prediction_event_id, "request_key": uuid4().hex, "draft": ""}
         override = await case.client.post(path, json={**payload, "model_plan_id": "another-plan", "instruction": "override"})
         assert override.status_code == 422, override.text
         assert case.call_count(session, thread) == 1
@@ -1360,11 +1372,37 @@ async def test_composer_prediction_dispatch_shares_a_bounded_wire_request(
         assert "请检查备份。" in wire and "资料核对已经完成，可以继续修订。" in wire
         assert "预测用户最可能继续输入的一条消息" in wire or "预测用户最可能继续输入的一条消息" in request.get("instructions", "")
         assert case.call_count(session, thread) == 2
+        draft = 'fixture-private-draft：请求 "详细"\n'
+        draft_suffix = " 再附一个例子。"
+        if prediction_status == 200:
+            draft_call, = await case.plan(session, [{"content": draft_suffix}], thread_id=thread)
+            draft_request = {**payload, "request_key": uuid4().hex, "draft": draft}
+            continued = (await case.client.post(path, json=draft_request)).raise_for_status().json()["data"]
+            assert continued == {"status": "ready", "suggestion": draft_suffix}
+            continued_wire = case.request(draft_call)
+            continued_messages = continued_wire.get("messages", continued_wire.get("input"))
+            assert messages[:-1] == continued_messages[:-1]
+            assert request.get("instructions") == continued_wire.get("instructions")
+            content = continued_messages[-1]["content"]
+            assert isinstance(content, str) and content.endswith(draft)
+            if capacity is not None:
+                assert final not in wire
+                assert "答" * 1000 in wire
+                assert estimate_wire_input(continued_wire).known_tokens < capacity
+                continued_messages[-1]["content"] = "当前草稿：\n" + "\0" * 4096
+                assert estimate_wire_input(continued_wire).known_tokens <= capacity
+            assert not any("fixture-private-draft" in json.dumps(message) for message in continued_messages[:-1])
+            mismatched = await case.client.post(path, json={**draft_request, "draft": "另一个文本"})
+            assert mismatched.raise_for_status().json()["data"] == {"status": "stale"}
+            assert case.call_count(session, thread) == 3
+        oversized = await case.client.post(path, json={**payload, "request_key": uuid4().hex, "draft": draft * 300})
+        assert oversized.status_code == 422
+        assert "fixture-private-draft" not in oversized.text
         by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call/{call}"
         assert (await case.client.get(by_call)).status_code == 404
         assert case.sql(session, thread, "SELECT model_call_id FROM model_calls WHERE model_call_id=?", (call,)) == []
         session_root = case.container.session_service.path_resolver.resolve_session_node(session)
-        markers = (suggestion, "预测用户最可能继续输入的一条消息")
+        markers = (suggestion, "预测用户最可能继续输入的一条消息", "fixture-private-draft")
         leaking_loggers = {(entry.name, entry.lineno) for entry in caplog.records
                            if any(marker in entry.getMessage() for marker in markers)}
         assert not leaking_loggers
@@ -1397,9 +1435,9 @@ async def test_prediction_only_invalidates_the_exact_agent_default(source_case: 
         await anext(records)
         for agent, status in ((other_agent, "ready"), ("default", "stale")):
             await case.plan(session, [{"content": "已阅读本次检查结果。"}])
-            await _composer_job(case, await _send(case, session, "请提取检查信息。"))
+            job = await _composer_job(case, await _send(case, session, "请提取检查信息。"))
             async for record in records:
-                if isinstance(record, TranscriptSettledDTO):
+                if isinstance(record, TranscriptSettledDTO) and record.job_id == job["job_id"]:
                     break
             assert record.prediction_event_id is not None
             response_text = "请按日期整理。"
@@ -1407,7 +1445,7 @@ async def test_prediction_only_invalidates_the_exact_agent_default(source_case: 
             phase = "model.response_ready"
             case.control.arm(prediction_call, phase)
             path = f"/api/v1/sessions/{session}/threads/{thread}/composer-predictions"
-            body = {"event_id": record.prediction_event_id}
+            body = {"event_id": record.prediction_event_id, "request_key": uuid4().hex, "draft": ""}
             pending = asyncio.create_task(case.client.post(path, json=body))
             try:
                 await asyncio.to_thread(case.control.acknowledged, prediction_call, phase, 3)
@@ -1432,7 +1470,7 @@ async def test_prediction_only_invalidates_the_exact_agent_default(source_case: 
             if isinstance(record, TranscriptSettledDTO) and record.prediction_event_id is not None:
                 break
         prediction, = await case.plan(session, [{"content": "请给出剩余事项列表。"}], provider_ids=("backup_1",))
-        body = {"event_id": record.prediction_event_id}
+        body = {"event_id": record.prediction_event_id, "request_key": uuid4().hex, "draft": ""}
         delivered = await case.client.post(path, json=body)
         assert delivered.raise_for_status().json()["data"]["status"] == "ready"
         assert case.request(foreground)["model"] == "e2e-thread-selected"
@@ -1440,8 +1478,8 @@ async def test_prediction_only_invalidates_the_exact_agent_default(source_case: 
         await case.client.delete("/api/v1/agents/default/workspace-default-model-plan")
         async with asyncio.timeout(3):
             async for revoked in records:
-                if isinstance(revoked, TranscriptSettledDTO):
-                    assert revoked.job_id == record.job_id and revoked.prediction_event_id is None
+                if isinstance(revoked, TranscriptSettledDTO) and revoked.job_id == record.job_id:
+                    assert revoked.prediction_event_id is None
                     break
         assert (await case.client.post(path, json=body)).raise_for_status().json()["data"] == {"status": "stale"}
     assert case.call_count(session, thread) == 6
@@ -1475,16 +1513,17 @@ async def test_prediction_expiry_and_deletion_close_the_original_delivery(
             async for record in records:
                 if isinstance(record, TranscriptSettledDTO) and record.job_id == job["job_id"]:
                     assert record.prediction_event_id is not None
-                    return {"event_id": record.prediction_event_id}
+                    return {"event_id": record.prediction_event_id, "request_key": uuid4().hex, "draft": ""}
             pytest.fail("缺少实时收敛事件")
 
-        expired = await finish_turn("预测过期后不能采样。")
+        expired = await finish_turn("已开启的预测在空闲期间继续。")
+        await case.plan(session, [{"content": "请继续检查。"}])
         with monkeypatch.context() as clock:
             now = time.monotonic()
             clock.setattr(message_stream_store, "monotonic", lambda: now + 31)
             response = await case.client.post(path, json=expired)
-            assert response.raise_for_status().json()["data"] == {"status": "stale"}
-        assert case.call_count(session, thread) == 1
+            assert response.raise_for_status().json()["data"] == {"status": "ready", "suggestion": "请继续检查。"}
+        assert case.call_count(session, thread) == 2
 
         source = await finish_turn("删除时仍有在途建议。")
         independent = await create_session(case.client, "独立持久任务保持执行")
@@ -1524,7 +1563,7 @@ async def test_prediction_expiry_and_deletion_close_the_original_delivery(
         await _job(case, goal_job_id)
         saved = (await case.client.get(goal_path)).raise_for_status().json()["data"]["goal"]
         assert (saved["goal_id"], saved["status"]) == (goal_id, "complete")
-    assert case.call_count(session, thread) == 3
+    assert case.call_count(session, thread) == 4
     assert case.call_count(independent, independent_thread) == 2
 
 
@@ -1765,7 +1804,8 @@ async def test_idle_summary_applies_before_first_new_provider_call(
         return value[0] if value is not None else None
 
     await _wait_until(lambda: boundary() is not None)
-    summary = {"content": "原任务约束必须保留，历史核对已完成。"}
+    summary = {"content": "原任务约束必须保留，历史核对已完成。"
+               + ("保留信息。" * 180 if trigger == "next_activity" and outcome == "ready" else "")}
     answer = {"content": "继续办理新的要求。"}
     if trigger == "at_deadline":
         previous = boundary()
@@ -5609,7 +5649,7 @@ async def test_backend_restart_cannot_deliver_or_replay_interrupted_prediction(r
         call, = await case.plan(session, [{"content": "进程退出后不可交付。"}], thread_id=thread)
         phase = "model.response_ready"
         control.arm(call, phase)
-        pending = asyncio.create_task(case.client.post(f"{path}/composer-predictions", json={"event_id": event}))
+        pending = asyncio.create_task(case.client.post(f"{path}/composer-predictions", json={"event_id": event, "request_key": uuid4().hex, "draft": ""}))
         try:
             await asyncio.to_thread(control.acknowledged, call, phase, 6)
             await case.restart(hard=True, while_stopped=lambda: control.release(call, phase))
@@ -5620,7 +5660,7 @@ async def test_backend_restart_cannot_deliver_or_replay_interrupted_prediction(r
             if not pending.done():
                 pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
-    response = await case.client.post(f"{path}/composer-predictions", json={"event_id": event})
+    response = await case.client.post(f"{path}/composer-predictions", json={"event_id": event, "request_key": uuid4().hex, "draft": ""})
     assert response.raise_for_status().json()["data"] == {"status": "stale"}
     await case.plan(session, [{"content": "新进程可处理新消息。"}], thread_id=thread)
     await _composer_job(case, await _send(case, session, "重启后继续原对话。"))

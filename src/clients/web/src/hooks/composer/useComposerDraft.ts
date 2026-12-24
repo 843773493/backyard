@@ -51,7 +51,18 @@ export function useComposerDraft(key: string | null, onError: (message: string) 
     const write = owner.writes.then(async () => {
       await owner.restoring;
       if (composerDraftExceedsLimit(value.content)) throw new Error(t("composer.draft.tooLong"));
-      if (owner.key) await updateComposerDraft(owner.key, apply);
+      if (!owner.key) return;
+      let skipped = false;
+      const committed = await updateComposerDraft(owner.key, current => {
+        const next = apply(current);
+        skipped = next === current;
+        return next;
+      });
+      if (skipped && owner.active && owner.revision === revision) {
+        // 另一窗口可能已提交新版本；事务拒绝本次写入时，收回乐观修改。
+        owner.value = committed;
+        refresh();
+      }
     });
     owner.writes = write.catch(error => {
       if (owner.active && owner.revision === revision) report.current(t("composer.draft.unsaved", errorMessage(error)));

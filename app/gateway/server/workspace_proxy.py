@@ -32,6 +32,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from app.core.async_channel import close_channel, run_channel
 from app.core.resource_uri import ResourceUriGrammarError, parse_resource_uri
+from app.domain.itemized.derived_execution import COMPOSER_PREDICTION_BODY_BYTES
 from app.gateway.auth import (
     LOCAL_TOKEN,
     GatewayAuthContext,
@@ -984,7 +985,7 @@ async def proxy_workspace_api(
             raise HTTPException(400, "输入预测必须指定工作区路径")
         body = bytearray()
         async for chunk in request.stream():
-            if len(body) + len(chunk) > 1024:
+            if len(body) + len(chunk) > COMPOSER_PREDICTION_BODY_BYTES:
                 raise HTTPException(413, "输入预测请求超出大小上限")
             body.extend(chunk)
         async with cancel_on_client_disconnect(request):

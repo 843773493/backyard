@@ -3,8 +3,9 @@ from __future__ import annotations
 from typing import Literal
 
 from backyard_plugin_sdk.tool_ui import ActivityTiming, ToolUi
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
+from app.domain.itemized.derived_execution import COMPOSER_PREDICTION_DRAFT_BYTES
 from app.schemas.event import ModelTokenUsagePayload
 
 MessageStreamJsonObject = dict[str, JsonValue]
@@ -66,7 +67,17 @@ class TranscriptSnapshotReferenceDTO(_MessageStreamDTO):
 
 
 class ComposerPredictionRequest(_MessageStreamDTO):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     event_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    request_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    draft: str = Field(max_length=COMPOSER_PREDICTION_DRAFT_BYTES)
+
+    @model_validator(mode="after")
+    def _validate_draft(self) -> ComposerPredictionRequest:
+        if len(self.draft.encode("utf-8")) > COMPOSER_PREDICTION_DRAFT_BYTES:
+            raise ValueError("预测草稿超出上传上限")
+        return self
 
 
 class ComposerPredictionDTO(_MessageStreamDTO):

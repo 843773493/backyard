@@ -44,6 +44,7 @@ from app.services.mapping.agent_content_mapper import (
     merge_model_content_part,
     stream_chunk_token_usage,
 )
+from app.services.mapping.itemized.provider_history import visible_text
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamResult,
@@ -783,7 +784,10 @@ async def process_agent_event_stream(
                     "execution_id": tool_attempt_id,
                     "tool_call_id": tool_call_id,
                     "tool_name": display_context.tool_name,
-                    "result": result_text,
+                    "result": visible_text(output.content) if display_context.tool_name == "read_file"
+                    and isinstance(output.content, list) and any(
+                        isinstance(block, Mapping) and block.get("type") == "image" for block in output.content
+                    ) else result_text,
                     "status": effective_tool_status,
                     "failed": effective_tool_status == "error",
                     "agent_id": agent_id,

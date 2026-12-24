@@ -103,7 +103,7 @@
   "configuration.derivedTasks.atDeadline": "静默到期时",
   "configuration.derivedTasks.nextActivity": "下次回复前",
   "configuration.derivedTasks.predictions": "在输入框中建议下一条消息",
-  "configuration.derivedTasks.predictionData": "将近期用户消息、最新最终回复和已采用摘要的短摘录发往方案的首选服务。请求失败时不会改投。",
+  "configuration.derivedTasks.predictionData": "将近期用户消息、最新最终回复、已采用的摘要和当前未发送的草稿正文发往方案的首选 Provider。请求失败时不会改投。",
   "configuration.naming.choosePlan": "选择模型方案",
   "configuration.naming.builtin": "内置",
   "configuration.naming.inputScope": "发送范围",

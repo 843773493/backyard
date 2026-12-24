@@ -11,7 +11,9 @@ from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.compaction import FrozenSummaryResult, summary_output_text
 from app.domain.itemized.derived_execution import (
+    DEFAULT_COMPOSER_PREDICTION_HISTORY,
     BoundedDerivedText,
+    ComposerPredictionHistoryPolicy,
     ComposerPredictionSource,
     DerivedUsage,
     FrozenDerivedInput,
@@ -47,8 +49,11 @@ from app.services.infrastructure.rollout_context.storage.serialization import (
 class DerivedExecutionOwnerMixin:
     def read_composer_prediction_source(
         self, session_id: str, thread_id: str, *, turn_id: str, job_id: str,
+        policy: ComposerPredictionHistoryPolicy = DEFAULT_COMPOSER_PREDICTION_HISTORY,
     ) -> ComposerPredictionSource | None:
-        return self._storage.storage.read_composer_prediction_source(session_id, thread_id, turn_id=turn_id, job_id=job_id)
+        return self._storage.storage.read_composer_prediction_source(
+            session_id, thread_id, turn_id=turn_id, job_id=job_id, policy=policy,
+        )
 
     def derived_source_positions(
         self, read: RolloutReadSnapshot, assembly: ContextAssemblySnapshot, *, view_id: str, refs: Sequence[ContextRef],

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type RefObject } from "react";
 import { t } from "../../../../shared/core/i18n/index.js";
 import { buttonThemeSlots } from "../../theme/buttonTextures";
 import { attachmentFilesFromClipboard } from "../../utils/media/mediaAttachments";
@@ -10,7 +10,7 @@ type InputProps = ComponentPropsWithoutRef<"textarea"> & { "data-testid"?: strin
 
 export default function ComposerInput({
   input, inputRef, attachments, onAttachFiles, selection, attachButtonId, agentButtonId,
-  beforeInput, afterInput, toolbarLeft, actions, hidden, backendBlocked,
+  beforeInput, afterInput, prediction, toolbarLeft, actions, hidden, backendBlocked,
 }: {
   input: InputProps;
   inputRef?: RefObject<HTMLTextAreaElement>;
@@ -21,6 +21,7 @@ export default function ComposerInput({
   agentButtonId?: string;
   beforeInput?: ReactNode;
   afterInput?: ReactNode;
+  prediction?: { suffix: string; action: ReactNode };
   toolbarLeft?: ReactNode;
   actions: ReactNode;
   hidden?: boolean;
@@ -29,6 +30,7 @@ export default function ComposerInput({
   const localInputRef = useRef<HTMLTextAreaElement>(null);
   const textareaRef = inputRef ?? localInputRef;
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
   const disabled = Boolean(input.disabled || input.readOnly || backendBlocked);
   const attachLabel = t("composer.attach");
 
@@ -37,6 +39,7 @@ export default function ComposerInput({
     if (!textarea || hidden) return;
     textarea.style.height = "0px";
     textarea.style.height = `${textarea.scrollHeight}px`;
+    setScrollTop(textarea.scrollTop);
   }, [textareaRef, hidden, input.value]);
 
   return <div className="composer-surface new-chat-input-container" style={hidden ? { display: "none" } : undefined}>
@@ -61,7 +64,9 @@ export default function ComposerInput({
       </span>
       <div className="composer-copy sessions-chat-editor">
         {beforeInput}
-        <textarea {...input} ref={textareaRef} rows={1}
+        <div className={prediction ? "composer-text-entry has-composer-prediction" : "composer-text-entry"}>
+          <textarea {...input} ref={textareaRef} rows={1}
+          onScroll={event => setScrollTop(event.currentTarget.scrollTop)}
           onPaste={event => {
             const files = attachmentFilesFromClipboard(event.clipboardData);
             if (disabled || files.length === 0) return;
@@ -78,6 +83,16 @@ export default function ComposerInput({
             event.stopPropagation();
             if (!disabled) onAttachFiles(files);
           }} />
+          {prediction && <div className="composer-prediction">
+            <div className="composer-prediction-mirror">
+              <div style={{ transform: `translateY(${-scrollTop}px)` }}>
+                <span className="composer-prediction-prefix" aria-hidden="true">{input.value}</span>
+                <span className="composer-prediction-suffix" aria-live="polite">{prediction.suffix}</span>
+              </div>
+            </div>
+            {prediction.action}
+          </div>}
+        </div>
         <ComposerAttachmentTray {...attachments} disabled={disabled} />
         {afterInput}
       </div>

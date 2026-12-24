@@ -101,7 +101,9 @@ async def observe_composer_prediction(
     try:
         async with cancel_on_client_disconnect(request):
             await observe_phase(request_id, "composer_prediction.before_observe")
-            status, suggestion = await derived.observe_composer_prediction(session_id, thread_id, live=live)
+            status, suggestion = await derived.observe_composer_prediction(
+                session_id, thread_id, live=live, request_key=body.request_key, draft=body.draft,
+            )
     finally:
         await observe_phase(request_id, "composer_prediction.request_closed")
     return APIResponse(data=ComposerPredictionDTO(status=status, suggestion=suggestion), request_id=request_id)

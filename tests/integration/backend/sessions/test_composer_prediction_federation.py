@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import commentjson
 import httpx
@@ -62,7 +63,7 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
                 async for line in records:
                     frame = json.loads(line)
                     if frame.get("event") == "transcript.settled" and frame["data"]["job_id"] == accepted["job_id"]:
-                        return {"event_id": frame["data"]["prediction_event_id"]}
+                        return {"event_id": frame["data"]["prediction_event_id"], "request_key": uuid4().hex, "draft": ""}
             raise AssertionError("已收敛的 Thread 未交付实时预测机会")
 
         def observe(node: CommunicationNode, payload: dict[str, str], request_id: str) -> asyncio.Task[httpx.Response]:
@@ -105,6 +106,9 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
             excess = await observe(entry, first_event, "prediction-excess-observer")
             recorded["observer_capacity"] = excess.raise_for_status().json()
             assert excess.json()["data"] == {"status": "busy"}
+            blocked_draft = {**first_event, "request_key": uuid4().hex, "draft": "自己的草稿"}
+            blocked_attempt = await observe(entry, blocked_draft, "prediction-other-composer-busy")
+            assert blocked_attempt.raise_for_status().json()["data"] == {"status": "busy"}
             remote.cancel()
             await asyncio.gather(remote, return_exceptions=True)
             await asyncio.to_thread(control.acknowledged, "prediction-first-observer", closed_phase, 3)
@@ -132,6 +136,13 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
                 if not task.done():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+        continuation, = await case.plan(owner, session, [{"content": " 的后半句。"}], thread_id=thread)
+        call_ids.append(continuation)
+        separate = {**first_event, "request_key": uuid4().hex, "draft": "自己的草稿"}
+        continued = (await observe(entry, separate, "prediction-own-continuation")).raise_for_status()
+        recorded["own_continuation"] = continued.json()
+        assert continued.json()["data"] == {"status": "ready", "suggestion": " 的后半句。"}
 
         second_event = await finish_turn("最后一个观察者")
         cancelled_prediction, = await case.plan(owner, session, [{"content": "取消后这句话必须不可见。"}], thread_id=thread)
@@ -173,7 +184,7 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
             config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             async with asyncio.timeout(3):
                 while True:
-                    probe = await observe(entry, {"event_id": "0" * 32}, "prediction-policy-probe")
+                    probe = await observe(entry, {"event_id": "0" * 32, "request_key": uuid4().hex, "draft": ""}, "prediction-policy-probe")
                     if probe.status_code == 403:
                         break
                     assert probe.raise_for_status().json()["data"] == {"status": "stale"}
@@ -188,5 +199,5 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
             if not pending.done():
                 pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
-    assert len(case.requests()) == len(call_ids) == 6
+    assert len(case.requests()) == len(call_ids) == 7
     (case.artifacts / "prediction-federation.json").write_text(json.dumps(recorded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -365,7 +365,10 @@ def _tool_item_anchors(payload: Mapping[str, Any]) -> dict[str, dict[str, object
     anchors: dict[str, dict[str, object]] = {}
     for item in payload["items"]:
         field = "result_anchor" if item["is_result"] else "arguments_anchor"
-        anchors.setdefault(item["tool_call_id"], {})[field] = {**view, "item_id": item["item_id"]}
+        anchors.setdefault(item["tool_call_id"], {})[field] = {
+            **view, "item_id": item["item_id"],
+            **({"carrier_type": item["carrier_type"]} if "carrier_type" in item else {}),
+        }
     return anchors
 
 

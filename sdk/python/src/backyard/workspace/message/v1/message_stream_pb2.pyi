@@ -237,26 +237,30 @@ class BlockCompleted(_message.Message):
     def __init__(self, block_id: _Optional[str] = ..., block_index: _Optional[int] = ..., carrier_type: _Optional[str] = ..., status: _Optional[str] = ..., completion_reason: _Optional[str] = ..., partial: _Optional[bool] = ...) -> None: ...
 
 class ToolItemAnchor(_message.Message):
-    __slots__ = ("item_id", "view_id", "view_revision")
+    __slots__ = ("item_id", "view_id", "view_revision", "carrier_type")
     ITEM_ID_FIELD_NUMBER: _ClassVar[int]
     VIEW_ID_FIELD_NUMBER: _ClassVar[int]
     VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
+    CARRIER_TYPE_FIELD_NUMBER: _ClassVar[int]
     item_id: str
     view_id: str
     view_revision: int
-    def __init__(self, item_id: _Optional[str] = ..., view_id: _Optional[str] = ..., view_revision: _Optional[int] = ...) -> None: ...
+    carrier_type: str
+    def __init__(self, item_id: _Optional[str] = ..., view_id: _Optional[str] = ..., view_revision: _Optional[int] = ..., carrier_type: _Optional[str] = ...) -> None: ...
 
 class CommittedToolItems(_message.Message):
     __slots__ = ("view_id", "view_revision", "items")
     class Item(_message.Message):
-        __slots__ = ("tool_call_id", "item_id", "is_result")
+        __slots__ = ("tool_call_id", "item_id", "is_result", "carrier_type")
         TOOL_CALL_ID_FIELD_NUMBER: _ClassVar[int]
         ITEM_ID_FIELD_NUMBER: _ClassVar[int]
         IS_RESULT_FIELD_NUMBER: _ClassVar[int]
+        CARRIER_TYPE_FIELD_NUMBER: _ClassVar[int]
         tool_call_id: str
         item_id: str
         is_result: bool
-        def __init__(self, tool_call_id: _Optional[str] = ..., item_id: _Optional[str] = ..., is_result: _Optional[bool] = ...) -> None: ...
+        carrier_type: str
+        def __init__(self, tool_call_id: _Optional[str] = ..., item_id: _Optional[str] = ..., is_result: _Optional[bool] = ..., carrier_type: _Optional[str] = ...) -> None: ...
     VIEW_ID_FIELD_NUMBER: _ClassVar[int]
     VIEW_REVISION_FIELD_NUMBER: _ClassVar[int]
     ITEMS_FIELD_NUMBER: _ClassVar[int]

@@ -65,7 +65,7 @@ def _merge_activity_items(
     for (
         turn_id, item_sequence, item_id, semantic_kind, payload_kind, item_status,
         item_created_at, producer_ref_json, projection_manifest_json, content,
-        content_truncated, indexed_tool_call_id, logical_item_ordinal, message_group_id, message_sequence, reasoning_kind,
+        content_truncated, indexed_tool_call_id, logical_item_ordinal, message_group_id, message_sequence, reasoning_kind, phase,
     ) in activity_rows:
         turn_id = strict_text(turn_id, field="item_catalog.turn_id")
         item_id = strict_text(item_id, field="item_catalog.item_id")
@@ -90,7 +90,7 @@ def _merge_activity_items(
             ),
 
             "kind": kind,
-            "carrier_type": manifest.output_block_type,
+            "carrier_type": "image" if phase == "tool_result_image" else manifest.output_block_type,
             "status": strict_text(item_status, field=f"item_catalog.status:{item_id}"),
             "created_at": strict_text(item_created_at, field=f"item_catalog.created_at:{item_id}"),
             "text": content,

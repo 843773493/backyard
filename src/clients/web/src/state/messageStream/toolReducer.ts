@@ -35,7 +35,7 @@ export function commitToolItems(state: MessageStreamState, payload: Record<strin
   for (const item of payload.items) {
     if (!isRecord(item) || typeof item.tool_call_id !== "string") continue;
     const call = calls[item.tool_call_id];
-    const anchor = committedItemAnchor({ ...payload, item_id: item.item_id });
+    const anchor = committedItemAnchor({ ...payload, ...item });
     if (!call || !anchor) continue;
     if (item.is_result) {
       calls[item.tool_call_id] = { ...call, result_anchor: anchor };

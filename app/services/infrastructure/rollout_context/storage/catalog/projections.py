@@ -616,6 +616,8 @@ class RolloutProjectionMixin:
             SemanticKind.RUNTIME_NOTICE: "runtime_notice",
             SemanticKind.COMPACTION_SUMMARY: "summary",
         }.get(item.semantic_kind)
+        if item.has_read_file_image:
+            phase = "tool_result_image"
         packed = pack_projection_text(content)
         if (item.semantic_kind in {SemanticKind.USER_INPUT, SemanticKind.ASSISTANT_OUTPUT, SemanticKind.COMPACTION_SUMMARY}
                 and jsonl_length <= _CANONICAL_BODY_LIMIT and len(packed) >= 128):

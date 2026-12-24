@@ -182,12 +182,15 @@ def _read_navigation_message(
     metadata = {"resource_navigation": result.model_dump(exclude={"content", "entries"})}
     if result.content_encoding == "base64":
         content, mime_type = result.content, result.mime_type
+        blocks = []
         if result.media_type == "image":
             preview = prepare_image(BytesIO(base64.b64decode(content, validate=True)))
             content = base64.b64encode(preview.data).decode("ascii")
             mime_type = preview.content_type
+            blocks.append({"type": "text", "text": f"已读取图像：{result.node.uri}"})
+        blocks.append({"type": result.media_type, "base64": content, "mime_type": mime_type})
         message = ToolMessage(
-            content_blocks=[{"type": result.media_type, "base64": content, "mime_type": mime_type}],
+            content_blocks=blocks,
             name="read_file", tool_call_id=runtime.tool_call_id, status="success",
             additional_kwargs={**metadata, "read_file_path": result.node.uri, "read_file_media_type": mime_type},
         )

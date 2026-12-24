@@ -1027,7 +1027,7 @@ def versioned_activity_rows():
     activity = [(
         "turn", item.item_sequence, item.item_id, item.semantic_kind, item.payload_kind,
         item.status, item.created_at, json.dumps(dict(item.producer_ref)),
-        json.dumps(item.projection_manifest()), "工具调用", 0, item.tool_call_id, index, item.message_group_id, index + 1, None,
+        json.dumps(item.projection_manifest()), "工具调用", 0, item.tool_call_id, index, item.message_group_id, index + 1, None, "tool_request",
     ) for index, item in enumerate(items)]
     return tools, activity
 

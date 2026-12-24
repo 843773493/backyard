@@ -7,6 +7,7 @@ import type {
   TurnHistoryPage,
 } from "../../types/backend";
 import type { ContextNoticeAnchorDTO, TurnMessageSearchRequest, TurnMessageSearchResultsDTO, TurnMessageReferenceDTO, TurnMessageLocationDTO, TurnToolResultDTO, TurnMessageMatchDTO, ThreadItemLocationDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { ThreadItemInspectionDTO, ThreadItemInspectionRequest } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import {
   HttpRequestError,
   requestJson,
@@ -22,6 +23,16 @@ export type TurnItemNavigation = ThreadItemLocationDTO;
 export type TurnNavigationTarget = TurnMessageMatchDTO | TurnToolResultDTO | TurnItemNavigation;
 export type LoadDirectionalTurnPage = (beforeApply?: () => void) => Promise<void>;
 export type LoadAroundTurn = (turnId: string, signal?: AbortSignal, message?: TurnMessageReferenceDTO, toolResultId?: string, item?: Pick<TurnItemNavigation, "item_id"> & {heading?: boolean}, executionId?: string, context?: ContextNoticeAnchorDTO) => Promise<TurnMessageLocationDTO | TurnToolResultDTO | ThreadItemLocationDTO | void>;
+
+export async function inspectThreadItem(
+  apiPort: number, workspaceId: string, sessionId: string, threadId: string,
+  request: ThreadItemInspectionRequest, signal?: AbortSignal,
+): Promise<ThreadItemInspectionDTO> {
+  return unwrapApiData(await requestJson<APIResponse<ThreadItemInspectionDTO>>(
+    apiPort, `/api/v1/sessions/${encodeURIComponent(sessionId)}/threads/${encodeURIComponent(threadId)}/items/inspect`,
+    { method: "POST", body: JSON.stringify(request), headers: workspaceHeader(workspaceId), signal },
+  ));
+}
 
 export async function searchThreadHistoryMessages(
   apiPort: number, sessionId: string, threadId: string,

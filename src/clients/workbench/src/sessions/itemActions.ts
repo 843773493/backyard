@@ -1,4 +1,5 @@
 import { workspaceRequestKey } from "../../../web/src/api/workspaceIdentity.js";
+import { inspectThreadItem } from "../../../web/src/api/session/sessionTurnHistory.js";
 import { t } from '../../../shared/core/i18n/index.js';
 import type { ModelRequestTarget } from '../../../web/src/state/tokenUsage.js';
 import type { ChatItemMenuAction, ChatItemMenuRequest, ChatItemTarget } from '../../../web/src/components/chat/itemContextMenu.js';
@@ -24,8 +25,7 @@ import { IOpenerService } from '../../upstream/src/vs/platform/opener/common/ope
 import { Disposable } from '../../upstream/src/vs/base/common/lifecycle.js';
 
 export function inspectItem(owner: ThreadOwner, request: ThreadItemInspectionRequest, signal?: AbortSignal): Promise<ThreadItemInspectionDTO> {
-  return gateway.request(`/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/items/inspect`,
-    { method: 'POST', signal, body: JSON.stringify(request) }, workspaceRequestKey(owner));
+  return inspectThreadItem(0, workspaceRequestKey(owner), owner.sessionId, owner.threadId, request, signal);
 }
 
 /** 只在菜单接受后查询；请求／Trace 交回发起 Tab 原有定位链路。 */

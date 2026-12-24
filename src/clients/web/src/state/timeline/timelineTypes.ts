@@ -1,7 +1,7 @@
 import type { AttachmentRef, Message, TurnResponseItem } from "../../types/backend";
 
 export type TimelineItem = {
-  responseSources?: Array<{ id: string; kind: string; source: TurnResponseItem["source"]; projection?: TurnResponseItem["projection"]; status?: TurnResponseItem["status"]; final?: boolean; tool_call_id?: string | null; bodyEvicted?: true }>;
+  responseSources?: Array<{ id: string; kind: string; source: TurnResponseItem["source"]; projection?: TurnResponseItem["projection"]; status?: TurnResponseItem["status"]; final?: boolean; tool_call_id?: string | null; bodyEvicted?: true; carrier_type?: TurnResponseItem["carrier_type"] }>;
 } & (
   | { kind: "context_event"; id: string; notices: TurnResponseItem[]; position: TurnResponseItem }
   | {

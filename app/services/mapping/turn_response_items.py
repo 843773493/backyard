@@ -581,6 +581,7 @@ def response_items_from_internal_item(
                     **common_source,
                 ),
                 text=result if detailed else "",
+                carrier_type="image" if item.has_read_file_image else None,
                 tool_call_id=tool_call_id if isinstance(tool_call_id, str) else None,
                 tool_name=tool_name if isinstance(tool_name, str) else None,
                 result=result if detailed else None,

@@ -5,6 +5,7 @@ import { messageStreamToResponseItems } from "./responseProjection";
 import { applyMessageStreamEvent } from "./eventReducer";
 import { applySnapshotState } from "./snapshotHydration";
 import { responseItemsToTimelineItems } from "../timeline/responseItems";
+import { readImageItemIds } from "../timeline/chatResponseGroups";
 import type { MessageStreamDataEvent } from "./types";
 
 describe("消息流响应投影排序", () => {
@@ -55,6 +56,42 @@ describe("消息流响应投影排序", () => {
       expect(projection.blocks.find(item => item.block_id === "running")?.text).toBe(block.text);
     }
     expect(state.blocks[0].text).toBe(block.text);
+  });
+
+  test("已读图片等结果提交后按工具声明顺序展示，实时和重连快照一致", () => {
+    const identity = { session_id: "ses_1", thread_id: "thr_1", turn_id: "turn_1", turn_stream_id: "strm_1" };
+    const initial = createMessageStreamState("ses_1", "turn_1", "strm_1", "scope", "thr_1");
+    let state = initial;
+    let sequence = 0;
+    const send = (type: MessageStreamDataEvent["type"], payload: Record<string, unknown>) => {
+      state = applyMessageStreamEvent(state, { ...identity, model_call_id: "m", type, payload,
+        event_seq: ++sequence, event_id: `tool-${sequence}` });
+    };
+    for (const [index, id] of ["first", "second", "text"].entries()) {
+      send("tool_call", { tool_call_id: id, provider_call_index: index, tool_name: "read_file", arguments_complete: true });
+      send("tool.completed", { tool_call_id: id, tool_execution_id: id, tool_name: "read_file", status: "completed" });
+    }
+    const view = { view_id: "view", view_revision: 8 };
+    const anchors = [
+      { tool_call_id: "second", item_id: "image-2", carrier_type: "image" },
+      { tool_call_id: "first", item_id: "image-1", carrier_type: "image" },
+      { tool_call_id: "text", item_id: "text-result" },
+    ];
+    send("tool.items_committed", { ...view, items: anchors.map(anchor => ({ ...anchor, is_result: true })) });
+    const restored = applySnapshotState(initial, {
+      snapshot_seq: sequence, stream_status: "open", agent_loop_status: "running", current_attempt: 1,
+      blocks: [], tool_executions: state.toolExecutions, activities: [], model_calls: [], resource_refs: [], resumable: true,
+      tool_calls: anchors.map(({ tool_call_id, ...anchor }) => ({
+        tool_call_id, tool_name: "read_file", model_call_id: "m", provider_call_index: ["first", "second", "text"].indexOf(tool_call_id),
+        result_anchor: { ...view, ...anchor },
+      })),
+    }, identity);
+    for (const projection of [state, restored]) {
+      const tools = responseItemsToTimelineItems(messageStreamToResponseItems(projection))
+        .filter(item => item.kind === "aggregated_tool");
+      expect(tools).toHaveLength(3);
+      expect(readImageItemIds(tools)).toEqual(["image-1", "image-2"]);
+    }
   });
 
   test("媒体增量和快照保留原块，块完成不会冒充最终回答", () => {

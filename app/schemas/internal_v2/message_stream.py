@@ -88,6 +88,7 @@ class MessageStreamItemAnchorDTO(_MessageStreamDTO):
     item_id: str = Field(min_length=1)
     view_id: str = Field(min_length=1)
     view_revision: int = Field(ge=0)
+    carrier_type: str | None = None
 
 
 class MessageStreamBlockSnapshotDTO(_MessageStreamDTO):

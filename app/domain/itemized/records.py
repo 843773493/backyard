@@ -687,6 +687,21 @@ class CanonicalItemRecord:
         return None
 
     @property
+    def has_read_file_image(self) -> bool:
+        """成功的文件读取结果只投影图片存在性，图片正文留在原 Item。"""
+        payload = self.payload
+        if (self.semantic_kind != SemanticKind.TOOL_RESULT or self.status != "completed"
+                or not isinstance(payload, Mapping) or payload.get("name") != "read_file"
+                or payload.get("tool_outcome") != "success"):
+            return False
+        content = payload.get("content")
+        return isinstance(content, (list, tuple)) and any(
+            isinstance(block, Mapping) and block.get("type") == "image"
+            and isinstance(block.get("base64"), str) and bool(block["base64"])
+            for block in content
+        )
+
+    @property
     def tool_execution(self) -> ToolExecutionEvidence | None:
         """结果正文是执行证据的唯一事实源；catalog 仅镜像有界安全字段。"""
         if self.semantic_kind == SemanticKind.TOOL_RESULT and isinstance(self.payload, Mapping):

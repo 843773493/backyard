@@ -194,6 +194,7 @@ export function messageStreamToResponseItems(
       const status = toolExecutionDisplayStatus(execution);
       const outcomeUnknown = execution.outcome === "outcome_unknown";
       const tool_execution = toolExecutionSummary(state, execution);
+      const resultAnchor = committedToolAnchor(toolCall, "result_anchor");
       parts.push({
         id: execution.tool_call_id,
         kind: "tool_call",
@@ -220,10 +221,11 @@ export function messageStreamToResponseItems(
         parts.push({
           id: `${execution.tool_call_id}:result`,
           kind: "tool_result",
-          projection: execution.tool_name !== "workspace_file_transfer" && committedToolAnchor(toolCall, "result_anchor")
+          projection: execution.tool_name !== "workspace_file_transfer" && resultAnchor
             ? "summary" : "streaming",
           status,
           source: toolItemSource(toolCall, "result_anchor"),
+          carrier_type: resultAnchor?.carrier_type,
           text: execution.result ?? execution.error ?? "",
           result: execution.result ?? execution.error ?? "",
           tool_call_id: execution.tool_call_id,

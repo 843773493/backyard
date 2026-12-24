@@ -11,6 +11,20 @@ export type RenderGroup = { kind: "work"; id: string; items: WorkItem[] }
   | { kind: "supplemental"; id: string; input: SupplementalInput };
 export type TurnBoundaryStatus = { kind: string; icon: string; title: string; detail?: string; role?: "alert" };
 
+/** 跟随原工具摘要的调用顺序，避免并发结果在结束或刷新后交换位置。 */
+export function readImageItemIds(items: readonly WorkItem[]): string[] {
+  const images = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== "aggregated_tool") continue;
+    for (const part of item.responseSources ?? []) {
+      const { item_id } = part.source;
+      if (part.kind === "tool_result" && part.carrier_type === "image" && part.status === "completed"
+          && item_id) images.add(item_id);
+    }
+  }
+  return [...images];
+}
+
 export function turnBoundaryStatus(conversation: ConversationView): TurnBoundaryStatus | null {
   if (conversation.turnStatus === "truncated") return { kind: "truncated", icon: "codicon-git-branch", title: t("chat.status.forkTruncated") };
   const historical = conversation.displayMode === "history";

@@ -340,6 +340,11 @@ export declare type ToolItemAnchor = Message<"backyard.workspace.message.v1.Tool
    * @generated from field: int64 view_revision = 3;
    */
   viewRevision: bigint;
+
+  /**
+   * @generated from field: optional string carrier_type = 4;
+   */
+  carrierType?: string | undefined;
 };
 
 /**
@@ -392,6 +397,11 @@ export declare type CommittedToolItems_Item = Message<"backyard.workspace.messag
    * @generated from field: optional bool is_result = 3;
    */
   isResult?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string carrier_type = 4;
+   */
+  carrierType?: string | undefined;
 };
 
 /**

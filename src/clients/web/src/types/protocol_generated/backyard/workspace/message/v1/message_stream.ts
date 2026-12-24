@@ -476,6 +476,7 @@ export interface ToolItemAnchor {
   item_id: string;
   view_id: string;
   view_revision: number;
+  carrier_type?: string | undefined;
 }
 
 export interface CommittedToolItems {
@@ -488,6 +489,7 @@ export interface CommittedToolItems_Item {
   tool_call_id: string;
   item_id: string;
   is_result?: boolean | undefined;
+  carrier_type?: string | undefined;
 }
 
 export interface CommittedBlockItems {
@@ -1261,7 +1263,7 @@ export const BlockCompleted: MessageFns<BlockCompleted> = {
 };
 
 function createBaseToolItemAnchor(): ToolItemAnchor {
-  return { item_id: "", view_id: "", view_revision: 0 };
+  return { item_id: "", view_id: "", view_revision: 0, carrier_type: undefined };
 }
 
 export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
@@ -1270,6 +1272,7 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
       view_id: isSet(object.view_id) ? globalThis.String(object.view_id) : "",
       view_revision: isSet(object.view_revision) ? globalThis.Number(object.view_revision) : 0,
+      carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : undefined,
     };
   },
 
@@ -1284,6 +1287,9 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
     if (message.view_revision !== 0) {
       obj.view_revision = Math.round(message.view_revision);
     }
+    if (message.carrier_type !== undefined) {
+      obj.carrier_type = message.carrier_type;
+    }
     return obj;
   },
 
@@ -1295,6 +1301,7 @@ export const ToolItemAnchor: MessageFns<ToolItemAnchor> = {
     message.item_id = object.item_id ?? "";
     message.view_id = object.view_id ?? "";
     message.view_revision = object.view_revision ?? 0;
+    message.carrier_type = object.carrier_type ?? undefined;
     return message;
   },
 };
@@ -1341,7 +1348,7 @@ export const CommittedToolItems: MessageFns<CommittedToolItems> = {
 };
 
 function createBaseCommittedToolItems_Item(): CommittedToolItems_Item {
-  return { tool_call_id: "", item_id: "", is_result: undefined };
+  return { tool_call_id: "", item_id: "", is_result: undefined, carrier_type: undefined };
 }
 
 export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
@@ -1350,6 +1357,7 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
       tool_call_id: isSet(object.tool_call_id) ? globalThis.String(object.tool_call_id) : "",
       item_id: isSet(object.item_id) ? globalThis.String(object.item_id) : "",
       is_result: isSet(object.is_result) ? globalThis.Boolean(object.is_result) : undefined,
+      carrier_type: isSet(object.carrier_type) ? globalThis.String(object.carrier_type) : undefined,
     };
   },
 
@@ -1364,6 +1372,9 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
     if (message.is_result !== undefined) {
       obj.is_result = message.is_result;
     }
+    if (message.carrier_type !== undefined) {
+      obj.carrier_type = message.carrier_type;
+    }
     return obj;
   },
 
@@ -1375,6 +1386,7 @@ export const CommittedToolItems_Item: MessageFns<CommittedToolItems_Item> = {
     message.tool_call_id = object.tool_call_id ?? "";
     message.item_id = object.item_id ?? "";
     message.is_result = object.is_result ?? undefined;
+    message.carrier_type = object.carrier_type ?? undefined;
     return message;
   },
 };

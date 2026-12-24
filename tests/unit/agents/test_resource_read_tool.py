@@ -121,14 +121,16 @@ async def test_existing_media_set_is_complete_not_utf8_decoded(read_case, synchr
     (workspace / name).write_bytes(raw)
     result = await _read(tools, owner.input_uri(name), synchronous)
     assert result.status == "success", result.content
-    block, = result.content_blocks
-    assert block["type"] == media_type
     if media_type == "image":
+        text, block = result.content_blocks
+        assert text["type"] == "text" and owner.input_uri(name) in text["text"]
         assert block["mime_type"] == "image/webp"
         with Image.open(BytesIO(base64.b64decode(block["base64"]))) as preview:
             assert preview.size == (80, 60)
     else:
+        block, = result.content_blocks
         assert base64.b64decode(block["base64"]) == raw
+    assert block["type"] == media_type
     assert block["mime_type"]
     assert result.additional_kwargs["read_file_path"] == owner.input_uri(name)
     assert result.additional_kwargs["resource_navigation"]["truncated"] is False
@@ -155,18 +157,18 @@ async def test_real_read_image_result_keeps_provider_projection(read_case, synch
     assert wire["role"] == "tool" and wire["tool_call_id"] == result.tool_call_id
     if vision:
         tool, media = messages
-        assert tool["content"] == "[工具返回媒体，见后续数据消息]"
+        assert uri in str(tool["content"])
         assert media["role"] == "user"
         source, image = media["content"]
         assert source["type"] == "text" and result.tool_call_id in source["text"]
         assert image == {
             "type": "image_url",
-            "image_url": {"url": "data:image/webp;base64," + result.content_blocks[0]["base64"]},
+            "image_url": {"url": "data:image/webp;base64," + result.content_blocks[1]["base64"]},
         }
     else:
         assert len(messages) == 1
-        block, = wire["content"]
-        assert block["type"] == "text" and uri in block["text"]
+        assert all(block["type"] == "text" for block in wire["content"])
+        assert any(uri in block["text"] for block in wire["content"])
     assert result == original
 
 
@@ -180,7 +182,7 @@ async def test_image_attachment_and_read_file_share_model_preview(read_case, syn
     original = path.read_bytes()
     result = await _read(tools, path.name, synchronous)
     assert result.status == "success", result.content
-    block, = result.content_blocks
+    _, block = result.content_blocks
     service = AttachmentContentService(workspace_root=workspace)
     attachment_preview = service.image_preview_data_url(AttachmentRef(file_id=path.name, content_type="image/png"))
     assert attachment_preview == "data:image/webp;base64," + block["base64"]

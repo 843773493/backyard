@@ -5277,6 +5277,8 @@
   "chat.output.audio": "模型音频",
   "chat.output.video": "模型视频",
   "chat.output.image": "模型输出的图片",
+  "chat.readImages.count": "已读取 {0} 张图片",
+  "chat.readImages.preview": "已读取的第 {0} 张图片",
   "chat.output.structured": "查看结构化输出",
   "chat.output.pending": "正在接收输出内容",
   "chat.output.loadFailed": "媒体加载失败，请检查原始输出中的资源地址。",

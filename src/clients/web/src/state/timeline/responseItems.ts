@@ -215,6 +215,7 @@ export function responseItemsToTimelineItems(
         responseSources: (result ? [part, result] : [part]).map(source => ({
           id: source.id, kind: source.kind, source: source.source,
           projection: source.projection, status: source.status, tool_call_id: source.tool_call_id,
+          carrier_type: source.carrier_type,
         })),
       };
       items.push(item);
@@ -236,7 +237,8 @@ export function responseItemsToTimelineItems(
         rawEnd: recordField(part, "raw_end"),
         detailsLoaded: part.projection === "detail",
         ...toolState(part, part, options),
-        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection, status: part.status, tool_call_id: part.tool_call_id }],
+        responseSources: [{ id: part.id, kind: part.kind, source: part.source, projection: part.projection,
+          status: part.status, tool_call_id: part.tool_call_id, carrier_type: part.carrier_type }],
       });
     }
   }

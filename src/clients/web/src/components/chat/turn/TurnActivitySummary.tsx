@@ -34,6 +34,7 @@ import MessageSkillSnapshots from "./MessageSkillSnapshots";
 import { threadExecutionNotice, type ThreadSystemNotice } from "../../../state/threadStatus";
 import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import PanelFeedback from "../../feedback/PanelFeedback";
+import { ReadFileGallery } from "./ReadFileGallery";
 
 type SupplementalMedia = {
   apiPort: number;
@@ -225,7 +226,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
       }));
     });
   }, Boolean(onForkItem) && tools > 1);
-  return <section ref={focus.root} className="chat-activity-group">
+  return <><section ref={focus.root} className="chat-activity-group">
     <button {...menu} ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(workItemMembers))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{label}</span>
@@ -233,7 +234,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
-  </section>;
+  </section><ReadFileGallery items={group.items} /></>;
 }
 
 function isFinalResponse(group: RenderGroup | undefined): boolean {

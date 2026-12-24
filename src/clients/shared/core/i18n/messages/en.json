@@ -5277,6 +5277,8 @@
   "chat.output.audio": "Model audio",
   "chat.output.video": "Model video",
   "chat.output.image": "Model output image",
+  "chat.readImages.count": "Images read ({0})",
+  "chat.readImages.preview": "Read image {0}",
   "chat.output.structured": "View structured output",
   "chat.output.pending": "Receiving output content",
   "chat.output.loadFailed": "Media could not be loaded. Check the resource address in the original output.",

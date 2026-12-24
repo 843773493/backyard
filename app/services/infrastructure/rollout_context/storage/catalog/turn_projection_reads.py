@@ -239,7 +239,7 @@ class TurnProjectionReadMixin:
             "ic.projection_manifest_json, "
             + content_sql +
             "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_truncated + " ELSE ip.content_truncated END, ic.tool_call_id, "
-            "position.value, ic.message_group_id, item_message.message_sequence, rb.kind "
+            "position.value, ic.message_group_id, item_message.message_sequence, rb.kind, ip.phase "
             # 同一快照中的有界坐标已选定可见成员；正文只按 Item 身份补读。
             "FROM json_each(?) position CROSS JOIN item_catalog AS ic ON ic.item_id=position.key "
             "CROSS JOIN item_projections AS ip ON ip.item_sequence=ic.item_sequence "

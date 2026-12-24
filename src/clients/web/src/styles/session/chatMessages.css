@@ -299,6 +299,39 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   cursor: zoom-in;
 }
 
+.chat-read-images {
+  min-inline-size: 0;
+}
+
+.chat-read-images-toggle {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.chat-read-images-strip:not([hidden]) {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 3px 6px;
+}
+
+.chat-read-image {
+  flex: 0 0 min(144px, 100%);
+  min-inline-size: 0;
+  aspect-ratio: 16 / 9;
+  display: grid;
+  place-items: center;
+  background: var(--bkyd-surface-raised);
+  border: 1px solid var(--bkyd-border);
+  border-radius: 6px;
+}
+
+.chat-read-image .transcript-preview-image {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: inherit;
+}
+
 .transcript-preview-image:focus-visible {
   outline: 2px solid var(--vscode-focusBorder);
   outline-offset: 2px;

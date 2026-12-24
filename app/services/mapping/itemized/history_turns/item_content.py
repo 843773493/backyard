@@ -122,6 +122,8 @@ def item_contents(item: CanonicalItemRecord, *, tool_output: str | None = None, 
             data, mime = source.get("data"), source.get("media_type")
         elif block.get("type") in {"image", "audio", "video"} and block.get("source_type") == "base64":
             data = block.get("data")
+        elif block.get("type") in {"image", "audio", "video"} and "base64" in block:
+            data = block["base64"]
         elif block.get("type") == "input_audio" and isinstance(block.get("input_audio"), Mapping):
             audio = block["input_audio"]
             data, mime = audio.get("data"), f"audio/{audio.get('format')}"

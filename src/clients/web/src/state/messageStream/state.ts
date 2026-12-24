@@ -61,7 +61,10 @@ export function committedItemAnchor(point: unknown) {
   if (isRecord(point) && typeof point.item_id === "string" && point.item_id
     && typeof point.view_id === "string" && point.view_id
     && typeof point.view_revision === "number" && Number.isSafeInteger(point.view_revision) && point.view_revision >= 0) {
-    return { item_id: point.item_id, view_id: point.view_id, view_revision: point.view_revision };
+    return {
+      item_id: point.item_id, view_id: point.view_id, view_revision: point.view_revision,
+      ...(point.carrier_type === "image" ? { carrier_type: point.carrier_type } : {}),
+    };
   }
 }
 

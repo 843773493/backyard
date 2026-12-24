@@ -142,6 +142,7 @@ message ToolItemAnchor {
   string item_id = 1;
   string view_id = 2;
   int64 view_revision = 3;
+  optional string carrier_type = 4;
 }
 
 message CommittedToolItems {
@@ -149,6 +150,7 @@ message CommittedToolItems {
     string tool_call_id = 1;
     string item_id = 2;
     optional bool is_result = 3;
+    optional string carrier_type = 4;
   }
 
   string view_id = 1;

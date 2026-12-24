@@ -407,6 +407,7 @@ class RolloutCheckpointSaver(
                 candidates[item.item_id] = ("tool.items_committed", {
                     "item_id": item.item_id, "tool_call_id": call_id,
                     "is_result": item.semantic_kind == "tool_result",
+                    **({"carrier_type": "image"} if item.has_read_file_image else {}),
                 })
             elif (item.turn_id is not None and identity is not None and identity.block_id is not None
                   and (item.semantic_kind == "reasoning" or item.semantic_kind == "assistant_output"

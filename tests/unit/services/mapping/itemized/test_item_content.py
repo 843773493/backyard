@@ -56,6 +56,16 @@ def test_inline_media_preserves_bytes_instead_of_rendering_base64_as_text(item):
     assert (content.content, content.mime_type, content.encoding) == ("aGVsbG8=", "image/png", "base64")
 
 
+def test_read_file_result_exposes_text_and_image_as_separate_content_parts(item):
+    result = item({"tool_call_id": "call", "result_id": "result", "execution_confirmed": True, "content": [
+        {"type": "text", "text": "已读取图像：diagram.png"},
+        {"type": "image", "base64": "aGVsbG8=", "mime_type": "image/webp"},
+    ]}, kind="tool_result", payload_kind="tool_result")
+    text, image = item_contents(result)
+    assert (text.name, text.content) == ("result", "已读取图像：diagram.png")
+    assert (image.content, image.mime_type, image.encoding) == ("aGVsbG8=", "image/webp", "base64")
+
+
 def test_attachment_uses_its_canonical_reference_and_unknown_structure_stays_json(item):
     uri = "backyard://gateway_1/workspace/workspace_1/resources/session/session_1/attachments/image/content"
     attachment = item({"ref": uri, "length": 12, "hash": "hash"}, kind="attachment", payload_kind="attachment_ref")

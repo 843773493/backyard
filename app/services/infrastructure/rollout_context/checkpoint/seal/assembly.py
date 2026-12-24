@@ -150,7 +150,7 @@ def seal_snapshot(
     validated_predecessors: _ValidatedPredecessors | None = None,
     model_capacity: ModelCapacity | None = None,
     prepared_request: ProviderContextRequest | None = None,
-    composer_supplements: tuple[CanonicalItemRecord, ...] = (),
+    boundary_inputs: tuple[CanonicalItemRecord, ...] = (),
 ) -> tuple[ContextAssemblySealReceipt, ContextProjectionResult | None]:
     source_refs = tuple(
         entry.ref for entry in snapshot.selection
@@ -175,7 +175,7 @@ def seal_snapshot(
             # read_ref_items 返回前已关闭读 snapshot，后续 projector 不持有读锁。
             transient = {
                 ref_identity(ContextRef.canonical_item(item, session_id=session_id, thread_id=thread_id)): item
-                for item in composer_supplements
+                for item in boundary_inputs
             }
             items = owner._storage.storage.read_ref_items(
                 session_id, thread_id, refs=tuple(ref for ref in source_refs if ref_identity(ref) not in transient),
@@ -337,7 +337,7 @@ def seal_snapshot(
             prepared_details=prepared_details + ((header,) if header is not None else ()),
             validated_predecessors=validated_predecessors,
             provider_preflight=prepared_request is not None and snapshot.selection_policy != "derived_request",
-            composer_supplements=composer_supplements,
+            boundary_inputs=boundary_inputs,
         )
         return receipt, projection
     except BaseException as error:

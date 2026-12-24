@@ -58,7 +58,7 @@ try {
   const configuration = uri => ({
     name: 'Needle 持久任务', trigger: { type_id: 'builtin.manual', version: '1', timezone: 'UTC' },
     condition: { type_id: 'builtin.always', version: '1' }, context: { type_id: 'builtin.literal', version: '1', mode: 'event', content: '仅用于入口验收' },
-    action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'context_only', queue_dispatch_policy: 'after_execution' },
+    action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'context_only' },
     policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
   });
   const tasks = [];

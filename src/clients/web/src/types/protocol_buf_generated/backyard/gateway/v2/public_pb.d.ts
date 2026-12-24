@@ -4337,11 +4337,6 @@ export declare type WebUILayoutSettingsDTO = Message<"backyard.gateway.v2.WebUIL
    * @generated from field: optional string content_view = 17;
    */
   contentView?: string | undefined;
-
-  /**
-   * @generated from field: optional string queue_dispatch_policy_default = 18;
-   */
-  queueDispatchPolicyDefault?: string | undefined;
 };
 
 /**

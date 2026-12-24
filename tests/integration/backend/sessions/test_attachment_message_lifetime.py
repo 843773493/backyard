@@ -314,7 +314,6 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
             attachment_store=store, workspace_root=root,
         )
         orchestrator = SessionMessageOrchestrator(
-            execution_scope_registry=execution_scope_registry,
             message_service=messages,
             session_service=SimpleNamespace(
                 resolve_thread_input_selection=resolve_input_selection,

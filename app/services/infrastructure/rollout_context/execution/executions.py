@@ -23,7 +23,6 @@ from app.domain.itemized.enums import (
 )
 from app.domain.itemized.errors import ItemSchemaError
 from app.domain.itemized.execution_admission import DISPATCH_REJECTED
-from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.records import (
     CanonicalItemRecord,
 )
@@ -411,14 +410,6 @@ class RolloutExecutionsMixin:
                 for index, item in enumerate(items)
             )
             connection.execute("BEGIN IMMEDIATE")
-            if outcome in {"completed", "completed_empty"}:
-                if connection.execute(
-                    "SELECT 1 FROM execution_steers WHERE checkpoint_ns=? AND execution_id=? "
-                    "AND status='pending' LIMIT 1", (checkpoint_ns, execution_id),
-                ).fetchone() is not None:
-                    raise SteerPendingError("执行尚有已接受的 steer 输入，不能正常结束")
-            else:
-                self.settle_pending_steers(connection, execution_id, reason=outcome, checkpoint_ns=checkpoint_ns)
             commit_id, _offset = self._storage._append_v2_records_transaction(
                 connection,
                 owner_thread_id,
@@ -432,6 +423,16 @@ class RolloutExecutionsMixin:
                 metadata=terminal_metadata,
                 begin_transaction=False,
             )
+            if interrupt_request_id is not None and checkpoint_ns == "" and self._read_queue_pause(
+                connection, session_id, owner_thread_id, checkpoint_ns,
+            ) is None:
+                # 与显式停止的终态一并发布；实际已采用的输入不在此集合。
+                connection.execute(
+                    "UPDATE execution_queue SET phase='terminal',composer_result='withdrawn',"
+                    "steering_stopped_by=?,updated_at=? WHERE checkpoint_ns='' AND phase='queued' "
+                    "AND steering_commit_id IS NOT NULL AND result_batch IS NULL",
+                    (commit_id, _now()),
+                )
             for item in converged_items:
                 self._storage._bind_canonical_item_execution(
                     connection,

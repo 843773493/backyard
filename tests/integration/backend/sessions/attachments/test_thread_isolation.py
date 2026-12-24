@@ -53,7 +53,7 @@ def state(root: Path) -> ThreadState:
 async def send(case: CommunicationCase, session: str, thread: str, text: str) -> ComposerInputAccepted:
     response = await case.client.post(f"/api/v1/sessions/{session}/threads/{thread}/messages", json=with_message_run_operation_id({
         "message": {"content": text, "attachments": [upload(BODY).model_dump(mode="json")]},
-        "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
+        "run": {"mode": "single_agent", "agent_id": "default", "delivery": "after_execution"},
     }))
     assert response.status_code == 200, response.text
     assert response.headers["X-Request-ID"] == response.json()["request_id"]

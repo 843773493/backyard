@@ -13,7 +13,6 @@ import type {
   TurnResponseItem,
   TurnSummary,
   WebUiSettings,
-  ComposerDelivery,
   JobStatus,
 } from "./backend";
 import type { SessionTurnTimeline } from "../state/session/turnTimeline";
@@ -159,7 +158,8 @@ export interface ConversationView {
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
   queueOperationId?: string;
-  queueDispatchPolicy?: ComposerDelivery;
+  pendingSteering?: boolean;
+  steeringNotApplied?: boolean;
   enqueueSequence?: number;
   waitingReason?: string | null;
   queueSnapshotVersion?: number;

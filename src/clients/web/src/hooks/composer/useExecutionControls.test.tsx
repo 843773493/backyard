@@ -15,7 +15,7 @@ afterEach(() => {
 });
 
 const snapshot = { session_id: "ses_control", thread_id: "thr_control", job_id: null,
-  execution_id: "exec_lost", state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
+  execution_id: "exec_lost", state: "paused" as const, advancement_paused: true, can_resume: true };
 
 async function until(check: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -39,7 +39,7 @@ test("执行状态通过共享实时订阅更新，控制失败从后端重新�
     }), { headers: { "Content-Type": "application/x-ndjson" } });
     expect(path).toBe("/api/v1/jobs/control");
     if (method === "POST" && failControl) return apiErrorResponse(503, "后端重启中");
-    return apiSuccessResponse(method === "GET" ? snapshot : { ...snapshot, state: "running", can_resume: false, pending_steers: [], steer_revision: 0 });
+    return apiSuccessResponse(method === "GET" ? snapshot : { ...snapshot, state: "running", can_resume: false });
   });
   let controls!: ReturnType<typeof useExecutionControls>;
   function Probe({ active }: { active: boolean }) {

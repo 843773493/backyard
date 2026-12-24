@@ -14,7 +14,8 @@ from app.services.infrastructure.persistent_tasks.associations import (
 def migrate(connection: sqlite3.Connection) -> None:
     _execute_migration_sql(connection, load_sql(__package__, "v28_sqlite_to_v29_sqlite.sql"))
     for task_id, workspace_id, configuration in connection.execute(
-        "SELECT t.task_id,t.workspace_id,d.configuration_json FROM persistent_tasks t "
+        "SELECT t.task_id,t.workspace_id,json_remove(d.configuration_json,'$.action.queue_dispatch_policy') "
+        "FROM persistent_tasks t "
         "JOIN persistent_task_definitions d USING (task_id,definition_revision) "
         "WHERE t.application_type='automation' AND t.retired_at IS NULL"
     ):

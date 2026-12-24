@@ -100,8 +100,10 @@ try {
   await expect(input(page)).toHaveValue("");
   assert.equal((await submit(page, secondText, true)).receipt.disposition, "queued");
   const row = (target, text = queuedText) => editor(target).getByRole("listitem").filter({ hasText: text });
+  const observingQueue = editor(controllerPage).locator('[data-status-section="queue"]');
+  await expect(observingQueue).toHaveAttribute("aria-expanded", "false");
+  await observingQueue.click();
   for (const target of [page, controllerPage]) {
-    await editor(target).locator('[data-status-section="queue"]').click();
     await expect(row(target)).toBeVisible();
     await expect(row(target, secondText)).toBeVisible();
   }

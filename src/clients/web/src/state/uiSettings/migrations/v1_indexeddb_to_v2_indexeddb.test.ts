@@ -1,15 +1,18 @@
 import "fake-indexeddb/auto";
 import { expect, test } from "bun:test";
+import { gatewayWorkspaceKey } from "../../../api/workspaceIdentity";
 import { openBrowserDatabase } from "../../browserPersistence";
+import { messageSubmissionKey } from "../../messageSubmissions/storage";
 import { createDefaultWebUiSettings } from "../preferences";
 import { migrateUiSettingsV1ToV2 } from "./v1_indexeddb_to_v2_indexeddb";
+import { migrateUiSettingsV2ToV3 } from "./v2_indexeddb_to_v3_indexeddb";
 
 const key = (gateway: string) => JSON.stringify([gateway, "settings"]);
 const backup = (gateway: string) => JSON.stringify([gateway, "settings-backup", "v1_indexeddb_to_v2_indexeddb"]);
 const legacy = (policy: unknown) => ({ ...createDefaultWebUiSettings(), layout: { delivery_policy_default: policy, auxiliary_visible: true } });
 
-async function seed(name: string, entries: [string, unknown][]): Promise<void> {
-  const db = await openBrowserDatabase({ name, version: 1 }, database => { database.createObjectStore("views"); });
+async function seed(name: string, entries: [string, unknown][], version = 1): Promise<void> {
+  const db = await openBrowserDatabase({ name, version }, database => { database.createObjectStore("views"); });
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction("views", "readwrite");
@@ -75,4 +78,49 @@ test("并发打开只执行一次升级，空策略保留未选择语义", async
     expect(rows.get(backup("gateway"))).toEqual(original);
     expect(rows.get(key("gateway"))).toEqual({ ...original, layout: { queue_dispatch_policy_default: null, auxiliary_visible: true } });
   } finally { databases.forEach(db => db.close()); }
+});
+
+const upgradeViews = (name: string) => openBrowserDatabase({ name, version: 3 }, (_db, tx, from, fail) => {
+  const store = tx.objectStore("views");
+  if (from === 1) migrateUiSettingsV1ToV2(store, fail, () => migrateUiSettingsV2ToV3(store, fail));
+  else migrateUiSettingsV2ToV3(store, fail);
+});
+
+test.each([1, 2])("views v%i 退役默认投递策略，保留备份、草稿和原提交", async version => {
+  const name = `ui-policy-v${version}-retirement`;
+  const v2 = { ...createDefaultWebUiSettings(), layout: { queue_dispatch_policy_default: "after_execution_interrupt", auxiliary_visible: true } };
+  const original = version === 1 ? legacy("after_interrupt") : v2;
+  const owner = { workspaceKey: gatewayWorkspaceKey({ gatewayId: "gateway", workspaceId: "00000000-0000-4000-8000-000000000082" }),
+    sessionId: "session", threadId: "thread" };
+  const submissionKey = messageSubmissionKey(owner);
+  const submissions = [{ owner, state: "unconfirmed", createdAt: "2026-12-23T00:00:00Z", request: {
+    operation_id: "op_pre_upgrade", message: { content: "结果未知的原正文", attachments: [{ file_id: "attachment-original" }] },
+    run: { queue_dispatch_policy: "after_execution_interrupt" },
+  } }];
+  await seed(name, [[key("gateway"), original], ["draft", "原草稿"], [submissionKey, submissions]], version);
+  const db = await upgradeViews(name);
+  try {
+    const rows = await read(db);
+    expect(db.version).toBe(3);
+    expect(rows.get(key("gateway"))).toEqual({ ...original, layout: { auxiliary_visible: true } });
+    expect(rows.get(JSON.stringify(["gateway", "settings-backup", "v2_indexeddb_to_v3_indexeddb"]))).toEqual(v2);
+    if (version === 1) expect(rows.get(backup("gateway"))).toEqual(original);
+    expect(rows.get("draft")).toBe("原草稿");
+    expect(rows.get(submissionKey)).toEqual(submissions);
+  } finally { db.close(); }
+});
+
+test("views v2 无法识别的默认策略使整个升级回滚", async () => {
+  const name = "ui-policy-v2-retirement-rejected";
+  const entries: [string, unknown][] = [
+    [key("a"), { layout: { queue_dispatch_policy_default: "after_execution" } }],
+    [key("z"), { layout: { queue_dispatch_policy_default: "unknown" } }],
+  ];
+  await seed(name, entries, 2);
+  await expect(upgradeViews(name)).rejects.toThrow("浏览器 UI 默认投递策略无法识别");
+  const db = await openBrowserDatabase({ name });
+  try {
+    expect(db.version).toBe(2);
+    expect(await read(db)).toEqual(new Map(entries));
+  } finally { db.close(); }
 });

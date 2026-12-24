@@ -127,7 +127,7 @@ describe("文件树展开态归一化", () => {
 
 describe("会话内容视图归一化", () => {
   test("合法取值一律通过校验", () => {
-    const views = ["default", "events", "requests", "changes", "resources", "agent"] as const;
+    const views = ["default", "events", "requests", "resources", "agent"] as const;
     for (const view of views) {
       expect(() => normalizeContentView(view)).not.toThrow();
     }
@@ -141,7 +141,7 @@ describe("会话内容视图归一化", () => {
   test("未知取值响亮失败并列出合法取值", () => {
     // 未知视图若不报错，会被 ContentViewSlots 静默当成「默认视图」渲染。
     expect(() => normalizeContentView("timeline")).toThrow(
-      'UI 设置 content_view 必须是以下之一：default、events、requests、changes、resources、agent，实际收到 "timeline"',
+      'UI 设置 content_view 必须是以下之一：default、events、requests、resources、agent，实际收到 "timeline"',
     );
     expect(() => normalizeContentView("")).toThrow("实际收到 \"\"");
     expect(() => normalizeContentView(42)).toThrow("实际收到 number");

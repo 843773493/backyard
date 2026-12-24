@@ -445,7 +445,10 @@ class SQLiteStateDatabase:
             self.require_migrated_tables(connection, self._schema_version, path=self.path, migrations=self._migrations)
 
     @classmethod
-    def preview_upgrade(cls, path: Path, migrations: tuple[Migration, ...]) -> int | None:
+    def preview_upgrade(
+        cls, path: Path, migrations: tuple[Migration, ...], *,
+        validate_source: Callable[[sqlite3.Connection, int], None] | None = None,
+    ) -> int | None:
         """用原 owner 的账本和结构规则预检，不创建、迁移或修复数据库。"""
         if not path.exists():
             return None
@@ -453,6 +456,8 @@ class SQLiteStateDatabase:
             connection.execute("BEGIN")
             current = cls.read_registered_schema_version(connection, path=path, target=len(migrations))
             cls.require_migrated_tables(connection, current, path=path, migrations=migrations)
+            if current < len(migrations) and validate_source is not None:
+                validate_source(connection, current)
         return current if current < len(migrations) else None
 
     @staticmethod

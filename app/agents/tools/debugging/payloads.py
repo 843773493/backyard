@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 
 from app.agents.tools.debug_redaction import (
     REDACTION_NOTICE,
@@ -71,7 +72,7 @@ def _json_result(payload: dict[str, object]) -> str:
 
 def _state_payload(
     state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None, tool_name: str,
-    *, include_evaluation: bool = False,
+    *, include_evaluation: bool = False, file_uri: Callable[[str], str],
 ) -> dict[str, object] | None:
     if state is None:
         return None
@@ -91,6 +92,12 @@ def _state_payload(
             })
             for point in state.breakpoints
         ]
+    for field in ("script_path", "working_directory"):
+        if isinstance(path := payload.get(field), str):
+            payload[field] = file_uri(path)
+    payload["source_changed_paths"] = [file_uri(path) for path in state.source_changed_paths]
+    for point in payload.get("breakpoints", ()):
+        point["path"] = file_uri(point["path"])
     if tool_name in _RUN_STATE_TOOLS:
         payload["call_stack"] = [_frame_payload(frame) for frame in state.call_stack[:8]]
         if len(state.call_stack) > 8:
@@ -118,14 +125,18 @@ def _state_payload(
 
 def _invalid_breakpoint_payload(
     state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
+    file_uri: Callable[[str], str],
 ) -> list[dict[str, object]]:
-    return [
+    result = [
         point.model_dump(mode="json", include={
             "path", "line", "column", "original_line", "relocation_status", "relocation_message",
         })
         for point in (state.breakpoints if state is not None else [])
         if point.relocation_status != "current"
     ]
+    for point in result:
+        point["path"] = file_uri(point["path"])
+    return result
 
 
 def _success(
@@ -133,14 +144,15 @@ def _success(
     state: NodeDebugStateDTO | NodeDebugWorkspaceStateDTO | None,
     *,
     tool_name: str,
+    file_uri: Callable[[str], str],
 ) -> str:
     payload: dict[str, object] = {
         "ok": True,
         "message": message,
-        "state": _state_payload(state, tool_name, include_evaluation=tool_name == "evaluate_expression"),
+        "state": _state_payload(state, tool_name, include_evaluation=tool_name == "evaluate_expression", file_uri=file_uri),
     }
     if _include_invalid_breakpoints(tool_name, state):
-        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state)
+        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state, file_uri)
     if contains_redaction(payload):
         payload["redaction_notice"] = REDACTION_NOTICE
     return _json_result(payload)
@@ -153,6 +165,7 @@ def _failure(
     *,
     tool_name: str = "",
     error_details: dict[str, object] | None = None,
+    file_uri: Callable[[str], str],
 ) -> str:
     error_payload: dict[str, object] = {"code": code, "message": _text_preview(redact_free_text(message)[0])}
     if error_details:
@@ -161,10 +174,10 @@ def _failure(
     payload: dict[str, object] = {
         "ok": False,
         "error": error_payload,
-        "state": _state_payload(state, tool_name, include_evaluation=code == "DEBUG_EVALUATION_FAILED"),
+        "state": _state_payload(state, tool_name, include_evaluation=code == "DEBUG_EVALUATION_FAILED", file_uri=file_uri),
     }
     if _include_invalid_breakpoints(tool_name, state):
-        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state)
+        payload["invalid_breakpoints"] = _invalid_breakpoint_payload(state, file_uri)
     if contains_redaction(payload):
         payload["redaction_notice"] = REDACTION_NOTICE
     return _json_result(payload)

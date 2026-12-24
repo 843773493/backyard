@@ -13,7 +13,8 @@ export function observedSubmissions(conversations: readonly ConversationView[] |
     if (item.queueOperationId && item.userMessage) {
       received.set(item.queueOperationId, {
         message_id: item.userMessage.message_id,
-        disposition: item.pending && item.status === "queued" && !item.activeJobOverlay ? "queued" : "opened",
+        disposition: item.steeringNotApplied ? "not_applied" : item.pendingSteering ? "pending_steering"
+          : item.pending && item.status === "queued" && !item.activeJobOverlay ? "queued" : "opened",
       });
     }
     for (const input of item.supplementalInputs ?? []) {

@@ -13,7 +13,6 @@ from langgraph.types import Command, StateSnapshot
 
 from app.core.job_event_bus import EventType
 from app.domain.itemized.execution_admission import ExecutionAdmission
-from app.domain.itemized.execution_steering import SteerPendingError
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -198,12 +197,7 @@ async def run_agent_with_retries(
             reason=(None if validation_succeeded else "AgentLoop 最终业务校验未通过"),
         )
         if validation_succeeded:
-            try:
-                await finalize(stream_result, has_final_output)
-            except SteerPendingError:
-                # 最终校验后仍可接受补充；原成功调用保留为中间结果，不重置业务重试预算。
-                next_input_messages = []
-                continue
+            await finalize(stream_result, has_final_output)
             break
         await message_stream_runtime.retrying("AgentLoop 最终业务校验未通过")
         if has_final_output and missing_custom_tool_names:

@@ -49,17 +49,18 @@ class TerminalOperations(ResourceOperations):
             operation=self, retention_scope=retention_scope, title=title,
             agent_id=agent_id, cwd=cwd, cols=cols, rows=rows, shell_argv=shell_argv, independent=independent,
         )
-        return terminal
+        return self._owner.tool_workdir(terminal)
 
     async def get_resource(self, terminal_id: str) -> TerminalSnapshot:
-        return await self._call(terminal_id, lambda: self._owner._transport.get_resource(terminal_id))
+        return self._owner.tool_workdir(await self._call(terminal_id, lambda: self._owner._transport.get_resource(terminal_id)))
 
     async def list_resources(self) -> list[TerminalSnapshot]:
         self._assert_open()
         assert self._thread is not None
-        return await self._owner.list_resources(
+        terminals = await self._owner.list_resources(
             session_id=self._thread.session_id, thread_id=self._thread.thread_id,
         )
+        return [self._owner.tool_workdir(item) for item in terminals]
 
     async def read_terminal(
         self, terminal_id: str, *,

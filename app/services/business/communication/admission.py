@@ -17,7 +17,6 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Literal
 
-from app.domain.itemized.execution_queue import QueueDispatchPolicy
 from app.services.business.communication.addresses import (
     GlobalThreadAddress,
     TeamCommunicationScope,
@@ -34,7 +33,6 @@ class CommunicationPayload:
     content: str
     kind: CommunicationKind = "result"
     reply_to_communication_id: str | None = None
-    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
     def __post_init__(self) -> None:
         if not isinstance(self.content, str) or not self.content.strip():
@@ -56,17 +54,10 @@ class CommunicationPayload:
 
 
 @dataclass(frozen=True, slots=True)
-class DirectedDelivery:
-    mode: Literal["steer", "interrupt_then_send"]
-    execution_id: str | None
-    source_execution_id: str | None
-
-
-@dataclass(frozen=True, slots=True)
 class CollaborationDelivery:
-    directed: DirectedDelivery | None = None
     team: TeamCommunicationScope | None = None
     mailbox: bool = False
+    start_or_steer_turn: bool = False
 
     def preimage(self) -> dict[str, object]:
         if self.mailbox and self.team is None:
@@ -76,7 +67,8 @@ class CollaborationDelivery:
             # 已受理的 Agent 通信仍按原预像结算；只为用户来源增加显式标记。
             del team["sender"]
         return {
-            "directed": None if self.directed is None else asdict(self.directed),
+            # 原团队普通发送的冻结预像保有 directed=null。新引导只绑定目标 Thread。
+            **({"start_or_steer_turn": True} if self.start_or_steer_turn else {"directed": None}),
             "team": team,
             **({"mailbox": True} if self.mailbox else {}),
         }
@@ -168,7 +160,7 @@ def communication_preimage_hash(
             "content": payload.content,
             "kind": payload.kind,
             "reply_to_communication_id": payload.reply_to_communication_id,
-            "queue_dispatch_policy": payload.queue_dispatch_policy,
+            "queue_dispatch_policy": "after_execution",
             **({"collaboration": collaboration.preimage()} if collaboration is not None else {}),
         },
         sort_keys=True,

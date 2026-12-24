@@ -1,3 +1,5 @@
+> 本文档涉及的旧精确输入规则由后继变更退役。新引导的 Turn 与 execution 归属在实际采用时确定。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## Why
 
 Thread 的 Turn 目前只接受用户消息作为根。Goal、委派和其它内部触发的对话任务虽然也在回答和调用工具，却走独立执行历史，导致运行计时、思考和工具过程、最终回复在实时与刷新后表现不一致。用户在一轮刚结束时点击 steer 也需要有明确、可继续发送的交互。

@@ -1,3 +1,5 @@
+> 文中作为设计背景的精确 Steer 由后继变更退役。新用户及协作引导使用 Thread 输入，自动结果仍按原来源限制采用。 [后继规范](../separate-thread-steering-from-message-queue/design.md)
+
 ## Context
 
 现有精确 Steer 会取消正在生成且已过时的模型请求，普通 `after_execution` 会为结果创建独立后继。两者分别承担显式补充和独立派发。后台结果由原业务模块提交，执行 owner 已能管理精确活动执行、工具批次、请求封存和后继队列。 [显式 Steer](../add-execution-steering-boundaries/design.md) · [对话任务准入](../converge-thread-runtime-inputs/design.md)

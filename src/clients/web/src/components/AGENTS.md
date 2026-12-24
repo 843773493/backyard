@@ -18,7 +18,6 @@ components/
 ├── contextInspection/   冻结请求的 selection 与 history 只读检查
 ├── eventQueue/          诊断事件历史的分页与滚动窗口
 ├── settings/            原来源 JSONC 模型上的 Provider／Agent 表单
-└── queueDispatchPolicyPresentation.ts 消息投递策略的纯展示文案
 ```
 
 先按聊天、输入、资源或工作区内容进入对应功能子树；原版工作台外壳位于 `src/clients/workbench/`。`agentSessions/` 提供会话树和 Gateway 工作区导航展示，所需数据由工作台导航控制器通过 props 传入。`workspace/gateway/` 放 原生设置内的 Gateway 管理内容。浮层放在 `overlays/`，不可停靠的嵌入卡片放在 `cards/`；诊断专用视图按功能放入 `contextInspection/` 或 `eventQueue/`；源码调试由原生 Workbench 的 `src/clients/workbench/src/debug/` 承担。各目录的 `AGENTS.md` 负责更细的文件树与边界。

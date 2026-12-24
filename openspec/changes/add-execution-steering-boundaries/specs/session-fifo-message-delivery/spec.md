@@ -1,3 +1,5 @@
+> 本变更记载前置合同。绑定 execution 的引导及抢占由后继合同退役。 [现行 Thread 引导合同](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## MODIFIED Requirements
 
 ### Requirement: Thread 消息按权威调度顺序逐条领取

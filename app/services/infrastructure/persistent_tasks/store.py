@@ -29,6 +29,7 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskRunDTO,
     PersistentTaskRunListDTO,
     PersistentTaskRunSummaryDTO,
+    RuntimeSourceActionDTO,
     TaskDecisionDTO,
     TaskDecisionSummaryDTO,
     TaskDeliveryDTO,
@@ -239,6 +240,9 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
 
     def create(self, request: PersistentTaskCreateRequest, now: datetime, *, source_cursor: int | None = None) -> PersistentTaskDTO:
         payload = request.model_dump(mode="json")
+        if isinstance(request.configuration.action, RuntimeSourceActionDTO):
+            # 创建摘要沿用已登记的普通发送预像。新定义和公开输入均无此字段。
+            payload["configuration"]["action"]["queue_dispatch_policy"] = "after_execution"
         if request.configuration.token_budget is None:
             payload["configuration"].pop("token_budget")
         if request.configuration.context.mode == "event":

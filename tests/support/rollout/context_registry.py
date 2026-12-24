@@ -672,9 +672,32 @@ def restore_v42_plan_storage(connection: sqlite3.Connection) -> None:
     """)
 
 
+def _remove_thread_steering_schema(connection: sqlite3.Connection) -> None:
+    for index in ("execution_queue_dispatch_head", "execution_queue_steering_order",
+                  "execution_queue_pending_steering", "execution_queue_stopped_steering"):
+        connection.execute(f"DROP INDEX IF EXISTS {index}")
+    current_columns = {row[1] for row in connection.execute("PRAGMA table_xinfo(execution_queue)")}
+    for column in ("dispatch_steering_order", "dispatch_steering", "dispatch_class", "dispatch_phase", "admitted_user",
+                   "steering_stopped_by", "steering_is_collaboration", "steering_commit_id"):
+        if column in current_columns:
+            connection.execute(f"ALTER TABLE execution_queue DROP COLUMN {column}")
+
+
+def restore_rollout_v82(connection: sqlite3.Connection) -> None:
+    _remove_thread_steering_schema(connection)
+    connection.execute("ALTER TABLE context_plan_details DROP COLUMN payload")
+    connection.execute("DROP TABLE item_tool_output_refs")
+    connection.execute("UPDATE database_meta SET schema_version=82")
+    connection.execute(
+        "UPDATE schema_migrations SET to_version=82,migration_name='rollout_sqlite_v82',migration_checksum=?",
+        (sha256(b"rollout_sqlite_v82").hexdigest(),),
+    )
+
+
 def restore_rollout_v42(connection: sqlite3.Connection) -> None:
     restore_rollout_v44(connection)
     restore_v42_plan_storage(connection)
+    _remove_thread_steering_schema(connection)
     connection.execute("DROP INDEX item_catalog_created_at_seek")
     connection.execute("ALTER TABLE item_catalog DROP COLUMN created_at_utc_us")
     connection.execute("DROP INDEX execution_queue_pending_result_boundary")

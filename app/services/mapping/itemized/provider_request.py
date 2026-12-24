@@ -204,23 +204,33 @@ def tool_resource_link_text(block: Mapping[str, object]) -> str:
     return f"[资源引用：{uri}，类型：{mime}]" if mime else f"[资源引用：{uri}]"
 
 
-def project_responses_tool_content(content: object, *, path: str | None = None) -> object:
-    """字符串工具协议显式标明媒体类型，保留资源 URI 与原始存储。"""
+def project_responses_tool_content(content: object, *, path: str | None = None, image_input: bool = False) -> object:
+    """支持视觉的 Responses 工具回执保留图片，其余媒体使用有界文本。"""
     if not isinstance(content, list):
         return content
     media_counts: dict[str, int] = {}
     link_count = 0
-    text_parts: list[str] = []
+    parts: list[dict[str, str]] = []
     for block in content:
         if isinstance(block, str):
-            text_parts.append(block)
+            parts.append({"type": "input_text", "text": block})
             continue
         if not isinstance(block, Mapping):
             raise TypeError("Responses 工具结果包含非法内容块")
         kind = block.get("type")
         if kind == "file" and "url" in block:
-            text_parts.append(tool_resource_link_text(block))
+            parts.append({"type": "input_text", "text": tool_resource_link_text(block)})
             link_count += 1
+            continue
+        if image_input and isinstance(kind, str) and kind in _TOOL_IMAGE_BLOCK_TYPES:
+            url = block.get("image_url", block.get("url"))
+            if isinstance(url, Mapping):
+                url = url.get("url")
+            if url is None and isinstance(data := block.get("base64"), str) and isinstance(mime := block.get("mime_type"), str):
+                url = f"data:{mime};base64,{data}"
+            if not isinstance(url, str) or not url:
+                raise ValueError("Responses 工具图片缺少有效内容")
+            parts.append({"type": "input_image", "image_url": url})
             continue
         media_kind = {
             "image": "图片", "image_url": "图片", "input_image": "图片",
@@ -230,18 +240,30 @@ def project_responses_tool_content(content: object, *, path: str | None = None) 
         if media_kind is not None:
             media_counts[media_kind] = media_counts.get(media_kind, 0) + 1
         elif kind in {"text", "input_text", "output_text"} and isinstance(block.get("text"), str):
-            text_parts.append(block["text"])
+            parts.append({"type": "input_text", "text": block["text"]})
         else:
-            text_parts.append(canonical_json_bytes(dict(block)).decode("utf-8"))
-    if not media_counts and not link_count:
+            parts.append({"type": "input_text", "text": canonical_json_bytes(dict(block)).decode("utf-8")})
+    has_image = any(part["type"] == "input_image" for part in parts)
+    if not media_counts and not link_count and not has_image:
         return content
     for kind, count in media_counts.items():
-        text_parts.append(tool_media_placeholder_text(
+        parts.append({"type": "input_text", "text": tool_media_placeholder_text(
             media_count=count, media_kind=kind, path=path,
             note=f"{kind}仍保留在会话记录中；本次 Responses 请求将其按文本占位符回放，"
                  "以兼容仅接受字符串 function_call_output 的 provider。",
-        ))
-    return "\n".join(text_parts)
+        )})
+    return parts if has_image else "\n".join(part["text"] for part in parts)
+
+
+def responses_tool_output(content: object, *, image_input: bool) -> object:
+    projected = project_responses_tool_content(content, image_input=image_input)
+    if isinstance(projected, str) or (
+        isinstance(projected, list) and any(
+            isinstance(block, Mapping) and block.get("type") == "input_image" for block in projected
+        )
+    ):
+        return projected
+    return canonical_json_bytes(projected).decode("utf-8")
 
 
 def project_tool_message_content(

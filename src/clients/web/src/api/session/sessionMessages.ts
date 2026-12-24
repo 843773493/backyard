@@ -3,7 +3,7 @@ import type {
   AgentStateMessages,
   APIResponse,
   AttachmentRef,
-  ComposerDelivery,
+  ComposerAdmissionDelivery,
   ComposerInputAccepted,
   CursorPage,
   LLMRequestLogRecord,
@@ -13,11 +13,12 @@ import type {
   MessageReplayRequest,
   MessageRunRequest,
 } from "../../types/backend";
-import type { ExecutionSteerReceiptDTO, LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
+import type { LLMRequestLogReferenceDTO, LLMRequestLogLocationDTO, TraceLocationDTO, TraceReferenceDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
   acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
+  requireFrozenComposerDelivery,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/backyard/workspace/v2/public";
@@ -322,8 +323,8 @@ function validateComposerReceipt(receipt: ComposerInputAccepted, sessionId: stri
   operationId: string): ComposerInputAccepted {
   if (receipt.operation_id !== operationId || receipt.session_id !== sessionId || !receipt.thread_id
     || (threadId !== undefined && receipt.thread_id !== threadId) || !receipt.message_id
-    || !["queued", "opened", "applied", "withdrawn"].includes(receipt.disposition)
-    || !["after_execution", "after_execution_interrupt", "supplement"].includes(receipt.delivery)
+    || !["queued", "pending_steering", "opened", "applied", "not_applied", "withdrawn"].includes(receipt.disposition)
+    || !["after_execution", "start_or_steer_turn"].includes(receipt.delivery)
     || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0) {
     throw new Error("消息接受结果与原操作身份、归属或状态不一致");
   }
@@ -363,31 +364,6 @@ export class ThreadSelectionChangedError extends Error {}
 
 const activeMessageSubmissions = new Map<string, number>();
 
-function steerPath(owner: MessageSubmissionOwner, executionId: string): string {
-  return `/api/v1/sessions/${encodeURIComponent(owner.sessionId)}/threads/${encodeURIComponent(owner.threadId)}/executions/${encodeURIComponent(executionId)}/steer`;
-}
-
-export async function queryExecutionSteer(port: number, owner: MessageSubmissionOwner, executionId: string,
-  operationId: string, signal?: AbortSignal): Promise<ExecutionSteerReceiptDTO | null> {
-  try {
-    return validateSteerReceipt(unwrapApiData(await requestJson<APIResponse<ExecutionSteerReceiptDTO>>(port,
-      `${steerPath(owner, executionId)}/${encodeURIComponent(operationId)}`,
-      { headers: workspaceHeader(owner.workspaceKey), signal })), owner, executionId, operationId);
-  } catch (error) {
-    if (error instanceof HttpRequestError && error.status === 404) return null;
-    throw error;
-  }
-}
-
-function validateSteerReceipt(receipt: ExecutionSteerReceiptDTO, owner: MessageSubmissionOwner,
-  executionId: string, operationId: string): ExecutionSteerReceiptDTO {
-  if (receipt.session_id !== owner.sessionId || receipt.thread_id !== owner.threadId
-    || receipt.execution_id !== executionId || receipt.operation_id !== operationId
-    || !["pending", "applied", "not_applied"].includes(receipt.status)
-    || !Number.isSafeInteger(receipt.revision) || receipt.revision < 0) throw new Error("补充输入回执身份或状态不一致");
-  return receipt;
-}
-
 /** 只按冻结输入提交；网络失败先查原身份，不把队列缺项当作未接收。 */
 export async function submitFrozenMessage(port: number, record: FrozenMessageSubmission): Promise<ComposerInputAccepted> {
   if (record.state !== "unconfirmed") throw new MessageSubmissionRejectedError(record.request.operation_id, record.error ?? "原输入已有接收结论");
@@ -398,6 +374,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
   try {
     let accepted: ComposerInputAccepted;
     try {
+      requireFrozenComposerDelivery(request);
       accepted = await sendMessage(port, owner.sessionId, request, owner.workspaceKey, owner.threadId);
     } catch (error) {
       let result: ComposerInputAccepted | null;
@@ -461,7 +438,7 @@ export async function sendUserMessage(
   agentId: string | undefined = undefined,
   attachments: AttachmentRef[] = [],
   workspaceId?: string | null,
-  queueDispatchPolicy: ComposerDelivery = "after_execution",
+  delivery: ComposerAdmissionDelivery = "after_execution",
   threadId?: string,
   operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
   selectionRevision?: number,
@@ -479,7 +456,7 @@ export async function sendUserMessage(
     message: { role: "user", content, attachments: frozenAttachments, metadata: {},
       ...(skillRefs.length ? { skill_selection: { skill_refs: skillRefs } } : {}) },
     run: { mode: "single_agent", agent_id: agentId, response_mode: "stream", async: true,
-      queue_dispatch_policy: queueDispatchPolicy },
+      delivery },
   };
   beforeWrite?.();
   const frozen = await freezeMessageSubmission({ workspaceKey: workspaceId, sessionId, threadId }, payload, composerScope);

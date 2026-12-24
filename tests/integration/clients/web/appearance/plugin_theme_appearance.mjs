@@ -585,6 +585,8 @@ try {
       return layout.gap;
     };
     await expect(queue).toBeVisible();
+    await expect(queue).toHaveAttribute('aria-expanded', 'true');
+    await queue.click();
     await paint();
     await page.mouse.move(page.viewportSize().width - 20, 55);
     await page.screenshot({ path: path.join(input.artifacts, 'alpine-composer-status.png') });
@@ -608,7 +610,8 @@ try {
   await choose(true);
   await paint();
   await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('border-radius', '20px');
-  await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
+  await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('color', 'rgb(16, 42, 57)');
+  await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('color', 'rgb(242, 248, 252)');
   await expect(page.locator('.part.titlebar')).toHaveCSS('backdrop-filter', 'none');
   assert.equal((await state()).chromeBlur, 'blur(3px) saturate(1.1)');
   const sidebarSlot = page.locator('.split-view-view').filter({ has: page.locator(':scope > .part.sidebar') });
@@ -631,7 +634,12 @@ try {
   await expect(page.locator('.part.activitybar')).toHaveCSS('background-image', 'none');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('backdrop-filter', 'blur(3px) saturate(1.2)');
   await expect(page.locator('.new-chat-input-area')).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
-  await expect(thread.locator('.chat-response-bubble').first()).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
+  await expect(thread.locator('.chat-user-bubble').first()).toHaveCSS('background-image', /linear-gradient\(.*0%.*50%.*100%\)/);
+  const firstReply = thread.locator('.chat-response-bubble').first();
+  await expect(firstReply).toHaveCSS('background-image', 'none');
+  await expect(firstReply).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(firstReply).toHaveCSS('border-width', '0px');
+  await expect(firstReply).toHaveCSS('backdrop-filter', 'none');
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
   const threadBackdrop = (await colorsAt(thread.locator('.native-thread-picker'))).backgrounds[0];
   assert.equal(threadBackdrop.backgroundImage, active.background, '会话标题与壁纸之间不应有额外的遮挡底面');

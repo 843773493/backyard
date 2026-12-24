@@ -53,7 +53,7 @@ async def test_hard_restart_preserves_queued_attachment_and_releases_only_stale_
         assert old_token.startswith("runtime:") and state == "active" and pending == 0 and availability == "available"
         response = await case.client.post(f"/api/v1/sessions/{session}/messages", json=with_message_run_operation_id({
             "message": {"content": "继续处理上轮附件"},
-            "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
+            "run": {"mode": "single_agent", "agent_id": "default", "delivery": "after_execution"},
         }))
         assert response.status_code == 200, response.text
         tail = response.json()["data"]

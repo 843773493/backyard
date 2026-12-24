@@ -97,23 +97,14 @@ async def test_thread_pending_reads_keep_exact_active_slot_and_session_controls(
     assert main.thread_id == main_thread
     assert main.active_job_id == jobs["msg_main_active"].job_id
     assert [(item.message_id, item.position) for item in main.requests] == [("msg_main_queued", 0)]
-    # 策略修改只返回目标 Thread；聚合读取不成为它的 CAS 依据。
     child = await service.list_pending(session_id, thread_id=child_thread)
-    with pytest.raises(ValueError, match="不属于目标 Thread"):
-        await service.update_pending_policy(session_id, "msg_child_queued", queue_dispatch_policy="after_execution_interrupt",
-            thread_id=main_thread, expected_thread_revision=main.thread_revision)
-    changed = await service.update_pending_policy(
-        session_id, "msg_child_queued", queue_dispatch_policy="after_execution_interrupt",
-        thread_id=child_thread, expected_thread_revision=child.thread_revision,
-    )
-    assert changed.thread_id == child_thread
-    assert [(item.message_id, item.queue_dispatch_policy) for item in changed.requests] == [
-        ("msg_child_queued", "after_execution_interrupt"),
-    ]
+    assert child.thread_id == child_thread
+    assert child.active_job_id == jobs["msg_child_active"].job_id
+    assert [(item.message_id, item.position) for item in child.requests] == [("msg_child_queued", 0)]
 
 
 @pytest.mark.asyncio
-async def test_pending_controls_policy_remove_without_reordering(job_service_factory,
+async def test_pending_reorder_and_remove_preserve_original_admissions(job_service_factory,
     monkeypatch, session_lifecycle_guard, tmp_path, session_bundle_factory,
     pending_input_owner, store_factory,
 ):
@@ -148,7 +139,7 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
 
     active = await accepted("active", "msg_active")
     queued = await accepted("queued", "msg_queued")
-    tail = await accepted("tail", "msg_tail", "after_execution_interrupt")
+    tail = await accepted("tail", "msg_tail")
     snapshot = await service.list_pending(session_id, thread_id=thread_id)
     assert [item.message_id for item in snapshot.requests] == ["msg_queued", "msg_tail"]
     assert [item.enqueue_sequence for item in snapshot.requests] == [2, 3]
@@ -158,19 +149,10 @@ async def test_pending_controls_policy_remove_without_reordering(job_service_fac
     assert summaries.active_job_id == active.job_id
     assert summaries.request_count == 2 and summaries.truncated is True
     assert [(item.message_id, item.thread_id) for item in summaries.requests] == [("msg_queued", thread_id)]
-    changed = await service.update_pending_policy(
-        session_id, "msg_tail", queue_dispatch_policy="after_execution_interrupt",
-        thread_id=thread_id, expected_thread_revision=snapshot.thread_revision,
-    )
-    assert [(item.message_id, item.content, item.queue_dispatch_policy) for item in changed.requests] == [
-        ("msg_queued", "queued", "after_execution"), ("msg_tail", "tail", "after_execution_interrupt"),
-    ]
-    exact = await service.list_pending(session_id, thread_id=thread_id)
     reordered = await service.reorder_pending(session_id, thread_id,
-        message_ids=("msg_tail", "msg_queued"), expected_thread_revision=exact.thread_revision)
+        message_ids=("msg_tail", "msg_queued"), expected_thread_revision=snapshot.thread_revision)
     assert [item.message_id for item in reordered.requests] == ["msg_tail", "msg_queued"]
     assert [item.enqueue_sequence for item in reordered.requests] == [3, 2]
-    assert [item.queue_dispatch_policy for item in reordered.requests] == ["after_execution_interrupt", "after_execution"]
     with saver._storage.storage.read_connection(session_id, thread_id, "") as connection:
         original = connection.execute("SELECT turn_id,turn_ordinal,root_input_item_id FROM turn_records ORDER BY turn_ordinal").fetchall()
     removed = await service.remove_pending(session_id, "msg_queued")
@@ -421,36 +403,6 @@ async def test_pending_request_uses_safe_display_content(job_service_factory,
 
 
 @pytest.mark.asyncio
-async def test_stale_policy_update_is_rejected(job_service_factory, monkeypatch, session_lifecycle_guard):
-    service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
-    session_id = "session_stale_policy"
-    await service.start_job(
-        session_id,
-        "active",
-        thread_id=f"thr_{session_id}",
-        message_id="msg_active",
-        message_created_at="2026-07-17T00:00:00+00:00",
-        message_metadata=_MODEL_PLAN_METADATA,
-    )
-    queued = await service.start_job(
-        session_id,
-        "queued",
-        thread_id=f"thr_{session_id}",
-        message_id="msg_queued",
-        message_created_at="2026-07-17T00:00:01+00:00",
-        message_metadata=_MODEL_PLAN_METADATA,
-    )
-
-    with pytest.raises(RuntimeError, match="快照已过期"):
-        await service.update_pending_policy(
-            session_id,
-            "msg_queued",
-            queue_dispatch_policy="after_execution_interrupt",
-            thread_id=f"thr_{session_id}", expected_thread_revision=(queued.queue_snapshot_version or 0) - 1,
-        )
-
-
-@pytest.mark.asyncio
 async def test_promoted_pending_head_exposes_no_waiting_reason(job_service_factory,
     monkeypatch, session_lifecycle_guard
 ):
@@ -590,7 +542,7 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
 async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
     reference = AttachmentRef(file_id="backyard://gateway/attachment/original/missing.txt")
     pending = SimpleNamespace(message_id="message", operation_id="operation", job_id=None,
-                              task_trigger=None, attachments=[reference])
+                              task_trigger=None, pending_steering=False, attachments=[reference])
     withdraw = AsyncMock(return_value={"message": "withdrawn"})
     queue = SimpleNamespace(
         snapshot=AsyncMock(return_value=SimpleNamespace(requests=[pending])),

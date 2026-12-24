@@ -281,14 +281,14 @@ async def test_public_pending_and_job_control_preserve_real_thread_owner(
             assert main_pending["requests"][0]["thread_id"] == main
 
             child_pending = await request("GET", base + f"/pending-requests?thread_id={child}")
-            changed = await request("PATCH", base + f"/pending-requests/{queued[child]['message_id']}/policy", json={
-                "queue_dispatch_policy": "after_execution_interrupt", "thread_id": child,
+            changed = await request("PUT", base + f"/threads/{child}/pending-requests/order", json={
+                "message_ids": [child_tail["message_id"], queued[child]["message_id"]],
                 "expected_thread_revision": child_pending["thread_revision"],
             })
             assert changed["thread_id"] == child
-            policies = {row["message_id"]: (row["thread_id"], row["queue_dispatch_policy"]) for row in changed["requests"]}
-            assert policies[queued[child]["message_id"]] == (child, "after_execution_interrupt")
-            assert queued[main]["message_id"] not in policies
+            assert [row["message_id"] for row in changed["requests"]] == [
+                child_tail["message_id"], queued[child]["message_id"],
+            ]
             removed = await request("DELETE", base + f"/pending-requests/{queued[main]['message_id']}")
             assert removed["thread_id"] == main and removed["requests"] == []
 

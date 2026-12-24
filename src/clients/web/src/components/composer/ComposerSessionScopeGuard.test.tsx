@@ -156,7 +156,7 @@ describe("Composer 会话作用域守卫：在途提交只回写发起它的会�
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, session, thread, listener) => {
       if (session === SESSION_A) listener.control?.({
         session_id: session, thread_id: thread, job_id: "job-a", execution_id: "execution-a", state: "running",
-        advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0,
+        advancement_paused: false, can_resume: false,
       });
     });
     const control = spyOn(executionApi, "controlThreadExecution").mockImplementation(() => new Promise((_resolve, fail) => { reject = fail; }));

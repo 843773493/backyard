@@ -1,3 +1,5 @@
+> 本文记录前置合同。新增引导按实际采用边界选择 Turn。 [现行 Thread 引导](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## MODIFIED Requirements
 
 ### Requirement: Steer 必须绑定精确且允许调整的活动执行

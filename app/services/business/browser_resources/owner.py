@@ -60,7 +60,10 @@ class BrowserResourceOwner(WorkspaceResourceOwner):
         return resolve_browser_capture(self.workspace_root, self.workspace_id, gateway_id, uri)
 
     def delete_capture(self, gateway_id: str, uri: str) -> None:
-        native_io_path(self.capture_download(gateway_id, uri).path).unlink()
+        capture = self.capture_download(gateway_id, uri)
+        if capture.media_type == "image/png":
+            raise ForbiddenError("工具截图由浏览器保留策略回收")
+        native_io_path(capture.path).unlink()
 
     async def changes(self) -> AsyncIterator[ResourceChanges]:
         self._runtime_observers += 1

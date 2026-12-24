@@ -1,3 +1,5 @@
+> 本前置变更中的精确 Steer 及普通队列回退由后继变更退役。继续沿用统一通信入口，由目标 Thread owner 决定采用。 [后继规范](../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)
+
 ## Why
 
 普通委派已经能创建独立的子 Thread 并把结果交回发起者，但 Thread 的创建、运行和停止仍依赖团队服务。模型的通用发送工具只能定位到 Session 的主 Thread，向指定子 Thread 通信要借用团队成员关系。

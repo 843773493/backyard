@@ -4,8 +4,6 @@ import { act, create, type ReactTestRenderer } from "react-test-renderer";
 import { useState } from "react";
 import { useRealtimeSocket } from "../../../../../../tests/harness/js/realtime-socket";
 import { createSessionTurnTimeline, type SessionTurnTimeline } from "../../state/session/turnTimeline";
-import type { TurnDetail } from "../../types/backend";
-import type { ExecutionSteerReceiptDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import type { AppState } from "../../types/frontend";
 import { INITIAL_APP_STATE } from "../app/appStateSeed";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -70,19 +68,7 @@ test("执行摘要消费实时队列；显式确认才补读，停用仅释放�
 });
 
 
-test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序不回退其它操作", async () => {
-  const receipt = (operation: string, status: string, revision: number): ExecutionSteerReceiptDTO => ({
-    session_id: "session", thread_id: "child", execution_id: "execution", job_id: "job", turn_id: "turn",
-    operation_id: operation, message_id: operation, item_id: `item-${operation}`, status, revision,
-    created_at: "2026-11-26T00:00:00Z",
-  });
-  const first = receipt("S1", "applied", 8), second = receipt("S2", "pending", 9);
-  const turn: TurnDetail = { turn_id: "turn", job_id: "job", session_id: "session", ordinal: 1, revision: 1,
-    status: "running", source_view_id: "view", source_view_revision: 1, root_logical_item_ordinal: 1,
-    items_view: "full", created_at: first.created_at, updated_at: first.created_at,
-    user_messages: [first, second].map(steer => ({ message_id: steer.message_id, content: steer.operation_id,
-      attachments: [], created_at: steer.created_at, steer })), final_response: "已展开正文" };
-  const timeline = { ...createSessionTurnTimeline(key), threadId: "child", turnsById: { turn }, orderedTurnIds: ["turn"] };
+test("待采用输入离开权威快照后刷新原 Turn，乱序快照不复活待发行", async () => {
   let stream!: ReadableStreamDefaultController<Uint8Array>;
   const refreshes: string[] = [];
   const publish = (event: string, data: unknown) => stream.enqueue(new TextEncoder().encode(
@@ -93,35 +79,25 @@ test("未曾观察 pending 的输入仍触发有界发现；单条回执乱序�
       { headers: { "Content-Type": "application/x-ndjson" } });
   });
   const onRefresh = async (turnId: string) => { refreshes.push(turnId); };
-  await act(async () => { renderer = create(<Probe timeline={timeline} onRefresh={onRefresh} />); });
-  await act(async () => {
-    publish("steer", { ...second, status: "applied", revision: 10 });
-    publish("steer", { ...first, status: "pending", revision: 7 });
-    publish("steer", second);
-  });
-  expect(state.turnTimelinesByThreadScope.get(key)?.turnsById.turn.user_messages?.map(input => input.steer?.status))
-    .toEqual(["applied", "applied"]);
+  await act(async () => { renderer = create(<Probe onRefresh={onRefresh} />); });
   const running = { session_id: "session", thread_id: "child", execution_id: "execution",
-    job_id: "job", turn_id: "turn", state: "running", advancement_paused: false, can_resume: false,
-    can_steer: true, pending_steers: [], steer_revision: 11 };
-  await act(async () => publish("control", running));
-  await until(() => refreshes.includes("turn"));
-  await act(async () => publish("steer", receipt("S3", "applied", running.steer_revision)));
+    job_id: "job", turn_id: "turn", state: "running", advancement_paused: false, can_resume: false };
+  const pending = { session_id: "session", thread_id: "child", active_job_id: "job", thread_revision: 5,
+    snapshot_version: 5, requests: [{
+      message_id: "msg_s1", operation_id: "op_s1", session_id: "session", thread_id: "child",
+      content: "等待合法边界", status: "queued", position: 0, enqueue_sequence: 1, snapshot_version: 5,
+      agent_id: "default", queue_dispatch_policy: "after_execution", pending_steering: true,
+      created_at: "2026-11-26T00:00:00Z", updated_at: "2026-11-26T00:00:00Z",
+      message_created_at: "2026-11-26T00:00:00Z", attachments: [], message_metadata: { updated_at: "2026-11-26T00:00:00Z" },
+      job_id: null, turn_id: null, execution_binding: null, gateway_id: null, request_id: null,
+    }] };
+  await act(async () => { publish("control", running); publish("pending", pending); });
+  await until(() => state.pendingConversations.get(key)?.some(row => row.pendingSteering) === true);
   expect(refreshes).toEqual(["turn"]);
-  expect(state.sessionExecutionSyncError).toBeNull();
-  expect(state.turnTimelinesByThreadScope.get(key)?.turnsById.turn).toMatchObject({ final_response: "已展开正文" });
-  expect(state.pendingConversations.get(key)?.[0]).toMatchObject({ turnId: "turn", executionId: "execution" });
-  await act(async () => publish("control", { ...running, steer_revision: 12 }));
+  const applied = { ...pending, requests: [], snapshot_version: 6, thread_revision: 6 };
+  await act(async () => { publish("pending", applied); publish("pending", pending); publish("pending", applied); });
   await until(() => refreshes.length === 2);
-  await act(async () => {
-    publish("control", { session_id: "session", thread_id: "child", state: "idle",
-      job_id: null, execution_id: null, turn_id: null, advancement_paused: false, can_resume: false,
-      can_steer: false, steer_unavailable_reason: "idle", pending_steers: [], steer_revision: 13 });
-    publish("pending", { session_id: "session", thread_id: "child",
-      active_job_id: null, requests: [], snapshot_version: 13 });
-  });
-  await until(() => state.pendingQueueVersions.get(key)?.get("child") === 13);
+  expect(state.pendingConversations.get(key)?.some(row => row.pendingSteering)).toBeFalsy();
   expect(state.sessionExecutionSyncError).toBeNull();
-  expect(state.activeJobIdsByThreadScope.has(key)).toBe(false);
   expect(refreshes).toEqual(["turn", "turn"]);
 });

@@ -48,7 +48,6 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import (
     get_backyard_home,
     get_session_path_resolver,
-    workspace_context,
 )
 from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
@@ -82,16 +81,11 @@ from app.gateway.secrets.vault import SecretVault
 from app.prompting import PromptSection, internal_message_factory
 from app.protocol.gateway_http import GATEWAY_ID_HEADER, NAVIGATION_ACTOR_HEADER
 from app.runtime.model_stream import configure_model_stream_from_environment
-from app.schemas.internal_v2.communication import CommunicationAcceptanceRequest
 from app.schemas.internal_v2.message_stream import (
     TranscriptHistoryVersionDTO,
     TranscriptSettledDTO,
 )
-from app.services.business.communication.admission import (
-    CollaborationDelivery,
-    CommunicationPayload,
-    DirectedDelivery,
-)
+from app.services.business.communication.admission import CommunicationPayload
 from app.services.business.runtime_reminder import (
     submit_execution_interruption_reminder,
     submit_runtime_reminder,
@@ -145,7 +139,6 @@ from app.testing.model_stream import (
     responses_frames,
 )
 from plugins.team import fanout_service
-from plugins.team.rules import communication_scope
 from plugins.team.tools import TEAM_TOOL_SPECS
 from tests.harness.python.developer_tools_gateway import (
     developer_tools_gateway_for_workspace,
@@ -711,204 +704,145 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("stage", ["reasoning", "text", "tool_arguments", "ready", "response", "finalizing", "provider_failure", "selection_omitted"])
-async def test_execution_steer_replaces_only_unfinished_model_response(
+@pytest.mark.parametrize("stage", ["sealed", "finalizing"])
+async def test_thread_steering_does_not_replace_sealed_model_request(
     source_case: RuntimeSourceCase, stage: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """公开消息／steer 入口、真实 Graph 和既有 HTTP 回放共同证明原执行继续。"""
     case = source_case
-    session_id = await create_session(case.client, "执行中补充")
+    session_id = await create_session(case.client, "引导保留已封存的请求")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
-    partial = ({"reasoning_content": "旧思考"} if stage == "reasoning" else
-               {"content": "旧正文"} if stage in {"text", "ready", "finalizing", "provider_failure", "selection_omitted"} else
-               _tool_reply("read_file", {"path": "README.md"}, "unadmitted-read") if stage == "response" else
-               {"tool_calls": [{"index": 0, "id": "unfinished-tool", "type": "function",
-                                "function": {"name": "read_file", "arguments": '{"path":'}}]})
-    planned = await case.plan(session_id, [partial] if stage == "provider_failure" else
-                              [partial, {"content": "已采用补充要求"}])
-    old_call = planned[0]
-    next_call = planned[1] if stage != "provider_failure" else None
-    boundary = "model.response_frame/1"
-    if stage == "reasoning":
-        from app.core.turn_execution_scope import AgentLoopControlCoordinator
-
-        async def wait_without_consuming_controls(instance, stop_event):
-            # 保持控制命令消费者不可用，验证模型不依赖它转发 steer 唤醒。
-            await stop_event.wait()
-
-        monkeypatch.setattr(AgentLoopControlCoordinator, "run", wait_without_consuming_controls)
-        registry = case.container.agent_execution_service.execution_scope_registry
-        lookup = registry.execution_scope
-        missed = False
-
-        def miss_scope_before_acceptance(*args):
-            # 模拟接收跨过 scope 登记，但让真实模型流保持打开。
-            nonlocal missed
-            if not missed:
-                missed = True
-                return None
-            return lookup(*args)
-
-        monkeypatch.setattr(registry, "execution_scope", miss_scope_before_acceptance)
-    if stage == "selection_omitted":
-        from app.domain.itemized.identity.refs import selection_ref_identity
-        from app.services.infrastructure.rollout_context.runtime.composer import (
-            ContextPlanComposer,
-        )
-
-        assemble = ContextPlanComposer.assembly
-
-        def omit_supplement(instance, *, plan, **kwargs):
-            # 经原 composer 的真实 omission 路径模拟预算处理丢失候选，不能标为 applied 或循环准备。
-            inputs = [ref for ref in plan.refs if ref.semantic_kind == "user_input"]
-            kwargs["omitted_ref_identities"] = tuple(selection_ref_identity(ref) for ref in inputs[1:])
-            return assemble(instance, plan=plan, **kwargs)
-
-        monkeypatch.setattr(ContextPlanComposer, "assembly", omit_supplement)
-    if stage in {"ready", "response"}:
+    first, followup = await case.plan(session_id, [{"content": "原回复完整保留"}, {"content": "处理新引导"}])
+    entered, release = asyncio.Event(), asyncio.Event()
+    if stage == "sealed":
         from app.agents.model_call_execution import ModelCallExecution
 
-        entered, release = asyncio.Event(), asyncio.Event()
-        method = "_aprepare" if stage == "ready" else "_ainvoke"
-        original = getattr(ModelCallExecution, method)
+        prepare = ModelCallExecution._aprepare
 
-        async def wait_after_original(instance, *args, **kwargs):
-            result = await original(instance, *args, **kwargs)
+        async def hold_first_request(instance, *args, **kwargs):
+            result = await prepare(instance, *args, **kwargs)
             if not entered.is_set():
                 entered.set()
-                await asyncio.wait_for(release.wait(), 20)
+                await asyncio.wait_for(release.wait(), 25)
             return result
 
-        monkeypatch.setattr(ModelCallExecution, method, wait_after_original)
-    elif stage == "finalizing":
+        monkeypatch.setattr(ModelCallExecution, "_aprepare", hold_first_request)
+    else:
         from threading import Event
 
         from app.services.orchestration.execution_step import runner
 
-        entered, release = Event(), Event()
+        loop = asyncio.get_running_loop()
+        release_finalization = Event()
+        entered_finalization = Event()
         finalize = runner.finalize_assistant_checkpoint
 
-        def wait_before_finalization(**kwargs):
-            if not entered.is_set():
-                entered.set()
-                assert release.wait(20), "等待补充输入后释放最终收尾"
+        def hold_first_finalization(**kwargs):
+            if not entered_finalization.is_set():
+                entered_finalization.set()
+                loop.call_soon_threadsafe(entered.set)
+                assert release_finalization.wait(25)
             return finalize(**kwargs)
 
-        monkeypatch.setattr(runner, "finalize_assistant_checkpoint", wait_before_finalization)
-    else:
-        case.control.arm(old_call, boundary)
-    accepted = await _send(case, session_id, "保留原始要求")
+        monkeypatch.setattr(runner, "finalize_assistant_checkpoint", hold_first_finalization)
     try:
-        if stage in {"ready", "response"}:
-            await asyncio.wait_for(entered.wait(), 20)
-        elif stage == "finalizing":
-            assert await asyncio.to_thread(entered.wait, 20)
-        else:
-            await asyncio.to_thread(case.control.acknowledged, old_call, boundary, 20)
-        if stage == "provider_failure":
-            next_call, = await case.plan(session_id, [{"content": "真实 HTTP 400 错误"}], status=400)
-        response = await case.client.get("/api/v1/jobs/control", params={"session_id": session_id, "thread_id": thread_id})
-        assert response.status_code == 200, response.text
-        control = response.json()["data"]
-        assert control["can_steer"]
-        execution_id = control["execution_id"]
-        path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/executions/{execution_id}/steer"
-        payload = {"operation_id": f"steer-{stage}", "message": {"content": "新增补充要求"}}
-        result = await case.client.post(path, json=payload)
-        assert result.status_code == 200, result.text
-        receipt = result.json()["data"]
-        assert receipt["turn_id"] == accepted["turn_id"] and receipt["job_id"] == accepted["job_id"]
-        assert result.headers["X-Request-ID"] == result.json()["request_id"]
-        queued = None
-        if stage == "text":
-            queued_response = await case.client.post(f"/api/v1/sessions/{session_id}/messages",
-                json=with_message_run_operation_id({"message": {"content": "等待整个执行打断"},
-                    "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution_interrupt"}}))
-            assert queued_response.status_code == 200, queued_response.text
-            queued = queued_response.json()["data"]
-        if stage in {"ready", "response", "finalizing"}:
-            release.set()
-        completed = await _job(case, accepted["job_id"], "failed" if stage in {"provider_failure", "selection_omitted"} else "completed")
-        if queued is not None:
-            waiting = await case.client.get(
-                f"/api/v1/sessions/{session_id}/threads/{thread_id}/message-submissions/{queued['operation_id']}",
-            )
-            received = waiting.raise_for_status().json()["data"]["accepted"]
-            assert received["message_id"] == queued["message_id"]
-            assert (received["disposition"], received["job_id"]) == ("queued", None)
-        if stage == "provider_failure":
-            assert "400" in completed["error_message"]
-        final = await case.client.get(f"{path}/{payload['operation_id']}")
-        assert final.status_code == 200, final.text
-        applied = final.json()["data"]
-        if stage == "selection_omitted":
-            assert applied["status"] == "not_applied" and applied["assembly_id"] is None
-            assert "canonical frame source 未被选入" in completed["error_message"]
-            assert not (case.model.artifacts / (next_call + ".json")).exists()
-            return
-        assert applied["status"] == "applied" and applied["model_call_id"] == next_call
-        assert receipt["after_model_call_id"] == applied["after_model_call_id"] == (
-            None if stage == "ready" else old_call
-        )
-        repeated = await case.client.post(path, json=payload)
-        assert repeated.json()["data"] == applied
-        wire = case.request(next_call)
-        text = _wire_text(wire["messages"])
-        assert "保留原始要求" in text and "新增补充要求" in text
-        assert ("旧正文" in text) is (stage == "finalizing")
-        assert "旧思考" not in text
-        assert completed["thread_id"] == thread_id
-        writer = await case.container.message_stream_store.open_existing(session_id=session_id,
-            thread_id=thread_id, turn_id=accepted["turn_id"], turn_stream_id=None)
-        stream_state = await case.container.message_stream_store.get_state(writer.turn_stream_id)
-        assert stream_state["stream_status"] == ("failed" if stage == "provider_failure" else "completed")
-        assert bool(stream_state.get("failure")) is (stage == "provider_failure")
-        expected_calls = ([] if stage == "ready" else
-            [(old_call, "accepted" if stage == "finalizing" else "interrupted")])
-        assert [(item["model_call_id"], item["outcome"]) for item in stream_state["model_calls"]] == [
-            *expected_calls, (next_call, "upstream_error" if stage == "provider_failure" else "accepted"),
-        ]
-        assert stream_state.get("tool_executions", []) == []
-        if stage == "ready":
-            assert not (case.model.artifacts / (old_call + ".json")).exists()
-            assert case.sql(session_id, thread_id,
-                "SELECT status,outcome FROM context_assemblies WHERE model_call_id=?", (old_call,)) == [
-                ("terminal", "interrupted"),
-            ]
-        history = await case.client.post(f"/api/v1/sessions/{session_id}/threads/{thread_id}/history",
-            json={"turn_ids": [accepted["turn_id"]], "include": ["user", "final_response"]})
-        assert history.status_code == 200, history.text
-        users = history.json()["data"]["items"][0]["user_messages"]
-        assert [(item["content"], item.get("steer", {}).get("status") if item.get("steer") else None) for item in users] == [
-            ("保留原始要求", None), ("新增补充要求", "applied"),
-        ]
-        assert users[1]["steer"]["item_id"] == receipt["item_id"]
-        assert users[1]["steer"]["after_model_call_id"] == receipt["after_model_call_id"]
-        assert users[1]["logical_item_ordinal"] > 0
-        if stage == "text":
-            saver = case.container.checkpointer
-            with session_thread_owner_scope(MutationIntentOwner(session_id, thread_id), langgraph_thread_id=thread_id):
-                config = build_checkpoint_config(thread_id)
-                checkpoint = saver.get_tuple(config)
-                saver.rewind(config, checkpoint_id=checkpoint.checkpoint["id"])
-                with saver._context_reader.open_snapshot(session_id, thread_id, "") as snapshot:
-                    selected = saver._storage.checkpoints.committed_context_items(snapshot, predecessor=None)
-                assert old_call not in {item.projection_identity.model_call_id for item in selected}
-        case.write_actual(f"execution-steer-{stage}", {"accepted": accepted, "receipt": receipt,
-            "applied": applied, "job": completed, "history": history.json()})
+        original = await _send(case, session_id, "原始要求")
+        await asyncio.wait_for(entered.wait(), 25)
+        if stage == "sealed":
+            assert not (case.model.artifacts / (first + ".json")).exists()
+        target = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
+        response = await case.client.post(f"{target}/messages", json={
+            "operation_id": "after-sealed", "message": {"content": "另一次准备才采用"},
+            "run": {"delivery": "start_or_steer_turn"},
+        })
+        accepted = response.raise_for_status().json()["data"]
+        assert accepted["disposition"] == "pending_steering"
+        assert accepted["job_id"] is accepted["execution_id"] is accepted["turn_id"] is None
+        release.set()
+        if stage == "finalizing":
+            release_finalization.set()
+        await _job(case, original["job_id"], "completed")
+        async with asyncio.timeout(25):
+            while True:
+                receipt = (await case.client.get(
+                    f"{target}/message-submissions/after-sealed",
+                )).raise_for_status().json()["data"]["accepted"]
+                if receipt["job_id"] is not None:
+                    break
+                await asyncio.sleep(0.05)
+        assert receipt["disposition"] == "opened" and receipt["turn_id"] != original["turn_id"]
+        await _job(case, receipt["job_id"], "completed")
+        assert "另一次准备才采用" not in _wire_text(case.request(first)["messages"])
+        assert "另一次准备才采用" in _wire_text(case.request(followup)["messages"])
+        assert "原回复完整保留" in _wire_text(case.request(followup)["messages"])
+        case.write_actual(f"thread-steering-preserves-{stage}", {"accepted": accepted, "receipt": receipt})
     finally:
-        if stage in {"ready", "response", "finalizing"}:
-            release.set()
-        else:
-            case.control.release(old_call, boundary)
+        release.set()
+        if stage == "finalizing":
+            release_finalization.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_thread_steering_keeps_an_already_claimed_ordinary_slot(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.agents.model_call_execution import ModelCallExecution
+
+    case = source_case
+    session = await create_session(case.client, "已领取的普通消息保有执行槽")
+    thread = await case.container.session_service.resolve_main_thread(session)
+    first, second = await case.plan(session, [{"content": "A 已回复"}, {"content": "B 与引导一并回复"}])
+    case.control.arm(first, "model.response_ready")
+    entered, release = asyncio.Event(), asyncio.Event()
+    prepare = ModelCallExecution._aprepare
+    preparations = 0
+
+    async def hold_second_request(instance, request):
+        nonlocal preparations
+        preparations += 1
+        if preparations == 2:
+            entered.set()
+            await asyncio.wait_for(release.wait(), 30)
+        return await prepare(instance, request)
+
+    monkeypatch.setattr(ModelCallExecution, "_aprepare", hold_second_request)
+    try:
+        a = await _send(case, session, "A 原执行")
+        await asyncio.to_thread(case.control.acknowledged, first, "model.response_ready")
+        b = await _send(case, session, "B 普通 FIFO")
+        assert b["disposition"] == "queued"
+        case.control.release(first, "model.response_ready")
+        await asyncio.wait_for(entered.wait(), 30)
+        path = f"/api/v1/sessions/{session}/threads/{thread}"
+        claimed = (await case.client.get(f"{path}/message-submissions/{b['operation_id']}")).raise_for_status().json()["data"]["accepted"]
+        assert claimed["disposition"] == "opened" and claimed["job_id"] != a["job_id"]
+        response = await case.client.post(f"{path}/messages", json={
+            "operation_id": "steer-after-ordinary-claim", "message": {"content": "C 跟随合法准备点"},
+            "run": {"delivery": "start_or_steer_turn"},
+        })
+        c = response.raise_for_status().json()["data"]
+        assert c["disposition"] == "pending_steering" and c["job_id"] is None
+        release.set()
+        await _job(case, claimed["job_id"])
+        adopted = (await case.client.get(f"{path}/message-submissions/{c['operation_id']}")).raise_for_status().json()["data"]["accepted"]
+        assert adopted["disposition"] == "applied" and adopted["execution_id"] == claimed["execution_id"]
+        assert adopted["assembly_id"] and adopted["turn_id"] == claimed["turn_id"]
+        assert "C 跟随合法准备点" not in _wire_text(case.request(first)["messages"])
+        wire = _wire_text(case.request(second)["messages"])
+        assert wire.index("B 普通 FIFO") < wire.index("C 跟随合法准备点")
+        assert case.sql(session, thread, "SELECT COUNT(*) FROM executions") == [(2,)]
+        case.write_actual("steering-preserves-claimed-slot", {"claimed": claimed, "adopted": adopted})
+    finally:
+        release.set()
+        case.control.release(first, "model.response_ready")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("control_action", [None, "pause", "interrupt"])
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True, "idle_compaction": "next_activity"}], indirect=True)
-async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeSourceCase, control_action: str | None) -> None:
+async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeSourceCase, control_action: str | None) -> None:
     case = source_case
-    session_id = await create_session(case.client, "整批工具后补充")
+    session_id = await create_session(case.client, "整批工具后引导")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
     fast = _tool_reply("read_file", {"path": "README.md"}, "fast-read")
     slow = _tool_reply("read_file", {"path": "README.md"}, "slow-read")
@@ -938,11 +872,13 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
         response = await case.client.get("/api/v1/jobs/control", params=params)
         assert response.status_code == 200, response.text
         execution_id = response.json()["data"]["execution_id"]
-        path = f"/api/v1/sessions/{session_id}/threads/{thread_id}/executions/{execution_id}/steer"
-        payload = {"operation_id": "batch-steer", "message": {"content": "必须等完整工具批次"}}
+        target = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
+        path = f"{target}/messages"
+        receipt_path = f"{target}/message-submissions/batch-steer"
+        payload = {"operation_id": "batch-steer", "message": {"content": "必须等完整工具批次"},
+                   "run": {"delivery": "start_or_steer_turn"}}
         result = await case.client.post(path, json=payload)
-        assert result.status_code == 200, result.text
-        assert result.json()["data"]["status"] == "pending"
+        assert result.raise_for_status().json()["data"]["disposition"] == "pending_steering"
         stopping = None
         if control_action == "interrupt":
             # 停止会排空正在提交的工具；先观察真实取消状态，再释放本测试的提交屏障。
@@ -961,8 +897,8 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
                 json={"action": control_action, "expected_execution_id": execution_id})
             assert stopped.status_code == 200, stopped.text
         if control_action != "interrupt":
-            pending = await case.client.get(path + "/batch-steer")
-            assert pending.json()["data"]["status"] == ("pending" if control_action is None else "not_applied")
+            pending = await case.client.get(receipt_path)
+            assert pending.raise_for_status().json()["data"]["accepted"]["disposition"] == "pending_steering"
         assert idle_boundary() is None
         assert not (case.model.artifacts / (following + ".json")).exists()
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
@@ -998,8 +934,8 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
         await _job(case, accepted["job_id"], "cancelled" if control_action == "interrupt" else "completed")
         if control_action != "interrupt":
             await _wait_until(lambda: idle_boundary() == accepted["job_id"])
-        final = (await case.client.get(path + "/batch-steer")).json()["data"]
-        assert final["status"] == ("applied" if control_action is None else "not_applied")
+        final = (await case.client.get(receipt_path)).raise_for_status().json()["data"]["accepted"]
+        assert final["disposition"] == ("not_applied" if control_action == "interrupt" else "applied")
         if control_action != "interrupt":
             messages = case.request(following)["messages"]
             wire_protocol = [
@@ -1021,11 +957,9 @@ async def test_execution_steer_waits_for_entire_tool_batch(source_case: RuntimeS
             assert [(kind, call_id) for _, kind, call_id in selected] == expected
             steer_positions = [index for index, message in enumerate(messages)
                                if _wire_text(message.get("content", "")) == "必须等完整工具批次"]
-            if control_action is None:
-                steer_position, = steer_positions
-                assert wire_protocol[-1][0] < steer_position
-            else:
-                assert steer_positions == []
+            steer_position, = steer_positions
+            assert wire_protocol[-1][0] < steer_position
+            if control_action == "pause":
                 assert recovered_protocol == expected
         case.write_actual(f"execution-steer-batch-{control_action}", {"accepted": accepted, "receipt": final})
     finally:
@@ -1307,13 +1241,12 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
     root_text = "请核对工作区使用说明。"
     steer_text = "补充：只核对构建步骤。"
     final_text = "构建步骤已完成核对。"
-    interrupted, tool, answer = await case.plan(session, [
-        {"content": "中断的正文不进入预测。"},
+    tool, answer = await case.plan(session, [
         _tool_reply("read_file", {"path": "README.md"}, "prediction-read"),
         {"content": final_text},
     ])
     phase = "model.response_frame/1"
-    case.control.arm(interrupted, phase)
+    case.control.arm(tool, phase)
     attachment = case.workspace / "prediction-attachment-only.txt"
     attachment.write_text("这个附件正文不进入预测", encoding="utf-8")
     try:
@@ -1322,27 +1255,27 @@ async def test_composer_prediction_source_uses_latest_turn_and_authoritative_fin
                 "message": {"content": root_text, "attachments": [{"file_id": attachment.name}]},
                 "run": {"mode": "single_agent", "agent_id": "default"},
             }))).raise_for_status().json()["data"]
-        await asyncio.to_thread(case.control.acknowledged, interrupted, phase, 20)
-        control = (await case.client.get("/api/v1/jobs/control", params={
-            "session_id": session, "thread_id": thread,
-        })).raise_for_status().json()["data"]
+        await asyncio.to_thread(case.control.acknowledged, tool, phase, 20)
+        operation_id = f"prediction-steer-{uuid4().hex}"
         receipt = (await case.client.post(
-            f"/api/v1/sessions/{session}/threads/{thread}/executions/{control['execution_id']}/steer",
-            json={"operation_id": f"prediction-steer-{uuid4().hex}", "message": {"content": steer_text}},
+            f"/api/v1/sessions/{session}/threads/{thread}/messages",
+            json={"operation_id": operation_id, "message": {"content": steer_text},
+                  "run": {"delivery": "start_or_steer_turn"}},
         )).raise_for_status().json()["data"]
-        await _composer_job(case, third)
+        assert receipt["disposition"] == "pending_steering"
     finally:
-        case.control.release(interrupted, phase)
+        case.control.release(tool, phase)
+    await _composer_job(case, third)
     assert case.request(tool)
     assert any(message["role"] == "tool" for message in case.request(answer)["messages"])
     source = history.read_composer_prediction_source(
-        session, thread, turn_id=receipt["turn_id"], job_id=third["job_id"],
+        session, thread, turn_id=third["turn_id"], job_id=third["job_id"],
     )
     assert source is not None
     assert [(field.name, field.text) for field in source.fields] == [
         ("question", steer_text), ("final_reply", final_text), ("previous_intent", root_text),
     ]
-    assert source.fields[0].item_id == receipt["item_id"]
+    assert source.fields[0].item_id == f'item-{receipt["message_id"]}'
 
     assert case.gateway_id is not None
     case.client.headers[GATEWAY_ID_HEADER] = case.gateway_id
@@ -2175,7 +2108,7 @@ async def test_idle_period_waits_for_successor_and_exact_submission_replay(
 
     payload = with_message_run_operation_id({
         "message": {"content": "等这一轮结束后处理。"},
-        "run": {"mode": "single_agent", "agent_id": "default", "queue_dispatch_policy": "after_execution"},
+        "run": {"mode": "single_agent", "agent_id": "default", "delivery": "after_execution"},
     })
     assert idle_boundary() is None
     if successor == "goal":
@@ -2335,7 +2268,7 @@ async def test_bundled_memory_agent_uses_skill_and_confirms_manual_write(source_
         "condition": {"type_id": "builtin.always", "version": "1"},
         "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "请核对工作区记录。"},
         "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": target,
-                   "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution"},
+                   "delivery_mode": "context_only"},
         "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"},
     }
     skill, write, read, history, list_tasks, schedule, final = await case.plan(session, [
@@ -3202,16 +3135,15 @@ async def test_member_uses_ordinary_thread_input_and_steer_while_paused(
         await asyncio.to_thread(case.control.acknowledged, tool, phase, 30)
         activity = (await case.client.get("/api/v1/jobs/control", params=params)).raise_for_status().json()["data"]
         execution_id = activity["execution_id"]
-        steer_path = f"{thread_path}/executions/{execution_id}/steer"
-        steer = {"operation_id": "user-member-steer", "message": {"content": "暂停前的补充"}}
+        steer_path = f"{thread_path}/messages"
+        steer = {"operation_id": "user-member-steer", "message": {"content": "暂停前的引导"},
+                 "run": {"delivery": "start_or_steer_turn"}}
         pending = (await case.client.post(steer_path, json=steer)).raise_for_status().json()["data"]
-        assert pending["status"] == "pending"
+        assert pending["disposition"] == "pending_steering"
         conflict = await case.client.post(steer_path, json={**steer, "message": {"content": "同身份不能改写正文"}})
         assert conflict.status_code == 409, conflict.text
         (await case.client.post("/api/v1/jobs/control", params=params,
                                json={"action": "pause", "expected_execution_id": execution_id})).raise_for_status()
-        rejected = await case.client.post(steer_path, json={**steer, "operation_id": "new-after-pause"})
-        assert rejected.status_code == 409, rejected.text
         text = "暂停期间直接发给成员 Thread 的用户输入"
         queued = (await case.client.post(f"{thread_path}/messages", json=with_message_run_operation_id({
             "message": {"content": text},
@@ -3229,17 +3161,21 @@ async def test_member_uses_ordinary_thread_input_and_steer_while_paused(
         async with asyncio.timeout(25):
             while (await case.client.get("/api/v1/jobs/control", params=params)).json()["data"]["state"] != "paused":
                 await asyncio.sleep(0.05)
-        receipt_url = f"{steer_path}/{steer['operation_id']}"
-        settled = (await case.client.get(receipt_url)).raise_for_status().json()["data"]
-        assert settled["status"] == "not_applied" and settled["execution_id"] == execution_id
+        receipt_url = f"{thread_path}/message-submissions/{steer['operation_id']}"
+        def accepted(response):
+            return response.raise_for_status().json()["data"]["accepted"]
+
+        assert accepted(await case.client.get(receipt_url))["disposition"] == "pending_steering"
         (await case.client.post("/api/v1/jobs/control", params=params,
                                json={"action": "resume", "expected_execution_id": execution_id})).raise_for_status()
         await _composer_job(case, running.json()["data"])
         await _composer_job(case, queued)
-        assert text not in _wire_text(case.request(resumed_call)["messages"])
+        resumed_wire = _wire_text(case.request(resumed_call)["messages"])
+        assert text not in resumed_wire and steer["message"]["content"] in resumed_wire
         adopted = case.request(queued_call)["messages"][-1]
         assert adopted == {"role": "user", "content": text}, adopted
-        assert (await case.client.get(receipt_url)).raise_for_status().json()["data"] == settled
+        settled = accepted(await case.client.get(receipt_url))
+        assert settled["disposition"] == "applied" and settled["execution_id"] == execution_id
         case.write_actual("member-thread-input", {"steer": settled, "queued": queued, "provider_input": adopted})
     finally:
         case.control.release(tool, phase)
@@ -3577,173 +3513,81 @@ async def test_session_delete_settles_team_fanout_without_waiting_for_worker(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
-async def test_team_controls_share_steer_and_check_membership_at_interrupt_commit(
-    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("revoke_membership", [False, True])
+async def test_team_steering_adopts_after_tool_batch_in_same_execution(
+    source_case: RuntimeSourceCase, revoke_membership: bool,
 ) -> None:
     case = source_case
     assert case.gateway_id is not None
     case.client.headers["X-Backyard-Gateway-Id"] = case.gateway_id
-    parent, member, intent = await _team_child(case)
-    session, main_thread, child = intent.session_id, parent["thread_id"], member["thread_id"]
+    _, member, intent = await _team_child(case)
+    session, child = intent.session_id, member["thread_id"]
     with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
         ((team_id, _),) = owner.control_store.collaboration_boards()
-
-    original_read_wakeups = SessionControlStore.collaboration_pending_wakeups
-
-    def read_authorized_wakeups(store, team, thread, *, limit, connection=None):
-        # 成员被重新登记时，待派发摘要不能借另一份快照绕过原活动读取资格。
-        assert connection is store.connection and connection.in_transaction
-        return original_read_wakeups(store, team, thread, limit=limit, connection=connection)
-
-    monkeypatch.setattr(SessionControlStore, "collaboration_pending_wakeups", read_authorized_wakeups)
 
     child_call, = await case.plan(session, [
         _tool_reply("read_file", {"path": "README.md"}, "assigned-read"),
     ], thread_id=child)
     held_tool = child_call + ":tool-call:assigned-read"
     tool_phase = "canonical.tool_result.before_commit"
-    model_phase = "model.response_ready"
     case.control.arm(held_tool, tool_phase)
-    final_child_call = None
-    release_interrupt = asyncio.Event()
-    interrupt_reached = asyncio.get_running_loop().create_future()
-    communication = case.container.session_communication_service
-    interrupt = communication._interrupt
-    original_interrupt = interrupt.interrupt
-
-    async def wait_before_interrupt(*args, **kwargs):
-        if kwargs.get("collaboration_source") is not None:
-            interrupt_reached.set_result(kwargs["collaboration_source"]["communication_id"])
-            await release_interrupt.wait()
-        return await original_interrupt(*args, **kwargs)
-
-    monkeypatch.setattr(interrupt, "interrupt", wait_before_interrupt)
-    assign_call, _ = await case.plan(session, [
-        _team_tool_reply("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "phase": "test",
-                    "title": "团队控制验收", "description": "检查真实的任务绑定和控制资格"}, "assign-control"),
-        {"content": "已分派"},
-    ])
     try:
-        assigned_job = await _send(case, session, "分派测试工作")
-        await _composer_job(case, assigned_job)
-        assigned = case.tool_result(assign_call + ":tool-call:assign-control")
-        task_id = assigned["task"]["task_id"]
-        child_job_id = assigned["dispatched_job_id"]
+        task_id = None
+        if revoke_membership:
+            # 团队任务未结算时不允许离开。验证撤权用成员自己的普通 Thread 执行。
+            response = await case.client.post(f"/api/v1/sessions/{session}/threads/{child}/messages", json={
+                "operation_id": "team-revoke-active-thread", "message": {"content": "独立检查文件"}, "run": {},
+            })
+            child_job_id = response.raise_for_status().json()["data"]["job_id"]
+        else:
+            assign_call, _ = await case.plan(session, [
+                _team_tool_reply("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "phase": "test",
+                    "title": "团队控制验收", "description": "检查真实的任务绑定和控制资格"}, "assign-control"),
+                {"content": "已分派"},
+            ])
+            await _composer_job(case, await _send(case, session, "分派测试工作"))
+            assigned = case.tool_result(assign_call + ":tool-call:assign-control")
+            task_id = assigned["task"]["task_id"]
+            child_job_id = assigned["dispatched_job_id"]
         await asyncio.to_thread(case.control.acknowledged, held_tool, tool_phase, 30)
         execution_id, = case.sql(session, child, "SELECT execution_id FROM executions WHERE job_id=?", (child_job_id,))[0]
-        target = {"team_id": team_id, "task_id": task_id}
-        inspect_call, steer_call, queue_call, _ = await case.plan(session, [
-            _tool_reply("inspect_thread_activity", target, "inspect-assignment"),
-            _tool_reply("send_message_to_thread", {"team_id": team_id, "target_thread_id": child, "delivery": "steer",
-                        "content": "团队补充沿当前工具批次交付"}, "steer-assignment"),
-            _tool_reply("send_message_to_thread", {"team_id": team_id, "target_thread_id": child, "delivery": "queue",
-                        "content": "用于验证撤回资格的排队输入"}, "queue-team-message"),
-            {"content": "已交付补充"},
+        valid_text = "当前团队登记下的引导"
+        steer_call, _ = await case.plan(session, [
+            _tool_reply("send_message_to_thread", {
+                "team_id": team_id, "target_thread_id": child,
+                "delivery": "start_or_steer_turn", "content": valid_text,
+            }, "first-steering"),
+            {"content": "已发出引导"},
         ])
-        steering_job = await _send(case, session, "读取后向原团队执行补充")
-        await _composer_job(case, steering_job)
-        activity = case.tool_result(inspect_call + ":tool-call:inspect-assignment")
-        steer = case.tool_result(steer_call + ":tool-call:steer-assignment")
-        assert activity["can_steer"] and activity["execution"]["execution_id"] == execution_id
-        assert activity["team_id"] == team_id and activity["task"]["thread_id"] == child
-        assert activity["background_wakeups"]["team"] == []
-        assert steer["delivery"] == "steer" and steer["targeted_execution_id"] == execution_id
-        queued_id = case.tool_result(queue_call + ":tool-call:queue-team-message")["communication_id"]
+        await _composer_job(case, await _send(case, session, "引导成员在工具收尾后检查"))
+        receipt = case.tool_result(f"{steer_call}:tool-call:first-steering")
+        assert receipt["delivery"] == "start_or_steer_turn", receipt
         with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
-            await _wait_until(lambda: owner.control_store.get_communication_inbox(queued_id).state == "execution_bound")
+            inbox = owner.control_store.get_communication_inbox(receipt["communication_id"])
+            await _wait_until(lambda: case.container.checkpointer.composer_queue_receipt(
+                session, child, inbox.admission_id,
+            ) is not None)
+        assert not any(event["operation_id"] == held_tool and event["phase"] == "test.tool_result.committed"
+                       for event in case.control.events)
+        if revoke_membership:
+            for action in ("leave", "join"):
+                changed = await case.client.post(f"/api/v1/sessions/{session}/teams/{team_id}/members/{child}/{action}")
+                assert changed.status_code == 200, changed.text
         final_child_call, = await case.plan(session, [{"content": "原任务正常结束"}], thread_id=child)
-        case.control.arm(final_child_call, model_phase)
         case.control.release(held_tool, tool_phase)
-        await asyncio.to_thread(case.control.acknowledged, final_child_call, model_phase, 25)
-        wire = _wire_text(case.request(final_child_call)["messages"])
-        assert "团队补充沿当前工具批次交付" in wire and "assigned-read" in wire
-
-        # 当前工具不创建打断发送；直接冻结一条原受理记录验证其结算。
-        gateway_token = set_current_gateway_id(case.gateway_id)
-        try:
-            sender = communication.source_address(session, main_thread)
-            target_address = communication.source_address(session, child)
-            with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
-                scope = communication_scope(owner.control_store, sender, target_address, team_id)
-            with workspace_context(case.container.workspace_id, case.workspace, session_catalog=case.container.session_catalog):
-                historical = await communication._accept(CommunicationAcceptanceRequest(
-                    communication_id=f"comm_{uuid4().hex}", source=sender, target=target_address,
-                    payload=CommunicationPayload("已撤权，不可进入目标"), request_id=uuid4().hex,
-                ), CollaborationDelivery(directed=DirectedDelivery("interrupt_then_send", execution_id, None), team=scope))
-        finally:
-            reset_current_gateway_id(gateway_token)
-        settle_call, _ = await case.plan(session, [
-            _team_tool_reply("update_team_task", {**target, "status": "failed",
-                        "summary": "等待打断提交期间，协调者提前结清原任务"}, "settle-assignment"),
-            {"content": "原团队任务已结算"},
-        ])
-        command = await _send(case, session, "受理后撤销原登记")
-        communication_id = await asyncio.wait_for(interrupt_reached, 20)
-        settlement = settle_call + ":tool-call:settle-assignment"
-        # 只等撤权的提交事实；原打断仍被本用例挂起，不要求整轮先结束。
-        await _wait_until(lambda: any(event["phase"] == "test.tool_result.committed"
-                                     and event["operation_id"] == settlement for event in case.control.events))
-        result = case.tool_result(settlement)
-        assert result["task"]["status"] == "failed"
-        withdraw_ready, release_withdraw = asyncio.Event(), asyncio.Event()
-        original_withdraw = communication._withdraw_one
-
-        async def wait_before_withdraw(*args, **kwargs):
-            withdraw_ready.set()
-            await release_withdraw.wait()
-            return await original_withdraw(*args, **kwargs)
-
-        monkeypatch.setattr(communication, "_withdraw_one", wait_before_withdraw)
-        gateway_token = set_current_gateway_id(case.gateway_id)
-        try:
-            receipt = await communication.inspect_team(
-                session_id=session, thread_id=main_thread, team_id=team_id, target_thread_id=None,
-                task_id=None, communication_id=queued_id,
-            )
-            assert receipt["communication_id"] == queued_id and receipt["delivery"] == "queue"
-            child_uri = thread_resource_uri(case.container.workspace_id, session, child, gateway_authority=case.gateway_id)
-            activity = await communication.inspect_team(
-                session_id=session, thread_id=main_thread, team_id=team_id, target_thread_id=None, target_thread_uri=child_uri,
-                task_id=task_id, communication_id=None,
-            )
-            assert activity["task"]["status"] == "failed"
-            assert activity["execution"]["execution_id"] == execution_id and activity["can_steer"]
-            withdraw_args = {"session_id": session, "thread_id": main_thread, "communication_id": queued_id,
-                             "team_id": team_id}
-            pending_withdrawal = asyncio.create_task(communication.withdraw(**withdraw_args))
-            try:
-                await asyncio.wait_for(withdraw_ready.wait(), 15)
-                for action in ("leave", "join"):
-                    changed = await case.client.post(f"/api/v1/sessions/{session}/teams/{team_id}/members/{child}/{action}")
-                    assert changed.status_code == 200, changed.text
-            finally:
-                release_withdraw.set()
-            with pytest.raises(ClientStateConflictError, match="团队登记身份已改变"):
-                await asyncio.wait_for(pending_withdrawal, 30)
-            with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
-                assert owner.control_store.get_communication_inbox(queued_id).terminal_outcome is None
-            withdrawal = await communication.withdraw(**withdraw_args, target_thread_uri=child_uri)
-            assert withdrawal["outcome"] == "withdrawn", withdrawal
-        finally:
-            reset_current_gateway_id(gateway_token)
-        release_interrupt.set()
-        with case.container.thread_initial_execution_service._factory.for_owner_session(session) as owner:
-            store = owner.control_store
-            await _wait_until(lambda: store.get_communication_inbox(communication_id).terminal_outcome is not None)
-            settled = store.get_communication_inbox(communication_id)
-            assert settled.terminal_outcome == "interrupt-target-expired"
-        case.control.release(final_child_call, model_phase)
-        await _composer_job(case, command)
         await _job(case, child_job_id)
-        assert historical.communication_id == communication_id
-        case.write_actual("team-exact-control", {"activity": activity, "steer": steer, "withdrawal": withdrawal,
-                                                "interrupt": historical.model_dump(mode="json"),
-                                                "outcome": settled.terminal_outcome})
+        wire = _wire_text(case.request(final_child_call)["messages"])
+        assert "assigned-read" in wire
+        assert (valid_text in wire) is not revoke_membership
+        def current_receipt():
+            return case.container.checkpointer.composer_queue_receipt(session, child, inbox.admission_id)
+        expected = "withdrawn" if revoke_membership else "applied"
+        await _wait_until(lambda: current_receipt().disposition == expected)
+        settled = current_receipt()
+        assert settled.execution_id == (None if revoke_membership else execution_id)
+        case.write_actual("team-thread-steering", {"receipt": receipt, "execution_id": execution_id, "task_id": task_id})
     finally:
-        release_interrupt.set()
         case.control.release(held_tool, tool_phase)
-        if final_child_call is not None:
-            case.control.release(final_child_call, model_phase)
 
 
 @pytest.mark.asyncio

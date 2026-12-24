@@ -54,7 +54,6 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
     ComposerPendingRecord,
     ComposerQueueInput,
     ExecutionQueueInput,
@@ -71,7 +70,7 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.message import AttachmentRef, ExecutionSteerReceiptDTO
+from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
     PendingRequestDTO,
     PendingRequestListDTO,
@@ -903,9 +902,8 @@ class JobService:
     def stream_thread_control(
         self, session_id: str, thread_id: str, *,
         admit: Callable[[], AbstractAsyncContextManager[None]],
-        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
     ) -> AsyncIterator[ThreadControlFrame]:
-        return self._control_service.changes(session_id, thread_id, admit=admit, read_receipt=read_receipt)
+        return self._control_service.changes(session_id, thread_id, admit=admit)
 
     @asynccontextmanager
     async def _execution_write_admission(self, session_id: str, thread_id: str) -> AsyncIterator[None]:
@@ -955,32 +953,6 @@ class JobService:
             session_id, limit=limit, thread_id=thread_id,
         )
 
-    async def update_pending_policy(
-        self,
-        session_id: str,
-        message_id: str,
-        *,
-        queue_dispatch_policy: ComposerDelivery,
-        thread_id: str,
-        expected_thread_revision: int,
-    ) -> PendingRequestListDTO:
-        async def update_prepared() -> PendingRequestListDTO:
-            loaded = await self._refresh_pending(session_id)
-            async with self._queue_write_admission(session_id, thread_id=thread_id):
-                target = await self._pending_requests.update_policy(
-                    session_id,
-                    message_id,
-                    queue_dispatch_policy=queue_dispatch_policy,
-                    thread_id=thread_id,
-                    expected_thread_revision=expected_thread_revision,
-                )
-            await self._dispatch_loaded_pending(session_id, loaded, thread_id=target)
-            snapshot = await self._pending_requests.list(session_id, thread_id=target)
-            await self._publish_pending(snapshot, "pending_policy_updated")
-            return snapshot
-
-        return await self.run_session_preparation(session_id, update_prepared, thread_id=thread_id)
-
     async def withdraw_collaboration_job(
         self, record: ExecutionQueueRecord, *, reason: str = "withdrawn",
         message: str | None = None, authorize: Callable[[], None] | None = None,
@@ -1011,9 +983,7 @@ class JobService:
                 self._pending_queue.remove(session_id, job_id)
             job = self._jobs.get(job_id)
             if job is not None and not self._is_terminal_status(job.status):
-                transition_job_status(job, JobStatus.cancelled, error_message=message or (
-                    "原发送 Thread 已撤回协作消息" if reason == "withdrawn" else "原执行不再满足打断后的发送条件"
-                ))
+                transition_job_status(job, JobStatus.cancelled, error_message=message or "原发送 Thread 已撤回协作消息")
             self._control_service.notify_changed(session_id, thread_id)
         await self._dispatch_next_queued_execution(session_id, thread_id=thread_id)
         return True
@@ -2366,6 +2336,8 @@ class JobService:
                             refreshed = await queue.composer_head(session_id, thread_id)
                             if refreshed is None or refreshed.operation_id != composer_head.operation_id:
                                 continue
+                            # 来源暂不可采用时，由插件恢复或配置提交唤醒原队首。
+                            self._deferred_dispatches.add(key)
                             return False
                         try:
                             claimed = claim.record
@@ -2409,8 +2381,7 @@ class JobService:
                         candidate.queue_record, completed_execution_id=completed_execution_id,
                     )
                     if candidate.queue_claim is None:
-                        waiting_reason = ("等待执行打断完成" if head.queue_dispatch_policy == "after_execution_interrupt"
-                                          else "等待当前执行结束")
+                        waiting_reason = "等待当前执行结束"
                         if head.waiting_reason != waiting_reason:
                             head.waiting_reason = waiting_reason
                             self._control_service.notify_changed(session_id, thread_id)

@@ -10,10 +10,17 @@ from langchain_core.tools import BaseTool, tool
 from app.agents.tool_invocation_context import ToolInvocationContext
 from app.core.exceptions import ForbiddenError
 from app.core.execution_identity import require_current_gateway_id
-from app.core.resource_uri import file_uri_child, parse_resource_uri
+from app.core.resource_uri import (
+    ParsedResourceUri,
+    file_uri_child,
+    parse_resource_uri,
+    resource_display_uri,
+)
 from app.schemas.internal_v2.session_navigation.operations import validate_operation_id
 from app.schemas.internal_v2.workspace_file_operations import (
+    WorkspaceDirectoryKeyDTO,
     WorkspaceFileMutationIntentDTO,
+    WorkspaceFileOperationReceiptDTO,
 )
 from app.schemas.internal_v2.workspace_file_transfers import (
     WorkspaceServerTransferStart,
@@ -62,6 +69,37 @@ def create_workspace_file_transfer_tool(
         permission = "read" if action in {"status", "request_download"} else "write"
         require_access(target, permission)
 
+        def target_file(uri: str) -> ParsedResourceUri:
+            parsed = parse_resource_uri(uri, local_gateway_id=addressed.gateway_authority)
+            if (parsed.scope, parsed.scope_id, parsed.kind, parsed.gateway_authority) != (
+                "workspace", addressed.scope_id, "files", None,
+            ):
+                raise ForbiddenError("传输回执指向目标工作区以外的文件")
+            return parsed
+
+        def qualify(uri: str) -> str:
+            parsed = target_file(uri)
+            return resource_display_uri(
+                scope=parsed.scope, scope_id=parsed.scope_id, kind=parsed.kind,
+                tail_segments=parsed.tail_segments, gateway_authority=addressed.gateway_authority,
+            )
+
+        def directory_key(key: WorkspaceDirectoryKeyDTO) -> WorkspaceDirectoryKeyDTO:
+            return key.model_copy(update={"root": qualify(key.root), "path": qualify(key.path)})
+
+        def receipt_result(receipt: WorkspaceFileOperationReceiptDTO) -> dict:
+            return receipt.model_copy(update={
+                "created_path": qualify(receipt.created_path) if receipt.created_path is not None else None,
+                "items": [item.model_copy(update={"path": qualify(item.path)}) for item in receipt.items],
+                "directories": [item.model_copy(update={"directory_key": directory_key(item.directory_key)})
+                                for item in receipt.directories],
+                "snapshots": [item.model_copy(update={
+                    "root_path": qualify(item.root_path), "path": qualify(item.path),
+                    "directory_key": directory_key(item.directory_key),
+                    "items": [entry.model_copy(update={"path": qualify(entry.path)}) for entry in item.items],
+                }) for item in receipt.snapshots],
+            }).model_dump(mode="json")
+
         async with sender.client(addressed.gateway_authority, addressed.scope_id, request_id) as client:
             if action == "request_download":
                 response = await client.get("/api/v1/workspace/files/download", params={
@@ -69,7 +107,7 @@ def create_workspace_file_transfer_tool(
                 })
                 response.raise_for_status()
                 return {"state": "awaiting_user_confirmation", "download": {
-                    "path": unqualified, "name": addressed.tail_segments[-1],
+                    "path": addressed.display_uri, "name": addressed.tail_segments[-1],
                     "gateway_id": addressed.gateway_authority, "workspace_id": addressed.scope_id,
                 }}
             if action == "start":
@@ -97,13 +135,19 @@ def create_workspace_file_transfer_tool(
                 for relative in [*(value["path"] for value in details["files"]), *details["empty_directories"]]:
                     require_access(file_uri_child(target, *relative.split("/")), permission)
                 if action == "status":
-                    return {**details["receipt"], "pause_requested": details["pause_requested"]}
+                    receipt = receipt_result(WorkspaceFileOperationReceiptDTO.model_validate(details["receipt"]))
+                    # 消费 details 的轻量回执，保持按操作查询的输出范围。
+                    return {**{key: receipt[key] for key in details["receipt"]},
+                            "pause_requested": details["pause_requested"]}
                 if action in {"pause", "cancel"}:
-                    return await sender.request(client, route + "/" + action)
+                    receipt = await sender.request(client, route + "/" + action)
+                    return receipt_result(WorkspaceFileOperationReceiptDTO.model_validate(receipt))
                 if details["server_source"] is None:
                     raise ValueError("浏览器上传必须由持有原文件的客户端继续")
-                if action == "retry" and retry_path is None:
-                    raise ValueError("重试需要提供原传输未发布条目的 retry_path")
+                if action == "retry":
+                    if retry_path is None:
+                        raise ValueError("重试需要提供原传输未发布条目的 retry_path")
+                    retry_path = target_file(retry_path).display_uri
                 payload = WorkspaceServerTransferStart(
                     source_uri=details["server_source"], target_gateway=addressed.gateway_authority,
                     client_id=details["client_id"], intent=details["intent"], resume=True,
@@ -112,6 +156,6 @@ def create_workspace_file_transfer_tool(
         receipt = await sender.begin(payload, local_gateway=local, request_id=request_id,
                                      authorize_read=lambda uri: require_access(uri, "read"),
                                      authorize_write=lambda uri: require_access(uri, "write"))
-        return receipt.model_dump(mode="json")
+        return receipt_result(receipt)
 
     return workspace_file_transfer

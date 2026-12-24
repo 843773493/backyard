@@ -16,7 +16,7 @@
 - `session_history.py` 协调 catalog／control／rollout／Trace 候选，复用原 journal、CAS、备份和 Workspace ownership；丢弃计数及来源 SHA 写入迁移报告。显式恢复用 `uv run python -m configs.maintenance.session_history --workspace <绝对路径> --restore`，并沿用原操作的选项（如 `--archive`）定位同一个 journal。已回退的记录保留原方向。
 - 固定实验来源的显式离线目标为 catalog v12、control v20、rollout v28 和 Trace SQLite v3。缺少到当前结构的完整链时，显式预检报告不兼容，普通启动可保留不兼容工作区的原件并让该 Workspace 拒绝就绪。固定来源的显式离线转换及原备份恢复仍由原入口提供。
 - 受支持且无需取舍的迁移由生命周期自动触发，显式命令保留预检、选择及恢复用途；两者复用原资源 owner 的写入与并发合同，不维护两套实现。
-- Rollout v40／v41／v42／v43／v82 首次历史访问由原 owner 持 Thread 独占锁调用本模块，在单一候选上合并既有转换步骤。显式会话命名、提示和 `--rollout-storage` 沿各原计划执行；已经开始的工作区迁移由启动入口按原记录收尾。
+- Rollout v40／v41／v42／v43／v82／v84 首次历史访问由原 owner 持 Thread 独占锁调用本模块，在单一候选上合并既有转换步骤。显式会话命名、提示和 `--rollout-storage` 沿各原计划执行；已经开始的工作区迁移由启动入口按原记录收尾。
 - 缺少来源证据或发现冲突时明确失败；不猜测来源、不静默择一。
 - `session_history --queue-dispatch` 仅处理用户明确授权的 dev control v20／rollout v34，复用本模块的 ownership、备份、候选和 CAS 发布；使用独立的原格式 journal，避免覆盖更早的历史转换回执。它不接入自动启动迁移，`--restore` 沿同一入口恢复。
 - `session_history --thread-selection` 处理已核验的 dev catalog v13 和 control v22 主 Thread 来源。先生成并校验控制库候选，再发布移除 Session 选择字段后的 catalog。复用原维护入口的停写、备份、发布和恢复。

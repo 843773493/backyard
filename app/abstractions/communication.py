@@ -16,7 +16,6 @@ from app.schemas.internal_v2.session_context import (
 )
 from app.services.business.communication.admission import (
     CommunicationPayload,
-    DirectedDelivery,
 )
 from app.services.business.communication.wait import WaitSelector, WaitUntil
 
@@ -44,7 +43,7 @@ class SessionCommunicationProtocol(Protocol):
     async def send(
         self, *, session_id: str, thread_id: str, send_operation_id: str,
         target_thread_id: str | None = None, target_thread_uri: str | None = None,
-        payload: CommunicationPayload, directed: DirectedDelivery | None = None,
+        payload: CommunicationPayload, start_or_steer_turn: bool = False,
         mailbox: bool = False, team_id: str | None = None,
         source_execution: ExecutionAdmission | None = None,
     ) -> CommunicationReceipt: ...

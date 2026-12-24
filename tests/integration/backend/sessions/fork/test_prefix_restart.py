@@ -113,7 +113,7 @@ async def test_public_prefix_hard_restart_reuses_capture_after_source_advances(
                 "condition": {"type_id": "builtin.always", "version": "1"},
                 "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "重启后恢复原任务配置"},
                 "action": {"type_id": "builtin.runtime_source", "version": "1",
-                           "delivery_mode": "context_only", "queue_dispatch_policy": "after_execution",
+                           "delivery_mode": "context_only",
                            "target_uri": point["source_uri"]},
             },
         })

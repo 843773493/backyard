@@ -5,12 +5,12 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
-from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager, closing
-from dataclasses import asdict, replace
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, closing, contextmanager
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from functools import partial
-from typing import TYPE_CHECKING, Literal, Protocol, cast
+from typing import TYPE_CHECKING, Protocol
 
 from backyard_plugin_sdk.request_context import (
     require_current_request_id,
@@ -43,10 +43,8 @@ from app.core.session_lifecycle_gate import (
 )
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import ExecutionAdmission
-from app.domain.itemized.execution_queue import InterruptDependency
-from app.domain.itemized.execution_steering import (
-    SteerConflictError,
-    SteerTargetExpiredError,
+from app.domain.itemized.execution_queue import (
+    ComposerQueueReceipt,
 )
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.communication import (
@@ -58,7 +56,6 @@ from app.schemas.internal_v2.communication import (
     ThreadActivityRequest,
     WithdrawMode,
 )
-from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextReadResultDTO,
@@ -73,7 +70,6 @@ from app.services.business.communication.admission import (
     CollaborationDelivery,
     CommunicationPayload,
     CommunicationSendRequest,
-    DirectedDelivery,
 )
 from app.services.business.communication.errors import (
     CommunicationContractError,
@@ -90,7 +86,6 @@ from app.services.business.job.service import JobService
 from app.services.business.session_context_query.workspace import (
     SessionContextQueryService,
 )
-from app.services.business.session_interrupt_service import SessionInterruptService
 from app.services.business.session_service import SessionService
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
@@ -115,7 +110,6 @@ from app.services.orchestration.delegated_result_delivery import (
     explicit_report_operation,
 )
 from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
-from app.services.orchestration.session_messages import SessionMessageOrchestrator
 
 if TYPE_CHECKING:
     from sqlite3 import Connection
@@ -136,11 +130,6 @@ class TeamCommunicationPolicy(Protocol):
 
     def communication_message_context(self, team: TeamCommunicationScope) -> tuple[str, dict[str, object]]: ...
 
-    def require_directed_execution(
-        self, team: TeamCommunicationScope, already_accepted: Callable[[], bool],
-        read_turn: Callable[[], str | None],
-    ) -> None: ...
-
     def read_communication_activity(
         self, store: SessionControlStore, source: GlobalThreadAddress, team_id: str,
         thread_id: str | None, task_id: str | None, *, wakeup_limit: int | None,
@@ -158,12 +147,14 @@ class TeamCommunicationPolicy(Protocol):
 
 
 logger = logging.getLogger(__name__)
-_DELIVERY = TypeAdapter(CollaborationDelivery)
+@dataclass(frozen=True, slots=True)
+class _StoredDelivery(CollaborationDelivery):
+    # 已结算历史保留原预像；当前提交不构造此字段。
+    directed: dict[str, object] | None = None
+
+
+_DELIVERY = TypeAdapter(_StoredDelivery)
 _THREAD_ACTIVITY_LIMIT = 20
-
-
-def _interrupt_command_id(admission_id: str) -> str:
-    return "intr_" + hashlib.sha256(admission_id.encode()).hexdigest()[:32]
 
 
 def _communication_id(operation_id: str) -> str:
@@ -175,19 +166,19 @@ class SessionCommunicationService:
         self, *, sessions: SessionService, saver: RolloutCheckpointSaver,
         dispatcher: RuntimeSourceDispatcher, transport: GatewayCommunicationClient,
         query_service: SessionContextQueryService, persistent_tasks: PersistentTaskStore,
-        messages: SessionMessageOrchestrator, jobs: JobService, interrupt: SessionInterruptService,
+        jobs: JobService,
         wait_clock: WaitClock | None = None, deadline_timer: DeadlineTimer | None = None,
         team_policy: TeamCommunicationPolicy | None = None,
+        team_availability: Callable[[], bool | None] | None = None,
     ) -> None:
         self._sessions = sessions
         self._saver = saver
         self._dispatcher = dispatcher
         self._transport = transport
         self._persistent_tasks = persistent_tasks
-        self._messages = messages
         self._jobs = jobs
-        self._interrupt = interrupt
         self._team_policy = team_policy
+        self._team_availability = team_availability
         self._require_team_ready: Callable[[], None] | None = None
         self._locks = KeyLockPool()
         # Inbox 排空和批量撤回都在批次锁内取得逐条通信锁，不能使用同一分片池。
@@ -324,8 +315,7 @@ class SessionCommunicationService:
         return self._inspect_thread(TargetThreadActivityRequest(
             source=source, target=target, communication_id=communication_id, withdrawal_id=withdrawal_id,
             before_sequence=before_sequence, message_scopes=("send", "reply"),
-            can_steer=can_direct,
-            can_interrupt=can_direct,
+            can_start_or_steer_turn=can_direct,
         ), team_id=team_id, project_activity=None if wakeups is None else partial(
             policy.project_communication_activity, team_id=team_id, task=task, wakeups=wakeups, limit=_THREAD_ACTIVITY_LIMIT,
         ))
@@ -363,35 +353,12 @@ class SessionCommunicationService:
                 raise KeyError("无可披露的通信回执")
             result = {name: inbox[name] for name in ("communication_id", "state", "job_id", "execution_id", "turn_id", "terminal_outcome")}
             result["delivery"] = "mailbox" if delivery is not None and delivery.mailbox else "queue"
-            if delivery is not None and delivery.directed is not None:
-                execution = delivery.directed.execution_id
-                result.update(delivery=delivery.directed.mode, targeted_execution_id=execution)
-                if delivery.directed.mode == "steer":
-                    steer = self._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox["admission_id"])
-                    if steer is not None:
-                        result.update(steer_state=steer.status, steer_revision=steer.revision, steer_reason=steer.reason)
-                else:
-                    command_id = _interrupt_command_id(inbox["admission_id"])
-                    try:
-                        original = self._saver.execution_admission(
-                            target.session_id, thread_id=target.thread_id, execution_id=execution,
-                        )
-                    except KeyError:
-                        original = None
-                    terminal = None if original is None else self._saver.execution_terminal_result(original)
-                    if terminal is not None and terminal.interrupt_request_id == command_id:
-                        control_state = "boundary_satisfied" if terminal.outcome in {"cancelled", "interrupted"} else "expired"
-                    elif original is not None and terminal is None and self._jobs.resident_interrupt_id(original.job_id) == command_id:
-                        control_state = "accepted"
-                    elif terminal is not None or inbox["terminal_outcome"] == "interrupt-target-expired":
-                        control_state = "expired"
-                    else:
-                        control_state = "unconfirmed"
-                    result.update(interrupt_request_id=command_id, interrupt_state=control_state)
-                    if inbox["job_id"] is not None:
-                        result["queue_phase"] = self._saver.execution_queue_phase(
-                            target.session_id, target.thread_id, inbox["job_id"],
-                        )
+            if delivery is not None and delivery.start_or_steer_turn:
+                result["delivery"] = "start_or_steer_turn"
+                receipt = self._saver.composer_queue_receipt(target.session_id, target.thread_id, inbox["admission_id"])
+                if receipt is not None:
+                    result.update(disposition=receipt.disposition, job_id=receipt.job_id,
+                                  execution_id=receipt.execution_id, turn_id=receipt.turn_id)
             return {**result, "message_kind": inbox["kind"]}
         limit = _THREAD_ACTIVITY_LIMIT
         activity = self._saver.execution_queue_activity(target.session_id, target.thread_id, limit=limit)
@@ -399,25 +366,9 @@ class SessionCommunicationService:
             gateway_id=target.gateway_id, session_id=target.session_id, thread_id=target.thread_id, limit=limit + 1,
         )
         execution = activity["execution"]
-        if not request.message_scopes:
-            blocker = "message_scope_denied"
-        elif source == target:
-            blocker = "own_thread"
-        elif execution is None:
-            blocker = "no_active_execution"
-        elif activity["paused"]:
-            blocker = "paused"
-        elif execution["phase"] != "started":
-            blocker = "execution_not_started"
-        else:
-            blocker = self._jobs.execution_control_blocker(execution["job_id"])
-        steer_blocker = "not_authorized" if not request.can_steer else blocker
-        if steer_blocker is None and execution is not None:
-            if execution["turn_id"] is None:
-                steer_blocker = "no_turn"
-            elif activity["queued_user_input"]:
-                steer_blocker = "user_input_pending"
-        interrupt_blocker = "not_authorized" if not request.can_interrupt else blocker
+        steering_reason = ("same_thread" if source == target else
+                           "permission_denied" if not request.can_start_or_steer_turn or not request.message_scopes else
+                           "paused" if activity["paused"] else None)
         with closing(self._store(target.session_id, read_only=True)) as store:
             background = store.background_thread_wakeups(target.thread_id, limit=limit + 1)
         # 原 wakeup 带 source_id；已进入执行队列的任务仍保留关联，不再算作新的唤醒。
@@ -433,9 +384,8 @@ class SessionCommunicationService:
             "terminal_completion": "unknown",
         }
         result: dict[str, object] = {
-            "target": asdict(target), **activity, "can_steer": steer_blocker is None,
-            "can_interrupt_then_send": interrupt_blocker is None,
-            "steer_blocker": steer_blocker, "interrupt_blocker": interrupt_blocker,
+            "target": asdict(target), **activity,
+            "can_start_or_steer_turn": steering_reason is None, "steering_wait_reason": steering_reason,
             "goal": (self._persistent_tasks.goal_activity(target.session_id)
                      if self._sessions.path_resolver.main_thread_id(target.session_id) == target.thread_id else None),
             "tasks": tasks[:limit], "tasks_truncated": len(tasks) > limit,
@@ -445,37 +395,10 @@ class SessionCommunicationService:
             project_activity(result, wakeups, jobs_by_source)
         return result
 
-    def _assert_directed_target(
-        self, target: GlobalThreadAddress, mode: Literal["steer", "interrupt_then_send"],
-        execution_id: str | None = None,
-    ) -> str:
-        activity = self._saver.execution_queue_activity(target.session_id, target.thread_id, limit=0)
-        active = activity["execution"]
-        if (active is None or (execution_id is not None and active["execution_id"] != execution_id)
-                or active["phase"] != "started"
-                or activity["paused"] or self._jobs.execution_control_blocker(active["job_id"]) is not None):
-            raise ClientStateConflictError("目标 Thread 当前没有可控制的执行，或原执行已暂停、结束或切换")
-        if mode == "steer" and (active["turn_id"] is None or activity["queued_user_input"]):
-            raise ClientStateConflictError("原执行没有可补充的 Turn，或有优先的用户输入等待")
-        return active["execution_id"]
-
-    def _select_incoming_delivery(
-        self, target: GlobalThreadAddress, delivery: CollaborationDelivery,
-    ) -> CollaborationDelivery | None:
-        directed = delivery.directed
-        assert directed is not None
-        try:
-            selected = self._assert_directed_target(target, directed.mode, directed.execution_id)
-        except ClientStateConflictError:
-            if directed.mode == "steer" and directed.execution_id is None:
-                return None if delivery.team is None else replace(delivery, directed=None)
-            raise
-        return replace(delivery, directed=replace(directed, execution_id=selected))
-
     async def send(
         self, *, session_id: str, thread_id: str, send_operation_id: str,
         target_thread_id: str | None = None, target_thread_uri: str | None = None,
-        payload: CommunicationPayload, directed: DirectedDelivery | None = None,
+        payload: CommunicationPayload, start_or_steer_turn: bool = False,
         mailbox: bool = False, team_id: str | None = None,
         source_execution: ExecutionAdmission | None = None,
     ) -> CommunicationReceipt:
@@ -502,7 +425,7 @@ class SessionCommunicationService:
                 authorize_new_send = authorize
         return await self._send(
             source=source, target=target,
-            send_operation_id=send_operation_id, payload=payload, directed=directed, mailbox=mailbox, team_id=team_id,
+            send_operation_id=send_operation_id, payload=payload, start_or_steer_turn=start_or_steer_turn, mailbox=mailbox, team_id=team_id,
             authorize_new_send=authorize_new_send,
         )
 
@@ -526,16 +449,16 @@ class SessionCommunicationService:
                     return outgoing.state not in {"failed", "cancelled"}
         if incoming.state in {"failed", "cancelled"} or incoming.terminal_outcome == "withdrawn":
             return False
-        if incoming.collaboration_json is not None:
-            steer = self._saver.get_execution_steer_receipt(session_id, incoming.target_thread_id, incoming.admission_id)
-            if steer is not None:
-                return steer.status != "not_applied"
+        if incoming.collaboration_json is not None and _DELIVERY.validate_json(incoming.collaboration_json).start_or_steer_turn:
+            receipt = self._saver.composer_queue_receipt(session_id, incoming.target_thread_id, incoming.admission_id)
+            if receipt is not None:
+                return receipt.disposition not in {"withdrawn", "not_applied"}
         return True
 
     async def _send(
         self, *, source: GlobalThreadAddress, target: GlobalThreadAddress,
         send_operation_id: str, payload: CommunicationPayload,
-        directed: DirectedDelivery | None = None,
+        start_or_steer_turn: bool = False,
         mailbox: bool = False, team_id: str | None = None,
         authorize_new_send: Callable[[], None] | None = None,
     ) -> CommunicationReceipt:
@@ -566,10 +489,10 @@ class SessionCommunicationService:
                 acceptance = CommunicationAcceptanceRequest(
                     communication_id=communication_id, source=source, target=target, payload=payload,
                     request_id=(existing.request_id if existing is not None else require_current_request_id("send")),
-                    directed=directed, mailbox=mailbox,
+                    start_or_steer_turn=start_or_steer_turn, mailbox=mailbox,
                 )
-                delivery = (CollaborationDelivery(directed=directed, mailbox=mailbox, team=team)
-                            if directed is not None or mailbox or team is not None else None)
+                delivery = (CollaborationDelivery(start_or_steer_turn=start_or_steer_turn, mailbox=mailbox, team=team)
+                            if start_or_steer_turn or mailbox or team is not None else None)
                 request = CommunicationSendRequest(source, target, send_operation_id, payload, delivery)
                 await ledger.admit_outgoing_send(
                     request=request, communication_id=communication_id,
@@ -589,10 +512,10 @@ class SessionCommunicationService:
                     if team is None:
                         # 跨端实际调用仍重查 Gateway policy。
                         data = await self._transport.operation(
-                            operation=("thread_" + directed.mode if directed is not None else
+                            operation=("thread_start_or_steer_turn" if start_or_steer_turn else
                                        "reply" if payload.kind == "reply" else "send"), target=target,
                             body=acceptance.model_dump(mode="json", exclude={
-                                field for field, included in (("directed", directed is not None), ("mailbox", mailbox)) if not included
+                                field for field, included in (("start_or_steer_turn", start_or_steer_turn), ("mailbox", mailbox)) if not included
                             }),
                         )
                     else:
@@ -641,8 +564,8 @@ class SessionCommunicationService:
 
     async def accept(self, request: CommunicationAcceptanceRequest) -> CommunicationReceipt:
         return await self._accept(
-            request, CollaborationDelivery(directed=request.directed, mailbox=request.mailbox)
-            if request.directed is not None or request.mailbox else None,
+            request, CollaborationDelivery(start_or_steer_turn=request.start_or_steer_turn, mailbox=request.mailbox)
+            if request.start_or_steer_turn or request.mailbox else None,
         )
 
     async def _accept(
@@ -659,11 +582,9 @@ class SessionCommunicationService:
                     inbox = await self._ledger(target.session_id, store).accept_incoming_send(
                         communication_id=request.communication_id, source=request.source, target=target,
                         payload=request.payload, request_id=request.request_id, delivery=delivery,
-                        select_delivery=(None if delivery is None or delivery.directed is None else
-                                         partial(self._select_incoming_delivery, target, delivery)),
                         authorize=(None if team is None else partial(
                             self._require_team_operations().authorize_communication, store, request.source, target, team,
-                            coordinator=delivery.directed is not None,
+                            coordinator=delivery.start_or_steer_turn,
                         )),
                     )
                 except SessionDeletionPendingError:
@@ -676,12 +597,10 @@ class SessionCommunicationService:
             if inbox.state == "target_accepted" and not request.mailbox:
                 await self._schedule(target.session_id)
             await observe_phase(request.communication_id, "communication.target.accepted")
-        selected = None if inbox.collaboration_json is None else _DELIVERY.validate_json(inbox.collaboration_json).directed
         return CommunicationReceipt(
             communication_id=inbox.communication_id, source=request.source, target=target,
             payload_hash=inbox.payload_hash, admission_id=inbox.admission_id, accepted_at=inbox.created_at,
-            delivery="mailbox" if request.mailbox else "queue" if selected is None else selected.mode,
-            targeted_execution_id=None if selected is None else selected.execution_id,
+            delivery="mailbox" if request.mailbox else "start_or_steer_turn" if request.start_or_steer_turn else "queue",
         )
 
     async def withdraw(
@@ -778,19 +697,19 @@ class SessionCommunicationService:
                     return {**receipt, "outcome": "withdrawn"}
                 if inbox.state not in {"target_accepted", "execution_bound"}:
                     return {**receipt, "outcome": "already_settled"}
-                directed = None if delivery is None else delivery.directed
                 input_withdrawn = False
-                if directed is not None and directed.mode == "steer":
-                    steer = self._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox.admission_id)
-                    if steer is not None:
-                        async with self._sessions.session_write_admission(target.session_id):
-                            if steer.status == "pending":
-                                self._authorize_team_withdrawal(store, request, team_scope)
-                            if not await run_sync_shielded(self._saver.withdraw_execution_steer, target.session_id,
-                                                           target.thread_id, inbox.admission_id):
+                if delivery is not None and delivery.start_or_steer_turn:
+                    original = await run_sync_shielded(self._saver.composer_queue_receipt,
+                                                       target.session_id, target.thread_id, inbox.admission_id)
+                    if original is not None:
+                        async with self._sessions.session_write_admission(target.session_id, thread_id=target.thread_id):
+                            self._authorize_team_withdrawal(store, request, team_scope)
+                            outcomes = await run_sync_shielded(self._saver.withdraw_composer_inputs, target.session_id,
+                                                               target.thread_id, (original.message_id,))
+                            if outcomes.get(original.message_id) != "withdrawn":
                                 return {**receipt, "outcome": "already_started"}
                         input_withdrawn = True
-                        self._messages.notify_withdrawn_steer(target.session_id, target.thread_id, directed.execution_id)
+                        self._jobs.notify_execution_input_changed(target.session_id, target.thread_id)
                 else:
                     wakeup = self._dispatcher.submitted(target.session_id, target.thread_id, idempotency_key=inbox.admission_id)
                     if wakeup is not None:
@@ -823,22 +742,13 @@ class SessionCommunicationService:
                     store, request.source, request.target, team_scope, connection,
                 )
 
-    async def _bind(self, target: InboxAdmissionTarget) -> InboxExecutionBinding:
+    async def _bind(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt:
         inbox = target.inbox
         async with self._locks.lock_for(inbox.communication_id):
             with closing(self._store(inbox.session_id, read_only=True)) as store:
                 if store.get_communication_inbox(inbox.communication_id).terminal_outcome == "withdrawn":
                     raise InboxAdmissionRejected("withdrawn")
             return await self._bind_input(target)
-
-    @asynccontextmanager
-    async def _team_interrupt_admission(
-        self, source: GlobalThreadAddress, target: GlobalThreadAddress, team: TeamCommunicationScope,
-    ) -> AsyncIterator[None]:
-        # 冻结的 inbox 不替代第一次控制提交时的资格。控制已提交的恢复不进入此处。
-        async with self._sessions.session_read_admission(target.session_id):
-            self._require_team_binding(source, target, team, coordinator=True)
-            yield
 
     def bind_team_policy(
         self, policy: TeamCommunicationPolicy, require_ready: Callable[[], None],
@@ -874,12 +784,46 @@ class SessionCommunicationService:
                 raise
             raise InboxAdmissionRejected(rejection_reason) from error
 
-    async def _bind_input(self, target: InboxAdmissionTarget) -> InboxExecutionBinding:
+    @contextmanager
+    def steering_adoption(
+        self, session_id: str, thread_id: str,
+    ) -> Iterator[Callable[[str], bool | None]]:
+        """按冻结 inbox 身份核验；采用方在原团队发布锁内提交结果。"""
+        with closing(self._store(session_id, read_only=True)) as store, store.read_transaction() as connection:
+            def eligible(communication_id: str) -> bool | None:
+                inbox = store.get_communication_receipt(communication_id)
+                if inbox["target_thread_id"] != thread_id:
+                    raise RuntimeError("引导的原通信与目标 Thread 不一致")
+                raw = inbox["collaboration_json"]
+                delivery = None if raw is None else _DELIVERY.validate_json(raw)
+                if delivery is None or not delivery.start_or_steer_turn:
+                    raise RuntimeError("引导缺少原通信准入")
+                if inbox["state"] not in {"target_accepted", "execution_bound"}:
+                    return False
+                if delivery.team is None:
+                    return True
+                if self._team_availability is not None:
+                    available = self._team_availability()
+                    if available is not True:
+                        return available
+                source = GlobalThreadAddress(inbox["source_gateway_id"], inbox["source_workspace_id"],
+                                             inbox["source_session_id"], inbox["source_thread_id"])
+                target = GlobalThreadAddress(inbox["target_gateway_id"], self._sessions.workspace_id, session_id, thread_id)
+                try:
+                    self._require_team_operations().authorize_communication(
+                        store, source, target, delivery.team, connection, coordinator=True,
+                    )
+                except ClientStateConflictError:
+                    return False
+                return True
+
+            yield eligible
+
+    async def _bind_input(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt:
         inbox = target.inbox
         source = GlobalThreadAddress(inbox.source_gateway_id, inbox.source_workspace_id, inbox.source_session_id, inbox.source_thread_id)
         destination = GlobalThreadAddress(inbox.target_gateway_id, inbox.target_workspace_id, inbox.session_id, inbox.target_thread_id)
         delivery = (None if inbox.collaboration_json is None else _DELIVERY.validate_json(inbox.collaboration_json))
-        directed = None if delivery is None else delivery.directed
         team = None if delivery is None else delivery.team
         metadata = {
             "communication_id": inbox.communication_id, "source": asdict(source), "target": asdict(destination),
@@ -901,59 +845,23 @@ class SessionCommunicationService:
         gateway_token = set_current_gateway_id(inbox.target_gateway_id)
         request_token = set_current_request_id(inbox.request_id)
         try:
-            if team is not None and directed is not None:
-                try:
-                    self._require_team_operations().require_directed_execution(
-                        team,
-                        lambda: directed.mode == "steer" and self._saver.get_execution_steer_receipt(
-                            inbox.session_id, inbox.target_thread_id, inbox.admission_id,
-                        ) is not None,
-                        lambda: self._saver.execution_admission(
-                            inbox.session_id, thread_id=inbox.target_thread_id, execution_id=directed.execution_id,
-                        ).turn_id,
-                    )
-                except ClientStateConflictError as error:
-                    raise InboxAdmissionRejected("team-task-execution-expired") from error
-            if directed is not None and directed.mode == "steer":
-                try:
-                    steer = await self._messages.submit_collaboration_steer(
-                        inbox.session_id, inbox.target_thread_id, directed.execution_id,
-                        operation_id=inbox.admission_id, source_execution_id=directed.source_execution_id,
-                        message=message,
-                        authorize=None if team is None else partial(
-                            self._require_team_binding, source, destination, team, coordinator=True,
-                        ),
-                    )
-                except SteerTargetExpiredError as error:
-                    raise InboxAdmissionRejected("steer-target-expired") from error
-                except SteerConflictError as error:
-                    raise InboxAdmissionRejected("steer-conflict") from error
-                except ClientStateConflictError as error:
-                    raise InboxAdmissionRejected("steer-team-membership-changed") from error
-                return InboxExecutionBinding(steer.job_id, steer.execution_id, steer.turn_id)
-            dependency = None
-            if directed is not None:
-                try:
-                    original = self._saver.execution_admission(
-                        inbox.session_id, thread_id=inbox.target_thread_id, execution_id=directed.execution_id,
-                    )
-                except KeyError as error:
-                    raise InboxAdmissionRejected("interrupt-target-expired") from error
-                command_id = _interrupt_command_id(inbox.admission_id)
-                dependency = InterruptDependency(original.execution_id, command_id, original.turn_id)
-                wakeup = self._dispatcher.submitted(inbox.session_id, inbox.target_thread_id, idempotency_key=inbox.admission_id)
-                if wakeup is None:
-                    activity = self._saver.execution_queue_activity(inbox.session_id, inbox.target_thread_id, limit=0)
-                    current = activity["execution"]
-                    if not isinstance(current, dict) or current["execution_id"] != original.execution_id:
-                        raise InboxAdmissionRejected("interrupt-target-expired")
+            if inbox.queue_dispatch_policy != "after_execution" or delivery is not None and delivery.directed is not None:
+                raise RuntimeError(f"未结算的旧通信须使用原版本结算，保留原件: {inbox.communication_id}")
+            if delivery is not None and delivery.start_or_steer_turn:
+                return await self._dispatcher.submit_collaboration_input(
+                    inbox.session_id, inbox.target_thread_id, message, operation_id=inbox.admission_id,
+                    submission_hash=inbox.payload_hash, source_id=inbox.communication_id,
+                    authorize=None if team is None else partial(
+                        self._require_team_binding, source, destination, team, coordinator=True,
+                        rejection_reason="team-membership-changed",
+                    ),
+                )
             accepted = await self._dispatcher.submit(
                 inbox.session_id, inbox.target_thread_id, message,
                 source_id=inbox.communication_id, idempotency_key=inbox.admission_id,
-                queue_dispatch_policy=cast(QueueDispatchPolicy, inbox.queue_dispatch_policy),
-                task_trigger="communication", interrupt_dependency=dependency,
+                task_trigger="communication",
                 authorize=None if team is None else partial(
-                    self._require_team_binding, source, destination, team, coordinator=directed is not None,
+                    self._require_team_binding, source, destination, team, coordinator=False,
                     rejection_reason="team-membership-changed",
                 ),
             )
@@ -961,28 +869,8 @@ class SessionCommunicationService:
             own_terminal = self._saver.execution_terminal_result(admission)
             if own_terminal is not None and own_terminal.failure is not None:
                 reason = own_terminal.failure.get("code")
-                if reason in {"withdrawn", "interrupt-target-expired"}:
+                if reason == "withdrawn":
                     raise InboxAdmissionRejected(reason)
-            if dependency is not None:
-                terminal = self._saver.execution_terminal_result(original)
-                requested = (await self._interrupt.requested_interrupt_id(original) if terminal is None else
-                             terminal.interrupt_request_id if terminal.outcome in {"cancelled", "interrupted"} else None)
-                try:
-                    if requested != dependency.request_id:
-                        if terminal is not None or requested is not None:
-                            raise ClientStateConflictError("原执行已失去打断资格")
-                        await self._interrupt.interrupt(
-                            inbox.session_id, thread_id=inbox.target_thread_id, execution_id=original.execution_id,
-                            interrupt_request_id=dependency.request_id,
-                            collaboration_source={"thread": asdict(source), "communication_id": inbox.communication_id},
-                            commit_admission=(None if team is None else self._team_interrupt_admission(source, destination, team)),
-                        )
-                except ClientStateConflictError as error:
-                    record = self._saver.execution_queue_record(inbox.session_id, inbox.target_thread_id, accepted.job_id)
-                    await self._jobs.withdraw_collaboration_job(
-                        record, reason="interrupt-target-expired", message="原执行不再满足打断后的发送条件",
-                    )
-                    raise InboxAdmissionRejected("interrupt-target-expired") from error
             return InboxExecutionBinding(accepted.job_id, admission.execution_id, admission.turn_id)
         finally:
             reset_current_request_id(request_token)
@@ -1061,6 +949,8 @@ class SessionCommunicationService:
         try:
             delivery = None if outbox.collaboration_json is None else _DELIVERY.validate_json(outbox.collaboration_json)
             team = None if delivery is None else delivery.team
+            if outbox.queue_dispatch_policy != "after_execution" or delivery is not None and delivery.directed is not None:
+                raise RuntimeError(f"未结算的旧通信须使用原版本结算，保留原件: {outbox.communication_id}")
             if team is None:
                 # Gateway 可以早于当前 Backend 监听；异步恢复先等待原工作区可达。
                 await self._transport.wait_ready(gateway_id=outbox.source_gateway_id, workspace_id=outbox.source_workspace_id)
@@ -1073,9 +963,8 @@ class SessionCommunicationService:
                 ),
                 send_operation_id=outbox.send_operation_id, payload=CommunicationPayload(
                     content=outbox.content, kind=outbox.kind, reply_to_communication_id=outbox.reply_to_communication_id,
-                    queue_dispatch_policy=outbox.queue_dispatch_policy,
                 ),
-                directed=None if delivery is None else delivery.directed,
+                start_or_steer_turn=delivery is not None and delivery.start_or_steer_turn,
                 mailbox=delivery is not None and delivery.mailbox,
                 team_id=None if team is None else team.team_id,
             )

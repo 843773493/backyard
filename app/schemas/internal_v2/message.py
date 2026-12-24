@@ -4,7 +4,10 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
-from app.domain.itemized.execution_queue import ComposerDelivery, ComposerDisposition
+from app.domain.itemized.execution_queue import (
+    ComposerAdmissionDelivery,
+    ComposerDisposition,
+)
 
 from .attachment import AttachmentRef, ResolvedAttachmentRef
 from .common import MessageRole, RunMode, TimestampedDTO
@@ -77,7 +80,7 @@ class RunOptions(BaseModel):
     max_steps: Literal[20] = 20
     timeout_seconds: Literal[600] = 600
     context: dict[str, object] = Field(default_factory=dict, max_length=0)
-    queue_dispatch_policy: ComposerDelivery = "after_execution"
+    delivery: ComposerAdmissionDelivery = "after_execution"
 
 
 class MessageRunRequest(BaseModel):
@@ -106,7 +109,7 @@ class ComposerInputAccepted(BaseModel):
     session_id: str
     thread_id: str
     message_id: str
-    delivery: ComposerDelivery
+    delivery: ComposerAdmissionDelivery
     disposition: ComposerDisposition
     received_commit_id: int
     revision: int
@@ -122,13 +125,6 @@ class MessageSubmissionResultDTO(BaseModel):
     operation_id: str
     status: Literal["accepted", "unknown"]
     accepted: ComposerInputAccepted | None = None
-
-
-class ExecutionSteerRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    operation_id: str = Field(min_length=1, max_length=200)
-    message: MessageCreateRequest
 
 
 class ExecutionSteerReceiptDTO(BaseModel):

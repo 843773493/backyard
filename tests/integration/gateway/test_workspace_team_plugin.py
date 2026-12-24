@@ -142,7 +142,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
                     {"action": "pause", "expected_execution_id": None})["state"] == "paused"
         accepted = send("POST", f"{root}/threads/{thread_id}/messages", {
             "operation_id": "original-user-queue-entry", "message": {"content": "重启前的普通输入"},
-            "run": {"agent_id": "default", "queue_dispatch_policy": "after_execution"},
+            "run": {"agent_id": "default", "delivery": "after_execution"},
         })
         assert accepted["disposition"] == "queued"
         return f"{root}/pending-requests?thread_id={thread_id}", accepted["message_id"]
@@ -414,7 +414,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             plan(race_session, race_thread, {"content": ordinary_reply})
             ordinary = send("POST", f"{session_path}/{race_session}/threads/{race_thread}/messages", {
                 "operation_id": "ordinary-after-claim-cut", "message": {"content": "继续分析"},
-                "run": {"agent_id": "default", "queue_dispatch_policy": "after_execution"},
+                "run": {"agent_id": "default", "delivery": "after_execution"},
             })
             assert ordinary["disposition"] == "queued"
             race_job = race_job_path.rsplit("/", 1)[1]

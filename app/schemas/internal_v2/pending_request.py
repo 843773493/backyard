@@ -18,7 +18,6 @@ from app.domain.itemized.execution_queue import (
 from app.domain.itemized.execution_queue import (
     QueueDispatchPolicy as QueueDispatchPolicy,  # noqa: PLC0414 — 原调度合同由现有调用方导入。
 )
-from app.schemas.canonical_params import CanonicalThreadId
 
 from .attachment import AttachmentRef
 
@@ -83,6 +82,8 @@ class PendingRequestDTO(PendingRequestControl):
     """正文与附件只由已提交输入的展示投影提供，不是队列存储事实。"""
 
     reorderable: bool = False
+    pending_steering: bool = False
+    steering_not_applied: bool = False
     execution_id: str | None = None
     task_trigger: str | None = None
     content: str
@@ -91,11 +92,10 @@ class PendingRequestDTO(PendingRequestControl):
     message_metadata: dict[str, object] = Field(default_factory=dict)
 
 
-class PendingRequestPolicyUpdateRequest(BaseModel):
+class PendingInputSteerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    queue_dispatch_policy: ComposerDelivery
-    thread_id: CanonicalThreadId
+    operation_id: str = Field(min_length=1, max_length=200)
     expected_thread_revision: int = Field(ge=0)
 
 

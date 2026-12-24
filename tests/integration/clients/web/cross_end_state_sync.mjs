@@ -646,7 +646,7 @@ try {
       }
       const { body: _firstBody, ...firstSample } = firstRead;
       result.threadControlReads = { first: firstSample, warm, owner,
-        state: control.state, pendingSteers: control.pending_steers.length };
+        state: control.state };
       await change("resume", oldStream.execution_id);
       await testControl({ action: "acknowledged", operation_id: nextCall, phase });
       resumed = (await api(pages[0], controlPath)).body.data;
@@ -1306,7 +1306,10 @@ try {
       for (const pane of [first, second]) await expect(queue(pane).last()).toContainText(message);
     }
     for (const pane of [first, second]) await expect(queue(pane)).toHaveCount(3);
-    for (const pane of [first, second]) await pane.locator('[data-status-section="queue"]').click();
+    await expect(first.locator('[data-status-section="queue"]')).toHaveAttribute("aria-expanded", "true");
+    const observingQueue = second.locator('[data-status-section="queue"]');
+    await expect(observingQueue).toHaveAttribute("aria-expanded", "false");
+    await observingQueue.click();
     const order = pane => queue(pane).locator('.chat-pending-composer-item-content').allTextContents();
     const lostReorder = async route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;

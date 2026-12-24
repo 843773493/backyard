@@ -1,3 +1,5 @@
+> Thread 引导、联邦权限和待采用顺序以[后继合同](../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)为准。
+
 ## Context
 
 工作区 Session catalog 已保存主 Thread 指针，Session 本地 Thread 目录保存已发布的 Thread。现有委派创建还要求成员登记，运行时硬连团队资源订阅，通信的通用路由仍解析主 Thread，删除直接等待团队服务。已有精确 Thread URI、通信收发回执、执行队列、Steer、信箱和 CSM 资源激活可作为切换基础。

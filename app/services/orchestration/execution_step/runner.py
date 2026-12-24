@@ -76,7 +76,6 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TurnExecutionIdentity,
 )
-from app.domain.itemized.execution_steering import SteerPendingError
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import CanonicalItemRecord
 from app.domain.itemized.resource_activation import ResourceActivationSnapshotRef
@@ -698,12 +697,7 @@ class StepRunner:
                         message_id=final_message_id,
                         on_finalize=model_call_adapter.converge_final_message,
                     ))
-                    try:
-                        await asyncio.shield(assistant_finalize_task)
-                    except SteerPendingError:
-                        # 原事务未提交终态；这次预期让出不属于取消排空的失败任务。
-                        assistant_finalize_task = None
-                        raise
+                    await asyncio.shield(assistant_finalize_task)
                 await model_call_adapter.converge_final_checkpoint(final_message_id)
 
             config["metadata"] = {GRAPH_EXECUTION_METADATA: graph_execution_metadata(admission, graph_binding)}

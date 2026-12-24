@@ -166,7 +166,7 @@ def test_model_evaluation_reference_is_immutable_and_does_not_publish_a_decision
         assert recorded.decision is None and recorded.delivery is None and tasks.get(task.task_id).revision == 1
 
 
-@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30, 31, 32])
+@pytest.mark.parametrize("old_version", [16, 17, 18, 19, 20, 21, 30, 31, 32, 33, 34])
 def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspace_root, monkeypatch, old_version):
     original = {
         "idempotency_key": "old-create", "enabled": True, "configuration": {
@@ -213,9 +213,13 @@ def test_old_task_migration_preserves_history_and_atomic_schedule_order(workspac
                 assert connection.execute("SELECT name FROM sqlite_master WHERE name=?", (new_table,)).fetchone() is None
         assert store.diagnostics().schema_version == WORKSPACE_SCHEMA_VERSION
         tasks = PersistentTaskStore(store, workspace_id="ws_old")
-        request = PersistentTaskCreateRequest.model_validate(original)
+        # 封存的是旧请求，客户端重试使用现行字段。
+        current = json.loads(json.dumps(original))
+        del current["configuration"]["action"]["queue_dispatch_policy"]
+        request = PersistentTaskCreateRequest.model_validate(current)
         task = tasks.create(request, now)
         assert task.task_id == "ptask_old" and task.next_run_at is None
+        assert "queue_dispatch_policy" not in task.configuration.action.model_dump()
         run, = tasks.runs(task.task_id)
         assert run.run_id == "ptrun_old" and run.request_id == "req_original"
         assert run.trigger_type == "manual" and run.scheduled_for is None and run.phase == "pending" and run.trigger_payload is None and run.evaluation is None

@@ -38,6 +38,7 @@ from app.core.session_lifecycle_gate import (
     SessionDeletionPendingError,
     SessionOperationLease,
 )
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 
 if TYPE_CHECKING:
     from app.services.business.communication.ledger import SessionLeaseSettlement
@@ -81,7 +82,7 @@ class InboxAdmissionBinder(Protocol):
     失败直接抛异常；worker 负责记录 last_error 并显式暴露。
     """
 
-    async def __call__(self, target: InboxAdmissionTarget) -> InboxExecutionBinding: ...
+    async def __call__(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,6 +194,8 @@ class InboxAdmissionWorker:
         lease = self._store.find_lease_by_operation("communication-target|" + communication_id)
         if lease is None or lease.operation_kind != "communication_target" or lease.preimage_hash != inbox.payload_hash:
             raise RuntimeError("通信 inbox 缺少同 identity/hash 的原 lifecycle lease")
+        if lease.state == "completed" and inbox.state == "target_accepted":
+            return InboxAdmissionAttempt(communication_id, "skipped_already_bound", bound_inbox=inbox)
         try:
             async with self._lease_settlement(self._session_id, self._store, lease) as active:
                 if not active:
@@ -226,21 +229,28 @@ class InboxAdmissionWorker:
                 "session_id": inbox.session_id, "thread_id": inbox.target_thread_id,
             })
             binding = await binder(InboxAdmissionTarget(inbox=inbox))
-            if not isinstance(binding, InboxExecutionBinding):
+            if not isinstance(binding, (InboxExecutionBinding, ComposerQueueReceipt)):
                 raise TypeError(f"binder 返回类型非法: {type(binding).__name__}")
-            await observe_phase(communication_id, "communication.inbox.job_created")
+            if isinstance(binding, InboxExecutionBinding):
+                await observe_phase(communication_id, "communication.inbox.job_created")
             async with self._lease_settlement(self._session_id, self._store, lease):
                 current = self._store.get_communication_inbox(communication_id)
                 if current.terminal_outcome == "withdrawn":
                     return InboxAdmissionAttempt(communication_id, "cancelled", bound_inbox=current)
-                bound = self._store.mark_communication_inbox_execution_bound(
-                    communication_id,
-                    job_id=binding.job_id,
-                    execution_id=binding.execution_id,
-                    turn_id=binding.turn_id,
-                    claim_owner=self._claim_owner,
-                    claim_generation=claim_generation,
-                )
+                if isinstance(binding, ComposerQueueReceipt):
+                    if binding.operation_id != current.admission_id or binding.submission_hash != current.payload_hash:
+                        raise RuntimeError("Thread 输入回执与原 inbox 身份不一致")
+                    # lease 只确认目标输入已持久接收。实际采用仍查询 Thread owner。
+                    bound = current
+                else:
+                    bound = self._store.mark_communication_inbox_execution_bound(
+                        communication_id,
+                        job_id=binding.job_id,
+                        execution_id=binding.execution_id,
+                        turn_id=binding.turn_id,
+                        claim_owner=self._claim_owner,
+                        claim_generation=claim_generation,
+                    )
                 current_lease = self._store.assert_lease_current(lease)
                 if current_lease.state == "settling":
                     self._store.settle_lease(lease_id=lease.lease_id, expected_fencing_token=lease.fencing_token, outcome="completed")

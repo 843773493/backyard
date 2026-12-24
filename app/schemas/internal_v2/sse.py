@@ -36,7 +36,6 @@ from app.schemas.internal_v2.mcp import (
     McpConnectionOperationResponseDTO,
     McpServerListResponseDTO,
 )
-from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.message_stream import (
     TranscriptPositionDTO,
     TranscriptSettledDTO,
@@ -89,7 +88,6 @@ SSE_EVENT_MODELS: dict[str, type[BaseModel]] = {
         ThreadExecutionControlDTO,
         ThreadCompactionStatusDTO,
         ThreadSelectionDTO,
-        ExecutionSteerReceiptDTO,
         PendingRequestListDTO,
         McpServerListResponseDTO,
         McpConnectionOperationListResponseDTO,

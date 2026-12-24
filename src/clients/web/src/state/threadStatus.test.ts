@@ -31,7 +31,7 @@ test("实时和历史失败都保留原 Job 与公开原因", () => {
 });
 
 test("只统计后端已接受的队列，保留后端排队顺序", () => {
-  const queued: ConversationView = { ...conversation("queued"), pending: true, queueDispatchPolicy: "after_execution", enqueueSequence: 1, pendingPosition: 1 };
+  const queued: ConversationView = { ...conversation("queued"), pending: true, source: "pending", enqueueSequence: 1, pendingPosition: 1 };
   const first = { ...queued, enqueueSequence: 2, pendingPosition: 0, conversationId: "first" };
   expect(queuedThreadMessages([queued, { ...queued, jobId: null, pendingSubmissionId: "local" },
     { ...queued, status: "error", pending: false }, { ...queued, activeJobOverlay: true }, first])).toEqual([first, queued]);

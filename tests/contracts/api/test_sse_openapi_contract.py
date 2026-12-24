@@ -100,7 +100,7 @@ def test_every_sse_event_model_is_resolvable_and_generated() -> None:
         "UserQuestionSummaryDTO", "LlmTestStartDTO", "LlmTestDeltaDTO", "LlmTestResultDTO",
         "NavigationSnapshotDTO", "WorkspaceResourceChangesDTO",
         "ThreadExecutionControlDTO", "PendingRequestListDTO",
-        "ThreadSelectionDTO", "ThreadCompactionStatusDTO", "ExecutionSteerReceiptDTO",
+        "ThreadSelectionDTO", "ThreadCompactionStatusDTO",
         "ThreadNoticeState", "TranscriptContextNoticesDTO",
         "McpServerListResponseDTO", "McpConnectionOperationListResponseDTO", "McpConnectionOperationResponseDTO",
         "NodeDebugStateDTO", "NodeDebugThreadSummaryDTO", "NodeDebugConfigurationDTO", "NodeDebugConfigurationsSnapshotDTO",

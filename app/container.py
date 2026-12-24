@@ -34,7 +34,10 @@ from app.agents.skill_catalog import (
 from app.agents.tool_identity import WORKSPACE_TOOL_REGISTRATION_PREFIX
 from app.core.env import get_project_root
 from app.core.exceptions import NotFoundError
-from app.core.execution_identity import get_current_gateway_id
+from app.core.execution_identity import (
+    get_current_gateway_id,
+    require_current_gateway_id,
+)
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.job_event_bus import JobEventBus
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
@@ -76,6 +79,7 @@ from app.services.business.agent_memory_service import AgentMemoryService
 from app.services.business.agent_service import AgentService
 from app.services.business.agent_tool_settings.catalog import AgentToolCatalog
 from app.services.business.agent_tool_settings.service import AgentToolSettingsService
+from app.services.business.browser_resources.captures import read_browser_capture
 from app.services.business.browser_resources.owner import BrowserResourceOwner
 from app.services.business.communication.thread_notices import ThreadNoticeService
 from app.services.business.communication.user_questions import UserQuestionService
@@ -1029,6 +1033,9 @@ def _build_app_container(
     )
     def read_artifact(uri: str, max_bytes: int) -> ResourceFileContent:
         artifact = parse_resource_uri(uri)
+        if artifact.kind == "browser-captures":
+            gateway_id = require_current_gateway_id("浏览器产物读取")
+            return read_browser_capture(resolved_workspace_root, workspace_id, gateway_id, uri, max_bytes)
         if artifact.attachment_id is not None:
             session_id = artifact.tail_segments[0] if artifact.session_artifact_kind else None
             return attachment_blob_store.read(session_id, uri)
@@ -1314,7 +1321,6 @@ def _build_app_container(
     mcp_connection_wait_handler.bind_dispatcher(runtime_source_dispatcher)
     session_orchestrator = SessionMessageOrchestrator(
         attachment_holder=attachment_blob_store.deletion_holder,
-        execution_scope_registry=agent_execution_service.execution_scope_registry,
         message_service=message_service,
         session_service=session_service,
         job_service=job_service,
@@ -1366,13 +1372,22 @@ def _build_app_container(
         message_stream_store=message_stream_store,
         execution_scope_registry=agent_execution_service.execution_scope_registry,
     )
+    def team_communication_availability() -> bool | None:
+        if not workspace_config_committed.is_set():
+            return None
+        binding = team_lifecycle.binding
+        if binding is None or not binding.enabled:
+            return False
+        return True if team_lifecycle.ready is not None else None
+
     session_communication_service = SessionCommunicationService(
         sessions=session_service, saver=checkpointer, dispatcher=runtime_source_dispatcher,
         transport=communication_transport, query_service=session_context_query_service, persistent_tasks=persistent_task_store,
-        messages=session_orchestrator, jobs=job_service, interrupt=session_interrupt_service,
+        jobs=job_service, team_availability=team_communication_availability,
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
+    checkpointer.bind_collaboration_adoption(session_communication_service.steering_adoption)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
         result_dispatcher=runtime_source_dispatcher,

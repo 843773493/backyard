@@ -100,6 +100,7 @@ async def discover_communication_target(payload: CommunicationDiscoveryRequest, 
 async def relay_communication(
     payload: CommunicationGatewayRequest, request: Request, _: Annotated[str, Depends(verify_gateway_token)],
     wait_deadline_at: Annotated[FiniteFloat | None, Header(alias=WAIT_RELAY_DEADLINE_HEADER)] = None,
+    connection_id: Annotated[str | None, Header(alias="X-Backyard-Gateway-Connection-Id")] = None,
 ):
     service = request.app.state.federation_rpc_service
     try:
@@ -151,6 +152,7 @@ async def relay_communication(
             result = await service.relay_operation(
                 target=target, operation=payload.operation, body=payload.body,
                 deadline_at=wait_deadline_at if wait_deadline_at is not None else time.time() + timeout,
+                connection_id=connection_id,
             )
         while isinstance(result.get("result"), dict) and "relayed_by" in result:
             result = result["result"]

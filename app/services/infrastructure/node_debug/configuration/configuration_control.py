@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import aclosing
+from pathlib import Path
 
+from app.core.execution_identity import get_current_gateway_id
+from app.core.resource_uri import resource_display_uri
 from app.schemas.internal_v2.node_debug import (
     NodeDebugCapabilitiesDTO,
     NodeDebugConfigurationDraftRequest,
@@ -21,6 +24,14 @@ class NodeDebugConfigurationControlMixin:
     def workspace_relative_path(self, raw_path: str, field_name: str = "path") -> str:
         """工具参数与启动配置共享目标文件 owner，不自行读取工作区身份。"""
         return self._configuration_factory.workspace_relative_path(raw_path, field_name)
+
+    def workspace_file_uri(self, path: str) -> str:
+        """发布已由调试 owner 验证的相对路径，回执构造不重新访问文件。"""
+        return resource_display_uri(
+            scope="workspace", scope_id=self._file_paths.workspace_id, kind="files",
+            tail_segments=("root", *Path(path).parts),
+            gateway_authority=get_current_gateway_id(),
+        )
 
     def list_workspace_configurations(
         self, query: str = "", *, limit: int | None = None,

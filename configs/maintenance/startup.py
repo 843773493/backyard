@@ -26,7 +26,12 @@ from app.services.infrastructure.config.recovery import live_gateway_generations
 from app.services.infrastructure.external_resource_leases.database import (
     retire_empty_legacy_ledger,
 )
-from app.services.infrastructure.workspace_state_store import _WORKSPACE_MIGRATIONS
+from app.services.infrastructure.workspace_state_store import (
+    _WORKSPACE_MIGRATIONS,
+)
+from app.services.infrastructure.workspace_state_store import (
+    validate_upgrade_source as validate_workspace_upgrade_source,
+)
 from configs.maintenance.runtime_logging_commit import (
     _lock_databases,
     commit_runtime_logging_migration,
@@ -66,6 +71,7 @@ from configs.maintenance.session_history import (
     preview_thread_deletion,
     preview_thread_reasoning_effort,
     preview_workspace_copy,
+    validate_frozen_rollout_storage_target,
 )
 from configs.maintenance.workspace_identity_commit import (
     commit_workspace_identity_migration,
@@ -111,7 +117,10 @@ def _registry(root: Path) -> dict[str, object] | None:
 
 def _sqlite_upgrade(path: Path, migrations: tuple[Migration, ...]) -> dict[str, object] | None:
     try:
-        current = SQLiteStateDatabase.preview_upgrade(path, migrations)
+        current = SQLiteStateDatabase.preview_upgrade(
+            path, migrations,
+            validate_source=validate_workspace_upgrade_source if migrations is _WORKSPACE_MIGRATIONS else None,
+        )
     except RuntimeError as error:
         raise _StartupSQLiteSchemaError(f"SQLite 升级预检失败，保留原件: {path}: {error}") from error
     return {"path": str(path), "current_schema_version": current, "target_schema_version": len(migrations)} if current is not None else None
@@ -200,6 +209,8 @@ def prepare_startup_migrations(
         state = _journal_state(root / ".bkyd" / SESSION_ARCHIVE_JOURNAL)
         index_states = {key: _journal_state(root / ".bkyd" / journal) for key, journal in history_journals.items()}
         try:
+            if index_states["rollout_storage"] not in {None, "completed"}:
+                validate_frozen_rollout_storage_target(root / ".bkyd" / ROLLOUT_STORAGE_JOURNAL)
             sql_upgrade = _sqlite_upgrade(root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
             archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
             copy_upgrade = index_states["workspace_copy"] in {None, "completed"} and (

@@ -42,9 +42,6 @@ from app.services.infrastructure.rollout_context.execution.replay import (
 from app.services.infrastructure.rollout_context.execution.runtime_wakeup import (
     RuntimeWakeupStorageMixin,
 )
-from app.services.infrastructure.rollout_context.execution.steering import (
-    RolloutExecutionSteeringMixin,
-)
 from app.services.infrastructure.rollout_context.execution.terminal_helpers import (
     RolloutTerminalProjectionMixin,
 )
@@ -60,7 +57,6 @@ if TYPE_CHECKING:
 
 
 class RolloutExecutionStore(
-    RolloutExecutionSteeringMixin,
     InternalExecutionControlMixin,
     RuntimeWakeupStorageMixin,
     RolloutTurnsMixin,

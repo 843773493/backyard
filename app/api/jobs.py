@@ -14,7 +14,6 @@ from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.api.deps import (
     get_artifact_service,
     get_job_service,
-    get_session_orchestrator,
     get_session_service,
     get_session_stop_service,
     get_tool_approval_service,
@@ -41,7 +40,6 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.schemas.internal_v2.sse import event_responses
 from app.schemas.internal_v2.tool_approval import (
@@ -52,32 +50,27 @@ from app.schemas.internal_v2.tool_approval import (
 from app.services.business.job.control_service import JobControlRuntimeError
 from app.services.infrastructure.artifact_service import ArtifactService
 from app.services.orchestration.execution_step.approval import ToolApprovalService
-from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from app.services.orchestration.session_stop import SessionStopService
 
 router = APIRouter(prefix="/jobs", tags=["jobs"])
 
 @router.get("/control/events", response_class=StreamingResponse, responses=event_responses(
-    "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO, "steer": ExecutionSteerReceiptDTO},
-    models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO, ExecutionSteerReceiptDTO)},
+    "Thread 执行控制与队列快照", {"control": ThreadExecutionControlDTO, "pending": PendingRequestListDTO},
+    models={model.__name__: model for model in (ThreadExecutionControlDTO, PendingRequestListDTO)},
 ))
 async def execution_events(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
     _: Annotated[str, Depends(verify_local_token)],
     service: Annotated[JobServiceProtocol, Depends(get_job_service)],
-    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
     sessions: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
 ):
     async with sessions.session_read_admission(session_id):
         await sessions.resolve_thread(session_id, thread_id)
 
-    async def read_receipt(receipt: ExecutionSteerReceiptDTO) -> ExecutionSteerReceiptDTO:
-        return await orchestrator.get_execution_steer_receipt(session_id, thread_id, receipt.execution_id, receipt.operation_id)
-
     async def events():
         async with aclosing(stream_events_with_heartbeat(
             service.stream_thread_control(session_id, thread_id,
-                admit=lambda: sessions.session_read_admission(session_id), read_receipt=read_receipt),
+                admit=lambda: sessions.session_read_admission(session_id)),
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as changes:
             async for change in changes:
@@ -85,10 +78,8 @@ async def execution_events(
                     yield change
                 elif isinstance(change, ThreadExecutionControlDTO):
                     yield encode_event("control", change)
-                elif isinstance(change, PendingRequestListDTO):
-                    yield encode_event("pending", change)
                 else:
-                    yield encode_event("steer", change)
+                    yield encode_event("pending", change)
     return StreamingResponse(events(), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 

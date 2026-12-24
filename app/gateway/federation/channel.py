@@ -60,7 +60,7 @@ HEARTBEAT_TIMEOUT_SECONDS = 8.0
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 30.0
 
 THREAD_COLLABORATION_OPERATIONS = frozenset({
-    "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw",
+    "thread_activity", "thread_start_or_steer_turn", "thread_withdraw",
 })
 THREAD_COLLABORATION_CAPABILITY = "thread_collaboration_v2"
 

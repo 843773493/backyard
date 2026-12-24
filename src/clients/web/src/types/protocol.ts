@@ -23,12 +23,13 @@ export type ToolApprovalSubmitRequest = Omit<JobProtocol.ToolApprovalSubmitReque
 export type ToolApprovalCommand = Omit<JobProtocol.ToolApprovalCommand, "status"> & {
   status: "accepted" | "consumed" | "rejected";
 };
-export type QueueDispatchPolicy = "after_execution" | "after_execution_interrupt";
-export type ComposerDelivery = QueueDispatchPolicy | "supplement";
+export type QueueDispatchPolicy = "after_execution";
+export type ComposerDelivery = QueueDispatchPolicy | "start_or_steer_turn";
+export type ComposerAdmissionDelivery = "after_execution" | "start_or_steer_turn";
 export type ComposerInputAccepted = Omit<WorkspaceProtocol.ComposerInputAccepted,
   "delivery" | "disposition" | "job_id" | "turn_id" | "execution_id" | "assembly_id"> & {
-  delivery: ComposerDelivery;
-  disposition: "queued" | "opened" | "applied" | "withdrawn";
+  delivery: ComposerAdmissionDelivery;
+  disposition: "queued" | "pending_steering" | "opened" | "applied" | "not_applied" | "withdrawn";
   job_id: string | null;
   turn_id: string | null;
   execution_id: string | null;
@@ -453,17 +454,14 @@ export type MessageCreateRequest = Omit<WorkspaceProtocol.MessageCreateRequest, 
   metadata?: JsonObject;
   skill_selection?: WorkspaceProtocol.MessageSkillSelection;
 };
-export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "queue_dispatch_policy"> & {
+export type RunOptions = Omit<WorkspaceProtocol.RunOptions, "mode" | "context" | "delivery"> & {
   mode?: RunMode;
   context?: JsonObject;
-  queue_dispatch_policy?: ComposerDelivery;
+  delivery?: ComposerAdmissionDelivery;
 };
 export type MessageRunRequest = Omit<WorkspaceProtocol.MessageRunRequest, "message" | "run"> & {
   message: MessageCreateRequest;
   run: RunOptions;
-};
-export type ExecutionSteerRequest = Omit<WorkspaceProtocol.ExecutionSteerRequest, "message"> & {
-  message: MessageCreateRequest;
 };
 export type MessageRunAccepted = Omit<WorkspaceProtocol.MessageRunAccepted, "status" | "dispatch" | "turn_id"> & {
   status: JobDispatchStatus;
@@ -483,11 +481,13 @@ export type MessageReplayAccepted = ComposerInputAccepted & Pick<WorkspaceProtoc
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
   WorkspaceProtocol.PendingRequestDTO,
-  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id"
+  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id" | "pending_steering" | "steering_not_applied"
 > & {
   turn_id: string | null;
   execution_binding: JsonObject | null;
   job_id: string | null;
+  pending_steering?: boolean;
+  steering_not_applied?: boolean;
   attachments?: AttachmentRef[];
   queue_dispatch_policy: ComposerDelivery;
   status?: "queued";
@@ -502,7 +502,7 @@ export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "
   thread_id?: string | null;
   requests?: PendingRequest[];
 };
-export type PendingRequestPolicyUpdateRequest = WorkspaceProtocol.PendingRequestPolicyUpdateRequest;
+
 
 export type Session = Omit<WorkspaceProtocol.SessionDTO, "created_at" | "updated_at" | "title_source" | "parent_session_id" | "context_source_session_id" | "kind"> & {
   created_at: string;

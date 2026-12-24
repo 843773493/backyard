@@ -49,6 +49,10 @@ from .collaboration_maintenance import CollaborationMaintenance
 from .migrations.v28_sqlite_to_v29_sqlite import (
     migrate as migrate_task_session_associations,
 )
+from .migrations.v34_sqlite_to_v35_sqlite import (
+    migrate as retire_task_dispatch_policy,
+)
+from .migrations.v34_sqlite_to_v35_sqlite import require_equivalent_task_actions
 from .pending import WorkspaceStateStorePendingMixin
 from .restart import WorkspaceStateStoreRestartMixin
 from .snapshot import WorkspaceStateStoreSnapshotMixin
@@ -181,9 +185,15 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/v31_sqlite_to_v32_sqlite.sql"),
     load_sql(__package__, "migrations/v32_sqlite_to_v33_sqlite.sql"),
     load_sql(__package__, "migrations/v33_sqlite_to_v34_sqlite.sql"),
+    retire_task_dispatch_policy,
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)
+
+
+def validate_upgrade_source(connection: sqlite3.Connection, current: int) -> None:
+    if 16 <= current < 35:
+        require_equivalent_task_actions(connection)
 
 
 def preview_schema_version(workspace_root: Path) -> int | None:
@@ -191,6 +201,7 @@ def preview_schema_version(workspace_root: Path) -> int | None:
     return SQLiteStateDatabase.preview_upgrade(
         workspace_root.expanduser() / ".bkyd" / "state" / "workspace.sqlite",
         _WORKSPACE_MIGRATIONS,
+        validate_source=validate_upgrade_source,
     )
 
 

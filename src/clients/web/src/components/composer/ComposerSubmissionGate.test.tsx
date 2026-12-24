@@ -294,7 +294,7 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
         sent.push(content);
         await freezeMessageSubmission({ workspaceKey: WORKSPACE_KEY, sessionId: SESSION_ID, threadId: THREAD_ID }, {
           operation_id: operationId!, message: { role: "user", content },
-          run: { mode: "single_agent", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution" },
+          run: { mode: "single_agent", response_mode: "stream", async: true, delivery: "after_execution" },
         }, composerScope);
         throw new MessageSubmissionUnknownError(operationId!, new TypeError("连接在回执前中断"));
       },
@@ -308,9 +308,11 @@ describe("Composer 提交闸门：同一次提交不得被重复触发", () => {
     });
 
     expect(sent).toEqual(["结果未知的输入"]);
-    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("结果未知的输入");
+    expect(renderer.root.findByProps({ id: "input" }).props.value).toBe("");
     expect(renderer.root.findByProps({ id: "sendButton" }).props["aria-disabled"]).toBe(true);
-    // 接收结果待确认由恢复组件的实际冻结记录展示，不升级成已拒绝。
+    const pending = renderer.root.findAllByProps({ role: "listitem" }).filter(row => row.props["data-operation-id"]);
+    expect(pending).toHaveLength(1);
+    expect(pending[0].findAllByProps({ tooltip: "结果未知的输入" }).length).toBeGreaterThan(0);
     expect(renderer.root.findAllByProps({ "data-status-section": "system" })).toHaveLength(0);
     act(() => renderer.unmount());
   });

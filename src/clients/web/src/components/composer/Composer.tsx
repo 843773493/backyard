@@ -25,7 +25,7 @@ import {
   type SlashCommandOption,
 } from "../../state/slashCommands";
 import type { ConversationContentView } from "../../types/frontend";
-import type { Message, QueueDispatchPolicy } from "../../types/backend";
+import type { ComposerAdmissionDelivery, Message } from "../../types/backend";
 import { attachmentsFromMessage, composerAttachmentInput, type ComposerAttachment } from "../../state/composerDrafts/attachments";
 import ComposerActionButtons from "./ComposerActionButtons";
 import { useComposerSelection } from "./ComposerSelectionControls";
@@ -69,7 +69,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   historyReadBlocked?: boolean;
   predictionEvent?: string;
   tabMovesFocus?: () => boolean;
-  status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction"> }) {
+  status?: Omit<ThreadStatusBarProps, "submission" | "syncError" | "activeJobId" | "queueEditAction" | "revealQueueOperationId"> }) {
   const readOnly = status?.availability?.kind === "archived";
   const reportDiagnostic = useContext(ComposerDiagnosticsContext);
   const preferences = useContext(ComposerUserPreferencesContext);
@@ -85,7 +85,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     switchContentView,
     createSession,
     renameSession,
-    updateUiSettings,
     getLatestAssistantContent,
     refreshTurnHistory,
   } =
@@ -94,6 +93,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const submitBlocked = threadWrite?.submitReason != null;
   const [composerFailure, setComposerFailure] = useState<{ scope: string | null; message: string }>();
   const [sendFailure, setSendFailure] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
+  const [queueReveal, setQueueReveal] = useState<{ scope: string | null; operationId: string }>();
   const sendFailureSequence = useRef(0);
   const [composerNotice, setComposerFeedback] = useState<{ scope: string | null; notice: ThreadSystemNotice }>();
   const feedbackSequence = useRef(0);
@@ -244,7 +244,6 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   }, [backendBlocked, setAgentMenuOpen]);
   const defaultStopAction = preferences?.defaultStopAction ?? "pause";
   const defaultEnterAction = preferences?.defaultEnterAction ?? "queue";
-  const ordinaryDelivery = state.uiSettings.layout.queue_dispatch_policy_default ?? "after_execution";
   const currentView =
     VIEW_OPTIONS.find((option) => option.id === state.contentView) ??
     VIEW_OPTIONS[0];
@@ -541,7 +540,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     void queryMessageSubmission(state.apiPort ?? DEFAULT_BACKEND_PORT, {
       workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: selectedThreadId,
     }, queuedOperation, controller.signal).then(({ accepted }) => {
-      if (!accepted || accepted.disposition === "queued" || controller.signal.aborted) return;
+      if (!accepted || accepted.disposition === "queued" || accepted.disposition === "pending_steering" || controller.signal.aborted) return;
       return changeEntries(entries => entries.map(item => item.operationId === queuedOperation && item.state === "queued"
         ? { ...item, state: "recent" } : item));
     }).catch(error => { if (!controller.signal.aborted) setComposerError(errorMessage(error)); });
@@ -564,9 +563,9 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     });
   };
 
-  const handleSend = (delivery: QueueDispatchPolicy | "supplement" = ordinaryDelivery) => {
+  const handleSend = (delivery: ComposerAdmissionDelivery = "after_execution") => {
     if (backendBlocked || selectionLocked) return;
-    if (delivery === "supplement" ? Boolean(slashInput) : submitSlashInput()) return;
+    if (delivery === "start_or_steer_turn" ? Boolean(slashInput) : submitSlashInput()) return;
     if (submitBlocked || selection.blocksSubmit()) return;
     if (!draft.ready || !inputHistory.ready) { setComposerError(t("composer.draft.restoring")); return; }
     if (attachmentUpload.blocksSubmit()) { setComposerError(t("composer.attachments.waitForUpload")); return; }
@@ -579,12 +578,13 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (sending.current.has(key)) return;
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
     const execution = executionControls.snapshot;
-    if (delivery !== "supplement" && execution?.state === "idle" && !execution.advancement_paused
+    if (delivery !== "start_or_steer_turn" && execution?.state === "idle" && !execution.advancement_paused
       && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
       && !queuedThreadMessages(observedConversations ?? []).length) {
       setDeferredSubmissionId(operationId);
     }
     sending.current.set(key, operationId);
+    setQueueReveal({ scope: currentThreadScopeKey, operationId });
     const submitted: ComposerInputEntry = {
       id: entry?.id ?? crypto.randomUUID(), content, attachments, skills, operationId, draftRevision: revision,
       state: "editing", createdAt: new Date().toISOString(),
@@ -673,13 +673,13 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (e.ctrlKey || e.metaKey) {
       if (appleKeyboard ? !e.metaKey || e.ctrlKey : !e.ctrlKey || e.metaKey) return;
       e.preventDefault();
-      if (!e.repeat && hasContent) handleSend("supplement");
+      if (!e.repeat && hasContent) handleSend("start_or_steer_turn");
       return;
     }
 
     e.preventDefault();
     if (e.repeat || !hasContent) return;
-    handleSend(hasActiveJob && !slashInput && defaultEnterAction === "steer" ? "supplement" : ordinaryDelivery);
+    handleSend(hasActiveJob && !slashInput && defaultEnterAction === "steer" ? "start_or_steer_turn" : "after_execution");
   };
 
   return (
@@ -731,6 +731,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               availability={status?.availability}
               queueEditAction={!statusBlocked && withdrawQueuedMessage
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
+              revealQueueOperationId={!viewOnly && queueReveal?.scope === currentThreadScopeKey ? queueReveal.operationId : undefined}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
@@ -806,8 +807,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
                   tooltip={hintedSlashCommand?.disabled ? slashHint : hintedSlashCommand?.description}>{slashHint}</TooltipText>
               : <div className="composer-hint">{hasActiveJob
                 ? t("composer.execution.activeEnterHint", t(defaultEnterAction === "steer" ? "composer.steer.action"
-                  : ordinaryDelivery === "after_execution_interrupt" ? "queueDispatch.afterExecutionInterrupt" : "composer.actions.send.after_execution"))
-                : t("composer.sendHint")} · {t("composer.supplementShortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
+                  : "composer.actions.send.after_execution"))
+                : t("composer.sendHint")} · {t("composer.steer.shortcut", appleKeyboard ? "⌘+Enter" : "Ctrl+Enter")}</div>}
           </>}
           actions={<ComposerActionButtons
             key={currentThreadScopeKey}
@@ -825,16 +826,10 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             onSetDefaultStopAction={preferences?.setDefaultStopAction}
             defaultEnterAction={defaultEnterAction}
             onSetDefaultEnterAction={preferences?.setDefaultEnterAction}
-            ordinaryDelivery={ordinaryDelivery}
-            onSetOrdinaryDelivery={policy => {
-              if (backendBlocked) return;
-              void updateUiSettings({ layout: { queue_dispatch_policy_default: policy } })
-                .catch((error: unknown) => setComposerError(t("composer.saveDeliveryFailed", errorMessage(error))));
-            }}
             onControl={action => { void executionControls.control(action).catch(cause => setComposerError(errorMessage(cause))); }}
             onRefreshControl={refreshExecutionControls}
             onSend={() => handleSend()}
-            onSupplement={() => handleSend("supplement")}
+            onSteer={() => handleSend("start_or_steer_turn")}
           />} />
       </footer>
       <SessionNameDialog

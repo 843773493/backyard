@@ -37,7 +37,7 @@ from app.domain.itemized.epoch.prefix_epoch import (
 from app.domain.itemized.epoch.seal_binding import ContextSealPreparation
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.errors import ItemSchemaError
-from app.domain.itemized.execution_steering import SteerPendingError
+from app.domain.itemized.execution_queue import BoundaryInputsChanged
 from app.domain.itemized.hashing import (
     canonical_json_bytes,
     contribution_content_hash,
@@ -171,7 +171,7 @@ class PreparedProviderContext:
     item_sequence: int = 0
     reassess_sources: Callable[[ContextAssemblySnapshot, Sequence[CanonicalItemRecord]], tuple[ProviderContextRequest, tuple[ContextContribution, ...], ToolSetSnapshot]] | None = None
     project_retained_input: Callable[[FrozenCompactionRange | None], ProviderContextRequest] | None = None
-    composer_supplements: tuple[CanonicalItemRecord, ...] = ()
+    boundary_inputs: tuple[CanonicalItemRecord, ...] = ()
     compaction_item_ids: Callable[[], tuple[str, ...]] | None = None
 
 
@@ -552,11 +552,6 @@ def prepare_context_or_reuse_seal(
                     items = owner._storage.checkpoints.committed_context_items(
                         read_snapshot, predecessor=previous, selected_tail=selected_tail,
                     )
-                    steer_input = owner._storage.executions.pending_steer_input(read_snapshot, execution_id)
-                    if steer_input is not None:
-                        if steer_input.projection_identity.projection_message_id not in {message.id for message in request_messages}:
-                            raise SteerPendingError("请求准备尚未绑定最新 steer 候选身份")
-                        items = (*items, steer_input)
                     missing_calls = owner._context_reader.frozen_missing_tool_calls(read_snapshot, tuple(
                         item.item_id for item in items if item.semantic_kind == "tool_call"
                     ))
@@ -667,7 +662,7 @@ def prepare_context_or_reuse_seal(
                     _validate_provider_tool_boundary(
                         owner, read_snapshot, items, previous=previous, preparation=preparation,
                     )
-                    supplement_items: list[CanonicalItemRecord] = []
+                    boundary_items: list[CanonicalItemRecord] = []
                     # 查找真实队首；仅在本次请求有完整工具边界后才能开始选入正文。
                     insert_at = next((index for index, ref in enumerate(full_plan.refs)
                                       if ref.ref_type != "canonical_item"), len(full_plan.refs))
@@ -686,7 +681,7 @@ def prepare_context_or_reuse_seal(
                             for binding in activation_snapshot.bindings
                         )
 
-                    for item in owner._storage.executions.composer_supplement_items(
+                    for item in owner._storage.executions.boundary_input_items(
                         read_snapshot, execution_id=execution_id, turn_id=turn_id, after_sequence=item_sequence,
                         has_catalog_member=has_catalog_member, has_source_revision=has_source_revision,
                     ):
@@ -704,7 +699,7 @@ def prepare_context_or_reuse_seal(
                             )
                             if trial_request.budget(model_capacity).exceeds_capacity:
                                 break
-                        supplement_items.append(item)
+                        boundary_items.append(item)
                         insert_at += 1
                         items, compile_plan, plan, preparation = trial_items, trial, trial_plan, trial_preparation
                 omitted = ()
@@ -855,7 +850,7 @@ def prepare_context_or_reuse_seal(
                 provider_version, target_format, plan_creation_idempotency_key, seal_idempotency_key,
                 input_hash, plan, preparation, bodies, omitted, validated_predecessors,
                 activation_snapshot, wire_profile, wire_params, model_capacity, context_source_manager, csm_batch,
-                request, simulate_candidate, item_sequence, reassess_sources, project_retained_input, tuple(supplement_items),
+                request, simulate_candidate, item_sequence, reassess_sources, project_retained_input, tuple(boundary_items),
                 lambda: tuple(item.item_id for item in compaction_history_items(ordered)),
             )
         plan = projection.plan
@@ -880,7 +875,7 @@ __all__ = ["PreparedProviderContext", "ProviderPreparationConflict", "prepare_co
            "prepared_context_plan_id", "seal_prepared_context"]
 
 
-class ProviderSealInputChanged(SteerPendingError):
+class ProviderSealInputChanged(BoundaryInputsChanged):
     """仅携带本次封存未提交的草稿 CAS 资格，不允许重写已封存请求。"""
 
     def __init__(self, *, creation_key: str, expected_draft_revision: int):
@@ -919,12 +914,12 @@ def seal_prepared_context(owner, prepared: PreparedProviderContext, *,
                     "omitted_ref_identities": frozenset(prepared.omitted),
                 },
                 wire_profile=prepared.wire_profile, wire_params=prepared.wire_params, model_capacity=prepared.capacity,
-                prepared_request=prepared.request, composer_supplements=prepared.composer_supplements,
+                prepared_request=prepared.request, boundary_inputs=prepared.boundary_inputs,
                 request_input_hash=prepared.input_hash, request_only_content=prepared.bodies,
                 context_preparation=prepared.preparation, activation_snapshot=prepared.activation,
                 checkpoint_ns=prepared.checkpoint_ns,
             )
-        except SteerPendingError as error:
+        except BoundaryInputsChanged as error:
             raise ProviderSealInputChanged(creation_key=prepared.creation_key, expected_draft_revision=registered.revision) from error
         snapshot, projection = sealed.snapshot, sealed.projection
         if projection is None:

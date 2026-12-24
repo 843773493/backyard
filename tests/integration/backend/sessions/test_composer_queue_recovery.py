@@ -8,9 +8,9 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime
 from time import perf_counter, time
-from uuid import uuid4
 
-from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
+import pytest
+
 from tests.support.api_helpers import create_session
 from tests.support.communication.cases import (
     CommunicationCase,
@@ -20,12 +20,13 @@ from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
 )
 from tests.support.e2e_control.harness import control_request
-from tests.support.session_navigation.http_operations import (
-    wait_for_navigation_operation,
-)
 
 
-async def test_composer_queue_reconciles_original_input_across_restart(communication_case: CommunicationCase) -> None:
+@pytest.mark.parametrize("provider_phase", ["model.transport.before_invoke", "model.response_ready"],
+                         ids=["sealed-before-dispatch", "dispatched-before-reply"])
+async def test_composer_queue_reconciles_original_input_across_restart(
+    communication_case: CommunicationCase, provider_phase: str,
+) -> None:
     case = communication_case
     session = await create_session(case.client, "长历史中的 Composer 待发消息")
     root = f"/api/v1/sessions/{session}"
@@ -37,7 +38,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
     def submission(operation: str, content: str, delivery: str = "after_execution") -> dict[str, object]:
         return {
             "operation_id": operation, "message": {"content": content},
-            "run": {"agent_id": "default", "queue_dispatch_policy": delivery},
+            "run": {"agent_id": "default", "delivery": delivery},
         }
 
     async def read_receipt(operation: str) -> dict[str, object]:
@@ -71,13 +72,13 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
             "bytes": len(response.content),
         }
 
-    first = submission("lost-reply-root", "重启后保留的主输入")
-    second = submission("lost-reply-supplement", "重启后按原身份应用的长补充。" * 30, "supplement")
+    first = submission("lost-reply-root", "重启后保留的主输入", "start_or_steer_turn")
+    second = submission("lost-reply-steer", "重启后按原身份应用的长引导。" * 30, "start_or_steer_turn")
     queued_root, root_timing = await submit(first)
-    queued_supplement, supplement_timing = await submit(second)
+    queued_steering, steering_timing = await submit(second)
     queued_at = perf_counter()
-    assert [(item["disposition"], item["job_id"], item["turn_id"]) for item in (queued_root, queued_supplement)] == [
-        ("queued", None, None), ("queued", None, None),
+    assert [(item["disposition"], item["job_id"], item["turn_id"]) for item in (queued_root, queued_steering)] == [
+        ("pending_steering", None, None), ("pending_steering", None, None),
     ]
 
     samples = []
@@ -89,7 +90,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
                         "request_id": response.headers["X-Request-ID"], "response": envelope})
         assert envelope["request_id"] == samples[-1]["request_id"]
         assert [(row["message_id"], row["job_id"]) for row in envelope["data"]["requests"]] == [
-            (queued_root["message_id"], None), (queued_supplement["message_id"], None),
+            (queued_root["message_id"], None), (queued_steering["message_id"], None),
         ]
         assert text not in response.text
     warm = sorted(sample["ms"] for sample in samples[1:])
@@ -98,7 +99,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
 
     await case.hard_restart()
     # 模拟未得到 POST 回执，先定点对账，再以同操作重试，而非产生新的用户输入。
-    for body, original in ((first, queued_root), (second, queued_supplement)):
+    for body, original in ((first, queued_root), (second, queued_steering)):
         current = await read_receipt(body["operation_id"])
         assert current["revision"] >= original["revision"]
         assert current == original | {"revision": current["revision"]}
@@ -106,7 +107,7 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
 
     call = calls[-1]
     replay = case.replay.control
-    replay.arm(call, "model.response_ready")
+    replay.arm(call, provider_phase)
     claim_barrier = "composer-durable-claim"
     replay.arm_match(claim_barrier, "execution.queue.claimed", {
         "session_id": session, "thread_id": thread, "claim_generation": 1,
@@ -130,8 +131,8 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
         await case.hard_restart()
         # 旧 HTTP 请求失去连接不改变持久 Job。启动恢复必须接同一已领取项。
         await asyncio.gather(resume_request, return_exceptions=True)
-        await asyncio.to_thread(replay.acknowledged, call, "model.response_ready", 25)
-        reached_upstream = time()
+        await asyncio.to_thread(replay.acknowledged, call, provider_phase, 25)
+        reached_barrier = time()
         opened, applied = await read_receipt(first["operation_id"]), await read_receipt(second["operation_id"])
         assert opened["disposition"] == "opened"
         assert (opened["job_id"], opened["execution_id"], opened["turn_id"]) == claimed[1:]
@@ -140,17 +141,25 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
         assert (applied["execution_id"], applied["turn_id"], applied["job_id"]) == (
             opened["execution_id"], opened["turn_id"], None,
         )
-        wire = case.request(call)["messages"]
         expected = [body["message"]["content"] for body in (first, second)]
-        assert [msg["content"] for msg in wire if msg["role"] == "user" and msg["content"] in expected] == expected
+        call_count = int(provider_phase == "model.response_ready")
+        provider_received = case.replay.artifacts / f"{call}.json"
+        if call_count:
+            wire = case.request(call)["messages"]
+            assert [msg["content"] for msg in wire if msg["role"] == "user" and msg["content"] in expected] == expected
+        else:
+            assert not provider_received.exists()
+        assembly = ("SELECT request_hash,snapshot_json,sealed_at FROM context_assemblies WHERE assembly_id=?",
+                    (applied["assembly_id"],))
         with closing(sqlite3.connect(index)) as connection:
+            frozen = connection.execute(*assembly).fetchone()
             started_at, sealed_at = connection.execute(
                 "SELECT e.started_at,a.sealed_at FROM executions e JOIN context_assemblies a ON a.execution_id=e.execution_id "
                 "WHERE a.assembly_id=?", (applied["assembly_id"],),
             ).fetchone()
         started, sealed = (datetime.fromisoformat(value).timestamp() for value in (started_at, sealed_at))
-        assert started <= sealed <= reached_upstream
-        # Provider 已见到这个请求但未返回；重启不得再派发同一次请求或重绑补充。
+        assert started <= sealed <= reached_barrier
+        # 封存已证明采用。进程退出后按原派发事实恢复，不重新封存或重新采用输入。
         await case.hard_restart()
         observed = [await read_receipt(body["operation_id"]) for body in (first, second)]
         for current, previous in zip(observed, (opened, applied), strict=True):
@@ -158,90 +167,105 @@ async def test_composer_queue_reconciles_original_input_across_restart(communica
             assert current == previous | {"revision": current["revision"]}
         assert (await submit(second))[0] == observed[1]
         assert (await case.client.get(queue)).raise_for_status().json()["data"]["requests"] == []
+        assert provider_received.exists() == bool(call_count)
         with closing(sqlite3.connect(index)) as connection:
+            assert connection.execute(*assembly).fetchone() == frozen
             assert connection.execute("SELECT count(*) FROM executions").fetchone()[0] == turns + 1
             assert connection.execute(
                 "SELECT count(*) FROM model_calls WHERE assembly_id=?", (applied["assembly_id"],),
-            ).fetchone()[0] == 1
+            ).fetchone()[0] == call_count
         case.record("composer-queue-restart-budget", {
             "turns": turns, "items": items, "rollout_bytes": size, "first_read": samples[0], "warm_reads": samples[1:],
-            "warm_p95_ms": warm[18], "warm_max_ms": warm[-1], "admissions": [root_timing, supplement_timing],
+            "warm_p95_ms": warm[18], "warm_max_ms": warm[-1], "admissions": [root_timing, steering_timing],
             "queued_until_resume_ms": (resumed_at - queued_at) * 1000,
             "recovered_start_until_seal_ms": (sealed - started) * 1000,
-            "seal_until_provider_received_ms": (reached_upstream - sealed) * 1000,
-            "opened": opened, "applied": applied, "wire_user_inputs": expected,
+            "provider_phase": provider_phase, "seal_until_barrier_ms": (reached_barrier - sealed) * 1000,
+            "opened": opened, "applied": applied, "wire_user_inputs": expected if call_count else [],
         })
     finally:
         resume_request.cancel()
         await asyncio.gather(resume_request, return_exceptions=True)
         await asyncio.to_thread(control_request, control_endpoint, {"action": "release_match", "barrier_id": claim_barrier})
-        replay.release(call, "model.response_ready")
+        replay.release(call, provider_phase)
 
 
-async def test_passive_head_blocks_supplement_and_archive_keeps_original_queue(
-    communication_case: CommunicationCase,
-) -> None:
+async def test_steering_keeps_inflight_request_and_bypasses_ordinary_queue(communication_case: CommunicationCase) -> None:
     case = communication_case
-    session = await create_session(case.client, "被动队首与归档边界")
+    session = await create_session(case.client, "引导不抢占在途请求")
     root = f"/api/v1/sessions/{session}"
     thread = (await case.client.get(f"{root}/main-thread")).raise_for_status().json()["data"]["thread_id"]
-    thread_root = f"{root}/threads/{thread}"
+    target = f"{root}/threads/{thread}"
     queue = f"{root}/pending-requests?thread_id={thread}"
-    model_call, blocked_call = await case.plan(session, [{"content": "自然结束"}, {"content": "不得运行"}])
+    first, followup, next_turn = await case.plan(session, [
+        {"content": "", "tool_calls": [
+            {"index": 0, "id": "steering-glob", "type": "function",
+             "function": {"name": "glob", "arguments": '{"path":".","pattern":"*"}'}},
+        ]},
+        {"content": "引导在同一轮采用"}, {"content": "普通消息另开一轮"},
+    ])
     replay = case.replay.control
 
-    async def submit(operation: str, policy: str = "after_execution"):
-        return await case.client.post(f"{thread_root}/messages", json={
-            "operation_id": operation, "message": {"content": operation}, "run": {"queue_dispatch_policy": policy},
+    async def submit(operation: str, delivery: str = "after_execution"):
+        response = await case.client.post(f"{target}/messages", json={
+            "operation_id": operation, "message": {"content": operation}, "run": {"delivery": delivery},
         })
+        return response.raise_for_status().json()["data"]
 
-    async def assert_waiting():
+    async def receipt(operation: str):
+        response = await case.client.get(f"{target}/message-submissions/{operation}")
+        return response.raise_for_status().json()["data"]["accepted"]
+
+    replay.arm(first, "model.response_ready")
+    replay.arm(followup, "model.response_ready")
+    replay.arm(next_turn, "model.response_ready")
+    try:
+        running = await submit("A")
+        await asyncio.to_thread(replay.acknowledged, first, "model.response_ready", 25)
+        normal = await submit("B")
+        will_steer = await submit("C")
         snapshot = (await case.client.get(queue)).raise_for_status().json()["data"]
-        assert [(row["message_id"], row["job_id"]) for row in snapshot["requests"]] == [
-            (head["message_id"], None), (tail["message_id"], None),
+        action = {"operation_id": "steer-C", "expected_thread_revision": snapshot["thread_revision"]}
+        route = f"{target}/pending-requests/{will_steer['message_id']}/steer"
+        started = perf_counter()
+        response = await case.client.post(route, json=action)
+        transfer_ms = (perf_counter() - started) * 1000
+        transferred = response.raise_for_status().json()["data"]
+        assert (transferred["operation_id"], transferred["message_id"], transferred["disposition"]) == (
+            "C", will_steer["message_id"], "pending_steering",
+        )
+        assert (await case.client.post(route, json=action)).raise_for_status().json()["data"] == transferred
+        draft = await submit("D", "start_or_steer_turn")
+        assert draft["disposition"] == "pending_steering"
+        observed = (await case.client.get(queue)).raise_for_status().json()["data"]["requests"]
+        assert {row["message_id"]: row["pending_steering"] for row in observed} == {
+            normal["message_id"]: False, transferred["message_id"]: True, draft["message_id"]: True,
+        }
+        assert not (case.replay.artifacts / f"{followup}.json").exists()
+        replay.release(first, "model.response_ready")
+        await asyncio.to_thread(replay.acknowledged, followup, "model.response_ready", 25)
+        wire = case.request(followup)["messages"]
+        assert [msg["content"] for msg in wire if msg["role"] == "user" and msg["content"] in {"A", "B", "C", "D"}] == [
+            "A", "C", "D",
         ]
-        assert not (case.replay.artifacts / f"{blocked_call}.json").exists()
-        return snapshot
-
-    replay.arm(model_call, "model.response_ready")
-    try:
-        running = (await submit("running")).raise_for_status().json()["data"]
-        await asyncio.to_thread(replay.acknowledged, model_call, "model.response_ready", 25)
-        head = (await submit("passive-head", "after_execution_interrupt")).raise_for_status().json()["data"]
-        tail = (await submit("queued-tail", "supplement")).raise_for_status().json()["data"]
-        assert head["disposition"] == tail["disposition"] == "queued"
-        await assert_waiting()
+        assert any(msg["role"] == "tool" for msg in wire)
+        for operation in ("C", "D"):
+            applied = await receipt(operation)
+            assert (applied["disposition"], applied["execution_id"], applied["turn_id"]) == (
+                "applied", running["execution_id"], running["turn_id"],
+            )
+        assert (await receipt("B"))["disposition"] == "queued"
+        replay.release(followup, "model.response_ready")
+        await _completed(case.client, running["job_id"])
+        await asyncio.to_thread(replay.acknowledged, next_turn, "model.response_ready", 25)
+        opened = await receipt("B")
+        assert opened["disposition"] == "opened" and opened["turn_id"] != running["turn_id"]
+        replay.release(next_turn, "model.response_ready")
+        await _completed(case.client, opened["job_id"])
+        case.record("thread-steering-boundary", {
+            "transfer_ms": transfer_ms, "request_id": response.headers["X-Request-ID"],
+            "running": running, "transferred": transferred, "draft": draft, "normal": opened,
+        })
     finally:
-        replay.release(model_call, "model.response_ready")
-    await _completed(case.client, running["job_id"])
-    await assert_waiting()
-
-    operation = f"op_{uuid4().hex}"
-    phase = "archive.stop.admitted"
-    replay.arm(session, phase)
-    try:
-        catalog = (await case.client.get("/api/v1/session-catalog/snapshot")).raise_for_status().json()["data"]
-        selection = (await case.client.get(f"{thread_root}/selection")).raise_for_status().json()["data"]
-        admitted = await case.client.post("/api/v1/session-catalog/operations:enqueue", json={"intents": [{
-            "client_operation_id": operation, "client_sequence": 1, "kind": "archive_session",
-            "base_catalog_revision": catalog["catalog_revision"], "target_node_id": session,
-            "expected_revision": selection["session_node_revision"],
-        }]})
-        assert admitted.status_code == 202, admitted.text
-        await asyncio.to_thread(replay.acknowledged, session, phase, 15)
-        competing = await submit("archive-racer", "supplement")
-        assert competing.status_code == 409 and competing.json()["detail"]["code"] == "archive_in_progress"
-        assert competing.headers[MESSAGE_SUBMISSION_OUTCOME_HEADER] == "not_received"
-        await assert_waiting()
-    finally:
-        replay.release(session, phase)
-    archived = await wait_for_navigation_operation(case.client, operation)
-    assert archived["state"] == "committed", archived
-    competing = await submit("archive-racer", "supplement")
-    assert competing.status_code == 409 and competing.json()["detail"]["code"] == "session_archived"
-    assert competing.headers[MESSAGE_SUBMISSION_OUTCOME_HEADER] == "not_received"
-    for original in (head, tail):
-        receipt_path = f"{thread_root}/message-submissions/{original['operation_id']}"
-        receipt = (await case.client.get(receipt_path)).raise_for_status().json()["data"]["accepted"]
-        assert receipt == original | {"revision": receipt["revision"]}
-    case.record("passive-queue-archive", {"archive": archived, "queue": await assert_waiting()})
+        replay.release(first, "model.response_ready")
+        replay.release(followup, "model.response_ready")
+        replay.release(next_turn, "model.response_ready")

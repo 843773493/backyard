@@ -1,3 +1,5 @@
+> 旧版协作 Steer 选项及回退语义由后继变更退役。当前新增的引导调用按统一 Thread 合同编写。 [后继规范](../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)
+
 ## Context
 
 `SessionCommunicationService` 经 Gateway 发现目标主 Thread，发送侧 outbox 和接收侧 inbox 负责持久交付与恢复。团队归所在 Session，`TeamCoordinationService` 用当前资格和任务回执定位成员及关联执行。团队 fanout 保存团队 revision 的收件人，并按业务意图唤醒目标。通信与团队任务派发已共用 `RuntimeSourceDispatcher.submit`。团队 Steer 已通过 `submit_collaboration_steer` 使用与 Composer 相同的执行准入和封存边界。

@@ -32,6 +32,7 @@ _CONTROL_CHAR: Final = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _DIRECTORY_ID: Final = re.compile(r"[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}")
 _GATEWAY_ID: Final = re.compile(r"gateway_[0-9a-f]{32}")
 BROWSER_CAPTURE_ID: Final = re.compile(r"\d{4}-\d{2}-\d{2}-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(jpg|webm)")
+BROWSER_SCREENSHOT_ID: Final = re.compile(r"browser_[a-f0-9]{32}-screenshot_[a-f0-9]{32}\.png")
 # 产物末段保留原 owner 的业务 profile；工具结果的固定 .txt 不代表开放文件 child。
 _SESSION_ARTIFACT_ID_PATTERNS: Final = {
     "attachments": re.compile(r"att_[0-9a-f]{32}"),
@@ -312,7 +313,7 @@ def _parse_resource_uri(uri: str, local_gateway_id: str | None) -> ParsedResourc
     if kind == "browser-captures":
         if scope != "workspace" or len(tails) != 1:
             raise ResourceUriGrammarError("malformed_path", "浏览器产物必须指向工作区内的单个已发布 ID")
-        if BROWSER_CAPTURE_ID.fullmatch(tails[0]) is None:
+        if BROWSER_CAPTURE_ID.fullmatch(tails[0]) is None and BROWSER_SCREENSHOT_ID.fullmatch(tails[0]) is None:
             raise ResourceUriGrammarError("invalid_character", "浏览器产物 ID 不符合原 owner profile")
         return _parsed(scope, body[0], kind, tails, tails[0], uri, authority)
 

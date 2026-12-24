@@ -37,11 +37,11 @@ function input(): MessageRunRequest {
   return { operation_id: `op_${crypto.randomUUID()}`, message: { role: "user", content: "输入A", attachments: [
     { file_id: "inline-a", name: "a.txt", content_type: "text/plain", data_url: "data:text/plain;base64,QQ==" },
     { file_id: "inline-b", name: "b.txt", content_type: "text/plain", data_url: "data:text/plain;base64,Qg==" },
-  ], metadata: {} }, run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, queue_dispatch_policy: "after_execution_interrupt" } };
+  ], metadata: {} }, run: { mode: "single_agent", agent_id: "default", response_mode: "stream", async: true, delivery: "start_or_steer_turn" } };
 }
 function receipt(operationId: string): ComposerInputAccepted {
   return { operation_id: operationId, message_id: "msg_canonical", session_id: owner.sessionId,
-    thread_id: owner.threadId, disposition: "queued", delivery: "after_execution_interrupt", received_commit_id: 2,
+    thread_id: owner.threadId, disposition: "pending_steering", delivery: "start_or_steer_turn", received_commit_id: 2,
     revision: 4, job_id: null, turn_id: null, execution_id: null, assembly_id: null };
 }
 function response(data: unknown) { return Response.json({ code: 0, request_id: "req_submission", data }); }
@@ -84,10 +84,10 @@ test("首次POST之前完整冻结输入，草稿B与清空不改变A及有序�
     return response(receipt(sent.operation_id));
   });
   await sendUserMessage(PORT, owner.sessionId, request.message.content, "default", request.message.attachments,
-    workspaceKey, "after_execution_interrupt", owner.threadId, request.operation_id);
+    workspaceKey, "start_or_steer_turn", owner.threadId, request.operation_id);
   expect(sent?.message.content).toBe("输入A");
   expect(sent?.message.attachments?.map(attachment => attachment.name)).toEqual(["a.txt", "b.txt"]);
-  expect(sent?.run.queue_dispatch_policy).toBe("after_execution_interrupt");
+  expect(sent?.run.delivery).toBe("start_or_steer_turn");
   expect((await readComposerDraft(draftKey)).content).toBe("");
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
@@ -118,6 +118,48 @@ test("响应丢失按原身份查询并交接，不产生第二个POST", async (
   expect(accepted).toEqual(receipt(record.request.operation_id));
   expect(methods).toEqual(["POST", "GET"]);
   expect(await loadMessageSubmissions(owner)).toEqual([]);
+});
+
+test.each(["after_execution", "after_execution_interrupt", "supplement"])(
+  "旧冻结投递 %s 在刷新和手动重试时只查原回执，未知时完整保留", async strategy => {
+    const { run: { delivery: _delivery, ...run }, ...request } = input();
+    const old = { owner, createdAt: new Date().toISOString(), state: "unconfirmed",
+      request: { ...request, run: { ...run, queue_dispatch_policy: strategy } } };
+    await updateBrowserView(messageSubmissionKey(owner), () => [old]);
+    let confirmed = false;
+    const receiptPath = `/message-submissions/${encodeURIComponent(request.operation_id)}`;
+    const accepted = { ...receipt(request.operation_id), delivery: "after_execution", disposition: "queued" };
+    const methods: string[] = [];
+    installSessionApiFetchMock(({ method, path }) => {
+      methods.push(method);
+      expect(method).toBe("GET");
+      expect(path.endsWith(receiptPath)).toBe(true);
+      return confirmed ? response({ session_id: owner.sessionId, thread_id: owner.threadId,
+        operation_id: request.operation_id, status: "accepted", accepted }) : unknown(request.operation_id);
+    });
+
+    await reconcileMessageSubmissions(PORT, owner);
+    const [reopened] = await loadMessageSubmissions(owner);
+    await expect(submitFrozenMessage(PORT, reopened!)).rejects.toThrow("原提交的投递格式不可用");
+    expect(await loadMessageSubmissions(owner)).toEqual([old]);
+    expect(methods).toEqual(["GET", "GET"]);
+    if (strategy === "after_execution") {
+      confirmed = true;
+      await expect(submitFrozenMessage(PORT, reopened!)).resolves.toEqual(accepted);
+      expect(await loadMessageSubmissions(owner)).toEqual([]);
+      expect(methods).toEqual(["GET", "GET", "GET"]);
+    }
+  },
+);
+
+test("编辑明确失败的旧冻结提交时保留原操作和附件", async () => {
+  const { run: { delivery: _delivery, ...run }, ...request } = input();
+  const old = { owner, createdAt: new Date().toISOString(), state: "rejected", error: "原拒绝回执",
+    request: { ...request, run: { ...run, queue_dispatch_policy: "supplement" } } };
+  await updateBrowserView(messageSubmissionKey(owner), () => [old]);
+  const [reopened] = await loadMessageSubmissions(owner);
+  await expect(resubmitRejectedMessage(reopened!, "后来编辑的内容")).rejects.toThrow("已保留原输入");
+  expect(await loadMessageSubmissions(owner)).toEqual([old]);
 });
 
 test("冻结时清空原草稿，重新打开按前端身份确认提交且保留新草稿", async () => {

@@ -31,8 +31,17 @@ export async function loadMessageSubmissions(owner: MessageSubmissionOwner): Pro
   return records?.filter(record => record.request.run !== undefined) ?? [];
 }
 
+export function requireFrozenComposerDelivery(request: MessageRunRequest): void {
+  // 当前 Composer 每次冻结都会写明投递方式，读回的未知格式只能查询原回执。
+  const delivery = request.run?.delivery;
+  if (delivery !== "after_execution" && delivery !== "start_or_steer_turn") {
+    throw new Error("原提交的投递格式不可用，已保留原输入");
+  }
+}
+
 /** 正文和内联附件一次冻结；列表只含未交接操作，不能当作消息历史缓存淘汰。 */
 export async function freezeMessageSubmission(owner: MessageSubmissionOwner, request: MessageRunRequest, composerScope?: string): Promise<FrozenMessageSubmission> {
+  requireFrozenComposerDelivery(request);
   const frozen: FrozenMessageSubmission = {
     owner: { ...owner }, request: structuredClone(request), composerScope,
     createdAt: new Date().toISOString(), state: "unconfirmed",
@@ -93,10 +102,11 @@ export async function releaseMessageSubmission(record: FrozenMessageSubmission):
 export async function acceptMessageSubmission(record: FrozenMessageSubmission,
   receipt: Pick<ComposerInputAccepted, "message_id" | "disposition">,
   source: "receipt" | "observed" = "receipt"): Promise<void> {
+  const pending = receipt.disposition === "queued" || receipt.disposition === "pending_steering";
   if (record.composerScope) await acceptComposerInput(record.composerScope, record.request.operation_id,
-    receipt.message_id, receipt.disposition === "queued");
+    receipt.message_id, pending);
   // HTTP 受理可能先于队列镜像；保留本机行直到同一操作的权威行可替换它。
-  if (record.composerScope && receipt.disposition === "queued" && source === "receipt") return;
+  if (record.composerScope && pending && source === "receipt") return;
   await releaseMessageSubmission(record);
 }
 
@@ -104,6 +114,7 @@ export async function acceptMessageSubmission(record: FrozenMessageSubmission,
 export async function resubmitRejectedMessage(record: FrozenMessageSubmission, content: string,
   omitSkills = false, selectionRevision?: number): Promise<FrozenMessageSubmission> {
   if (record.state !== "rejected") throw new Error("结果未知的消息不能改写原输入");
+  requireFrozenComposerDelivery(record.request);
   const next: FrozenMessageSubmission = { ...record, state: "unconfirmed", error: undefined,
     failureAcknowledged: undefined,
     createdAt: new Date().toISOString(), request: { ...record.request,

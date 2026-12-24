@@ -104,6 +104,7 @@ class ResponsesWireProfile:
             ("reasoning_items", self.reasoning_items_summary_replay or self.reasoning_items_encrypted_replay),
             ("reasoning_summary", self.reasoning_items_summary_replay),
             ("encrypted_reasoning_replay", self.reasoning_items_encrypted_replay),
+            ("image_input", self.image_input_replay),
         ) if enabled)
 
     def capabilities(self) -> dict[str, bool]:

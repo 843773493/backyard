@@ -1,3 +1,5 @@
+> 本文记录前置实现。旧队首补充与策略修改已退役。 [现行 Thread 引导](../separate-thread-steering-from-message-queue/design.md)
+
 ## Context
 
 `SessionMessageOrchestrator` 当前为普通发送冻结正文、附件与运行选项，使用 rollout 的 ingress／Turn acceptance 和 `execution_queue`。普通队列默认在执行结束后领取，也有被动的 `after_execution_interrupt` 策略。Composer 的 Steer 走精确 execution 入口，复用 `execution_steers` 和封存事务；已有普通用户项时拒绝。其核心缺口是：普通接受过早决定独立执行身份，而可重排用户输入必须等成为队首后才能决定是 root 还是补充。

@@ -17,7 +17,6 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
 )
-from app.domain.itemized.execution_steering import ExecutionSteerSnapshot
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
     PendingRequestDTO,
@@ -121,8 +120,6 @@ def job_service_factory():
                 job = states[previous.cursor.admission.job_id]
                 if job.status.value not in {"completed", "succeeded", "failed", "cancelled", "timed_out"}:
                     return None
-                if record.queue_dispatch_policy == "after_execution_interrupt" and job.user_interrupt.request_id is None and not record.idle_eligible:
-                    return None
             record = replace(record, phase="claimed", claim_owner="unit-holder", claim_generation=record.claim_generation + 1)
             records[identity] = record
             revision += 1
@@ -146,13 +143,6 @@ def job_service_factory():
                     and (thread_id is None or record.cursor.admission.thread_id == thread_id)), None),
                 snapshot_version=revision, thread_revision=revision if thread_id is not None else None)
 
-        async def update(session_id, thread_id, job_id, policy, *, expected_thread_revision):
-            nonlocal revision
-            if expected_thread_revision != revision:
-                raise RuntimeError("队列快照已过期")
-            records[job_id] = replace(records[job_id], queue_dispatch_policy=policy)
-            revision += 1
-
         async def pause_state(session_id, thread_id):
             pause = pauses.get((session_id, thread_id))
             if pause is not None and pause.execution_id is not None:
@@ -173,11 +163,6 @@ def job_service_factory():
         store.pause = AsyncMock(side_effect=pause)
         store.resume = AsyncMock(side_effect=resume)
         store.pauses = AsyncMock(return_value=())
-        store.steer_snapshot = AsyncMock(side_effect=lambda session_id, thread_id: ExecutionSteerSnapshot(
-            revision, (), any(record.cursor.admission.session_id == session_id
-                              and record.cursor.admission.thread_id == thread_id and record.phase == "queued"
-                              and record.cursor.admission.turn_id is not None for record in records.values()),
-        ))
         owner.accept_job_input.side_effect = accept
         owner.accepted_job_message.side_effect = message
         store.load = AsyncMock(side_effect=load)
@@ -190,6 +175,5 @@ def job_service_factory():
         store.unpaused_composer_inputs = AsyncMock(return_value=())
         store.snapshot_version = AsyncMock(side_effect=lambda _session, *, thread_id=None: revision)
         store.claim = AsyncMock(side_effect=claim)
-        store.update_policy = AsyncMock(side_effect=update)
         return JobService(input_owner=owner, execution_queue_service=store, **kwargs)
     return make

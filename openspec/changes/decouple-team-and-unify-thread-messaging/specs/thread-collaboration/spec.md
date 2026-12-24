@@ -1,3 +1,5 @@
+> 本变更记载前置合同。现行协作引导沿目标 Thread 准入，使用独立待采用顺序。 [现行协作输入合同](../../../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)
+
 ## MODIFIED Requirements
 
 ### Requirement: 模型可以读取有界的目标活动摘要

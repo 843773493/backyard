@@ -928,10 +928,8 @@ message ThreadExecutionControlDTO {
   string state = 5;
   bool advancement_paused = 6;
   bool can_resume = 7;
-  optional bool can_steer = 8;
-  optional string steer_unavailable_reason = 9;
-  optional int64 steer_revision = 10;
-  repeated ExecutionSteerReceiptDTO pending_steers = 11;
+  reserved 8 to 11;
+  reserved "can_steer", "steer_unavailable_reason", "steer_revision", "pending_steers";
   optional string turn_id = 12;
   optional string composer_operation_id = 13;
 }
@@ -1289,7 +1287,7 @@ message MessageRunRequest {
   optional int64 selection_revision = 4;
 }
 
-// 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。
+// 最初只确认 Thread 内输入身份；Job、Turn 或同轮采用在消费时产生。
 message ComposerInputAccepted {
   string operation_id = 1;
   string session_id = 2;
@@ -1311,11 +1309,6 @@ message MessageSubmissionResultDTO {
   string operation_id = 3;
   string status = 4;
   optional ComposerInputAccepted accepted = 5;
-}
-
-message ExecutionSteerRequest {
-  string operation_id = 1;
-  MessageCreateRequest message = 2;
 }
 
 // applied 表示首次成功封存，不表示 Provider 已经接收或回答。
@@ -1704,6 +1697,8 @@ message PendingRequestDTO {
   optional string execution_id = 24;
   optional string task_trigger = 25;
   optional string operation_id = 26;
+  bool pending_steering = 27;
+  bool steering_not_applied = 28;
 }
 
 message PendingRequestListDTO {
@@ -1784,12 +1779,9 @@ message UserQuestionPageDTO {
   optional int64 cleared_through = 8;
 }
 
-message PendingRequestPolicyUpdateRequest {
-  reserved 2;
-  reserved "expected_snapshot_version";
-  string queue_dispatch_policy = 1;
-  string thread_id = 3;
-  int64 expected_thread_revision = 4;
+message PendingInputSteerRequest {
+  string operation_id = 1;
+  int64 expected_thread_revision = 2;
 }
 
 message PendingRequestSummaryDTO {
@@ -1856,7 +1848,9 @@ message RunOptions {
   optional int64 max_steps = 5;
   optional int64 timeout_seconds = 6;
   optional google.protobuf.Struct context = 7;
-  optional string queue_dispatch_policy = 8;
+  reserved 8;
+  reserved "queue_dispatch_policy";
+  optional string delivery = 9;
 }
 
 message RuntimeDrainBlockerDTO {
@@ -2918,7 +2912,8 @@ message CommunicationPayload {
   string content = 1;
   string kind = 2;
   optional string reply_to_communication_id = 3;
-  string queue_dispatch_policy = 4;
+  reserved 4;
+  reserved "queue_dispatch_policy";
 }
 
 message CommunicationDiscoveryRequest {
@@ -2934,14 +2929,10 @@ message CommunicationAcceptanceRequest {
   GlobalThreadAddress target = 3;
   CommunicationPayload payload = 4;
   string request_id = 5;
-  optional DirectedCommunicationDelivery directed = 6;
+  reserved 6;
+  reserved "directed";
   optional bool mailbox = 7;
-}
-
-message DirectedCommunicationDelivery {
-  string mode = 1;
-  optional string execution_id = 2;
-  optional string source_execution_id = 3;
+  optional bool start_or_steer_turn = 8;
 }
 
 message CommunicationReceipt {
@@ -2954,7 +2945,8 @@ message CommunicationReceipt {
   // target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。
   string accepted_at = 7;
   optional string delivery = 8;
-  optional string targeted_execution_id = 9;
+  reserved 9;
+  reserved "targeted_execution_id";
 }
 
 message CommunicationObservationRequest {
@@ -4555,8 +4547,8 @@ message TaskActionDTO {
   string type_id = 2;
   optional string target_uri = 3;
   optional string delivery_mode = 4;
-  optional string queue_dispatch_policy = 5;
-  reserved 6;
+  reserved 5, 6;
+  reserved "queue_dispatch_policy";
   optional string memory_audience = 7;
   optional TaskHistoryTargetDTO memory_target = 8;
 }

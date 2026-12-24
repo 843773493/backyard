@@ -86,7 +86,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
         prepared_details: tuple[PreparedDetail, ...] = (),
         validated_predecessors: _ValidatedPredecessors | None = None,
         provider_preflight: bool = False,
-        composer_supplements: tuple[CanonicalItemRecord, ...] = (),
+        boundary_inputs: tuple[CanonicalItemRecord, ...] = (),
     ) -> ContextAssemblySealReceipt:
         """在 dispatch 前持久化不可变 assembly snapshot。
 
@@ -205,7 +205,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                 raise ValueError(
                     "assembly execution 不存在或不属于 snapshot session/thread/Turn"
                 )
-            self._context.executions.require_first_background_result_seal(
+            collaboration_eligible = self._context.executions.require_first_source_input_seal(
                 connection, snapshot, checkpoint_ns=checkpoint_ns, admission=background_admission,
             )
             prepared_refs = set()
@@ -247,8 +247,9 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             timestamp = _now()
             # 同一事务先写 Canonical Item，再封存与其关联的请求。
             # 队列引用的 assembly 外键在同一提交末尾检查。
-            self._context.executions.apply_composer_supplements(
-                connection, snapshot, composer_supplements, checkpoint_ns=checkpoint_ns, admission=background_admission,
+            self._context.executions.apply_boundary_inputs(
+                connection, snapshot, boundary_inputs, checkpoint_ns=checkpoint_ns, admission=background_admission,
+                collaboration_eligible=collaboration_eligible,
             )
             snapshot_blob = store_snapshot(connection, json.loads(seal.snapshot_json))
             cursor = connection.execute(
@@ -277,7 +278,6 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             self._write_context_assembly_manifest(
                 connection, snapshot, checkpoint_ns=checkpoint_ns,
             )
-            self._context.executions.bind_steer_in_assembly(connection, snapshot, checkpoint_ns)
             registration = bind_sealed_registration(connection, seal, snapshot_blob=snapshot_blob)
             if activation_binding is not None:
                 # activation 行与 assembly 行必须原子提交：任何一侧失败都在

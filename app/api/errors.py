@@ -19,7 +19,6 @@ from app.core.exceptions import ForbiddenError, NotFoundError, WorkspaceError
 from app.core.failures import public_failure_message
 from app.core.session_control_store.contracts import ThreadSelectionChangedError
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
-from app.domain.itemized.execution_steering import SteerTargetExpiredError
 from app.protocol.federation import WORKSPACE_ERROR_DISCLOSURE_HEADER
 
 __all__ = [
@@ -111,8 +110,6 @@ def _state_conflict_http_exception(error: Exception) -> HTTPException:
         })
     if isinstance(error, ThreadSelectionChangedError):
         return HTTPException(status_code=409, detail={"code": "thread_selection_changed", "message": message})
-    if isinstance(error, SteerTargetExpiredError):
-        return HTTPException(status_code=409, detail={"code": "steer_target_expired", "reason": error.reason, "message": message})
     if isinstance(error, ForkTargetAgentUnavailableError):
         return workspace_business_error(409, {"owner": error.owner, "code": error.code, "message": message})
     return HTTPException(status_code=409, detail=message)

@@ -78,7 +78,7 @@ describe("待处理消息状态", () => {
           execution_binding: { job_id: "job_interrupt", turn_id: "turn_interrupt", admission_idempotency_key: "admission_interrupt" },
           session_id: "ses_pending",
           content: "消息排第一",
-          queue_dispatch_policy: "after_execution_interrupt",
+          queue_dispatch_policy: "after_execution",
           reorderable: true, enqueue_sequence: 1,
           position: 0,
           status: "queued",

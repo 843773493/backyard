@@ -9,7 +9,7 @@ test("无 Turn 的执行控制按完整 owner 读取，并精确提交原 execut
   const owner = { gatewayId: "gateway-control", workspaceId: "00000000-0000-4000-8000-000000000039" };
   const workspace = gatewayWorkspaceKey(owner);
   const snapshot = { session_id: "session/控制", thread_id: "thread/控制", job_id: null,
-    execution_id: "execution-original", state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
+    execution_id: "execution-original", state: "paused" as const, advancement_paused: true, can_resume: true };
   const bodies: unknown[] = [];
   let wrongOwner = false;
   installGatewayFetch(({ path, url, method, init }) => {

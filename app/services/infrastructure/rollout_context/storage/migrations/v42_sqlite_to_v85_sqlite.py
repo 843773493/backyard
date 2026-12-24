@@ -1,4 +1,4 @@
-"""在同一个未发布 SQLite 候选内完成 rollout v42／v43 到 v84 的升级。"""
+"""在同一个未发布 SQLite 候选内完成 rollout v42／v43 到 v85 的升级。"""
 
 import sqlite3
 from pathlib import Path
@@ -130,6 +130,10 @@ from app.services.infrastructure.rollout_context.storage.migrations.v82_sqlite_t
 from app.services.infrastructure.rollout_context.storage.migrations.v83_sqlite_to_v84_sqlite import (
     upgrade_rollout_v83,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_to_v85_sqlite import (
+    ROLLOUT_V84_SOURCE_COMMIT,
+    upgrade_rollout_v84,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_PAGE_SIZE,
     configure_rollout_pages,
@@ -140,18 +144,18 @@ _ROLLOUT_STORAGE_V43_SOURCE = "730cf86886a9650ab0ab281a244dc0fb2d036fd8"
 _ROLLOUT_STORAGE_V82_SOURCE = "507c371a5d23640a00614d070fbc587c62909bbc"
 
 
-# backyard.migrations:rollout.schema:42:84
+# backyard.migrations:rollout.schema:42:85
 # backyard.plan:rollout-storage
 # backyard.source:_ROLLOUT_STORAGE_V42_SOURCE
-def upgrade_rollout_v42_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+def upgrade_rollout_v42_to_v85(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     upgrade_rollout_v42(connection, jsonl=jsonl)
-    upgrade_rollout_v43_to_v84(connection, jsonl=jsonl)
+    upgrade_rollout_v43_to_v85(connection, jsonl=jsonl)
 
 
-# backyard.migrations:rollout.schema:43:84
+# backyard.migrations:rollout.schema:43:85
 # backyard.plan:rollout-storage
 # backyard.source:_ROLLOUT_STORAGE_V43_SOURCE
-def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+def upgrade_rollout_v43_to_v85(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     for upgrade in (
         upgrade_rollout_v43,
         upgrade_rollout_v44,
@@ -194,15 +198,16 @@ def upgrade_rollout_v43_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -
         upgrade_rollout_v81,
     ):
         upgrade(connection, jsonl=jsonl)
-    upgrade_rollout_v82_to_v84(connection, jsonl=jsonl)
+    upgrade_rollout_v82_to_v85(connection, jsonl=jsonl)
 
 
-# backyard.migrations:rollout.schema:82:84
+# backyard.migrations:rollout.schema:82:85
 # backyard.plan:rollout-storage
 # backyard.source:_ROLLOUT_STORAGE_V82_SOURCE
-def upgrade_rollout_v82_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
+def upgrade_rollout_v82_to_v85(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     upgrade_rollout_v82(connection, jsonl=jsonl)
     upgrade_rollout_v83(connection, jsonl=jsonl)
+    upgrade_rollout_v84(connection, jsonl=jsonl)
 
     # 工作区升级与冻结 Fork 都在私有候选中执行。清理和页大小切换只做一次。
     if connection.execute("PRAGMA journal_mode = DELETE").fetchone()[0] != "delete":
@@ -220,7 +225,8 @@ def upgrade_rollout_v82_to_v84(connection: sqlite3.Connection, *, jsonl: Path) -
 
 
 ROLLOUT_STORAGE_UPGRADES = {
-    42: (_ROLLOUT_STORAGE_V42_SOURCE, upgrade_rollout_v42_to_v84),
-    43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v84),
-    82: (_ROLLOUT_STORAGE_V82_SOURCE, upgrade_rollout_v82_to_v84),
+    42: (_ROLLOUT_STORAGE_V42_SOURCE, upgrade_rollout_v42_to_v85),
+    43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v85),
+    82: (_ROLLOUT_STORAGE_V82_SOURCE, upgrade_rollout_v82_to_v85),
+    84: (ROLLOUT_V84_SOURCE_COMMIT, upgrade_rollout_v84),
 }

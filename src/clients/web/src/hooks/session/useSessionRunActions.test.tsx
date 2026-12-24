@@ -419,7 +419,7 @@ describe("发送消息状态更新", () => {
   test("普通接受回执清掉当前冻结项，不覆盖权威队列和已有 Job 镜像", async () => {
     const current = session();
     installGatewayFetch(({ path }) => path === MESSAGES_PATH
-      ? apiSuccessResponse(composerReceipt("msg_queued", { delivery: "after_execution_interrupt" }))
+      ? apiSuccessResponse(composerReceipt("msg_queued"))
       : undefined);
     const mounted = runActions(current, stateWithActiveJob(current, "job_observed"));
     await mounted.actions.sendMessage("已进入队列");
@@ -983,7 +983,8 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
   Object.defineProperty(globalThis, "document", { configurable: true, value: visibility });
   const owner = { workspaceKey: WORKSPACE_A, sessionId: SESSION_ID, threadId: "thr_run_actions" };
   const record = await freezeMessageSubmission(owner, {
-    operation_id: "op_visibility", message: { content: "隐藏前的输入", attachments: [], metadata: {} }, run: {},
+    operation_id: "op_visibility", message: { content: "隐藏前的输入", attachments: [], metadata: {} },
+    run: { delivery: "after_execution" },
   });
   const mirror = createAppStateMirror(state(session()));
   const pending = createDeferredResult<Response>();
@@ -1032,17 +1033,17 @@ test("隐藏时撤销消息对账，迟到回执不发布；重新可见立即�
 });
 
 
-test("补充提交与普通输入使用同一路径，不猜目标执行", async () => {
+test("引导提交与普通输入使用同一路径，不猜目标执行", async () => {
   const mounted = runActions();
   installGatewayFetch(({ path, method, init }) => {
     expect(method).toBe("POST");
     expect(path).toBe(MESSAGES_PATH);
     const body = JSON.parse(String(init?.body));
-    expect(body.message.content).toBe("补充本次执行");
-    expect(body.run.queue_dispatch_policy).toBe("supplement");
-    return apiSuccessResponse(composerReceipt("msg_supplement", { delivery: "supplement" }));
+    expect(body.message.content).toBe("引导当前 Thread");
+    expect(body.run.delivery).toBe("start_or_steer_turn");
+    return apiSuccessResponse(composerReceipt("msg_steering", { delivery: "start_or_steer_turn", disposition: "pending_steering" }));
   });
-  await mounted.actions.sendMessage("补充本次执行", [], "supplement");
+  await mounted.actions.sendMessage("引导当前 Thread", [], "start_or_steer_turn");
   expect(mounted.state().pendingConversations.get(CACHE_KEY)).toEqual([]);
   expect(mounted.state().activeJobIdsByThreadScope.has(CACHE_KEY)).toBe(false);
 });

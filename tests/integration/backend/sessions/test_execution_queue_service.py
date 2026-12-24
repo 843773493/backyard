@@ -15,14 +15,12 @@ from pathlib import Path
 import portalocker
 import pytest
 from langchain_core.messages import HumanMessage
-from langgraph.checkpoint.base import empty_checkpoint
 
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
     DEEP_AGENT_GRAPH_BINDING,
     compute_capability_profile_hash,
 )
-from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id
 from app.core.session_lifecycle_gate import SessionLifecycleGate
@@ -35,12 +33,9 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueueInput,
     QueueOrderConflictError,
 )
-from app.domain.itemized.execution_steering import SteerConflictError, SteerPendingError
 from app.domain.itemized.hashing import sha256_jcs
-from app.domain.itemized.identity.refs import ContextRef
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.prompting import internal_message_factory
-from app.schemas.internal_v2.history_evidence import HistoryEvidenceRequest
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.turn import TurnHistoryLoadRequest
 from app.services.business.job.service import JobService
@@ -70,15 +65,17 @@ from app.services.orchestration.execution_queue import ExecutionQueueService
 from app.services.orchestration.owner_thread_creation_factory import (
     OwnerThreadCreationFactory,
 )
-from configs.maintenance.session_history import UnsupportedHistorySchemaError
+from configs.maintenance.session_history import (
+    UnsupportedHistorySchemaError,
+    migrate_session_history,
+    preview_rollout_storage,
+)
 from configs.maintenance.startup import prepare_startup_migrations
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.backend.sessions.rollout_context._channel_version_fixtures import (
     restore_schema24,
 )
-from tests.support.rollout.itemized_projection import (
-    copy_rollout_snapshot,
-)
+from tests.support.rollout.context_registry import restore_rollout_v82
 from tests.unit.core.catalog_workspace_helper import (
     CatalogWorkspaceContext,
     build_catalog_workspace,
@@ -177,6 +174,82 @@ async def test_legacy_queue_blocks_startup_preview_and_workspace_recovery(queue_
     assert [file.read_bytes() for file in files] == original
 
 
+@pytest.mark.parametrize("legacy_policy", ["supplement", "after_execution_interrupt"])
+async def test_legacy_steering_preflight_preserves_unsettled_input_then_reuses_existing_schema_migration(
+    queue_case: QueueCase,
+    legacy_policy: str,
+) -> None:
+    case = queue_case
+    accepted = case.accept("旧队列必须保留原绑定与正文")
+    scope = (case.session, case.thread)
+    storage = case.saver._storage.storage
+    index = storage.index_path(case.session, thread_id=case.thread)
+    jsonl = storage.jsonl_path(case.session, thread_id=case.thread)
+    operation_id = accepted.cursor.admission.job_id
+    with closing(sqlite3.connect(index)) as db, db:
+        restore_rollout_v82(db)
+        db.execute("UPDATE execution_queue SET queue_dispatch_policy=? WHERE job_id=?", (legacy_policy, operation_id))
+    original, canonical = index.read_bytes(), jsonl.read_bytes()
+    workspace = case.workspace.workspace_root
+    home = workspace.with_name("backyard-home")
+    startup = {
+        "backyard_home": home, "project_root": Path.cwd(), "gateway_root": home / "state/gateway",
+        "workspaces": (workspace,),
+    }
+    with pytest.raises(ValueError, match=f"旧 Thread 输入尚未结算.*{operation_id}"):
+        prepare_startup_migrations(**startup, preview=True)
+    with pytest.raises(ValueError, match=f"旧 Thread 输入尚未结算.*{operation_id}"):
+        migrate_session_history(workspace, rollout_storage=True)
+    with pytest.raises(ValueError, match=f"旧 Thread 输入尚未结算.*{operation_id}"):
+        case.saver.execution_queue_record(*scope, operation_id)
+    assert index.read_bytes() == original and jsonl.read_bytes() == canonical
+    assert not (workspace / ".bkyd/session-history-migrations").exists()
+
+    with closing(sqlite3.connect(index)) as db, db:
+        db.execute("UPDATE execution_queue SET queue_dispatch_policy='after_execution' WHERE job_id=?", (operation_id,))
+    eligible_original = index.read_bytes()
+    assert preview_rollout_storage(workspace) is not None
+    assert index.read_bytes() == eligible_original
+    report = migrate_session_history(workspace, rollout_storage=True)
+    assert report["state"] == "completed"
+    assert preview_rollout_storage(workspace) is None
+    assert jsonl.read_bytes() == canonical
+    assert case.saver.execution_queue_record(*scope, operation_id) == accepted
+
+
+async def test_rollout_upgrade_retains_the_settlement_of_a_retired_input(queue_case: QueueCase) -> None:
+    case = queue_case
+    accepted = case.accept("旧引导的权威文本")
+    scope = (case.session, case.thread)
+    execution_id = accepted.cursor.admission.execution_id
+    operation_id = create_prefixed_id("adm")
+    storage = case.saver._storage.storage
+    index = storage.index_path(case.session, thread_id=case.thread)
+    jsonl = storage.jsonl_path(case.session, thread_id=case.thread)
+    canonical = jsonl.read_bytes()
+    with closing(sqlite3.connect(index)) as db, db:
+        restore_rollout_v82(db)
+        db.execute(
+            "INSERT INTO execution_steers(checkpoint_ns,operation_id,execution_id,item_id,message_id,"
+            "submission_hash,accepted_commit_id,status,revision,created_at) "
+            "SELECT '',?,?,root_input_item_id,?,'legacy',?,'pending',4,? FROM turn_records WHERE turn_id=?",
+            (operation_id, execution_id, accepted.input.message_id, accepted.cursor.commit_id,
+             accepted.input.created_at, accepted.cursor.admission.turn_id),
+        )
+    original = index.read_bytes()
+    workspace = case.workspace.workspace_root
+    with pytest.raises(ValueError, match=f"旧 Thread 输入尚未结算.*{operation_id}"):
+        migrate_session_history(workspace, rollout_storage=True)
+    assert index.read_bytes() == original
+
+    with closing(sqlite3.connect(index)) as db, db:
+        db.execute("UPDATE execution_steers SET status='not_applied',reason='legacy-stop',revision=5")
+    assert migrate_session_history(workspace, rollout_storage=True)["state"] == "completed"
+    assert jsonl.read_bytes() == canonical
+    assert case.saver.historical_input_settlement(*scope, execution_id=execution_id, operation_id=operation_id) == ("cancelled", "5")
+    assert case.saver.historical_input_settlement(*scope, execution_id=create_prefixed_id("exec"), operation_id=operation_id) is None
+
+
 async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(queue_case: QueueCase):
     case = queue_case
     owner = case.saver._storage.executions
@@ -194,11 +267,6 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert receipt.job_id is receipt.execution_id is receipt.turn_id is None
     cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
     assert cold.composer_queue_receipt(*scope, operation) == receipt
-    cold.update_composer_delivery(*scope, message_id=message, delivery="after_execution_interrupt",
-                                  expected_revision=receipt.revision)
-    edited = owner.enqueue_composer_input(*scope, **submission)
-    assert edited.delivery == "after_execution_interrupt"
-    assert edited.received_commit_id == receipt.received_commit_id
     later = case.accept("不能先于用户队首", internal=True)
     pending = await case.store.load_summaries(case.session, thread_id=case.thread, limit=1)
     assert pending.request_count == 1 and not pending.truncated
@@ -216,7 +284,7 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     assert opened.message_id == message
     assert opened.received_commit_id == receipt.received_commit_id
     assert opened.disposition == "opened"
-    assert opened.delivery == "after_execution_interrupt"
+    assert opened.delivery == "after_execution"
     assert cold.composer_queue_receipt(*scope, operation) == opened
     assert opened.job_id == claimed.cursor.admission.job_id
     assert opened.turn_id == claimed.cursor.admission.turn_id
@@ -251,18 +319,26 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
     admission = execution.cursor.admission
     store = case.saver._storage.executions
     bodies_read: list[int] = []
+    statements: list[str] = []
     read_input = store._composer_input
+    connect = sqlite3.connect
+
+    def trace_connection(*args, **kwargs):
+        connection = connect(*args, **kwargs)
+        connection.set_trace_callback(statements.append)
+        return connection
 
     def observe_payload(connection, received):
         bodies_read.append(received)
         return read_input(connection, received)
 
     monkeypatch.setattr(store, "_composer_input", observe_payload)
+    monkeypatch.setattr(sqlite3, "connect", trace_connection)
 
-    def enqueue(text, delivery="supplement"):
+    def enqueue(text, *, steer=True):
         return store.enqueue_composer_input(
             *scope, operation_id=create_prefixed_id("adm"), message_id=create_prefixed_id("msg"),
-            submission_hash=sha256_jcs(text), delivery=delivery,
+            submission_hash=sha256_jcs(text), delivery="after_execution", start_or_steer_turn=steer,
             frozen=ComposerQueueInput("default", "default", None, None, datetime.now(UTC).isoformat(), text, "text", {}),
         )
 
@@ -270,11 +346,10 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
     assert claim is not None
     try:
         await claim.start()
-        first_text = "第一次补充需要使用 Canonical Item 作为封存的长正文来源。" * 12
+        first_text = "第一次引导需要使用 Canonical Item 作为封存的长正文来源。" * 12
         first = enqueue(first_text)
-        removed = enqueue("会在封存前撤回的补充")
-        barrier = enqueue("普通输入挡住后面的补充", "after_execution")
-        blocked = enqueue("未到队首的补充")
+        removed = enqueue("会在封存前撤回的引导")
+        ordinary = enqueue("普通队列与引导边界独立", steer=False)
         _, root = case.saver.accepted_user_message(case.session, thread_id=case.thread,
             job_id=admission.job_id, message_id=execution.input.message_id)
         tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
@@ -295,7 +370,7 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
             assert store.withdraw_composer_inputs(*scope, (removed.message_id,)) == {removed.message_id: "withdrawn"}
             with pytest.raises(ProviderSealInputChanged, match="前缀") as changed:
                 case.saver.seal_context_for_provider(invalid)
-            assert store.composer_queue_receipt(*scope, first.operation_id).disposition == "queued"
+            assert store.composer_queue_receipt(*scope, first.operation_id).disposition == "pending_steering"
             bodies_read.clear()
             # 同一请求只能修订未封存草稿，不能借一个新请求身份绕开冲突。
             assert changed.value.creation_key == invalid.creation_key
@@ -312,12 +387,21 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
                 "applied", sealed.assembly_id, admission.turn_id, None,
             )
             assert bodies_read == [first.received_commit_id]
-            assert all(cold.composer_queue_receipt(*scope, value.operation_id).disposition == "queued"
-                       for value in (barrier, blocked, tail))
+            assert cold.composer_queue_receipt(*scope, ordinary.operation_id).disposition == "queued"
+            assert cold.composer_queue_receipt(*scope, tail.operation_id).disposition == "pending_steering"
             turn = cold.load_history(*scope, TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"])).items[0]
             assert [(entry.message_id, entry.content) for entry in turn.user_messages] == [
                 (execution.input.message_id, "主输入"), (first.message_id, first_text),
             ]
+            with case.saver._storage.storage.read_connection(*scope) as connection:
+                for order, index in (
+                    ("ORDER BY dispatch_phase", "execution_queue_dispatch_head"),
+                    ("ORDER BY steering_commit_id", "execution_queue_pending_steering"),
+                ):
+                    statement = next(query for query in statements if order in query and " LIMIT " in query)
+                    plan = tuple(row[-1] for row in connection.execute(f"EXPLAIN QUERY PLAN {statement}"))
+                    assert any(index in step for step in plan), plan
+                    assert not any("TEMP B-TREE" in step for step in plan), plan
     finally:
         await claim.close()
 
@@ -380,12 +464,6 @@ async def test_queue_version_tracks_original_main_and_child_revisions(queue_case
     assert summary.snapshot_version == main_revision
     summary = await case.store.load_summaries(case.session, thread_id=child.thread, limit=2)
     assert summary.snapshot_version == child_revision
-
-    # child 已改变聚合水位，main 的原 Thread revision 仍然有效。
-    await case.store.update_policy(case.session, case.thread, first.cursor.admission.job_id,
-        "after_execution_interrupt", expected_thread_revision=main_revision)
-    assert (await case.store.record(case.session, case.thread, first.cursor.admission.job_id)).queue_dispatch_policy == "after_execution_interrupt"
-    main_revision = case.saver.execution_queue_revision(case.session, case.thread)
 
     claim = await case.store.claim(first)
     assert claim is not None
@@ -496,7 +574,7 @@ async def test_global_queue_scan_skips_deleting_owner_but_explicit_drain_can_rea
         await asyncio.wait_for(deletion, 3)
 
 
-async def test_summaries_never_read_body_and_policy_is_durable_cas(queue_case: QueueCase):
+async def test_summaries_never_read_body(queue_case: QueueCase):
     case = queue_case
     records = [case.accept(f"输入 {index}") for index in range(10)]
     def reject(_reference):
@@ -505,12 +583,6 @@ async def test_summaries_never_read_body_and_policy_is_durable_cas(queue_case: Q
     summary = await cold.load_summaries(case.session, thread_id=case.thread, limit=2)
     assert summary.request_count == 10 and summary.truncated
     assert [item.enqueue_sequence for item in summary.requests] == [record.cursor.commit_id for record in records[:2]]
-    job_id = records[0].cursor.admission.job_id
-    revision = case.saver.execution_queue_revision(case.session, case.thread)
-    await cold.update_policy(case.session, case.thread, job_id, "after_execution_interrupt", expected_thread_revision=revision)
-    with pytest.raises(RuntimeError, match="过期"):
-        await cold.update_policy(case.session, case.thread, job_id, "after_execution", expected_thread_revision=revision)
-    assert (await cold.record(case.session, case.thread, job_id)).queue_dispatch_policy == "after_execution_interrupt"
 
 
 async def test_holder_generation_and_terminal_commit_protect_same_fifo(queue_case: QueueCase):
@@ -545,188 +617,6 @@ async def test_holder_generation_and_terminal_commit_protect_same_fifo(queue_cas
         assert (await case.store.record(case.session, case.thread, second.cursor.admission.job_id)).phase == "started"
     finally:
         await successor.close()
-
-
-@pytest.mark.parametrize("control", ["pause", "cancel"])
-async def test_steer_preserves_root_and_receipt_until_original_control_settles_it(queue_case: QueueCase, control: str):
-    case = queue_case
-    record = case.accept()
-    admission = record.cursor.admission
-    claim = await case.store.claim(record)
-    assert claim is not None
-    try:
-        await claim.start()
-        arguments = {"execution_id": admission.execution_id, "operation_id": "steer-operation",
-                     "message_id": "msg-steer-input", "submission_hash": "frozen-steer-preimage",
-                     "payload": "补充本轮要求", "payload_kind": "text"}
-        receipt = case.saver.accept_execution_steer(case.session, case.thread, **arguments)
-        assert receipt.status == "pending" and receipt.turn_id == admission.turn_id
-        page = case.saver.load_history(case.session, case.thread,
-            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
-        inputs = page.items[0].user_messages
-        assert [(item.message_id, item.content, item.steer.status if item.steer else None) for item in inputs] == [
-            (record.input.message_id, "不可变正文", None), (receipt.message_id, "补充本轮要求", "pending"),
-        ]
-        assert case.saver.accept_execution_steer(case.session, case.thread, **arguments) == receipt
-        with pytest.raises(SteerConflictError, match="不同目标或输入"):
-            case.saver.accept_execution_steer(case.session, case.thread,
-                **{**arguments, "submission_hash": "another-input"})
-        assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == (receipt,)
-        with case.saver._storage.storage.read_connection(case.session, case.thread) as connection:
-            root_id, = connection.execute("SELECT root_input_item_id FROM turn_records WHERE turn_id=?",
-                                         (admission.turn_id,)).fetchone()
-            assert root_id == f"item-{record.input.message_id}"
-            item = case.saver._storage.storage.read_items(case.session, case.thread,
-                item_ids=(receipt.item_id,), connection=connection)[0]
-            assert (item.turn_scope, item.payload, item.turn_id) == ("turn_member", "补充本轮要求", admission.turn_id)
-            assert connection.execute("SELECT visible,context_selected FROM context_view_items WHERE item_id=?",
-                                      (receipt.item_id,)).fetchall() == [(1, 0)]
-        if control == "pause":
-            await case.store.pause(case.session, case.thread, execution_id=admission.execution_id)
-        else:
-            case.saver.mark_job_terminal_status(session_id=case.session, thread_id=case.thread,
-                                               job_id=admission.job_id, status="cancelled")
-        restarted = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
-        settled = restarted.get_execution_steer_receipt(case.session, case.thread, receipt.operation_id)
-        assert settled.status == "not_applied" and settled.reason == ("paused" if control == "pause" else "cancelled")
-        assert settled.revision > receipt.revision
-        assert restarted.accept_execution_steer(case.session, case.thread, **arguments) == settled
-        assert restarted.execution_steer_snapshot(case.session, case.thread).pending == ()
-        history = restarted.load_history(case.session, case.thread,
-            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
-        historical = history.items[0].user_messages[1].steer
-        assert (historical.operation_id, historical.status, historical.revision) == (settled.operation_id, settled.status, settled.revision)
-    finally:
-        await claim.close()
-
-
-async def test_steer_prepare_seals_one_input_and_preserves_checkpoint_selection(
-    queue_case: QueueCase, frozen_provider_activation, frozen_provider_wire, fork_deadlines,
-):
-    case = queue_case
-    record = case.accept()
-    admission = record.cursor.admission
-    claim = await case.store.claim(record)
-    assert claim is not None
-    try:
-        await claim.start()
-        receipts = [case.saver.accept_execution_steer(case.session, case.thread,
-            execution_id=admission.execution_id, operation_id=f"steer-{index}", message_id=f"msg-steer-{index}",
-            submission_hash=f"input-{index}", payload=f"补充要求{index}", payload_kind="text") for index in (1, 2)]
-        assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == tuple(receipts)
-        evidence_request = HistoryEvidenceRequest(
-            mode="time_range", start="2000-01-01T00:00:00Z", end="2100-01-01T00:00:00Z",
-        )
-        frozen_evidence = case.saver.read_history_evidence(case.session, case.thread, evidence_request)
-        assert frozen_evidence.boundary
-        assert tuple(item.text for item in frozen_evidence.items) == ("不可变正文",)
-        tools = ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=())
-        manager = ContextSourceManager(owner=ContextSourceOwnerKey(case.session, case.thread), control_state_port=case.saver)
-        with (session_thread_owner_scope(MutationIntentOwner(case.session, case.thread), langgraph_thread_id=case.thread),
-              execution_admission_scope(admission, langgraph_thread_id=case.thread)):
-            # 通过真实 checkpoint writer 冻结未应用状态；后续 seal 不能回写它。
-            _, root = case.saver.accepted_user_message(case.session, thread_id=case.thread,
-                job_id=admission.job_id, message_id=record.input.message_id)
-            checkpoint = empty_checkpoint()
-            checkpoint["channel_values"] = {"messages": [root]}
-            checkpoint["channel_versions"] = {"messages": "1"}
-            checkpoint["updated_channels"] = ["messages"]
-            config = case.saver.put(build_checkpoint_config(case.thread), checkpoint, {"source": "loop", "step": 0}, {})
-            storage = case.saver._storage.storage
-            with storage.open_read_snapshot(case.session, case.thread) as snapshot:
-                pinned_view = case.saver._storage.checkpoints.active_view_id(snapshot)
-            unsteered = case.saver.compose_committed_context_plan(case.session, case.thread,
-                plan_id="without-steer", tool_set=tools)
-            registered = case.saver.create_context_plan(case.session,
-                replace(unsteered, plan_creation_idempotency_key="create-without-steer"))
-            with pytest.raises(SteerPendingError, match="尚未包含"):
-                case.saver.seal_context_plan(case.session, case.thread, registered.draft,
-                    turn_id=admission.turn_id, execution_id=admission.execution_id, provider_version="test-provider",
-                    wire_profile=None, wire_params=None, seal_idempotency_key="without-steer")
-            both_items = case.saver.read_canonical_items(case.session, case.thread,
-                item_ids=tuple(receipt.item_id for receipt in receipts))
-            both_refs = tuple(ContextRef.canonical_item(item, session_id=case.session, thread_id=case.thread)
-                              for item in both_items)
-            unsteered = case.saver.compose_committed_context_plan(case.session, case.thread,
-                plan_id="two-steers", tool_set=tools)
-            registered = case.saver.create_context_plan(case.session, replace(
-                unsteered, plan_creation_idempotency_key="create-two-steers",
-                refs=(*unsteered.refs, *both_refs),
-            ))
-            with pytest.raises(SteerConflictError, match="其它 pending"):
-                case.saver.seal_context_plan(case.session, case.thread, registered.draft,
-                    turn_id=admission.turn_id, execution_id=admission.execution_id, provider_version="test-provider",
-                    wire_profile=None, wire_params=None, seal_idempotency_key="two-steers")
-            assert case.saver.execution_steer_snapshot(case.session, case.thread).pending == tuple(receipts)
-            with storage.read_connection(case.session, case.thread) as connection:
-                assert connection.execute("SELECT COUNT(*) FROM context_assemblies").fetchone() == (0,)
-                assert connection.execute("SELECT COUNT(*) FROM context_assembly_selections").fetchone() == (0,)
-
-            snapshots = []
-            request_messages = [root]
-            for index in (1, 2):
-                waiting, additions, operation, discard = case.saver.steer_request_messages(admission,
-                    known_message_ids=frozenset(message.id for message in request_messages))
-                assert not discard
-                assert [entry.operation_id for entry in waiting] == [r.operation_id for r in receipts[index - 1:]]
-                assert operation == receipts[index - 1].operation_id
-                assert [message.id for message in additions] == [receipts[index - 1].message_id]
-                request_messages.extend(additions)
-                advanced = empty_checkpoint()
-                advanced["channel_values"] = {"messages": request_messages}
-                advanced["channel_versions"] = {"messages": str(index + 1)}
-                advanced["updated_channels"] = ["messages"]
-                case.saver.put(config, advanced, {"source": "loop", "step": index}, {})
-                assert case.saver.get_execution_steer_receipt(case.session, case.thread, operation).status == "pending"
-                prepared = case.saver.prepare_context_for_provider(case.session, case.thread,
-                    turn_id=admission.turn_id, execution_id=admission.execution_id,
-                    plan_creation_idempotency_key=f"create-steer-{index}", seal_idempotency_key=f"seal-steer-{index}",
-                    request_messages=request_messages, context_source_manager=manager, tool_set_supplier=lambda: tools,
-                    **frozen_provider_wire("steer-provider", "chat_completions"),
-                    **frozen_provider_activation(case.saver, plan_creation_idempotency_key=f"create-steer-{index}"))
-                sealed = prepared["snapshot"]
-                snapshots.append(sealed)
-                included = {entry.ref.ref_id for entry in sealed.selection if entry.included}
-                assert {r.item_id for r in receipts[:index]} <= included
-                assert not ({r.item_id for r in receipts[index:]} & included)
-                receipt = case.saver.get_execution_steer_receipt(case.session, case.thread, receipts[index - 1].operation_id)
-                assert (receipt.status, receipt.assembly_id, receipt.model_call_id) == ("applied", sealed.assembly_id, sealed.model_call_id)
-                replay = case.saver.read_history_evidence(
-                    case.session, case.thread, evidence_request.model_copy(update={"cursor": frozen_evidence.boundary}),
-                )
-                assert replay.items == frozen_evidence.items
-                current = case.saver.read_history_evidence(case.session, case.thread, evidence_request)
-                assert tuple(item.text for item in current.items) == ("不可变正文", *(f"补充要求{n}" for n in range(1, index + 1)))
-                if index == 1:
-                    for mode in ("full_rollout_copy", "view_prefix_fork"):
-                        target = await case.workspace.create_session("补充输入捕获历史")
-                        await copy_rollout_snapshot(case.saver, case.session, target,
-                            fork_deadlines=fork_deadlines, mode=mode,
-                            anchor_item_id=receipts[0].item_id if mode == "view_prefix_fork" else None)
-                        cold = RolloutCheckpointSaver(case.workspace.sessions_root)
-                        thread = cold._storage.storage.main_thread_id(target)
-                        assert cold.execution_steer_snapshot(target, thread).pending == ()
-                        assert cold.get_execution_steer_receipt(target, thread, receipts[1].operation_id) is None
-                        assert await case.store.records(target) == ()
-                        copied = cold.load_history(target, thread,
-                            TurnHistoryLoadRequest(turn_ids=[admission.turn_id], include=["user"]))
-                        expected = [(receipts[0].operation_id, "applied")]
-                        if mode == "full_rollout_copy":
-                            expected.append((receipts[1].operation_id, "pending"))
-                        assert [(message.steer.operation_id, message.steer.status) for message in copied.items[0].user_messages
-                                if message.steer is not None] == expected
-            assert snapshots[0].model_call_id != snapshots[1].model_call_id
-            restored = case.saver.get_tuple(config)
-            assert [message.id for message in restored.checkpoint["channel_values"]["messages"]] == [root.id]
-            with storage.read_connection(case.session, case.thread) as connection:
-                assert connection.execute("SELECT item_id FROM context_view_items WHERE view_id=? AND context_selected=1",
-                    (pinned_view,)).fetchall() == [(f"item-{record.input.message_id}",)]
-            cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
-            for original, sealed in zip(receipts, snapshots, strict=True):
-                assert cold.get_execution_steer_receipt(case.session, case.thread, original.operation_id).assembly_id == sealed.assembly_id
-                assert cold.get_context_assembly(case.session, case.thread, assembly_id=sealed.assembly_id) == sealed
-    finally:
-        await claim.close()
 
 
 @pytest.mark.parametrize("internal", [False, True])

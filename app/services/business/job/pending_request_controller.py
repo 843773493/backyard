@@ -14,9 +14,9 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
     ComposerPendingRecord,
     ExecutionQueueSnapshot,
+    QueueOrderConflictError,
     QueueWithdrawalOutcome,
 )
 from app.schemas.internal_v2.common import JobStatus
@@ -214,43 +214,6 @@ class JobPendingRequestController:
             snapshot_version=self._pending_queue.snapshot_version(session_id),
         )
 
-    async def update_policy(
-        self,
-        session_id: str,
-        message_id: str,
-        *,
-        queue_dispatch_policy: ComposerDelivery,
-        thread_id: str,
-        expected_thread_revision: int,
-    ) -> str:
-        async with self._lock:
-            if self._execution_queue is None:
-                raise RuntimeError("待处理消息控制缺少持久执行队列 owner")
-            if self._guard is not None:
-                self._guard(session_id, thread_id)
-            entry = next((entry for entry in (await self._execution_queue.load(session_id)).entries
-                          if isinstance(entry, ComposerPendingRecord) and entry.message_id == message_id
-                          and entry.thread_id == thread_id), None)
-            if entry is not None:
-                await self._execution_queue.update_composer_delivery(
-                    entry, queue_dispatch_policy, expected_revision=expected_thread_revision,
-                )
-                return thread_id
-            job = self._job_by_message_id(session_id, message_id)
-            if job.thread_id != thread_id:
-                raise ValueError("待处理消息不属于目标 Thread")
-            if queue_dispatch_policy == "supplement":
-                raise ValueError("已绑定独立执行的待发项不能改为补充")
-            await self._execution_queue.update_policy(
-                session_id, thread_id, job.job_id, queue_dispatch_policy,
-                expected_thread_revision=expected_thread_revision,
-            )
-            self._pending_queue.set_snapshot_version(session_id, await self._execution_queue.snapshot_version(session_id))
-            self._pending_queue.update_policy(session_id, job.job_id, queue_dispatch_policy)
-            job.queue_dispatch_policy = queue_dispatch_policy
-            job.updated_at = datetime.now()  # noqa: DTZ005
-        return job.thread_id
-
     async def remove(self, session_id: str, message_id: str) -> str:
         async with self._lock:
             if self._execution_queue is not None:
@@ -259,7 +222,11 @@ class JobPendingRequestController:
                 if entry is not None:
                     if self._guard is not None:
                         self._guard(session_id, entry.thread_id)
-                    await self._execution_queue.withdraw_composer(entry)
+                    outcomes = await self._execution_queue.withdraw_composer_inputs(
+                        session_id, entry.thread_id, (message_id,), user_only=True,
+                    )
+                    if outcomes.get(message_id) != "withdrawn":
+                        raise QueueOrderConflictError("输入已领取或不属于用户待发队列")
                     return entry.thread_id
             job = self._job_by_message_id(session_id, message_id)
             if self._guard is not None:
@@ -284,7 +251,7 @@ class JobPendingRequestController:
                 message_id = message_ids[0]
                 snapshot = await self._execution_queue.snapshot(session_id, thread_id)
                 target = next((item for item in snapshot.requests if item.message_id == message_id), None)
-                if target is None or target.operation_id is None or target.job_id is not None or target.task_trigger:
+                if target is None or target.operation_id is None or target.job_id is not None or target.task_trigger or target.pending_steering:
                     raise RuntimeError("消息已不在可编辑的排队状态")
                 if target.attachments:
                     if self._input_owner is None:
@@ -294,7 +261,7 @@ class JobPendingRequestController:
                     except (OSError, ValueError, RuntimeError) as error:
                         raise RuntimeError(f"附件无法取回，消息留在原队列：{error}") from error
             outcomes = await self._execution_queue.withdraw_composer_inputs(
-                session_id, thread_id, message_ids,
+                session_id, thread_id, message_ids, for_edit=for_edit, user_only=True,
             ) if self._execution_queue is not None else {}
             if for_edit:
                 return {message_id: outcomes.get(message_id, "not_pending")}

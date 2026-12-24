@@ -87,13 +87,6 @@ class WebUILayoutSettingsDTO(BaseModel):
         ]
         | None
     ) = None
-    queue_dispatch_policy_default: (
-        Literal[
-            "after_execution",
-            "after_execution_interrupt",
-        ]
-        | None
-    ) = None
 
     @field_validator("workspace_preview_file_paths")
     @classmethod

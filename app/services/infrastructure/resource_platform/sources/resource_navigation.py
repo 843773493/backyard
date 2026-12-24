@@ -323,6 +323,8 @@ class ResourceNavigation:
                                              owner_id=self._workspace_id if self._workspace_root is not None else self._gateway_id)
         if parsed.session_artifact_kind is not None:
             return self._navigate_owned_file(parsed, request, gateway_id, deadline, artifact_reader or self._artifact_reader, owner_id=self._workspace_id)
+        if parsed.kind == "browser-captures":
+            return self._navigate_owned_file(parsed, request, gateway_id, deadline, self._artifact_reader, owner_id=self._workspace_id)
         root, children = self._root(parsed)
         path = self._contained(root, children, parsed)
         excluded = self._excluded_resources(parsed, options.excluded_resource_uris, gateway_id, root, path, deadline)

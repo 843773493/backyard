@@ -15,9 +15,10 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.reasoning_effort import REASONING_EFFORTS
 
-QueueDispatchPolicy = Literal["after_execution", "after_execution_interrupt"]
-ComposerDelivery = Literal["after_execution", "after_execution_interrupt", "supplement"]
-ComposerDisposition = Literal["queued", "opened", "applied", "withdrawn"]
+QueueDispatchPolicy = Literal["after_execution"]
+ComposerDelivery = QueueDispatchPolicy
+ComposerAdmissionDelivery = Literal["after_execution", "start_or_steer_turn"]
+ComposerDisposition = Literal["queued", "pending_steering", "opened", "applied", "not_applied", "withdrawn"]
 QueueWithdrawalOutcome = Literal["withdrawn", "claimed", "not_pending"]
 QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
@@ -37,15 +38,6 @@ class MessageSubmissionConflictError(ValueError):
 
 class QueueOrderConflictError(RuntimeError):
     """领取或排序期间队列已被其他已提交操作推进。"""
-
-
-@dataclass(frozen=True, slots=True)
-class InterruptDependency:
-    """这条输入仅依赖一个精确执行的原打断命令。"""
-
-    execution_id: str
-    request_id: str
-    turn_id: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +61,7 @@ class ComposerQueueReceipt:
     message_id: str
     received_commit_id: int
     submission_hash: str
-    delivery: ComposerDelivery
+    delivery: ComposerAdmissionDelivery
     disposition: ComposerDisposition
     job_id: str | None
     execution_id: str | None
@@ -111,11 +103,14 @@ class ComposerPendingRecord:
     updated_at: str
     projection_input: ComposerQueueInput | None = None
     background_result: bool = False
+    pending_steering: bool = False
+    steering_not_applied: bool = False
+    collaboration: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class ExecutionQueueInput:
-    """准入事务冻结的调度信息；后续 policy 更新不改写该输入。"""
+    """准入事务冻结的调度信息，保留历史输入的原始预像。"""
 
     execution_binding: ExecutionBinding
     message_id: str
@@ -132,7 +127,6 @@ class ExecutionQueueInput:
     # 提交方显式将持续任务设为后台；其余按 execution binding 区分用户输入和内部通知。
     # background 只影响下一项领取，不抢占正在运行的执行。
     background: bool = False
-    interrupt_dependency: InterruptDependency | None = None
     dispatch_prerequisite: DispatchPrerequisite | None = None
 
     def __post_init__(self) -> None:
@@ -149,7 +143,8 @@ class ExecutionQueueInput:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value):
                 raise ValueError(f"队列输入 {name} 必须是非空字符串或 None")
-        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
+        # 旧冻结预像仍须可读。当前准入 writer 只允许普通投递。
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt", "supplement"}:
             raise ValueError("队列输入 queue_dispatch_policy 非法")
         if isinstance(self.execution_binding, InternalExecutionIntent) and self.execution_binding.message_id != self.message_id:
             raise ValueError("队列输入与 internal message identity 不一致")
@@ -165,10 +160,10 @@ class ExecutionQueueInput:
         if not isinstance(binding, dict):
             raise TypeError("队列输入缺少 execution binding")
         identity = TurnExecutionIdentity if "turn_id" in binding else InternalExecutionIntent
-        dependency = value.get("interrupt_dependency")
+        # 历史记录的原始预像仍由存储校验，退役调度字段不参与投影。
+        fields = {key: item for key, item in value.items() if key != "interrupt_dependency"}
         prerequisite = value.get("dispatch_prerequisite")
-        return cls(**{**value, "execution_binding": identity(**binding),
-                      "interrupt_dependency": InterruptDependency(**dependency) if dependency is not None else None,
+        return cls(**{**fields, "execution_binding": identity(**binding),
                       "dispatch_prerequisite": DispatchPrerequisite(**prerequisite) if prerequisite is not None else None})
 
 
@@ -184,7 +179,7 @@ class ExecutionQueueRecord:
     claim_generation: int
     updated_at: str
     outcome: str
-    # 仅由原准入事务确定，恢复和策略变更不重新授予。
+    # 仅由原准入事务确定，恢复不重新授予。
     idle_eligible: bool
     queue_position: int = 0
     priority: int = 0
@@ -196,7 +191,7 @@ class ExecutionQueueRecord:
     def __post_init__(self) -> None:
         if not isinstance(self.idle_eligible, bool):
             raise TypeError("执行队列空闲准入资格必须是布尔值")
-        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt"}:
+        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt", "supplement"}:
             raise ValueError("执行队列 policy 非法")
         if self.phase not in {"queued", "claimed", "started", "terminal"}:
             raise ValueError("执行队列 phase 非法")
@@ -259,3 +254,7 @@ class ExecutionCompletion:
 class ExecutionCompletionPage:
     records: tuple[ExecutionCompletion, ...]
     through_commit_id: int
+
+
+class BoundaryInputsChanged(RuntimeError):
+    """准备的请求所引用的待采用输入前缀已变化。"""

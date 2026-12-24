@@ -10,7 +10,6 @@ import pytest
 
 from app.core.session_control_store.contracts import ThreadSelection
 from app.core.session_lifecycle_gate import OperationHolderGate
-from app.core.turn_execution_scope import TurnExecutionScopeRegistry
 from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.domain.itemized.hashing import sha256_jcs
 from app.schemas.internal_v2.message import (
@@ -24,11 +23,6 @@ from app.services.infrastructure.rollout_context.storage.primitives import (
 )
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from tests.support.api_helpers import new_message_operation_id
-
-
-@pytest.fixture
-def execution_scope_registry() -> TurnExecutionScopeRegistry:
-    return TurnExecutionScopeRegistry()
 
 
 @pytest.fixture
@@ -98,8 +92,9 @@ class _QueuedMessageProbe(_FakeMessageService):
     def enqueue_composer_input(self, message, *, operation_id, submission_hash, delivery, **routing):
         self.enqueued = (message, routing)
         self.receipt = ComposerQueueReceipt(
-            operation_id, message.message_id, 1, submission_hash, delivery,
-            "queued", None, None, None, None, 1,
+            operation_id, message.message_id, 1, submission_hash,
+            delivery,
+            "pending_steering" if delivery == "start_or_steer_turn" else "queued", None, None, None, None, 1,
         )
         return self.receipt
 
@@ -129,7 +124,7 @@ class _FakeSessionService:
 
 
 @pytest.fixture
-def queued_composer(attachment_holder, execution_scope_registry):
+def queued_composer(attachment_holder):
     messages = _QueuedMessageProbe()
     jobs = MagicMock()
     jobs.thread_input_admission = ThreadInputAdmission().hold
@@ -143,7 +138,6 @@ def queued_composer(attachment_holder, execution_scope_registry):
     jobs.run_session_preparation = run_preparation
     jobs.dispatch_composer_input = dispatch
     orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=messages,
         session_service=_FakeSessionService("workspace-agent"),
@@ -191,21 +185,26 @@ async def test_composer_acceptance_waits_for_rollout_in_exact_child(queued_compo
     assert dispatched == [("ses_test", "thr_child")]
 
 
-@pytest.mark.parametrize(("agent", "policy"), [(None, "after_execution"), ("coder", "after_execution_interrupt")])
+@pytest.mark.parametrize(("agent", "policy"), [(None, "after_execution"), ("coder", "start_or_steer_turn")])
 async def test_composer_freezes_selection_and_policy_without_reserving_execution(queued_composer, agent, policy):
     orchestrator, messages, jobs = queued_composer
     request = MessageRunRequest(
         message=MessageCreateRequest(content="<system_reminder>这是用户讨论的字面标签</system_reminder>"),
-        run=RunOptions(agent_id=agent, queue_dispatch_policy=policy),
+        run=RunOptions(agent_id=agent, delivery=policy),
         operation_id=new_message_operation_id(),
     )
     result = await orchestrator.submit_user_message("ses_test", request)
     message, routing = messages.enqueued
     assert (message.session_id, message.thread_id, message.content) == ("ses_test", "thr_ses_test", request.message.content)
     assert (routing["agent_id"], routing["model_plan_id"]) == (agent or "workspace-agent", "default")
+    frozen_request = request.model_dump(mode="json", by_alias=True)
+    if policy == "after_execution":
+        frozen_run = {key: value for key, value in frozen_request["run"].items() if key != "delivery"}
+        frozen_request["run"] = {**frozen_run, "queue_dispatch_policy": "after_execution"}
     assert messages.reads[0] == ("ses_test", "thr_ses_test", request.operation_id,
-                                  sha256_jcs(request.model_dump(mode="json", by_alias=True)))
-    assert result.delivery == policy and result.disposition == "queued"
+                                  sha256_jcs(frozen_request))
+    assert result.delivery == policy
+    assert result.disposition == ("pending_steering" if policy == "start_or_steer_turn" else "queued")
     assert (result.job_id, result.turn_id) == (None, None)
     jobs.reserve_user_execution_identity.assert_not_called()
     jobs.start_job.assert_not_called()
@@ -244,10 +243,8 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
     attachment_holder,
     reserved_key: str,
     reserved_value: object,
-    execution_scope_registry,
 ):
     orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default"),
@@ -268,11 +265,10 @@ async def test_orchestrator_rejects_reserved_internal_metadata_on_user_path(
 
 
 @pytest.mark.asyncio
-async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachment_holder, execution_scope_registry):
+async def test_orchestrator_fails_closed_when_session_lacks_main_thread(attachment_holder):
     """SessionDTO 缺权威 main thread 身份时必须显式失败，不得用 session_id 冒充。"""
 
     orchestrator = SessionMessageOrchestrator(
-        execution_scope_registry=execution_scope_registry,
         attachment_holder=attachment_holder,
         message_service=_FakeMessageService(),
         session_service=_FakeSessionService("default", thread_id=None),

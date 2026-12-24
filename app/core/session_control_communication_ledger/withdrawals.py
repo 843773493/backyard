@@ -100,24 +100,18 @@ def select_withdrawal_candidates(
             WHERE w.admission_idempotency_key=i.admission_id AND q.phase<>'queued'
         )
         AND NOT EXISTS (
-            SELECT 1 FROM execution_owner.execution_steers s
-            WHERE s.checkpoint_ns='' AND s.execution_id=json_extract(i.collaboration_json,'$.directed.execution_id')
-              AND s.operation_id=i.admission_id AND s.status<>'pending'
+            SELECT 1 FROM execution_owner.execution_queue q
+            WHERE q.checkpoint_ns='' AND q.composer_operation_id=i.admission_id AND q.phase<>'queued'
         )
         UNION ALL SELECT i.acceptance_sequence, i.communication_id, i.kind
         FROM execution_owner.execution_queue q CROSS JOIN communication_inbox i ON i.job_id=q.job_id
         WHERE q.checkpoint_ns='' AND q.phase='queued' AND i.state='execution_bound' AND """ + where + """
-        UNION ALL SELECT i.acceptance_sequence, i.communication_id, i.kind
-        FROM execution_owner.execution_queue q
-        CROSS JOIN execution_owner.execution_steers s ON s.execution_id=q.execution_id
-        CROSS JOIN communication_inbox i ON i.admission_id=s.operation_id
-        WHERE q.checkpoint_ns='' AND q.phase='started' AND s.checkpoint_ns='' AND s.status='pending'
-          AND i.state='execution_bound' AND """ + where
+        """
     limit = 1 if scope["mode"] == "latest_pending" else _BATCH_SIZE
     try:
         rows = connection.execute(
             sql + " ORDER BY acceptance_sequence DESC LIMIT ?",
-            (*binding, *binding, *binding, limit) if has_rollout else (*binding, limit),
+            (*binding, *binding, limit) if has_rollout else (*binding, limit),
         ).fetchall()
     finally:
         if has_rollout:

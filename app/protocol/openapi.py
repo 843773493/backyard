@@ -138,7 +138,7 @@ HTTP_JSON_DESCRIPTORS: Mapping[str, str] = {
         "SessionGoalDTO", "SessionGoalSetRequest", "SessionGoalClearRequest",
         "SessionGoalSnapshotDTO", "SessionGoalOperationResultDTO",
         "MessageRunRequest", "ComposerInputAccepted", "MessageSubmissionResultDTO",
-        "ExecutionSteerRequest", "ExecutionSteerReceiptDTO",
+        "ExecutionSteerReceiptDTO", "PendingInputSteerRequest",
         "SessionForkRequest", "SessionForkSourcePointDTO", "SessionForkResultDTO", "SessionForkOriginDTO",
         "SessionForkTransferRequest", "SessionForkTransferResultDTO",
         "SessionCreateRequest", "SessionCreatedDTO", "SessionDTO", "SessionInformationSnapshotDTO",

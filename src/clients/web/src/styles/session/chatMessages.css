@@ -200,8 +200,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   justify-content: flex-start;
 }
 
-.chat-user-bubble,
-.chat-response-bubble {
+.chat-user-bubble {
   position: relative;
   padding: 6px 12px;
   border: var(--backyard-theme-chatBubble-border-width, 1px) solid var(--backyard-theme-chatBubble-border-color, var(--bkyd-chat-request-border));
@@ -210,9 +209,6 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   background: var(--backyard-theme-chatBubble-tint, var(--bkyd-chat-request-background));
   color: var(--bkyd-chat-request-foreground);
   box-shadow: var(--backyard-theme-chatBubble-shadow, 0 1px 1px color-mix(in srgb, var(--bkyd-text-primary) 3%, transparent));
-}
-
-.chat-user-bubble {
   max-width: min(90%, 760px);
 }
 
@@ -280,8 +276,14 @@ button.chat-context-heading:is(:hover, :focus-visible) {
 }
 
 .chat-response-bubble {
+  position: relative;
   box-sizing: border-box;
   max-width: 100%;
+  padding-block: 6px;
+  color: var(--bkyd-text-primary);
+  text-shadow: 0 1px 2px var(--bkyd-chat-text-shadow, transparent),
+    0 0 3px var(--bkyd-chat-text-shadow, transparent),
+    0 0 1px var(--bkyd-chat-text-shadow, transparent);
 }
 
 .chat-output-content {
@@ -488,13 +490,17 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   line-height: 1.4;
 }
 
+.chat-markdown.chat-response-bubble {
+  line-height: 1.5;
+}
+
 .chat-markdown-lightweight {
   white-space: pre-wrap;
 }
 
 /* 气泡正文使用所属表面的前景色，避免通用 Markdown 将浅色气泡文字改回白色。 */
-.chat-markdown:is(.chat-user-bubble, .chat-response-bubble),
-:is(.chat-user-bubble, .chat-response-bubble) .chat-markdown {
+.chat-markdown.chat-user-bubble,
+.chat-user-bubble .chat-markdown {
   color: var(--bkyd-chat-request-foreground);
 }
 

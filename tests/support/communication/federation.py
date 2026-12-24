@@ -121,6 +121,7 @@ async def open_communication_triad(
     same_backend_routes: bool = False,
     entry_nodes: tuple[str, ...] = ("a",),
     grant_reverse_access: bool = True,
+    alternate_target: str | None = None,
 ) -> AsyncIterator[dict[str, CommunicationNode]]:
     ports = ports or integration_ports_for_file(context.test_file)
     root = context.project_root
@@ -150,6 +151,10 @@ async def open_communication_triad(
         raise ValueError("联邦装具必须明确入口节点并保留至少一个目标节点")
     targets = tuple(item for item in layout if item[0] not in entry_nodes)
     entries = tuple(item for item in layout if item[0] in entry_nodes)
+    routes = tuple((peer, offset, "rgw_c3_" + peer) for peer, offset in targets)
+    if alternate_target is not None:
+        peer, offset = next(item for item in targets if item[0] == alternate_target)
+        routes += ((peer, offset, "rgw_c3_alternate_" + peer),)
     unknown_browser_nodes = set(browser_plugin_nodes) - {name for name, _ in layout}
     if unknown_browser_nodes:
         raise ValueError(f"Browser 插件节点不属于本次 Gateway 拓扑: {sorted(unknown_browser_nodes)}")
@@ -243,11 +248,11 @@ async def open_communication_triad(
                 python = resolve_workspace_python_executable(root)
                 settings = payload.setdefault("settings", {}).setdefault("gateway", {})
                 settings["workspaces"] = [{
-                    "kind": "remote_gateway", "connection_id": "rgw_c3_" + peer, "name": "C3 " + peer,
+                    "kind": "remote_gateway", "connection_id": connection_id, "name": "C3 " + connection_id,
                     "host": "127.0.0.1", "port": ports.port(60), "username": username, "private_key_path": str(private_key),
                     "remote_gateway_port": ports.port(peer_offset + 1), "activate": False,
                     "remote_pair_command": f"cd {shlex.quote(str(root))} && {shlex.quote(str(python))} -m app.gateway.federation_pairing",
-                } for peer, peer_offset in targets]
+                } for peer, peer_offset, connection_id in routes]
                 if grant_reverse_access:
                     # 协作装具显式允许测试节点中继；准入验收使用真实默认拒绝。
                     policy = settings.setdefault("permissions", {}).setdefault("federation", {})
@@ -309,18 +314,20 @@ async def open_communication_triad(
             nodes[name] = CommunicationNode(workspaces[name], client, gateway_id, workspace_id,
                 backends[name], backend_starters[name], gateway_homes[name], gateway)
 
+        expected_counts = {name: len(routes) if name in entry_nodes else
+                           len(entries) * sum(peer == name for peer, _, _ in routes) for name, _ in layout}
         async with asyncio.timeout(20):
-            while any(len(nodes[name].channels()) != (len(targets) if name in entry_nodes else len(entries)) for name, _ in layout):
+            while any(len(nodes[name].channels()) != count for name, count in expected_counts.items()):
                 await asyncio.sleep(0.05)
         for name, _ in entries:
-            assert sorted(nodes[name].channels()) == sorted((nodes[peer].gateway_id, "outbound") for peer, _ in targets)
+            assert sorted(nodes[name].channels()) == sorted((nodes[peer].gateway_id, "outbound") for peer, _, _ in routes)
             if grant_reverse_access:
                 client = nodes[name].client
                 async with asyncio.timeout(10):
                     while True:
                         directory = (await client.get("/api/gateway/management/gateways")).raise_for_status().json()["data"]
                         connections = [item for item in directory["items"] if item["connection_kind"] == "remote_gateway"]
-                        if len(connections) == len(targets) and all(item["reverse_access_revision"] for item in connections):
+                        if len(connections) == len(routes) and all(item["reverse_access_revision"] for item in connections):
                             break
                         await asyncio.sleep(0.05)
                 for item in connections:
@@ -328,7 +335,8 @@ async def open_communication_triad(
                         "expected_revision": item["reverse_access_revision"], "allowed": True,
                     })).raise_for_status()
         for name, _ in targets:
-            assert sorted(nodes[name].channels()) == sorted((nodes[peer].gateway_id, "inbound") for peer, _ in entries)
+            assert sorted(nodes[name].channels()) == sorted((nodes[entry].gateway_id, "inbound")
+                for entry, _ in entries for peer, _, _ in routes if peer == name)
         assert len({node.workspace_id for node in nodes.values()}) == (1 if same_backend_routes else 3)
         assert len({id(node.backend.process) for node in nodes.values()}) == (1 if same_backend_routes else 3)
         yield nodes

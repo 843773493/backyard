@@ -54,9 +54,8 @@ async def test_send_returns_durable_acceptance_and_software_identity(send_tool, 
     assert call["thread_id"] == SOURCE_THREAD
     assert call["send_operation_id"].startswith("cop_")
     assert call["payload"].content == "数据"
-    assert call["directed"].mode == "steer"
-    assert call["directed"].execution_id is None
-    assert call["directed"].source_execution_id == "exec_source"
+    assert call["start_or_steer_turn"] is True
+    assert call["source_execution"].execution_id == "exec_source"
     await send_tool.ainvoke({"target_thread_id": TARGET_THREAD, "content": "数据"})
     assert communication_probe.calls[1][1]["send_operation_id"] == call["send_operation_id"]
 
@@ -65,7 +64,7 @@ def test_model_schema_contains_only_business_parameters(send_tool):
     fields = send_tool.args_schema.model_json_schema()["properties"]
     assert set(fields) == {
         "target_thread_id", "target_thread_uri", "team_id", "content", "kind", "reply_to_communication_id",
-        "queue_dispatch_policy", "delivery", "execution_id",
+        "delivery",
     }
     assert send_tool.args_schema.model_json_schema()["additionalProperties"] is False
 
@@ -89,6 +88,7 @@ async def test_send_forwards_explicit_team_scope_to_the_same_owner(send_tool, co
     operation, call = communication_probe.calls[0]
     assert operation == "send"
     assert call["team_id"] == team_id
+    assert call["start_or_steer_turn"] is False
     assert call["target_thread_id"] == TARGET_THREAD
 
 
@@ -101,12 +101,15 @@ async def test_send_rejects_foreign_business_state_before_transport(send_tool, c
     assert communication_probe.calls == []
 
 
-@pytest.mark.parametrize("policy", ["after_execution", "after_execution_interrupt"])
-async def test_queue_dispatch_policy_reaches_single_communication_owner(send_tool, communication_probe, policy):
-    with pytest.raises(ToolException, match="只有显式 queue"):
-        await send_tool.ainvoke({"target_thread_id": TARGET_THREAD, "content": "数据", "queue_dispatch_policy": policy})
-    await send_tool.ainvoke({"target_thread_id": TARGET_THREAD, "content": "数据", "delivery": "queue", "queue_dispatch_policy": policy})
-    assert communication_probe.calls[0][1]["payload"].queue_dispatch_policy == policy
+@pytest.mark.parametrize("retired", [
+    {"queue_dispatch_policy": "after_execution_interrupt"},
+    {"delivery": "steer", "execution_id": "previous"},
+    {"delivery": "interrupt_then_send"},
+])
+async def test_retired_delivery_is_rejected_before_transport(send_tool, communication_probe, retired):
+    with pytest.raises(ValidationError):
+        await send_tool.ainvoke({"target_thread_id": TARGET_THREAD, "content": "数据", **retired})
+    assert not communication_probe.calls
 
 
 async def test_question_and_reply_keep_directional_correlation(send_tool, communication_probe):

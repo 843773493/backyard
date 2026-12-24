@@ -622,17 +622,28 @@ class CommunicationObservationService:
                         state = "failed" if inbox["state"] == "failed" or (inbox["terminal_outcome"] or "").startswith("steer-") else "cancelled"
                         observed.append(WaitObservation("communication", communication_id, state, inbox["updated_at"]))
                         continue
-                    directed = delivery.get("directed")
-                    if directed is not None and directed["mode"] == "steer":
-                        steer = service._saver.get_execution_steer_receipt(target.session_id, target.thread_id, inbox["admission_id"])
-                        if steer is not None:
-                            state = {"pending": "pending", "applied": "completed", "not_applied": "cancelled"}[steer.status]
-                            observed.append(WaitObservation("communication", communication_id, state, str(steer.revision)))
+                    job_id, execution_id = inbox["job_id"], inbox["execution_id"]
+                    if delivery.get("start_or_steer_turn"):
+                        receipt = service._saver.composer_queue_receipt(target.session_id, target.thread_id, inbox["admission_id"])
+                        if receipt is not None:
+                            if receipt.disposition != "opened":
+                                state = {"queued": "pending", "pending_steering": "pending", "applied": "completed",
+                                         "withdrawn": "cancelled", "not_applied": "cancelled"}[receipt.disposition]
+                                observed.append(WaitObservation("communication", communication_id, state, str(receipt.revision)))
+                                continue
+                            job_id, execution_id = receipt.job_id, receipt.execution_id
+                    elif execution_id is not None and (delivery.get("directed") or {}).get("mode") == "steer":
+                        # 已结算的旧引导按原输入事实观察，不跟随后续 execution 的终态。
+                        settlement = service._saver.historical_input_settlement(
+                            target.session_id, target.thread_id, execution_id=execution_id,
+                            operation_id=inbox["admission_id"],
+                        )
+                        if settlement is not None:
+                            observed.append(WaitObservation("communication", communication_id, *settlement))
                             continue
-                    if inbox["job_id"] is None:
+                    if job_id is None:
                         observed.append(WaitObservation("communication", communication_id, "pending", inbox["state"]))
                         continue
-                    job_id, execution_id = inbox["job_id"], inbox["execution_id"]
                 else:
                     job_id, execution_id = identity["job_id"], identity["execution_id"]
                 rows = service._saver.cold_execution_observations(target.session_id, target.thread_id, job_ids=[job_id])

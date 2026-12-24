@@ -12,7 +12,6 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
     ExecutionQueuePause,
 )
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
@@ -23,7 +22,7 @@ from app.schemas.internal_v2.job import (
     JobDTO,
     StepDTO,
 )
-from app.schemas.internal_v2.message import AttachmentRef, ExecutionSteerReceiptDTO
+from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
@@ -63,8 +62,7 @@ class JobServiceProtocol(Protocol):
     def stream_thread_control(
         self, session_id: str, thread_id: str, *,
         admit: Callable[[], AbstractAsyncContextManager[None]],
-        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
-    ) -> AsyncIterator[ThreadExecutionControlDTO | PendingRequestListDTO | ExecutionSteerReceiptDTO]: ...
+    ) -> AsyncIterator[ThreadExecutionControlDTO | PendingRequestListDTO]: ...
 
     async def thread_control_snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO: ...
 
@@ -176,16 +174,6 @@ class JobServiceProtocol(Protocol):
         ...
 
     async def reorder_pending(self, session_id: str, thread_id: str, *, message_ids: tuple[str, ...], expected_thread_revision: int) -> PendingRequestListDTO: ...
-
-    async def update_pending_policy(
-        self,
-        session_id: str,
-        message_id: str,
-        *,
-        queue_dispatch_policy: ComposerDelivery,
-        thread_id: str,
-        expected_thread_revision: int,
-    ) -> PendingRequestListDTO: ...
 
     async def remove_pending(
         self,

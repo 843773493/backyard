@@ -51,6 +51,7 @@ def debug_service_factory() -> Callable[[Path], MagicMock]:
         service = MagicMock()
         factory = NodeDebugConfigurationFactory(file_paths=node_debug_file_paths(root))
         service.workspace_relative_path.side_effect = factory.workspace_relative_path
+        service.workspace_file_uri.side_effect = lambda path: factory.resolve_workspace_path(path)[1]
         return service
     return create
 
@@ -352,7 +353,7 @@ async def test_start_and_final_control_result_include_invalid_breakpoints(
     )
     assert start_result["invalid_breakpoints"] == [
         {
-            "path": "fixture.mjs",
+            "path": service.workspace_file_uri("fixture.mjs"),
             "line": 3,
             "column": 1,
             "original_line": 3,

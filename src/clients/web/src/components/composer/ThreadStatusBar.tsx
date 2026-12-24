@@ -29,11 +29,11 @@ import type { PendingWithdrawalTarget } from "../../pendingRequestsApi";
 export interface ThreadStatusBarProps extends ThreadStatusInput {
   backendBlocked?: boolean;
   noticeReadBlocked?: boolean;
-  queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onChangePolicy" | "onReorder"> & {
+  queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onSteer" | "onReorder"> & {
     onWithdraw?: (targets: readonly PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
-    onRemove?: (messageId: string, operationId?: string) => Promise<void>;
   };
   queueEditAction?: React.ComponentProps<typeof PendingQueueDetails>["editAction"];
+  revealQueueOperationId?: string;
   submission?: Pick<SubmissionRecoveryView, "rows" | "attention" | "feedback">;
   tasks?: ComposerTasks;
   teams?: { items: Pick<TeamBoardSummaryDTO, "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
@@ -101,7 +101,7 @@ function statusTitle(item: StatusItem): string {
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, submission, tasks, teams, threadOwner, mcpAuthorizationHref, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, submission, tasks, teams, threadOwner, mcpAuthorizationHref, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -114,12 +114,13 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const [withdrawal, setWithdrawal] = useState<{
     scope: typeof availabilityScope; ids: readonly string[]; error?: QueueFeedback;
   }>();
-  const [policyFailure, setPolicyFailure] = useState<{ scope: typeof availabilityScope; error: QueueFeedback }>();
+  const [steerFailure, setSteerFailure] = useState<{ scope: typeof availabilityScope; error: QueueFeedback }>();
   const currentWithdrawal = withdrawal?.scope === availabilityScope ? withdrawal : undefined;
   const withdrawing = Boolean(currentWithdrawal?.ids.length);
   const queued = queuedThreadMessages(input.conversations).filter(item =>
     !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? ""));
-  const queueTargets = queued.map(item => ({ messageId: item.userMessage!.message_id, operationId: item.queueOperationId }));
+  const queueTargets = queued.filter(item => item.jobId || !item.taskTrigger)
+    .map(item => ({ messageId: item.userMessage!.message_id, operationId: item.queueOperationId }));
   const queueVersion = queued[0]?.queueSnapshotVersion;
   const coversQueue = queueVersion !== undefined
     && queued.every(item => item.source === "pending" && item.queueSnapshotVersion === queueVersion);
@@ -128,7 +129,13 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const report = useContext(ComposerDiagnosticsContext);
   const showMenu = useContext(ChatItemMenuContext);
   const [confirmQuestions, setConfirmQuestions] = useState(false);
-  const withdraw = async (ids: readonly string[], run: () => Promise<void | Record<string, string>>) => {
+  const restoreQuestionFocus = useRef<() => void>();
+  const closeQuestions = () => {
+    setConfirmQuestions(false);
+    restoreQuestionFocus.current?.();
+    restoreQuestionFocus.current = undefined;
+  };
+  const withdraw = async (ids: readonly string[], run: () => Promise<Record<string, string>>) => {
     if (withdrawing || !canWrite()) return;
     const attempt = { scope: availabilityScope, ids };
     const messageId = ids.length === 1 ? ids[0] : undefined;
@@ -154,30 +161,37 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       } : current);
     }
   };
-  const changePolicy = queueActions?.onChangePolicy;
-  const updatePolicy: NonNullable<ThreadStatusBarProps["queueActions"]>["onChangePolicy"] = changePolicy && (async (id, policy, revision) => {
+  const steerQueued = queueActions?.onSteer;
+  const steerInput: NonNullable<ThreadStatusBarProps["queueActions"]>["onSteer"] = steerQueued && (async (id, revision) => {
       if (!canWrite()) return;
-      setPolicyFailure(current => current?.scope === availabilityScope && current.error.messageId === id ? undefined : current);
+      setSteerFailure(current => current?.scope === availabilityScope && current.error.messageId === id ? undefined : current);
       try {
-        await changePolicy(id, policy, revision);
+        await steerQueued(id, revision);
       } catch (error) {
         const message = errorMessage(error);
         report(`message_id=${id}: ${message}`);
-        if (canWrite()) setPolicyFailure({ scope: availabilityScope, error: { messageId: id, message,
-          label: t(isDefinitiveHttpRejection(error) ? "thread.status.policyFailed" : "thread.status.policyUnknown") } });
+        if (canWrite()) setSteerFailure({ scope: availabilityScope, error: { messageId: id, message,
+          label: t(isDefinitiveHttpRejection(error) ? "thread.status.steerFailed" : "thread.status.steerUnknown") } });
       }
     });
   const [presentation, setPresentation] = useState<{
-    ids: Section[]; open?: Detail; selected?: ThreadSystemNotice;
+    ids: Section[]; open?: Detail; selected?: ThreadSystemNotice; revealedQueueOperationId?: string;
   }>({ ids: [] });
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const selected = systemNotices?.selected;
   const reveal = selected && selected !== presentation.selected;
-  const openDetail = reveal ? selected : typeof presentation.open === "object" && presentation.open !== selected
+  const revealQueue = revealQueueOperationId !== undefined && revealQueueOperationId !== presentation.revealedQueueOperationId
+    && queueTargets.some(({ operationId }) => operationId === revealQueueOperationId);
+  const openDetail = reveal ? selected : revealQueue ? "queue" : typeof presentation.open === "object" && presentation.open !== selected
     ? "system" : presentation.open;
   const openSection = detailSection(openDetail);
   const questions = useUserQuestions(backendBlocked ? undefined : threadOwner, openSection === "questions", report);
-  useEffect(() => { if (backendBlocked) setConfirmQuestions(false); }, [backendBlocked]);
+  useEffect(() => {
+    if (backendBlocked) {
+      restoreQuestionFocus.current = undefined;
+      setConfirmQuestions(false);
+    }
+  }, [backendBlocked]);
   const noticeOwner = input.active && !noticeReadBlocked ? threadOwner : undefined;
   const compaction = useThreadCompactionStatus(noticeOwner, report);
   const syncError = threadStatusSyncError(input);
@@ -346,7 +360,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const recoveryCount = submission?.rows.length ?? 0;
   const feedbackByMessage = new Map<string, QueueFeedback[]>();
   const queueFeedback: QueueFeedback[] = [];
-  for (const error of [currentWithdrawal?.error, policyFailure?.scope === availabilityScope ? policyFailure.error : undefined]) {
+  for (const error of [currentWithdrawal?.error, steerFailure?.scope === availabilityScope ? steerFailure.error : undefined]) {
     if (!error) continue;
     if (error.messageId && queueTargets.some(target => target.messageId === error.messageId)) {
       feedbackByMessage.set(error.messageId, [...(feedbackByMessage.get(error.messageId) ?? []), error]);
@@ -381,11 +395,11 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       feedback: queueFeedback.length > 0 && <PanelFeedback count={queueFeedback.length}
         summary={t("thread.status.failures", queueFeedback.length)}
         message={queueFeedback.map(error => error.label + " · " + error.message).join("\n")} />,
-      content: <PendingQueueDetails queued={queued} readOnly={backendBlocked} onRemove={queueActions?.onRemove && !withdrawing
-          ? messageId => withdraw([messageId], () => queueActions.onRemove!(messageId,
-            queued.find(item => item.userMessage?.message_id === messageId)?.queueOperationId)) : undefined}
+      content: <PendingQueueDetails queued={queued} readOnly={backendBlocked} onRemove={queueActions?.onWithdraw && !withdrawing
+          ? messageId => withdraw([messageId], () => queueActions.onWithdraw!(queueTargets.filter(target => target.messageId === messageId)))
+          : undefined}
           feedbackByMessage={feedbackByMessage}
-          onChangePolicy={withdrawing ? undefined : updatePolicy}
+          onSteer={withdrawing ? undefined : steerInput}
           onReorder={withdrawing ? undefined : queueActions?.onReorder}
           editAction={backendBlocked || withdrawing ? undefined : queueEditAction}
           recoveryRows={submission?.rows} feedback={submission?.feedback} />,
@@ -395,7 +409,11 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     id: "questions", count: questions.count, hint: t("composer.questions.hint"),
     action: questions.count > 1 ? {
       id: "clearQuestions", label: t("composer.questions.clear"), tooltip: t("thread.status.clearQuestionsHint"),
-      enabled: !questions.removing, run: () => setConfirmQuestions(true),
+      enabled: !questions.removing, run: () => {
+        const source = triggers.current.questions ?? overflow.current;
+        restoreQuestionFocus.current = source ? restoreOverlayFocus(source, "questions") : undefined;
+        setConfirmQuestions(true);
+      },
     } : undefined,
     content: openSection === "questions" && <ComposerQuestions {...questions} />,
   });
@@ -423,10 +441,11 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   // 按钮按第一次出现的顺序保留；被动更新不切走正在看的详情。
   const keepOpen = openSection && (ids.includes(openSection) || openSection === "system" && readingNotices);
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
-    || selected !== presentation.selected || (openSection && !keepOpen)) {
+    || selected !== presentation.selected || revealQueue || (openSection && !keepOpen)) {
     const added = ids.filter(id => !presentation.ids.includes(id));
     setPresentation({ ids: [...presentation.ids.filter(id => ids.includes(id)), ...added],
-      open: keepOpen ? openDetail : undefined, selected });
+      open: keepOpen ? openDetail : undefined, selected,
+      revealedQueueOperationId: revealQueue ? revealQueueOperationId : presentation.revealedQueueOperationId });
   }
   useLayoutEffect(() => {
     if (stack.current) stack.current.scrollTop = 0;
@@ -551,13 +570,10 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       </span>
     </div>}
     {!backendBlocked && confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}
-      confirmText={t("composer.questions.clear")} danger onClose={() => setConfirmQuestions(false)}
+      confirmText={t("composer.questions.clear")} danger onClose={closeQuestions}
       onConfirm={async () => {
         if (!canWrite()) return;
-        const source = triggers.current.questions ?? overflow.current;
-        const restore = source && restoreOverlayFocus(source, "questions");
         await questions.remove();
-        restore?.();
       }} /> : null}
   </div>;
 }

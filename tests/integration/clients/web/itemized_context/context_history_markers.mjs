@@ -497,7 +497,7 @@ try {
       condition: { type_id: 'builtin.always', version: '1' },
       context: { type_id: 'builtin.literal', version: '1', content: taskText, mode: 'event' },
       action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri,
-        delivery_mode: 'context_and_run', queue_dispatch_policy: 'after_execution' },
+        delivery_mode: 'context_and_run' },
       policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
     },
   });

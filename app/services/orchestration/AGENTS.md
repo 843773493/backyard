@@ -8,7 +8,7 @@
 orchestration/
 ├── background_work/                     精确 Thread 后台工具任务、持久邮箱与恢复
 ├── persistent_tasks/                    工作区持久任务、手动触发及运行对账
-├── session_messages.py                  SessionMessageOrchestrator：用户输入与执行中补充的准入、回执和唤醒
+├── session_messages.py                  SessionMessageOrchestrator：用户输入与 Thread 引导的准入、回执和唤醒
 ├── execution_queue.py                    ExecutionQueueService：聚合 rollout 队列、领取与启动持有权、待处理投影；不另存队列
 ├── job_execution_service.py             Job 状态转换、step 调用及完成事件；失败归 JobService 结算
 ├── agent_execution_service.py           Agent/runtime 组装与复用；把单次执行交给 StepRunner
@@ -76,6 +76,6 @@ orchestration/
 - 工具参数流只在累计正文可能以 JSON 对象结束时调用标准 JSON 解析器；不完整、格式无效或非对象的输入仍保留 raw 和未完成标记，不能提前触发工具执行。
 - Terminal完成监控的关闭每次最多观察原任务30秒；到期保留句柄和关闭准入，重入不再次取消原扫描或重启监控。正常轮询中的可重试错误在关闭阶段须交回原异常，不能消耗后返回成功。原结果交回Workspace后才继续后续依赖，不能把观察到期当作扫描已停止或整个shutdown已有硬期限。
 - Terminal完成监控以插件状态SSE驱动，保留变化资源ID并只查询所选摘要；初始／重连和每60秒沿原owner完整对账孤儿期限及漏通知，连续局部事件不能推迟周期对账。心跳和PTY输出不触发扫描；插件流断开按5秒重连，不重放管理动作；一个工作区只由原监控持有一条插件状态流。
-- Terminal 完成与普通委派回报经 `submit_background_result` 进入原 Thread 的统一队列。原执行在安全模型请求边界采用，已结算执行的待发结果由原队列领取。原回执用于重复提交与恢复，已运行请求保持原样。
+- Terminal 完成与普通委派回报经 `submit_background_result` 进入原 Thread 的待采用引导顺序。可继续的原执行在安全模型请求边界采用，其余情况依照原继续授权、因果边界及用户优先规则开轮。原回执用于重复提交与恢复，已运行请求保持原样。
 - Agent驻留服务由唯一关闭任务等待原扫描及tracker排空，每次调用最多观察30秒；观察取消或到期保留原任务和关闭准入，扫描结算前不清句柄或缓存。关闭期原错不按周期重试消耗，迟到失败先交回观察者，再允许显式重试剩余关闭；不能重启扫描或另建资源事实源。
 - Agent驻留周期扫描由本服务向 SDK `start_maintenance` 注册，原维护 scope 持有并排空；保留启动等待首次检查、60秒周期及空执行上下文。SDK 返回的原任务仅供故障观察和排空，维护任务退出不得作为 Job 准入条件；owner 关闭和 runtime 自身准入仍须核实。不读取 scope 私有任务集合，不另建定时循环或移入 Workspace 通用任务列表。

@@ -139,9 +139,20 @@ async def test_fork_keeps_generic_delta_parent_writes_and_excludes_seed_pending(
         queue_dispatch_policy="after_execution", gateway_id=None, request_id=None, created_at=pending.created_at.isoformat(),
     ))
     assert [row.cursor.admission.job_id for row in saver.execution_queue_snapshot(source.session_id, thread).records] == [identity.job_id]
+    guidance = await messages.prepare_user_input(
+        source.session_id, MessageCreateRequest(content="只属于来源的待采用引导"), thread_id=thread,
+    )
+    operation_id = new_message_operation_id()
+    receipt = messages.enqueue_composer_input(
+        guidance, operation_id=operation_id, submission_hash="fork-source-only-guidance",
+        delivery="start_or_steer_turn", agent_id="default", model_plan_id="default", gateway_id=None, request_id=None,
+    )
+    assert receipt.disposition == "pending_steering"
     request = await _fork_request(context, source.session_id, creation_kind="new_session_main", mode=mode)
     target = await context.forks.fork(request)
     assert saver.execution_queue_snapshot(target.session.session_id, target.thread_id).records == ()
+    assert saver.composer_queue_receipt(target.session.session_id, target.thread_id, operation_id) is None
+    assert saver.composer_queue_receipt(source.session_id, thread, operation_id) == receipt
     (source_pending,) = saver.execution_queue_snapshot(source.session_id, thread).records
     assert source_pending.cursor.admission.job_id == identity.job_id
     assert source_pending.phase == "queued" and source_pending.claim_generation == 0

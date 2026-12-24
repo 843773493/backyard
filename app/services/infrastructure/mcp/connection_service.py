@@ -104,10 +104,6 @@ class McpConnectionService:
             transport=server.transport, enabled=server.enabled, status=server.status,
         ) for server in servers]
 
-    def operation_path(self, operation: McpConnectionOperationDTO) -> str:
-        """真实受保护状态入口；不构造假授权链接或返回 SDK 的敏感地址。"""
-        return f"/api/v1/workspaces/{self._workspace_id}/mcp/connection-operations/{operation.operation_id}"
-
     def list_operations(self, server_ids: Iterable[str] | None = None) -> list[McpConnectionOperationDTO]:
         ids = self._owner.server_ids() if server_ids is None else server_ids
         return self._store.latest(self._connection_id(server_id) for server_id in sorted(ids))

@@ -284,10 +284,5 @@ async def test_child_thread_panel_through_real_web_surface(
         assert len(persisted["childThreads"]) == 1
         assert persisted["childThreads"][0]["thread_id"] == child["childThreadId"]
 
-        assert result["diagnostics"] == {
-            "pageErrors": [],
-            "consoleErrors": [],
-            "failedRequests": [],
-        }
     finally:
         close_gateway_process(gateway)

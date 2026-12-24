@@ -8,7 +8,7 @@
 
 存放纯 Web 组件/页面 harness，或浏览器前端、Gateway、后端和受控替身服务之间的集成测试。
 
-`test_execution_steering.py` 与同名浏览器驱动复用元数据工作区 fixture，通过参数选择原受控 Gateway／Backend 装配；模型使用同一 model_stream HTTP transport 和精确调用身份，不另起 SSE 服务。两个独立 BrowserContext 验证 Composer 显式补充、快速应用与离线重连发现，保留各端草稿及阅读位置；不拦截业务响应，正式产物归同名目录。
+`test_execution_steering.py` 与同名浏览器驱动复用元数据工作区 fixture，通过参数选择原受控 Gateway／Backend 装配。模型使用同一 model_stream HTTP transport 和精确调用身份。两个独立 BrowserContext 验证 Composer 显式引导、合法边界采用与离线重连发现，保留各端草稿及阅读位置。触屏端的队列行引导先由真实 Gateway 提交，再丢弃浏览器回执，按原操作对账。正式产物归同名目录。
 
 按测试实际加载的边界组织：
 

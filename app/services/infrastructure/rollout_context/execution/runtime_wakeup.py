@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
@@ -57,6 +57,8 @@ class RuntimeWakeupStorageMixin:
         state_item: CanonicalItemRecord | None = None,
         task_trigger: TaskTrigger,
     ) -> RuntimeExecutionWakeup:
+        if wakeup.queue_dispatch_policy != "after_execution":
+            raise ValueError("独立运行时唤醒仅受理普通投递")
         if (
             wakeup.source_item_id != item.item_id
             or wakeup.admission_idempotency_key != queue_input.execution_binding.admission_idempotency_key
@@ -269,6 +271,23 @@ class RuntimeWakeupStorageMixin:
                 raise RuntimeError(f"未知 execution wait outcome: {outcome!r}")
             result.append({"job_id": job_id, "execution_id": execution_id, "state": state, "revision": f"{execution_id}:{outcome}:{updated_at}:{last_model_call_id}"})
         return result
+
+    def historical_input_settlement(
+        self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
+    ) -> tuple[Literal["completed", "cancelled"], str] | None:
+        """读取已退役执行引导的结算事实，供原通信回执观察。"""
+        with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+            row = connection.execute(
+                "SELECT status,revision FROM execution_steers "
+                "WHERE checkpoint_ns='' AND execution_id=? AND operation_id=?",
+                (execution_id, operation_id),
+            ).fetchone()
+        if row is None:
+            return None
+        status, revision = row
+        if status == "pending":
+            raise RuntimeError(f"旧执行引导尚未结算，保留原件: {operation_id}")
+        return ("completed" if status == "applied" else "cancelled", str(revision))
 
     def runtime_execution_outcome(
         self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,

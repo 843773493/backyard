@@ -121,7 +121,7 @@ def require_int(payload: dict[str, object], field: str) -> int:
 
 def require_operation(request: dict[str, object]) -> OperationKind:
     value = request.get("operation")
-    if value not in ("send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"):
+    if value not in ("send", "read", "wait", "reply", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "thread_withdraw"):
         raise FederationError(
             FEDERATION_GRANT_KIND_MISMATCH, f"未知 operation: {value!r}"
         )

@@ -26,7 +26,6 @@ export function dispatchToConversationProjection(
   dispatch: JobDispatchSnapshot,
 ): Pick<
   ConversationView,
-  | "queueDispatchPolicy"
   | "enqueueSequence"
   | "pendingPosition"
   | "queueSnapshotVersion"
@@ -35,7 +34,6 @@ export function dispatchToConversationProjection(
   | "blockedByJobId"
 > {
   return {
-    queueDispatchPolicy: dispatch.queue_dispatch_policy ?? undefined,
     enqueueSequence: dispatch.enqueue_sequence ?? undefined,
     pendingPosition: dispatch.queued_jobs_ahead,
     queueSnapshotVersion: dispatch.queue_snapshot_version,
@@ -128,7 +126,8 @@ export function pendingSnapshotToConversations(
       taskTrigger: request.task_trigger ?? undefined,
       pending: true,
       queueOperationId: request.operation_id ?? undefined,
-      queueDispatchPolicy: request.queue_dispatch_policy,
+      pendingSteering: request.pending_steering,
+      steeringNotApplied: request.steering_not_applied,
       enqueueSequence: request.enqueue_sequence,
       waitingReason: request.waiting_reason,
       queueSnapshotVersion: snapshot.snapshot_version,
@@ -205,7 +204,6 @@ export function writePendingSnapshot(
       ...existingActiveConversation,
       pending: true,
       pendingPosition: undefined,
-      queueDispatchPolicy: undefined,
       activeJobOverlay: true,
     });
   }
@@ -293,7 +291,6 @@ export function syncActiveJobConversation(
         taskTrigger: activeTurn?.task_trigger ?? conversation.taskTrigger,
         pending: true,
         pendingPosition: undefined,
-        queueDispatchPolicy: undefined,
         activeJobOverlay: true,
       }
     : conversation);

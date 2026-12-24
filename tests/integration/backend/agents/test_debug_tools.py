@@ -560,7 +560,8 @@ async def test_node_inspector_tool_adapter_integration_isolation(
         assert virtual_root_configuration["ok"] is True
         receipt = virtual_root_configuration["created_configuration"]
         assert virtual_root_configuration["scope"] == "workspace"
-        assert receipt["name"] == "Agent 虚拟根路径" and receipt["script_path"] == fixture_path.name
+        assert receipt["name"] == "Agent 虚拟根路径"
+        assert receipt["script_path"] == service.workspace_file_uri(fixture_path.name)
         listed = _payload(await other_tools["list_debug_configurations"].ainvoke({"query": "虚拟根路径"}))
         assert listed["configurations"] == [receipt]
         assert listed["scope"] == "workspace"
@@ -595,8 +596,12 @@ async def test_node_inspector_tool_adapter_integration_isolation(
         assert other_session.status == "idle" and other_session.breakpoints == []
         assert not other_session.actions
 
+        workdir = workspace_root / "调试目录" / "nested"
+        workdir.mkdir(parents=True)
+        workdir_uri = service.workspace_file_uri(str(workdir.relative_to(workspace_root)))
         start_result = _payload(await by_name["start_debugging"].ainvoke({
-            "fileFullPath": fixture_path.name,
+            "fileFullPath": receipt["script_path"],
+            "workingDirectory": workdir_uri,
             "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line, "condition": "input === 41"}],
         }))
         other_start_result = _payload(await other_tools["start_debugging"].ainvoke({
@@ -604,9 +609,10 @@ async def test_node_inspector_tool_adapter_integration_isolation(
             "breakpoints": [{"path": fixture_path.name, "line": breakpoint_line}],
         }))
         assert start_result["ok"] and start_result["state"]["status"] == "paused"
+        assert start_result["state"]["working_directory"] == workdir_uri
         assert other_start_result["ok"] and other_start_result["state"]["status"] == "paused"
         point = start_result["state"]["breakpoints"][0]
-        assert point["path"] == fixture_path.name and point["condition"] == "input === 41"
+        assert point["path"] == receipt["script_path"] and point["condition"] == "input === 41"
         assert {"breakpoint_id", "inspector_id"}.isdisjoint(point)
         assert "session_id" not in start_result["state"]
         state = await service.get_state("ses_e2e_debug_isolated", TEST_THREAD_ID)
@@ -941,6 +947,8 @@ async def test_active_debug_session_invalidates_changed_source_without_blocking_
         assert changed.source_changed_paths == ["debug-worker.mjs"]
         assert changed.breakpoints[0].line == worker_line
         assert changed.breakpoints[0].relocation_status == "pending_update"
+        listed = _payload(await tools["list_breakpoints"].ainvoke({}))
+        assert listed["state"]["source_changed_paths"] == [service.workspace_file_uri(worker_path.name)]
 
         # 源码变化只让断点失效，不阻止人类继续当前已经加载的 Node 代码。
         continued = await service.apply_action(
@@ -963,7 +971,7 @@ async def test_active_debug_session_invalidates_changed_source_without_blocking_
         assert restarted["state"]["status"] == "exited"
         assert restarted["state"]["requires_restart"] is False
         assert restarted["state"]["breakpoints"][0]["relocation_status"] == "pending_update"
-        assert restarted["invalid_breakpoints"][0]["path"] == "debug-worker.mjs"
+        assert restarted["invalid_breakpoints"][0]["path"] == service.workspace_file_uri(worker_path.name)
     finally:
         await service.close()
 
@@ -1001,7 +1009,7 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
         assert started["state"]["call_stack"][0]["line"] == entry_line
         assert started["invalid_breakpoints"] == [
             {
-                "path": "debug-worker.mjs",
+                "path": service.workspace_file_uri(worker_path.name),
                 "line": worker_line,
                 "column": 1,
                 "original_line": worker_line,
@@ -1036,7 +1044,7 @@ async def test_start_and_finish_report_invalid_breakpoints_at_both_boundaries(
         assert finished["state"]["status"] == "exited"
         assert {
             item["path"] for item in finished["invalid_breakpoints"]
-        } == {"debug-entry.mjs", "debug-worker.mjs"}
+        } == {service.workspace_file_uri(entry_path.name), service.workspace_file_uri(worker_path.name)}
         assert all(
             item["relocation_status"] == "pending_update"
             for item in finished["invalid_breakpoints"]
@@ -1074,8 +1082,8 @@ async def test_workspace_launch_configuration_is_restored_after_service_restart(
         tools = _debug_tools_by_name(first)
         started = _payload(await tools["start_debugging"].ainvoke({"debugConfigurationId": configured.configuration_id}))
         assert started["ok"] and started["state"]["status"] == "paused"
-        assert started["state"]["script_path"] == entry_path.name
-        assert started["state"]["breakpoints"][0]["path"] == worker_path.name
+        assert started["state"]["script_path"] == first.workspace_file_uri(entry_path.name)
+        assert started["state"]["breakpoints"][0]["path"] == first.workspace_file_uri(worker_path.name)
     finally:
         await first.close()
 

@@ -6,7 +6,6 @@ from collections.abc import Awaitable, Callable
 from app.abstractions.execution_queue import ExecutionQueueLoad, ExecutionQueueProtocol
 from app.abstractions.job_executor import JobInputOwnerProtocol
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
     ComposerPendingRecord,
     ExecutionQueueSnapshot,
     QueueWithdrawalOutcome,
@@ -75,23 +74,6 @@ class JobPendingRequestService:
         if self._execution_queue is None:
             return await self._controller.list_summaries(session_id, limit=limit, thread_id=thread_id)
         return await self._execution_queue.load_summaries(session_id, limit=limit, thread_id=thread_id)
-
-    async def update_policy(
-        self,
-        session_id: str,
-        message_id: str,
-        *,
-        queue_dispatch_policy: ComposerDelivery,
-        thread_id: str,
-        expected_thread_revision: int,
-    ) -> str:
-        return await self._controller.update_policy(
-            session_id,
-            message_id,
-            queue_dispatch_policy=queue_dispatch_policy,
-            thread_id=thread_id,
-            expected_thread_revision=expected_thread_revision,
-        )
 
     async def remove(self, session_id: str, message_id: str) -> str:
         return await self._controller.remove(session_id, message_id)

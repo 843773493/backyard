@@ -14,7 +14,6 @@ from langchain_core.messages import (
 )
 from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple
 
-from app.abstractions.internal_message import PreparedInternalMessage
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.session_context import AgentContextState
 from app.core.checkpoint_config import build_checkpoint_config
@@ -28,16 +27,12 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
+    ComposerAdmissionDelivery,
     ComposerQueueInput,
     ComposerQueueReceipt,
     ExecutionQueueInput,
     ExecutionQueueRecord,
     MessageSubmissionConflictError,
-)
-from app.domain.itemized.execution_steering import (
-    ExecutionSteerReceipt,
-    SteerConflictError,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import (
@@ -286,7 +281,7 @@ class MessageService:
         )
 
     def enqueue_composer_input(
-        self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerDelivery,
+        self, message: MessageDTO, *, operation_id: str, submission_hash: str, delivery: ComposerAdmissionDelivery,
         agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
         reasoning_effort: str | None = None, replacement: TurnReplacement | None = None,
     ) -> ComposerQueueReceipt:
@@ -306,6 +301,15 @@ class MessageService:
                 message.session_id, thread_id=message.thread_id, message_id=receipt.message_id, messages=saver,
             )
         return receipt
+
+    def steer_queued_input(
+        self, session_id: str, thread_id: str, *, message_id: str, operation_id: str, expected_revision: int,
+    ) -> ComposerQueueReceipt:
+        if self._checkpointer is None:
+            raise RuntimeError("引导缺少 Thread 持久输入 owner")
+        return self._checkpointer.steer_queued_input(
+            session_id, thread_id, message_id=message_id, operation_id=operation_id, expected_revision=expected_revision,
+        )
 
     def composer_receipt(self, session_id: str, thread_id: str, operation_id: str, *,
                          submission_hash: str | None = None) -> ComposerQueueReceipt | None:
@@ -341,48 +345,6 @@ class MessageService:
             content = [*blocks, *message._skill_blocks]
         payload = user_input_payload(content, response.get("attachments"))
         return payload, message_annotations(response)
-
-    def accept_execution_steer(
-        self, session_id: str, thread_id: str, message: MessageDTO | PreparedInternalMessage, *,
-        execution_id: str, operation_id: str, submission_hash: str, source_invocation_id: str | None = None,
-    ) -> ExecutionSteerReceipt:
-        if self._checkpointer is None:
-            raise RuntimeError("接受补充输入缺少 canonical owner")
-        is_user = isinstance(message, MessageDTO)
-        if isinstance(message, MessageDTO):
-            if message.role != MessageRole.user or source_invocation_id is not None:
-                raise ValueError("用户补充输入必须提供真实 user 消息")
-            payload, extensions = self._user_input_content(message)
-            message_id = message.message_id
-        else:
-            if source_invocation_id is None:
-                raise ValueError("协作插话缺少来源操作身份")
-            payload = message.content
-            extensions = message_annotations(message.metadata)
-            message_id = create_prefixed_id("msg")
-        receipt = self._checkpointer.accept_execution_steer(
-            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
-            message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind="text" if isinstance(payload, str) else "structured_content",
-            extensions=extensions, source_invocation_id=source_invocation_id,
-            source_kind=None if is_user else str(message.metadata["source"]),
-        )
-        if is_user and self._attachment_store is not None:
-            self._attachment_store.complete_message_ingests(
-                session_id, thread_id=thread_id, message_id=message_id, messages=self._checkpointer,
-            )
-        return receipt
-
-    def get_execution_steer_receipt(self, session_id: str, thread_id: str, execution_id: str,
-                         operation_id: str, *, submission_hash: str | None = None) -> ExecutionSteerReceipt | None:
-        if self._checkpointer is None:
-            raise RuntimeError("补充操作查询缺少 canonical input owner")
-        receipt = self._checkpointer.get_execution_steer_receipt(session_id, thread_id, operation_id)
-        if receipt is not None and (receipt.execution_id != execution_id or (
-            submission_hash is not None and receipt.submission_hash != submission_hash
-        )):
-            raise SteerConflictError("operation_id 已用于不同目标或补充输入")
-        return receipt
 
     def accept_job_input(self, job: JobRuntimeStateProtocol, *, queue_input: ExecutionQueueInput) -> ExecutionQueueRecord:
         """真实 Job 入队前完成唯一次准入；已有输入只按完整 identity 核验。"""

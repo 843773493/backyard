@@ -18,7 +18,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Literal
 
-Capability = Literal["discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "managed_workspace_admin", "configuration_read", "configuration_write", "service_plugin_installation_manage", "service_plugin_runtime_manage"]
+Capability = Literal["discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "managed_workspace_admin", "configuration_read", "configuration_write", "service_plugin_installation_manage", "service_plugin_runtime_manage"]
 Effect = Literal["allow", "deny"]
 
 CORE_CAPABILITIES: tuple[Capability, ...] = (
@@ -32,8 +32,7 @@ CORE_CAPABILITIES: tuple[Capability, ...] = (
     "fork_target",
     "file_write",
     "thread_activity",
-    "thread_steer",
-    "thread_interrupt_then_send",
+    "thread_start_or_steer_turn",
 )
 
 ADMINISTRATIVE_CAPABILITIES: tuple[Capability, ...] = (

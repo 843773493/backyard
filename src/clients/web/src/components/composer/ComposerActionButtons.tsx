@@ -1,8 +1,8 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import { useContext, useState } from "react";
 import type { ExecutionControlAction } from "../../api/jobs";
-import type { QueueDispatchPolicy } from "../../types/backend";
 import { ChatItemMenuContext, type ChatItemMenuAction } from "../chat/itemContextMenu";
+import TooltipButton from "../overlays/TooltipButton";
 import { ComposerSendButton } from "./ComposerInput";
 
 const STOP_DEFAULTS = ["pause", "interrupt"] as const;
@@ -10,10 +10,6 @@ type ComposerStopDefault = (typeof STOP_DEFAULTS)[number];
 const ENTER_DEFAULTS = [
   { value: "queue", labelKey: "composer.actions.send.after_execution" },
   { value: "steer", labelKey: "composer.steer.action" },
-] as const;
-const ORDINARY_DELIVERY = [
-  { value: "after_execution", labelKey: "queueDispatch.afterExecution" },
-  { value: "after_execution_interrupt", labelKey: "queueDispatch.afterExecutionInterrupt" },
 ] as const;
 type ComposerEnterDefault = (typeof ENTER_DEFAULTS)[number]["value"];
 const CONTROL_DECORATION = {
@@ -26,7 +22,7 @@ const CONTROL_DECORATION = {
 export default function ComposerActionButtons({
   hasContent, sendBlocked, slashSubmitLabel, hasActiveJob, stopPending, pausing, canResume,
   controlReady, defaultStopAction, onSetDefaultStopAction, onControl, onRefreshControl,
-  defaultEnterAction, onSetDefaultEnterAction, ordinaryDelivery, onSetOrdinaryDelivery, onSend, onSupplement, backendBlocked,
+  defaultEnterAction, onSetDefaultEnterAction, onSend, onSteer, backendBlocked,
 }: {
   hasContent: boolean;
   sendBlocked: boolean;
@@ -41,12 +37,10 @@ export default function ComposerActionButtons({
   onSetDefaultStopAction?: (action: ComposerStopDefault) => void;
   defaultEnterAction: ComposerEnterDefault;
   onSetDefaultEnterAction?: (action: ComposerEnterDefault) => void;
-  ordinaryDelivery: QueueDispatchPolicy;
-  onSetOrdinaryDelivery: (policy: QueueDispatchPolicy) => void;
   onControl: (action: ExecutionControlAction) => void;
   onRefreshControl: () => void;
   onSend: () => void;
-  onSupplement: () => void;
+  onSteer: () => void;
 }) {
   const showMenu = useContext(ChatItemMenuContext);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -55,7 +49,6 @@ export default function ComposerActionButtons({
   const busy = !backendBlocked && (stopPending || pausing);
   const action = backendBlocked ? "send" : canResume && !pausing ? "resume" : hasActiveJob ? defaultStopAction : "send";
   const sendLabel = slashSubmitLabel ?? t("composer.actions.send");
-  const passiveDelivery = ordinaryDelivery === "after_execution_interrupt";
   const label = busy ? t(pausing ? "composer.execution.pausing" : "composer.execution.applying")
     : action === "send" ? hasContent ? sendLabel : t("composer.actions.emptySend")
       : t(`composer.execution.${action}`);
@@ -71,18 +64,13 @@ export default function ComposerActionButtons({
     const queuesMessage = hasActiveJob && !slashSubmitLabel;
     const emptyDraftHint = t("composer.actions.emptySend");
     const actions: ChatItemMenuAction[] = [{
-      id: "send", label: queuesMessage ? t(passiveDelivery ? "queueDispatch.afterExecutionInterrupt" : "composer.actions.send.after_execution") : sendLabel,
+      id: "send", label: queuesMessage ? t("composer.actions.send.after_execution") : sendLabel,
       decoration: { icon: queuesMessage ? "list-ordered" : "send" },
       tooltip: !hasContent ? emptyDraftHint
-        : queuesMessage ? t(passiveDelivery ? "composer.execution.passiveDeliveryHint" : "composer.actions.sendHint.after_execution")
+        : queuesMessage ? t("composer.actions.sendHint.after_execution")
           : t("composer.execution.sendHint", sendLabel),
       enabled: canSend, run: onSend,
     }];
-    if (!slashSubmitLabel) actions.unshift({
-      id: "steer", label: t("composer.steer.action"), decoration: { icon: "send" },
-      tooltip: hasContent ? t("composer.steer.hint") : emptyDraftHint,
-      enabled: canSend, run: onSupplement,
-    });
     if (hasExecutionMenu) {
       const controls: { value: ExecutionControlAction; available: boolean }[] = [
         { value: canResume ? "resume" : "pause", available: canResume ? !pausing : hasActiveJob },
@@ -108,18 +96,19 @@ export default function ComposerActionButtons({
           tooltip: "", separatorBefore: index === 0, checked: defaultEnterAction === value,
           run: () => onSetDefaultEnterAction(value),
         })),
-        ...ORDINARY_DELIVERY.map(({ value, labelKey }, index) => ({
-          id: `delivery.${value}`, label: t("composer.execution.defaultDelivery", t(labelKey)),
-          tooltip: "", separatorBefore: index === 0, checked: ordinaryDelivery === value,
-          run: () => onSetOrdinaryDelivery(value),
-        })),
       ],
     }] : undefined;
     showMenu({ source, anchor: source, label: t("composer.execution.menu"), compact: true, actions, submenus, onVisibilityChange: setMenuOpen });
     if (!controlReady) onRefreshControl();
   };
 
-  return (
+  return <>
+    {hasContent && !slashSubmitLabel && <TooltipButton type="button" className="chat-pending-direction-button"
+      disabled={backendBlocked || !canSend} aria-label={t("composer.steer.action")} tooltip={t("composer.steer.hint")}
+      onClick={onSteer}>
+      <span className="codicon codicon-send chat-pending-policy-icon" aria-hidden="true" />
+      <span className="chat-pending-compact-label">{t("composer.steer.action")}</span>
+    </TooltipButton>}
     <ComposerSendButton
       id={action === "pause" || action === "interrupt" ? "interruptButton" : "sendButton"}
       data-testid="composer-send"
@@ -148,5 +137,5 @@ export default function ComposerActionButtons({
       {busy ? <span className="codicon codicon-loading codicon-modifier-spin" aria-hidden="true" /> :
         action === "send" ? null : <span className={`codicon codicon-${CONTROL_DECORATION[action].icon}`} aria-hidden="true" />}
     </ComposerSendButton>
-  );
+  </>;
 }

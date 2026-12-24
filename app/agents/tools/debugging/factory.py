@@ -102,24 +102,25 @@ class DebuggingToolFactory:
         if targeted_selection is None:
             targeted_selection = self._targets_selection(tool_name)
         tool_call_id = self._tool_call_id()
+        file_uri = self._node_debug_service.workspace_file_uri
         try:
             state = await operation(tool_call_id)
             if tool_name == "stop_debugging" and state.status in {"reconcile_required", "execution_lost"}:
                 message = state.error_message or "未能核实原调试进程退出；不要自动重试"
                 if not targeted_selection:
                     await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
-                return _failure("DEBUG_STOP_RESULT_UNKNOWN", message, state, tool_name=tool_name)
+                return _failure("DEBUG_STOP_RESULT_UNKNOWN", message, state, tool_name=tool_name, file_uri=file_uri)
             evaluation = state.last_evaluation if tool_name == "evaluate_expression" else None
             if evaluation is not None and evaluation.error is not None:
                 message = "表达式求值失败；原因见 state.last_evaluation.error"
                 if not targeted_selection:
                     await self._record_action(tool_name, "error", message, tool_call_id=tool_call_id)
-                return _failure("DEBUG_EVALUATION_FAILED", message, state, tool_name=tool_name)
+                return _failure("DEBUG_EVALUATION_FAILED", message, state, tool_name=tool_name, file_uri=file_uri)
             if not targeted_selection:
                 await self._record_action(
                     tool_name, "success", f"工具调用成功: {tool_name}", tool_call_id=tool_call_id,
                 )
-            return _success(f"{tool_name} 执行成功", state, tool_name=tool_name)
+            return _success(f"{tool_name} 执行成功", state, tool_name=tool_name, file_uri=file_uri)
         except Exception as error:  # noqa: BLE001 - 工具协议必须把运行时错误转成结构化结果
             return await self._failure_from_error(
                 tool_name,
@@ -193,7 +194,8 @@ class DebuggingToolFactory:
                 state = await self._node_debug_service.get_state(*self._owner)
             except (RuntimeError, ValueError, OSError) as snapshot_error:
                 report_failure(snapshot_error, detail=f"失败后无法读取调试状态: {tool_name}")
-        return _failure(self._error_code(error), message, state, tool_name=tool_name)
+        return _failure(self._error_code(error), message, state, tool_name=tool_name,
+                        file_uri=self._node_debug_service.workspace_file_uri)
 
     @staticmethod
     def _error_code(error: Exception) -> str:
@@ -273,12 +275,14 @@ class DebuggingToolFactory:
         breakpoints: list[NodeDebugBreakpointRequest] | None = None,
     ) -> str:
         if testName:
-            return _failure("UNSUPPORTED_TEST_TARGET", "当前 Node Inspector adapter 暂不支持启动单个测试。", None)
+            return _failure("UNSUPPORTED_TEST_TARGET", "当前 Node Inspector adapter 暂不支持启动单个测试。",
+                            file_uri=self._node_debug_service.workspace_file_uri)
         try:
             configuration = (self._node_debug_service.get_workspace_configuration(debugConfigurationId)
                              if debugConfigurationId is not None else None)
             if configuration is None and self._has_run_selection():
-                return _failure("DEBUG_THREAD_TARGET_REQUIRED", "临时启动前请先解除当前运行的附加。", None)
+                return _failure("DEBUG_THREAD_TARGET_REQUIRED", "临时启动前请先解除当前运行的附加。",
+                                file_uri=self._node_debug_service.workspace_file_uri)
             path = self._node_debug_service.workspace_relative_path(fileFullPath, "fileFullPath") if fileFullPath is not None else None
             directory = self._canonical_directory(workingDirectory, "workingDirectory") if workingDirectory is not None else None
             if configuration is not None:
@@ -292,6 +296,7 @@ class DebuggingToolFactory:
                         "共享运行使用已保存的启动参数和断点。",
                         None, tool_name="start_debugging",
                         error_details={"configuration_id": debugConfigurationId, "conflicts": conflicts},
+                        file_uri=self._node_debug_service.workspace_file_uri,
                     )
                 return await self._invoke(
                     "start_debugging",
@@ -314,14 +319,16 @@ class DebuggingToolFactory:
         except Exception as error:  # noqa: BLE001 - 参数错误也通过工具信封返回。
             return await self._failure_from_error("start_debugging", error)
 
-    @staticmethod
-    def _configuration_summary(configuration: NodeDebugConfigurationDTO) -> dict[str, object]:
-        return NodeDebugConfigurationSummaryDTO(
+    def _configuration_summary(self, configuration: NodeDebugConfigurationDTO) -> dict[str, object]:
+        summary = NodeDebugConfigurationSummaryDTO(
             configuration_id=configuration.configuration_id, name=configuration.name,
             script_path=configuration.script_path, launch_profile_name=configuration.launch_profile_name,
             breakpoint_count=len(configuration.breakpoints),
             revision=configuration.revision, updated_at=configuration.updated_at,
         ).model_dump(mode="json")
+        if configuration.script_path is not None:
+            summary["script_path"] = self._node_debug_service.workspace_file_uri(configuration.script_path)
+        return summary
 
     async def list_debug_configurations(self, query: str = "", limit: int = 20) -> str:
         try:
@@ -373,19 +380,19 @@ class DebuggingToolFactory:
             runs = await self._node_debug_service.list_debug_runs(self._owner, self._gateway)
             return _json_result({"ok": True, "runs": [self._run_payload(item) for item in runs]})
         except (ValueError, RuntimeError, KeyError) as error:
-            return _failure(self._error_code(error), str(error), None)
+            return _failure(self._error_code(error), str(error), file_uri=self._node_debug_service.workspace_file_uri)
 
     async def select_debug_run(self, runReference: str | None) -> str:
         try:
             selected = await self._node_debug_service.select_debug_run(self._owner, self._gateway, runReference)
             return _json_result({"ok": True, "selected": self._run_payload(selected) if selected else None})
         except (ValueError, RuntimeError, KeyError) as error:
-            return _failure(self._error_code(error), str(error), None)
+            return _failure(self._error_code(error), str(error), file_uri=self._node_debug_service.workspace_file_uri)
 
-    @staticmethod
-    def _run_payload(run) -> dict[str, object]:
+    def _run_payload(self, run) -> dict[str, object]:
         return {"runReference": run.run_id, "source": "thread" if run.session_id else "workspace",
-                "configuration_id": run.configuration_id, "script_path": run.script_path,
+                "configuration_id": run.configuration_id,
+                "script_path": self._node_debug_service.workspace_file_uri(run.script_path) if run.script_path is not None else None,
                 "status": run.status}
 
     async def _apply_target_command(
@@ -633,7 +640,7 @@ class DebuggingToolFactory:
                         {"name": item.name, "type": item.type, "scope": item.scope}
                         for item in variables
                     ],
-                    "state": _state_payload(state, "list_variable_names"),
+                    "state": _state_payload(state, "list_variable_names", file_uri=self._node_debug_service.workspace_file_uri),
                 }
             )
         except Exception as error:  # noqa: BLE001 - 调试适配器错误必须原样返回给 Agent
@@ -662,7 +669,7 @@ class DebuggingToolFactory:
                 "ok": True,
                 "message": "已读取变量值",
                 "variables": variable_payloads,
-                "state": _state_payload(state, "get_variables_values"),
+                "state": _state_payload(state, "get_variables_values", file_uri=self._node_debug_service.workspace_file_uri),
             }
             if redacted or contains_redaction(payload):
                 payload["redaction_notice"] = REDACTION_NOTICE

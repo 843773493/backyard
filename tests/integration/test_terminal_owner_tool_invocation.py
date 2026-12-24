@@ -286,15 +286,16 @@ async def test_real_terminal_tool_uses_one_cwd_for_native_paths_and_directory_ur
     )]
     command_text = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
     receipts: list[dict[str, object]] = []
-    for workdir in (directory.name, str(directory), uri):
+    for workdir in (directory.name, str(directory), None):
         result = await execute.ainvoke({
             "cmd": command_text,
-            "workdir": workdir, "yield_time_ms": 1000,
+            "workdir": workdir if workdir is not None else receipts[0]["workdir_uri"], "yield_time_ms": 1000,
         })
         assert result["exit_code"] == 0
         assert "BACKYARD_SHARED_DIRECTORY_INPUT" in result["output"]
         assert "backyard://literal-command-text" in result["output"]
         assert result["cwd_relative"] == directory.name
+        assert result["workdir_uri"] == uri
         assert str(owner.workspace_root) not in json.dumps(result)
         assert (directory / "output.txt").read_text() == "BACKYARD_DERIVED_OUTPUT"
         (directory / "output.txt").unlink()

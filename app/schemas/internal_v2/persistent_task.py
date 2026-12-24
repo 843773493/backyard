@@ -24,7 +24,6 @@ from app.core.time_schedule import MisfirePolicy, TimeSchedule
 from app.schemas.canonical_params import CanonicalGatewayId, CanonicalWorkspaceId
 from app.schemas.internal_v2.agent_memory import MemoryTarget
 from app.schemas.internal_v2.goal import SessionGoalDTO, SessionGoalSnapshotDTO
-from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.task_usage import TaskUsageDTO
 
 TaskLifecycle = Literal["active", "paused", "complete", "terminated", "needs_attention"]
@@ -183,7 +182,6 @@ class RuntimeSourceActionDTO(TaskComponentDTO):
     type_id: Literal["builtin.runtime_source"]
     target_uri: _TaskThreadURI
     delivery_mode: Literal["context_only", "context_and_run"]
-    queue_dispatch_policy: QueueDispatchPolicy = "after_execution"
 
 
 class HistoryMemoryActionDTO(TaskComponentDTO):

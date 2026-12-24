@@ -11,7 +11,7 @@ const task: PersistentTaskDTO = {
     name: "检查服务是否上线", trigger: { type_id: "builtin.interval", version: "1", interval_seconds: 60, timezone: "UTC" },
     condition: { type_id: "builtin.script", version: "1", script: { command: ["node", "check.mjs"], timeout_seconds: 10, output_limit_bytes: 4096, memory_limit_mb: 128 } },
     context: { type_id: "builtin.literal", version: "1", content: "服务已上线" },
-    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "backyard://workspace/workspace/resources/session/session/threads/thread", delivery_mode: "context_only", queue_dispatch_policy: "after_execution" },
+    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "backyard://workspace/workspace/resources/session/session/threads/thread", delivery_mode: "context_only" },
     policies: { completion: "continuous", misfire: "skip", match_mode: "each_match" },
   }, lifecycle: "active", phase: "waiting_trigger", recovering: false, created_at: undefined, updated_at: undefined,
 };

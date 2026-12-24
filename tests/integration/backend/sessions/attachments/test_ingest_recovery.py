@@ -67,8 +67,6 @@ from app.core.session_catalog_components import build_session_catalog_components
 from app.core.phase_observer import bind_phase_observer
 from app.core.session_control_store import SessionControlStore
 from app.core.workspace_identity import read_workspace_id
-from app.domain.itemized.execution_admission import TurnExecutionIdentity
-from app.domain.itemized.execution_queue import ExecutionQueueInput
 from app.schemas.internal_v2.message import AttachmentRef, MessageCreateRequest
 from app.services.business.message_service import MessageService
 from app.services.infrastructure.attachment_blob_catalog.store import AttachmentBlobStore
@@ -92,6 +90,9 @@ bind_phase_observer(Observer())
 if boundary in {"staging", "rename"}:
     rename = os.rename
     def stop(source, target):
+        # 只在本次上传目录的原子发布处退出，原件版本文件先按原流程落盘。
+        if Path(source).parent.name != ".staging":
+            return rename(source, target)
         if boundary == "staging":
             os._exit(73)
         rename(source, target)
@@ -117,24 +118,11 @@ with (
     attachment = AttachmentRef(file_id="inline:crash", name="crash.txt", content_type="text/plain",
                                data_url="data:text/plain;base64," + body)
     async def send():
+        message = await messages.prepare_user_input(session, MessageCreateRequest(content="使用附件", attachments=[attachment]))
         if boundary.startswith("steer-"):
-            root_message = await messages.create(session, MessageCreateRequest(content="原始执行"))
-            identity = TurnExecutionIdentity(job_id="job_steer_crash", turn_id="turn_steer_crash",
-                admission_idempotency_key="adm_steer_crash")
-            target = messages.accept_user_message(root_message, execution_identity=identity,
-                queue_input=ExecutionQueueInput(execution_binding=identity,
-                    message_id=root_message.message_id, agent_id="default", model=None,
-                    queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
-                    created_at=root_message.created_at.isoformat()))
-            claim = saver.claim_execution_queue(session, root_message.thread_id,
-                job_id=identity.job_id, claim_owner="upload-crash-worker",
-                previous_generation=target.claim_generation)
-            saver.start_execution_queue(session, root_message.thread_id, job_id=identity.job_id,
-                claim_owner=claim.claim_owner, claim_generation=claim.claim_generation)
-        message = await messages.create(session, MessageCreateRequest(content="使用附件", attachments=[attachment]))
-        if boundary.startswith("steer-"):
-            messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
-                operation_id="steer-attachment-crash", submission_hash="steer-attachment-crash-preimage")
+            messages.enqueue_composer_input(message, operation_id="steer-attachment-crash",
+                submission_hash="steer-attachment-crash-preimage", delivery="start_or_steer_turn",
+                agent_id="default", model_plan_id="default", gateway_id=None, request_id=None)
         else:
             accept_queued_message(messages, message)
     asyncio.run(send())
@@ -198,8 +186,9 @@ async def test_restart_recovers_upload_pin_at_real_durable_boundary(ingest_case,
     assert case.store._catalog.list_non_terminal_ingest_records(owner_session_id=SESSION) == ()
     if boundary.startswith("steer-"):
         thread_id = case.store._path_resolver.main_thread_id(SESSION)
-        receipt = case.saver.get_execution_steer_receipt(SESSION, thread_id, "steer-attachment-crash")
-        assert receipt.status == "pending"
+        receipt = case.saver.composer_queue_receipt(SESSION, thread_id, "steer-attachment-crash")
+        assert receipt.disposition == "pending_steering"
+        assert receipt.job_id is receipt.execution_id is None
         assert before.recovery_ref.rsplit(":", 1)[1] == receipt.message_id
     for record in records:
         assert not resolve_staging_path(case.store._attachments_root, record["staging_relative_locator"]).exists()
@@ -276,19 +265,6 @@ async def test_thread_delete_waits_for_real_attachment_publication(ingest_case, 
 @pytest.mark.parametrize("consumer", ["recovery", "job", "steer"])
 async def test_settlement_error_preserves_durable_published_subject(ingest_case, monkeypatch, method, consumer):
     case = ingest_case
-    if consumer == "steer":
-        root = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="原执行"))
-        identity = TurnExecutionIdentity(job_id="job_steer_target", turn_id="turn_steer_target",
-                                         admission_idempotency_key="adm_steer_target")
-        target = case.messages.accept_user_message(root, execution_identity=identity, queue_input=ExecutionQueueInput(
-            execution_binding=identity, message_id=root.message_id, agent_id="default", model_plan_id="default",
-            queue_dispatch_policy="after_execution", gateway_id=None, request_id=None,
-            created_at=root.created_at.isoformat(),
-        ))
-        claim = case.saver.claim_execution_queue(SESSION, root.thread_id, job_id=identity.job_id,
-            claim_owner="steer-attachment", previous_generation=target.claim_generation)
-        case.saver.start_execution_queue(SESSION, root.thread_id, job_id=identity.job_id,
-            claim_owner=claim.claim_owner, claim_generation=claim.claim_generation)
     original = getattr(SessionControlStore, method)
     failed = False
 
@@ -307,8 +283,11 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
     message = await case.messages.prepare_user_input(SESSION, MessageCreateRequest(content="使用附件", attachments=[attachment]))
     with pytest.raises(RuntimeError, match="injected attachment settlement failure"):
         if consumer == "steer":
-            case.messages.accept_execution_steer(message.session_id, message.thread_id, message, execution_id=target.cursor.admission.execution_id,
-                operation_id="steer-attachment", submission_hash="steer-attachment-preimage")
+            case.messages.enqueue_composer_input(
+                message, operation_id="steer-attachment", submission_hash="steer-attachment-preimage",
+                delivery="start_or_steer_turn", agent_id="default", model_plan_id="default",
+                gateway_id=None, request_id=None,
+            )
         else:
             queued_identity = TurnExecutionIdentity(
                 job_id="job_settlement", turn_id="turn_settlement", admission_idempotency_key="adm_settlement",
@@ -361,8 +340,9 @@ async def test_settlement_error_preserves_durable_published_subject(ingest_case,
         assert control.get_lease(pin.lease_id).state == "completed"
     assert case.store.read(SESSION, case.store.reference(ref[0])).data == BODY
     if consumer == "steer":
-        receipt = case.saver.get_execution_steer_receipt(SESSION, message.thread_id, "steer-attachment")
-        assert receipt.message_id == message.message_id and receipt.status == "pending"
+        receipt = case.saver.composer_queue_receipt(SESSION, message.thread_id, "steer-attachment")
+        assert receipt.message_id == message.message_id and receipt.disposition == "pending_steering"
+        assert receipt.job_id is receipt.execution_id is None
 
 
 @pytest.fixture

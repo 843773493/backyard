@@ -1,13 +1,13 @@
 # 目录用途
 
-存放跨 Session 与同 Session 团队通信的目标侧编排：唯一 InboxAdmissionWorker 按持久状态索引恢复 target_accepted 未绑定 inbox，经现有 source+wakeup/admission owner 幂等建立 execution binding。跨 Session 仍经 Gateway；团队内直接进入所属 Backend。
+存放跨 Session 与同 Session 团队通信的目标侧编排。唯一 InboxAdmissionWorker 按持久状态索引恢复未绑定 inbox。引导以原 admission 身份提交给目标 Thread，在实际开轮或同轮采用后对账执行归属。普通发送通过原唤醒 owner 创建执行。跨 Session 经 Gateway，团队内直接进入所属 Backend。
 
 ## 按职责查找
 
 ```text
 communication/
-├── service.py                 send saga、精确 Thread 活动、定向发送／撤回与生命周期入口
-├── inbox_admission_worker.py  target_accepted Inbox 的 claim 恢复与 execution binding
+├── service.py                 发送、Thread 活动、引导／撤回与生命周期入口
+├── inbox_admission_worker.py  target_accepted Inbox 的恢复、受理及执行对账
 ├── reply_obligation.py        按原通信身份生成回复说明及校验成功回执
 ├── observation_service.py      冷读分页、wait deadline、目标观察与清理恢复编排
 ├── observation_cursor.py       冷观察游标的认证编码、结构校验与期限检查
@@ -19,7 +19,7 @@ communication/
 # 可修改内容
 
 - 唯一 InboxAdmissionWorker 的异步消费、启动/关闭、claim 恢复与 binding CAS。
-- 必填 binder typed port 与生产接线；通过唯一 RuntimeSourceDispatcher 委托 pending source+wakeup 和真实 Job/internal admission，不复制其准入实现。
+- binder 通过目标 Thread owner 委托引导受理，通过 RuntimeSourceDispatcher 委托普通发送及其原唤醒。
 - 冷读 binding lookup 与 durable observation 的编排；acceptance 事件和 backend startup 驱动同一 worker。
 - observation/page 的冻结、同调用重试、ordinal 冲突、期限清理以及生产删除 drain/隔离原记录恢复接线；持久读写仍委托原 store owner，删除定位仍委托原 catalog journal。
 

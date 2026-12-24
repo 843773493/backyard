@@ -963,10 +963,6 @@ export interface ThreadExecutionControlDTO {
   state: string;
   advancement_paused: boolean;
   can_resume: boolean;
-  can_steer?: boolean | undefined;
-  steer_unavailable_reason?: string | undefined;
-  steer_revision?: number | undefined;
-  pending_steers: ExecutionSteerReceiptDTO[];
   turn_id?: string | undefined;
   composer_operation_id?: string | undefined;
 }
@@ -1326,7 +1322,7 @@ export interface MessageRunRequest {
   selection_revision?: number | undefined;
 }
 
-/** 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。 */
+/** 最初只确认 Thread 内输入身份；Job、Turn 或同轮采用在消费时产生。 */
 export interface ComposerInputAccepted {
   operation_id: string;
   session_id: string;
@@ -1348,11 +1344,6 @@ export interface MessageSubmissionResultDTO {
   operation_id: string;
   status: string;
   accepted?: ComposerInputAccepted | undefined;
-}
-
-export interface ExecutionSteerRequest {
-  operation_id: string;
-  message: MessageCreateRequest | undefined;
 }
 
 /** applied 表示首次成功封存，不表示 Provider 已经接收或回答。 */
@@ -1731,6 +1722,8 @@ export interface PendingRequestDTO {
   execution_id?: string | undefined;
   task_trigger?: string | undefined;
   operation_id?: string | undefined;
+  pending_steering: boolean;
+  steering_not_applied: boolean;
 }
 
 export interface PendingRequestListDTO {
@@ -1818,9 +1811,8 @@ export interface UserQuestionPageDTO {
   cleared_through?: number | undefined;
 }
 
-export interface PendingRequestPolicyUpdateRequest {
-  queue_dispatch_policy: string;
-  thread_id: string;
+export interface PendingInputSteerRequest {
+  operation_id: string;
   expected_thread_revision: number;
 }
 
@@ -1888,7 +1880,7 @@ export interface RunOptions {
   max_steps?: number | undefined;
   timeout_seconds?: number | undefined;
   context?: { [key: string]: any } | undefined;
-  queue_dispatch_policy?: string | undefined;
+  delivery?: string | undefined;
 }
 
 export interface RuntimeDrainBlockerDTO {
@@ -2950,7 +2942,6 @@ export interface CommunicationPayload {
   content: string;
   kind: string;
   reply_to_communication_id?: string | undefined;
-  queue_dispatch_policy: string;
 }
 
 export interface CommunicationDiscoveryRequest {
@@ -2966,14 +2957,8 @@ export interface CommunicationAcceptanceRequest {
   target: GlobalThreadAddress | undefined;
   payload: CommunicationPayload | undefined;
   request_id: string;
-  directed?: DirectedCommunicationDelivery | undefined;
   mailbox?: boolean | undefined;
-}
-
-export interface DirectedCommunicationDelivery {
-  mode: string;
-  execution_id?: string | undefined;
-  source_execution_id?: string | undefined;
+  start_or_steer_turn?: boolean | undefined;
 }
 
 export interface CommunicationReceipt {
@@ -2986,7 +2971,6 @@ export interface CommunicationReceipt {
   /** target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。 */
   accepted_at: string;
   delivery?: string | undefined;
-  targeted_execution_id?: string | undefined;
 }
 
 export interface CommunicationObservationRequest {
@@ -4623,7 +4607,6 @@ export interface TaskActionDTO {
   type_id: string;
   target_uri?: string | undefined;
   delivery_mode?: string | undefined;
-  queue_dispatch_policy?: string | undefined;
   memory_audience?: string | undefined;
   memory_target?: TaskHistoryTargetDTO | undefined;
 }
@@ -11461,10 +11444,6 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     state: "",
     advancement_paused: false,
     can_resume: false,
-    can_steer: undefined,
-    steer_unavailable_reason: undefined,
-    steer_revision: undefined,
-    pending_steers: [],
     turn_id: undefined,
     composer_operation_id: undefined,
   };
@@ -11480,14 +11459,6 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       advancement_paused: isSet(object.advancement_paused) ? globalThis.Boolean(object.advancement_paused) : false,
       can_resume: isSet(object.can_resume) ? globalThis.Boolean(object.can_resume) : false,
-      can_steer: isSet(object.can_steer) ? globalThis.Boolean(object.can_steer) : undefined,
-      steer_unavailable_reason: isSet(object.steer_unavailable_reason)
-        ? globalThis.String(object.steer_unavailable_reason)
-        : undefined,
-      steer_revision: isSet(object.steer_revision) ? globalThis.Number(object.steer_revision) : undefined,
-      pending_steers: globalThis.Array.isArray(object?.pending_steers)
-        ? object.pending_steers.map((e: any) => ExecutionSteerReceiptDTO.fromJSON(e))
-        : [],
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
       composer_operation_id: isSet(object.composer_operation_id)
         ? globalThis.String(object.composer_operation_id)
@@ -11518,18 +11489,6 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.can_resume !== false) {
       obj.can_resume = message.can_resume;
     }
-    if (message.can_steer !== undefined) {
-      obj.can_steer = message.can_steer;
-    }
-    if (message.steer_unavailable_reason !== undefined) {
-      obj.steer_unavailable_reason = message.steer_unavailable_reason;
-    }
-    if (message.steer_revision !== undefined) {
-      obj.steer_revision = Math.round(message.steer_revision);
-    }
-    if (message.pending_steers?.length) {
-      obj.pending_steers = message.pending_steers.map((e) => ExecutionSteerReceiptDTO.toJSON(e));
-    }
     if (message.turn_id !== undefined) {
       obj.turn_id = message.turn_id;
     }
@@ -11551,10 +11510,6 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.state = object.state ?? "";
     message.advancement_paused = object.advancement_paused ?? false;
     message.can_resume = object.can_resume ?? false;
-    message.can_steer = object.can_steer ?? undefined;
-    message.steer_unavailable_reason = object.steer_unavailable_reason ?? undefined;
-    message.steer_revision = object.steer_revision ?? undefined;
-    message.pending_steers = object.pending_steers?.map((e) => ExecutionSteerReceiptDTO.fromPartial(e)) || [];
     message.turn_id = object.turn_id ?? undefined;
     message.composer_operation_id = object.composer_operation_id ?? undefined;
     return message;
@@ -13924,42 +13879,6 @@ export const MessageSubmissionResultDTO: MessageFns<MessageSubmissionResultDTO> 
     message.status = object.status ?? "";
     message.accepted = (object.accepted !== undefined && object.accepted !== null)
       ? ComposerInputAccepted.fromPartial(object.accepted)
-      : undefined;
-    return message;
-  },
-};
-
-function createBaseExecutionSteerRequest(): ExecutionSteerRequest {
-  return { operation_id: "", message: undefined };
-}
-
-export const ExecutionSteerRequest: MessageFns<ExecutionSteerRequest> = {
-  fromJSON(object: any): ExecutionSteerRequest {
-    return {
-      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
-      message: isSet(object.message) ? MessageCreateRequest.fromJSON(object.message) : undefined,
-    };
-  },
-
-  toJSON(message: ExecutionSteerRequest): unknown {
-    const obj: any = {};
-    if (message.operation_id !== "") {
-      obj.operation_id = message.operation_id;
-    }
-    if (message.message !== undefined) {
-      obj.message = MessageCreateRequest.toJSON(message.message);
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(base?: I): ExecutionSteerRequest {
-    return ExecutionSteerRequest.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<ExecutionSteerRequest>, I>>(object: I): ExecutionSteerRequest {
-    const message = createBaseExecutionSteerRequest();
-    message.operation_id = object.operation_id ?? "";
-    message.message = (object.message !== undefined && object.message !== null)
-      ? MessageCreateRequest.fromPartial(object.message)
       : undefined;
     return message;
   },
@@ -16405,6 +16324,8 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     execution_id: undefined,
     task_trigger: undefined,
     operation_id: undefined,
+    pending_steering: false,
+    steering_not_applied: false,
   };
 }
 
@@ -16441,6 +16362,10 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       task_trigger: isSet(object.task_trigger) ? globalThis.String(object.task_trigger) : undefined,
       operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
+      pending_steering: isSet(object.pending_steering) ? globalThis.Boolean(object.pending_steering) : false,
+      steering_not_applied: isSet(object.steering_not_applied)
+        ? globalThis.Boolean(object.steering_not_applied)
+        : false,
     };
   },
 
@@ -16524,6 +16449,12 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.operation_id !== undefined) {
       obj.operation_id = message.operation_id;
     }
+    if (message.pending_steering !== false) {
+      obj.pending_steering = message.pending_steering;
+    }
+    if (message.steering_not_applied !== false) {
+      obj.steering_not_applied = message.steering_not_applied;
+    }
     return obj;
   },
 
@@ -16558,6 +16489,8 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.execution_id = object.execution_id ?? undefined;
     message.task_trigger = object.task_trigger ?? undefined;
     message.operation_id = object.operation_id ?? undefined;
+    message.pending_steering = object.pending_steering ?? false;
+    message.steering_not_applied = object.steering_not_applied ?? false;
     return message;
   },
 };
@@ -17149,28 +17082,24 @@ export const UserQuestionPageDTO: MessageFns<UserQuestionPageDTO> = {
   },
 };
 
-function createBasePendingRequestPolicyUpdateRequest(): PendingRequestPolicyUpdateRequest {
-  return { queue_dispatch_policy: "", thread_id: "", expected_thread_revision: 0 };
+function createBasePendingInputSteerRequest(): PendingInputSteerRequest {
+  return { operation_id: "", expected_thread_revision: 0 };
 }
 
-export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyUpdateRequest> = {
-  fromJSON(object: any): PendingRequestPolicyUpdateRequest {
+export const PendingInputSteerRequest: MessageFns<PendingInputSteerRequest> = {
+  fromJSON(object: any): PendingInputSteerRequest {
     return {
-      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
-      thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : "",
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
       expected_thread_revision: isSet(object.expected_thread_revision)
         ? globalThis.Number(object.expected_thread_revision)
         : 0,
     };
   },
 
-  toJSON(message: PendingRequestPolicyUpdateRequest): unknown {
+  toJSON(message: PendingInputSteerRequest): unknown {
     const obj: any = {};
-    if (message.queue_dispatch_policy !== "") {
-      obj.queue_dispatch_policy = message.queue_dispatch_policy;
-    }
-    if (message.thread_id !== "") {
-      obj.thread_id = message.thread_id;
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
     }
     if (message.expected_thread_revision !== 0) {
       obj.expected_thread_revision = Math.round(message.expected_thread_revision);
@@ -17178,17 +17107,12 @@ export const PendingRequestPolicyUpdateRequest: MessageFns<PendingRequestPolicyU
     return obj;
   },
 
-  create<I extends Exact<DeepPartial<PendingRequestPolicyUpdateRequest>, I>>(
-    base?: I,
-  ): PendingRequestPolicyUpdateRequest {
-    return PendingRequestPolicyUpdateRequest.fromPartial(base ?? ({} as any));
+  create<I extends Exact<DeepPartial<PendingInputSteerRequest>, I>>(base?: I): PendingInputSteerRequest {
+    return PendingInputSteerRequest.fromPartial(base ?? ({} as any));
   },
-  fromPartial<I extends Exact<DeepPartial<PendingRequestPolicyUpdateRequest>, I>>(
-    object: I,
-  ): PendingRequestPolicyUpdateRequest {
-    const message = createBasePendingRequestPolicyUpdateRequest();
-    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
-    message.thread_id = object.thread_id ?? "";
+  fromPartial<I extends Exact<DeepPartial<PendingInputSteerRequest>, I>>(object: I): PendingInputSteerRequest {
+    const message = createBasePendingInputSteerRequest();
+    message.operation_id = object.operation_id ?? "";
     message.expected_thread_revision = object.expected_thread_revision ?? 0;
     return message;
   },
@@ -17567,7 +17491,7 @@ function createBaseRunOptions(): RunOptions {
     max_steps: undefined,
     timeout_seconds: undefined,
     context: undefined,
-    queue_dispatch_policy: undefined,
+    delivery: undefined,
   };
 }
 
@@ -17581,9 +17505,7 @@ export const RunOptions: MessageFns<RunOptions> = {
       max_steps: isSet(object.max_steps) ? globalThis.Number(object.max_steps) : undefined,
       timeout_seconds: isSet(object.timeout_seconds) ? globalThis.Number(object.timeout_seconds) : undefined,
       context: isObject(object.context) ? object.context : undefined,
-      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
-        ? globalThis.String(object.queue_dispatch_policy)
-        : undefined,
+      delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : undefined,
     };
   },
 
@@ -17610,8 +17532,8 @@ export const RunOptions: MessageFns<RunOptions> = {
     if (message.context !== undefined) {
       obj.context = message.context;
     }
-    if (message.queue_dispatch_policy !== undefined) {
-      obj.queue_dispatch_policy = message.queue_dispatch_policy;
+    if (message.delivery !== undefined) {
+      obj.delivery = message.delivery;
     }
     return obj;
   },
@@ -17628,7 +17550,7 @@ export const RunOptions: MessageFns<RunOptions> = {
     message.max_steps = object.max_steps ?? undefined;
     message.timeout_seconds = object.timeout_seconds ?? undefined;
     message.context = object.context ?? undefined;
-    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
+    message.delivery = object.delivery ?? undefined;
     return message;
   },
 };
@@ -24206,7 +24128,7 @@ export const GlobalThreadAddress: MessageFns<GlobalThreadAddress> = {
 };
 
 function createBaseCommunicationPayload(): CommunicationPayload {
-  return { content: "", kind: "", reply_to_communication_id: undefined, queue_dispatch_policy: "" };
+  return { content: "", kind: "", reply_to_communication_id: undefined };
 }
 
 export const CommunicationPayload: MessageFns<CommunicationPayload> = {
@@ -24217,7 +24139,6 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
       reply_to_communication_id: isSet(object.reply_to_communication_id)
         ? globalThis.String(object.reply_to_communication_id)
         : undefined,
-      queue_dispatch_policy: isSet(object.queue_dispatch_policy) ? globalThis.String(object.queue_dispatch_policy) : "",
     };
   },
 
@@ -24232,9 +24153,6 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     if (message.reply_to_communication_id !== undefined) {
       obj.reply_to_communication_id = message.reply_to_communication_id;
     }
-    if (message.queue_dispatch_policy !== "") {
-      obj.queue_dispatch_policy = message.queue_dispatch_policy;
-    }
     return obj;
   },
 
@@ -24246,7 +24164,6 @@ export const CommunicationPayload: MessageFns<CommunicationPayload> = {
     message.content = object.content ?? "";
     message.kind = object.kind ?? "";
     message.reply_to_communication_id = object.reply_to_communication_id ?? undefined;
-    message.queue_dispatch_policy = object.queue_dispatch_policy ?? "";
     return message;
   },
 };
@@ -24306,8 +24223,8 @@ function createBaseCommunicationAcceptanceRequest(): CommunicationAcceptanceRequ
     target: undefined,
     payload: undefined,
     request_id: "",
-    directed: undefined,
     mailbox: undefined,
+    start_or_steer_turn: undefined,
   };
 }
 
@@ -24319,8 +24236,10 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       target: isSet(object.target) ? GlobalThreadAddress.fromJSON(object.target) : undefined,
       payload: isSet(object.payload) ? CommunicationPayload.fromJSON(object.payload) : undefined,
       request_id: isSet(object.request_id) ? globalThis.String(object.request_id) : "",
-      directed: isSet(object.directed) ? DirectedCommunicationDelivery.fromJSON(object.directed) : undefined,
       mailbox: isSet(object.mailbox) ? globalThis.Boolean(object.mailbox) : undefined,
+      start_or_steer_turn: isSet(object.start_or_steer_turn)
+        ? globalThis.Boolean(object.start_or_steer_turn)
+        : undefined,
     };
   },
 
@@ -24341,11 +24260,11 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
     if (message.request_id !== "") {
       obj.request_id = message.request_id;
     }
-    if (message.directed !== undefined) {
-      obj.directed = DirectedCommunicationDelivery.toJSON(message.directed);
-    }
     if (message.mailbox !== undefined) {
       obj.mailbox = message.mailbox;
+    }
+    if (message.start_or_steer_turn !== undefined) {
+      obj.start_or_steer_turn = message.start_or_steer_turn;
     }
     return obj;
   },
@@ -24368,53 +24287,8 @@ export const CommunicationAcceptanceRequest: MessageFns<CommunicationAcceptanceR
       ? CommunicationPayload.fromPartial(object.payload)
       : undefined;
     message.request_id = object.request_id ?? "";
-    message.directed = (object.directed !== undefined && object.directed !== null)
-      ? DirectedCommunicationDelivery.fromPartial(object.directed)
-      : undefined;
     message.mailbox = object.mailbox ?? undefined;
-    return message;
-  },
-};
-
-function createBaseDirectedCommunicationDelivery(): DirectedCommunicationDelivery {
-  return { mode: "", execution_id: undefined, source_execution_id: undefined };
-}
-
-export const DirectedCommunicationDelivery: MessageFns<DirectedCommunicationDelivery> = {
-  fromJSON(object: any): DirectedCommunicationDelivery {
-    return {
-      mode: isSet(object.mode) ? globalThis.String(object.mode) : "",
-      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
-      source_execution_id: isSet(object.source_execution_id)
-        ? globalThis.String(object.source_execution_id)
-        : undefined,
-    };
-  },
-
-  toJSON(message: DirectedCommunicationDelivery): unknown {
-    const obj: any = {};
-    if (message.mode !== "") {
-      obj.mode = message.mode;
-    }
-    if (message.execution_id !== undefined) {
-      obj.execution_id = message.execution_id;
-    }
-    if (message.source_execution_id !== undefined) {
-      obj.source_execution_id = message.source_execution_id;
-    }
-    return obj;
-  },
-
-  create<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(base?: I): DirectedCommunicationDelivery {
-    return DirectedCommunicationDelivery.fromPartial(base ?? ({} as any));
-  },
-  fromPartial<I extends Exact<DeepPartial<DirectedCommunicationDelivery>, I>>(
-    object: I,
-  ): DirectedCommunicationDelivery {
-    const message = createBaseDirectedCommunicationDelivery();
-    message.mode = object.mode ?? "";
-    message.execution_id = object.execution_id ?? undefined;
-    message.source_execution_id = object.source_execution_id ?? undefined;
+    message.start_or_steer_turn = object.start_or_steer_turn ?? undefined;
     return message;
   },
 };
@@ -24429,7 +24303,6 @@ function createBaseCommunicationReceipt(): CommunicationReceipt {
     state: "",
     accepted_at: "",
     delivery: undefined,
-    targeted_execution_id: undefined,
   };
 }
 
@@ -24444,9 +24317,6 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
       state: isSet(object.state) ? globalThis.String(object.state) : "",
       accepted_at: isSet(object.accepted_at) ? globalThis.String(object.accepted_at) : "",
       delivery: isSet(object.delivery) ? globalThis.String(object.delivery) : undefined,
-      targeted_execution_id: isSet(object.targeted_execution_id)
-        ? globalThis.String(object.targeted_execution_id)
-        : undefined,
     };
   },
 
@@ -24476,9 +24346,6 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     if (message.delivery !== undefined) {
       obj.delivery = message.delivery;
     }
-    if (message.targeted_execution_id !== undefined) {
-      obj.targeted_execution_id = message.targeted_execution_id;
-    }
     return obj;
   },
 
@@ -24499,7 +24366,6 @@ export const CommunicationReceipt: MessageFns<CommunicationReceipt> = {
     message.state = object.state ?? "";
     message.accepted_at = object.accepted_at ?? "";
     message.delivery = object.delivery ?? undefined;
-    message.targeted_execution_id = object.targeted_execution_id ?? undefined;
     return message;
   },
 };
@@ -34417,7 +34283,6 @@ function createBaseTaskActionDTO(): TaskActionDTO {
     type_id: "",
     target_uri: undefined,
     delivery_mode: undefined,
-    queue_dispatch_policy: undefined,
     memory_audience: undefined,
     memory_target: undefined,
   };
@@ -34430,9 +34295,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
       type_id: isSet(object.type_id) ? globalThis.String(object.type_id) : "",
       target_uri: isSet(object.target_uri) ? globalThis.String(object.target_uri) : undefined,
       delivery_mode: isSet(object.delivery_mode) ? globalThis.String(object.delivery_mode) : undefined,
-      queue_dispatch_policy: isSet(object.queue_dispatch_policy)
-        ? globalThis.String(object.queue_dispatch_policy)
-        : undefined,
       memory_audience: isSet(object.memory_audience) ? globalThis.String(object.memory_audience) : undefined,
       memory_target: isSet(object.memory_target) ? TaskHistoryTargetDTO.fromJSON(object.memory_target) : undefined,
     };
@@ -34452,9 +34314,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     if (message.delivery_mode !== undefined) {
       obj.delivery_mode = message.delivery_mode;
     }
-    if (message.queue_dispatch_policy !== undefined) {
-      obj.queue_dispatch_policy = message.queue_dispatch_policy;
-    }
     if (message.memory_audience !== undefined) {
       obj.memory_audience = message.memory_audience;
     }
@@ -34473,7 +34332,6 @@ export const TaskActionDTO: MessageFns<TaskActionDTO> = {
     message.type_id = object.type_id ?? "";
     message.target_uri = object.target_uri ?? undefined;
     message.delivery_mode = object.delivery_mode ?? undefined;
-    message.queue_dispatch_policy = object.queue_dispatch_policy ?? undefined;
     message.memory_audience = object.memory_audience ?? undefined;
     message.memory_target = (object.memory_target !== undefined && object.memory_target !== null)
       ? TaskHistoryTargetDTO.fromPartial(object.memory_target)

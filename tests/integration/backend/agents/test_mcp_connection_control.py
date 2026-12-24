@@ -99,7 +99,8 @@ async def test_first_oauth_remains_discoverable_and_connect_uses_real_call_ident
         final_disconnect = await client.get(f"/api/v1/mcp/connection-operations/{disconnected_id}")
         assert final_disconnect.status_code == 200, final_disconnect.text
         assert final_disconnect.json()["data"]["status"] == "succeeded"
-        status = await client.get(connected["management_path"], headers={"X-Request-ID": "connection-control-proof"})
+        assert "management_path" not in connected
+        status = await client.get(f"/api/v1/mcp/connection-operations/{expected}", headers={"X-Request-ID": "connection-control-proof"})
         assert status.status_code == 200, status.text
         assert status.headers["x-request-id"] == status.json()["request_id"] == "connection-control-proof"
         assert status.json()["data"]["operation_id"] == expected

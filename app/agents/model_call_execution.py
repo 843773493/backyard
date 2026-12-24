@@ -23,7 +23,6 @@ from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse
 from langchain.agents.structured_output import ResponseFormat, ToolStrategy
-from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -36,7 +35,6 @@ from langchain_core.runnables import Runnable, RunnableBinding
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
-    MODEL_FAILED_CUSTOM_EVENT,
     ProviderCapabilityError,
     RejectedModelResponse,
     current_selected_provider,
@@ -90,11 +88,6 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     DerivedExecutionReference,
     ExecutionAdmission,
-)
-from app.domain.itemized.execution_steering import (
-    ExecutionSteerReceipt,
-    SteerModelRestart,
-    SteerPendingError,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.detail_ref import DetailRef
@@ -423,8 +416,6 @@ class _GraphRequestState:
     messages: tuple[BaseMessage, ...] | None = None
     overflow_model: BaseChatModel | None = None
     compaction_applied: bool = False
-    steer_operation_id: str | None = None
-    steer_candidate: ExecutionSteerReceipt | None = None
     requires_tool_free_finalization: bool = False
     unsealed_retry: ProviderSealInputChanged | None = None
     composer_inputs_committed: bool = False
@@ -544,11 +535,6 @@ class ModelCallExecution:
             provider_profile=f"{target_format}:{provider_version}",
         )
         state = self._graph_request.get()
-        if state is not None and state.steer_operation_id is not None:
-            # 同一 Graph task 内的补充要求有稳定独立身份，不复用已封存的旧请求。
-            suffix = ":steer:" + sha256_jcs({"operation_id": state.steer_operation_id})
-            creation_key += suffix
-            seal_key += suffix
         if state is not None and state.overflow_model is request.model:
             # 已失败的封存请求保持不变；补压缩后的重发有独立、可重建的身份。
             creation_key += ":overflow-recovery"
@@ -1346,7 +1332,7 @@ class ModelCallExecution:
         messages = adopted.checkpoint["channel_values"]["messages"]
         state.messages = tuple(messages)
         state.compaction_applied = True
-        request, _ = await self._adopt_execution_steers(request.override(messages=messages))
+        request = request.override(messages=messages)
         result = await run_sync_shielded(
             self._complete_preparation, request, context, None, activation, callback_id,
             allow_compaction=False,
@@ -1364,11 +1350,6 @@ class ModelCallExecution:
         admission = context.admission
         session_id, thread_id, turn_id = admission.session_id, admission.thread_id, admission.turn_id
         state = self._graph_request.get()
-        # 候选读取与封存准入之间可以成功撤回；即使没有后继 Steer，也要重建原请求。
-        if state is not None and state.steer_candidate is not None:
-            steer = self._checkpointer.get_execution_steer_receipt(session_id, thread_id, state.steer_candidate.operation_id)
-            if steer is not None and steer.status == "not_applied" and steer.reason == "withdrawn":
-                raise SteerPendingError("准备期间原协作补充已撤回，须重取候选")
         checkpoint_ns = context.checkpoint_ns
         include_structured_output = context.include_structured_output
         original = None if sealed is None else sealed.sealed_snapshot
@@ -1511,7 +1492,7 @@ class ModelCallExecution:
         ))
         if state is not None:
             state.unsealed_retry = None
-            state.composer_inputs_committed |= isinstance(prepared_context, PreparedProviderContext) and bool(prepared_context.composer_supplements)
+            state.composer_inputs_committed |= isinstance(prepared_context, PreparedProviderContext) and bool(prepared_context.boundary_inputs)
         if background_target is not None:
             sealed_payload["compaction_target"] = background_target
         sealed_payload["bound_model"] = context.bound_model
@@ -1650,6 +1631,7 @@ class ModelCallExecution:
     ) -> ModelResponse[Any]:
         if any(source.source_kind == MEMORY_CONTEXT_SOURCE.source_kind for source in prepared["snapshot"].contributions):
             await run_sync_shielded(self._checkpointer.require_current_memory_dispatch, prepared["snapshot"])
+        await observe_phase(prepared["callback_model_call_id"], "model.transport.before_invoke")
         admit_model_attempt()
         model = self._dispatch_model(prepared, tools)
         output = None
@@ -1889,8 +1871,6 @@ class ModelCallExecution:
             )
         attempt = 0
         while True:
-            async with self._context_read_admission():
-                request, known_pending = await self._adopt_execution_steers(request)
             try:
                 prepared, messages, tools = self._project_prepared(request, await self._aprepare(request))
             except ProviderSealInputChanged as error:
@@ -1898,9 +1878,6 @@ class ModelCallExecution:
                 if state is None:
                     raise
                 state.unsealed_retry = error
-                continue
-            except SteerPendingError:
-                # 准备期间新输入先提交，由原 owner 重取候选和请求身份后再封存。
                 continue
             try:
                 # 成功返回后仍保留 handle，供外层真实 model-start 事件绑定。
@@ -1910,7 +1887,7 @@ class ModelCallExecution:
                     provider_params=prepared["provider_params"],
                     authorize_send=prepared.get("authorize_send"),
                 ):
-                    response = await self._ainvoke_with_steer(prepared, messages, tools, request=request, known_pending=known_pending)
+                    response = await self._invoke_with_response_boundary(prepared, messages, tools)
                     return _bind_response_model_call(
                         response, model_call_id=prepared["callback_model_call_id"], retain_calls=retain_calls,
                     )
@@ -1919,123 +1896,24 @@ class ModelCallExecution:
                     raise
                 attempt += 1
 
-    async def _ainvoke_with_steer(self, prepared: _PreparedModelCall, messages: list[BaseMessage],
-                                 tools: list[dict[str, object]], *, request: ModelRequest[Any],
-                                 known_pending: frozenset[str]) -> ModelResponse[Any]:
+    async def _invoke_with_response_boundary(
+        self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
+    ) -> ModelResponse[Any]:
         scope = get_current_turn_execution_scope()
         if scope is None or scope.admission is None or get_current_model_delta_sink() is None:
             return await self._ainvoke(prepared, messages, tools)
-        admission = scope.admission
-        call_id = prepared["callback_model_call_id"]
-        boundary = ModelResponseBoundary(call_id)
-
-        if admission.turn_id is None:
-            # 内部 Graph 调用同样交付已采用的消息；它没有 Turn steer 仲裁。
-            scope.model_response_boundary = boundary
-            try:
-                response = await self._ainvoke(prepared, messages, tools)
-                boundary.decision.set_result(_accepted_response_items(response, admission, call_id))
-                await asyncio.shield(boundary.settled)
-                return response
-            finally:
-                if not boundary.decision.done():
-                    boundary.decision.set_result(None)
-                scope.model_response_boundary = None
-
-        inbox = scope.control_inbox
-        if inbox is None:
-            raise RuntimeError("活动任务执行缺少原控制 inbox")
-
-        async def pending() -> bool:
-            receipts = await run_sync_shielded(self._checkpointer.pending_execution_steers,
-                                              admission.session_id, admission.thread_id, admission.execution_id)
-            return any(receipt.operation_id not in known_pending for receipt in receipts)
-
-        async def discard_ready() -> None:
-            await run_sync_shielded(self._checkpointer.interrupt_unsent_context,
-                                   prepared["snapshot"], checkpoint_ns=_runtime_checkpoint_ns(request))
-
-        async with inbox.control_lock:
-            scope.cancellation_signal.raise_if_cancelled()
-            scope.model_steer_changed.clear()
-            superseded = await pending()
-            if not superseded:
-                scope.model_response_boundary = boundary
-                invocation = asyncio.create_task(self._ainvoke(prepared, messages, tools))
-        if superseded:
-            await discard_ready()
-            raise SteerModelRestart()
-
-        wakeup: asyncio.Task[bool] | None = None
+        scope.cancellation_signal.raise_if_cancelled()
+        boundary = ModelResponseBoundary(prepared["callback_model_call_id"])
+        scope.model_response_boundary = boundary
         try:
-            while True:
-                wakeup = asyncio.create_task(scope.model_steer_changed.wait())
-                await asyncio.wait((invocation, wakeup), return_when=asyncio.FIRST_COMPLETED)
-                async with inbox.control_lock:
-                    scope.cancellation_signal.raise_if_cancelled()
-                    # 已发生的真实上游错误优先，不能被同时到达的 steer 掩盖。
-                    if invocation.done():
-                        invocation.result()
-                    scope.model_steer_changed.clear()
-                    superseded = await pending()
-                    if superseded or invocation.done():
-                        break
-                wakeup.cancel()
-                await asyncio.gather(wakeup, return_exceptions=True)
-            boundary.decision.set_result(None if superseded else _accepted_response_items(
-                invocation.result(), admission, call_id,
-            ))
-            if superseded:
-                if not invocation.done():
-                    invocation.cancel("steer")
-                try:
-                    await invocation
-                except asyncio.CancelledError:
-                    if (task := asyncio.current_task()) is not None and task.cancelling():
-                        raise
-                # 沿原事件消费者闭合调用并释放 child scope，后继调用不会越过它。
-                await adispatch_custom_event(MODEL_FAILED_CUSTOM_EVENT,
-                                             {"model_call_id": call_id, "completion_reason": "steer"})
-                await asyncio.shield(boundary.settled)
-                if not boundary.started:
-                    await discard_ready()
-                raise SteerModelRestart()
+            response = await self._ainvoke(prepared, messages, tools)
+            boundary.decision.set_result(_accepted_response_items(response, scope.admission, boundary.model_call_id))
             await asyncio.shield(boundary.settled)
-            return invocation.result()
+            return response
         finally:
             if not boundary.decision.done():
                 boundary.decision.set_result(None)
-            if wakeup is not None:
-                wakeup.cancel()
-            if not invocation.done():
-                invocation.cancel()
-            await asyncio.gather(*([wakeup] if wakeup is not None else []), invocation, return_exceptions=True)
-            if scope.model_response_boundary is boundary:
-                scope.model_response_boundary = None
-
-    async def _adopt_execution_steers(self, request: ModelRequest[Any]) -> tuple[ModelRequest[Any], frozenset[str]]:
-        """调用方已持同一 Session 的读或控制准入。"""
-        scope = get_current_turn_execution_scope()
-        if scope is None or scope.admission is None or scope.admission.turn_id is None:
-            return request, frozenset()
-        state = self._graph_request.get()
-        if state is None:
-            raise RuntimeError("steer 请求必须属于原 Graph 节点")
-        messages = state.messages if state.messages is not None else request.messages
-        candidate = None if state.steer_candidate is None else state.steer_candidate.message_id
-        pending, additions, operation, discard = await run_sync_shielded(
-            self._checkpointer.steer_request_messages, scope.admission,
-            known_message_ids=frozenset(message.id for message in messages if message.id is not None),
-            previous_candidate_id=candidate,
-        )
-        if additions or discard:
-            retained = tuple(message for message in messages if not discard or message.id != candidate)
-            state.messages = (*retained, *additions)
-        state.steer_operation_id = operation
-        state.steer_candidate = pending[0] if pending else None
-        if state.messages is not None:
-            request = request.override(messages=list(state.messages))
-        return request, frozenset(receipt.operation_id for receipt in pending)
+            scope.model_response_boundary = None
 
 
 __all__ = ["DerivedModelRequest", "DerivedModelResult", "ModelCallExecution"]

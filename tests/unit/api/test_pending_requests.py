@@ -9,44 +9,34 @@ from pydantic import ValidationError
 from app.api.messages import (
     list_main_thread_pending_requests,
     list_pending_requests,
+    steer_queued_input,
     submit_session_composer_input,
-    update_pending_request_policy,
     withdraw_pending_requests,
 )
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
+from app.domain.itemized.execution_queue import QueueOrderConflictError
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import MessageRunRequest
 from app.schemas.internal_v2.pending_request import (
+    PendingInputSteerRequest,
     PendingRequestListDTO,
-    PendingRequestPolicyUpdateRequest,
     PendingRequestWithdrawalDTO,
     PendingRequestWithdrawalRequest,
 )
 
 
-class _JobService:
-    def __init__(self, *, error: RuntimeError | None = None) -> None:
-        self.calls: list[tuple[str, str, str, str, int]] = []
-        self.error = error
+@pytest.fixture
+def steer_orchestrator(request):
+    calls = []
 
-    async def update_pending_policy(
-        self,
-        session_id: str,
-        message_id: str,
-        *,
-        queue_dispatch_policy: str,
-        thread_id: str,
-        expected_thread_revision: int,
-    ) -> PendingRequestListDTO:
-        if self.error is not None:
-            raise self.error
-        self.calls.append(
-            (session_id, message_id, queue_dispatch_policy, thread_id, expected_thread_revision)
-        )
-        return PendingRequestListDTO(
-            session_id=session_id,
-            snapshot_version=4,
-        )
+    class Orchestrator:
+        async def steer_queued_input(self, session_id, thread_id, *, message_id, operation_id, expected_revision):
+            if error := getattr(request, "param", None):
+                raise error
+            calls.append((session_id, thread_id, message_id, operation_id, expected_revision))
+            return {"message_id": message_id}
+
+    return Orchestrator(), calls
 
 
 class _SessionMessageOrchestrator:
@@ -162,94 +152,63 @@ async def test_pending_read_maps_deleting_and_preserves_real_owner_failure(
 
 
 @pytest.mark.asyncio
-async def test_policy_api_forwards_target_thread_and_revision() -> None:
-    service = _JobService()
-    response = await update_pending_request_policy(
-        "session_1",
-        "message_1",
-        PendingRequestPolicyUpdateRequest(
-            queue_dispatch_policy="after_execution_interrupt",
-            thread_id="thr_018f0000000070008000000000000001",
-            expected_thread_revision=3,
-        ),
-        _="local",
-        request_id="request_1",
-        job_service=service,
+async def test_steer_action_forwards_thread_and_revision(steer_orchestrator) -> None:
+    orchestrator, calls = steer_orchestrator
+    thread_id = "thr_018f0000000070008000000000000001"
+    response = await steer_queued_input(
+        "session_1", thread_id, "message_1",
+        PendingInputSteerRequest(operation_id="steer_1", expected_thread_revision=3),
+        _="local", request_id="request_1", orchestrator=orchestrator,
     )
-
-    assert response.data.snapshot_version == 4
-    assert service.calls == [("session_1", "message_1", "after_execution_interrupt", "thr_018f0000000070008000000000000001", 3)]
+    assert response.data == {"message_id": "message_1"}
+    assert response.request_id == "request_1"
+    assert calls == [("session_1", thread_id, "message_1", "steer_1", 3)]
 
 
 @pytest.mark.asyncio
-async def test_policy_api_maps_stale_snapshot_to_conflict() -> None:
-    service = _JobService(error=RuntimeError("队列快照已过期"))
-
+@pytest.mark.parametrize("steer_orchestrator", [QueueOrderConflictError("队列版本已变化")], indirect=True)
+async def test_steer_action_maps_stale_snapshot_to_conflict(steer_orchestrator) -> None:
+    orchestrator, _calls = steer_orchestrator
     with pytest.raises(HTTPException) as raised:
-        await update_pending_request_policy(
-            "session_1",
-            "message_1",
-            PendingRequestPolicyUpdateRequest(queue_dispatch_policy="after_execution",
-                thread_id="thr_018f0000000070008000000000000001", expected_thread_revision=3),
-            _="local",
-            request_id="request_1",
-            job_service=service,
+        await steer_queued_input(
+            "session_1", "thr_018f0000000070008000000000000001", "message_1",
+            PendingInputSteerRequest(operation_id="steer_1", expected_thread_revision=3),
+            _="local", request_id="request_1", orchestrator=orchestrator,
         )
-
     assert raised.value.status_code == 409
-    assert raised.value.detail == "队列快照已过期"
+    assert raised.value.detail == "队列版本已变化"
 
 
 @pytest.mark.asyncio
-async def test_message_api_forwards_queue_dispatch_policy() -> None:
+async def test_message_api_forwards_thread_delivery() -> None:
     orchestrator = _SessionMessageOrchestrator()
-    payload = MessageRunRequest.model_validate(
-        {
-            "operation_id": "op_test_queue_dispatch_policy",
-            "message": {"content": "按工具结果投递"},
-            "run": {
-                "mode": "single_agent",
-                "agent_id": "default",
-                "queue_dispatch_policy": "after_execution_interrupt",
-            },
-        }
-    )
-
+    payload = MessageRunRequest.model_validate({
+        "operation_id": "op_test_delivery",
+        "message": {"content": "在合法边界引导"},
+        "run": {"mode": "single_agent", "agent_id": "default", "delivery": "start_or_steer_turn"},
+    })
     response = await submit_session_composer_input(
-        "session_1",
-        payload,
-        _="local",
-        request_id="request_1",
-        session_orchestrator=orchestrator,
+        "session_1", payload, _="local", request_id="request_1", session_orchestrator=orchestrator,
     )
-
     assert response.data == {"status": "queued"}
     assert orchestrator.payload is payload
-    assert payload.run.queue_dispatch_policy == "after_execution_interrupt"
+    assert payload.run.delivery == "start_or_steer_turn"
 
 
-def test_old_dispatch_fields_are_rejected_explicitly() -> None:
+@pytest.mark.parametrize("obsolete", [
+    {"pending_kind": "steering"},
+    {"queue_dispatch_policy": "after_execution"},
+    {"queue_dispatch_policy": "supplement"},
+    {"delivery": "after_execution_interrupt"},
+    {"delivery": "interrupt_then_send"},
+])
+def test_old_dispatch_fields_are_rejected_explicitly(obsolete) -> None:
     with pytest.raises(ValidationError):
-        MessageRunRequest.model_validate(
-            {
-                "operation_id": "op_test_old_dispatch_fields",
-                "message": {"content": "旧字段不能静默兼容"},
-                "run": {
-                    "mode": "single_agent",
-                    "agent_id": "default",
-                    "pending_kind": "steering",
-                },
-            }
-        )
-
-    for field in ("expected_snapshot_version", "enqueue_sequence"):
-        with pytest.raises(ValidationError):
-            PendingRequestPolicyUpdateRequest.model_validate({
-                "queue_dispatch_policy": "after_execution",
-                "thread_id": "thr_018f0000000070008000000000000001",
-                "expected_thread_revision": 3,
-                field: 99,
-            })
+        MessageRunRequest.model_validate({
+            "operation_id": "op_test_old_dispatch_fields",
+            "message": {"content": "旧字段不能静默兼容"},
+            "run": {"mode": "single_agent", "agent_id": "default", **obsolete},
+        })
 
 
 @pytest.mark.asyncio

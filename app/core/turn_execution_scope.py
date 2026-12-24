@@ -165,7 +165,6 @@ class TurnExecutionScope:
     parent: TurnExecutionScope | None = None
     admission: ExecutionAdmission | None = None
     control_inbox: AgentControlInbox | None = field(default=None, init=False)
-    model_steer_changed: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)

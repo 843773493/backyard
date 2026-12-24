@@ -1,3 +1,5 @@
+> 下述独立执行 Steer 路由及回执命名属于旧链路。后继变更退役该输入控制，原 owner 提供 Thread 引导受理与对账。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## Context
 
 Thread 的持久身份由 Session 目录解析，执行由工作区后端调度。下面列出各 owner 接口及当前耦合。归档、团队和命名的改造任务在对应变更中维护。

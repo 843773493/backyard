@@ -97,10 +97,15 @@ async function runScenario() {
     };
     const stopSession = async () => {
       await showExecutionMenu();
+      // 原生菜单用自身的当前项派发按键，不能直接把 Enter 发给未选中的 DOM 行。
+      for (let step = 0; step < 5 && !await stop.evaluate(node => node === node.ownerDocument.activeElement); step++) {
+        await page.keyboard.press('ArrowDown');
+      }
+      await expect(stop).toBeFocused();
       const [response] = await Promise.all([
         page.waitForResponse(response => response.request().method() === 'POST'
           && new URL(response.url()).pathname === '/api/v1/jobs/control'),
-        stop.click(),
+        page.keyboard.press('Enter'),
       ]);
       expect(response.ok(), await response.text()).toBe(true);
       return response;
@@ -214,7 +219,6 @@ async function runScenario() {
   await expect(tabDot(page)).toBeVisible();
   const rows = surface.locator('.chat-pending-composer-item');
   const status = surface.locator('.thread-status');
-  const menu = page.getByRole('menu', { name: '排队消息操作' });
   const queueTrigger = status.locator('button[data-status-section=queue]');
   const withdrawAll = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
   const queuePath = `${base}/pending-requests`;
@@ -226,8 +230,12 @@ async function runScenario() {
     expect(response.ok(), await response.text()).toBe(true);
   };
   const firstWithdrawal = await send('批量撤回一', true);
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
+  await queueTrigger.click();
   const secondWithdrawal = await send('批量撤回二', true);
   await expect(rows).toHaveCount(2);
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
+  await queueTrigger.click();
   const statusRow = status.locator('.thread-status-row');
   const overflow = statusRow.getByRole('button', { name: '更多线程状态', exact: true });
   const announcement = ['留言 2', '队列 2'];
@@ -290,8 +298,7 @@ async function runScenario() {
   result.batchWithdrawal = { requestId: receipt.request_id, concurrentMessageId: acceptedA.message_id };
   await expect.poll(order).toEqual(['A 普通消息']);
   await expect(rows).toHaveCount(1);
-  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'false');
-  await queueTrigger.click();
+  await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
   await expect(rows.first().locator('.chat-pending-drag-handle')).toHaveCount(0);
   await status.screenshot({ path: join(artifacts, 'queue-single.png') });
   const acceptedB = await send('B 用户回答', true);
@@ -308,48 +315,29 @@ async function runScenario() {
   const disposable = '撤回这条用来验证窄布局的长消息'.repeat(6);
   const acceptedDisposable = await send(disposable, true);
   const disposableRow = pendingRow(acceptedDisposable.message_id);
-  const queuedActions = disposableRow.getByRole('button', { name: /^投递时机：/ });
+  const queuedSteer = disposableRow.getByRole('button', { name: '引导', exact: true });
   await page.setViewportSize({ width: 390, height: 700 });
-  await expect(queuedActions.locator('.chat-pending-policy-icon')).toBeVisible();
-  await expect(queuedActions.locator('.chat-pending-compact-label')).toBeHidden();
-  const rowHeight = (await disposableRow.boundingBox()).height;
-  const pending = (await api(`${queuePath}?thread_id=${thread.thread_id}`, { headers })).requests
-    .find(entry => entry.message_id === acceptedDisposable.message_id);
-  const deliveryName = { after_execution: '执行结束后', after_execution_interrupt: '等待当前执行被打断后投递', supplement: '补充执行' };
-  await queuedActions.press('Enter');
-  expect(deliveryName[pending.queue_dispatch_policy]).toBeTruthy();
-  await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText(deliveryName[pending.queue_dispatch_policy]);
-  await expect(menu.getByRole('menuitem', { name: '撤回全部排队消息' })).toHaveCount(0);
-  expect((await disposableRow.boundingBox()).height).toBe(rowHeight);
-  await page.screenshot({ path: join(artifacts, 'queue-menu-narrow.png') });
-  await menu.getByRole('menuitemradio', { checked: true }).press('Escape');
-  await expect(menu).toHaveCount(0);
-  await expect(queuedActions).toBeFocused();
+  await expect(queuedSteer).toBeVisible();
+  await expect(queuedSteer.locator('.chat-pending-compact-label')).toBeHidden();
+  await queuedSteer.focus();
+  await expect(queuedSteer).toBeFocused();
+  await expect(disposableRow.getByRole('button', { name: '撤回排队消息', exact: true })).toBeVisible();
+  await page.screenshot({ path: join(artifacts, 'queue-narrow.png') });
   await queueTrigger.click({ button: 'right' });
   await expect(queueTrigger).toHaveAttribute('aria-expanded', 'true');
   await expect(withdrawAll).toBeVisible();
   await withdrawAll.press('Escape');
-  const [withdrawn] = await Promise.all([page.waitForResponse(response => response.request().method() === 'DELETE'
-    && new URL(response.url()).pathname === `${queuePath}/${acceptedDisposable.message_id}`),
+  const withdrawPath = `${base}/threads/${thread.thread_id}/pending-requests/withdraw`;
+  const isWithdrawal = (request, messageId) => request.method() === 'POST'
+    && new URL(request.url()).pathname === withdrawPath
+    && request.postDataJSON()?.message_ids?.[0] === messageId;
+  const [withdrawn] = await Promise.all([page.waitForResponse(response => isWithdrawal(response.request(), acceptedDisposable.message_id)),
   disposableRow.getByRole('button', { name: '撤回排队消息', exact: true }).click()]);
   expect(withdrawn.ok(), await withdrawn.text()).toBe(true);
+  expect((await withdrawn.json()).data.outcomes).toEqual({ [acceptedDisposable.message_id]: 'withdrawn' });
   await expect(rows).toHaveCount(2);
   await expect.poll(order).toEqual(['B 用户回答', 'A 普通消息']);
   const acceptedClaimed = await send('执行领取与撤回竞争', true);
-  // 前半段保留普通排队的默认投递方式。竞争场景让每条输入各开一轮，逐一核对持久历史。
-  for (const id of [acceptedB.message_id, acceptedA.message_id, acceptedClaimed.message_id]) {
-    const delivery = pendingRow(id).getByRole('button', { name: /^投递时机：/ });
-    await delivery.press('Enter');
-    const afterExecution = menu.getByRole('menuitemradio', { name: '执行结束后', exact: true });
-    if (await afterExecution.getAttribute('aria-checked') === 'true') {
-      await afterExecution.press('Escape');
-    } else {
-      const [changed] = await Promise.all([page.waitForResponse(response => response.request().method() === 'PATCH'
-        && new URL(response.url()).pathname === `${queuePath}/${id}/policy`), afterExecution.press('Enter')]);
-      expect(changed.ok(), await changed.text()).toBe(true);
-      await expect(delivery).toHaveAccessibleName('投递时机：执行结束后');
-    }
-  }
   // 先让前序消息完成领取，只在最后一条即将被领取时发起竞争。
   const predecessor = planned[2];
   await testControl({ action: 'arm', operation_id: predecessor, phase: 'model.response_ready' });
@@ -358,16 +346,16 @@ async function runScenario() {
   await testControl({ action: 'acknowledged', operation_id: gate, phase: 'model.response_ready' });
   await expect.poll(order).toEqual(['执行领取与撤回竞争']);
   await page.setViewportSize({ width: 1280, height: 900 });
-  const claimedPath = `${base}/pending-requests/${acceptedClaimed.message_id}`;
   const enteredWithdraw = Promise.withResolvers();
   const releaseWithdraw = Promise.withResolvers();
-  await page.route(url => url.pathname === claimedPath, async route => {
+  await page.route(url => url.pathname === withdrawPath, async route => {
+    if (!isWithdrawal(route.request(), acceptedClaimed.message_id)) return route.fallback();
     enteredWithdraw.resolve();
     await releaseWithdraw.promise;
     await route.continue();
-  }, { times: 1 });
-  const withdrawalResponse = page.waitForResponse(response => response.request().method() === 'DELETE'
-    && new URL(response.url()).pathname === claimedPath, { timeout: 50_000 });
+  });
+  const withdrawalResponse = page.waitForResponse(response => isWithdrawal(response.request(), acceptedClaimed.message_id),
+    { timeout: 50_000 });
   void withdrawalResponse.catch(() => {});
   // 暂扣真实撤回请求，先让原执行 owner 领取，检查发起端已隐藏且不会把领取误报为撤回。
   try {
@@ -378,8 +366,10 @@ async function runScenario() {
     await expect.poll(order).toEqual([]);
   } finally { releaseWithdraw.resolve(); }
   const rejectedWithdrawal = await withdrawalResponse;
-  expect([404, 409]).toContain(rejectedWithdrawal.status());
-  result.claimedWithdrawal = { status: rejectedWithdrawal.status(), requestId: rejectedWithdrawal.headers()['x-request-id'] };
+  expect(rejectedWithdrawal.status()).toBe(200);
+  const { outcomes } = (await rejectedWithdrawal.json()).data;
+  expect(outcomes).toEqual({ [acceptedClaimed.message_id]: 'claimed' });
+  result.claimedWithdrawal = { outcomes, requestId: rejectedWithdrawal.headers()['x-request-id'] };
   await expect(surface.locator('.chat-stream-shell')).toContainText('已领取的消息处理完成。', { timeout: 40_000 });
   expect([acceptedA, acceptedB, acceptedClaimed].map(accepted => accepted.disposition)).toEqual(['queued', 'queued', 'queued']);
   const history = await api(`${base}/threads/${thread.thread_id}/history`, {

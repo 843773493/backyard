@@ -56,7 +56,6 @@ from app.core.turn_execution_scope import (
     set_current_turn_execution_scope,
 )
 from app.domain.context_compaction import ContextCapacityError
-from app.domain.itemized.execution_steering import SteerModelRestart
 from app.services.infrastructure.rollout_context.checkpoint.codec.message_channel import (
     MessagesDeltaChannel,
 )
@@ -137,17 +136,12 @@ def create_model_call_agent(
         request = request_for(state, runtime)
         chain = asynchronous["awrap_model_call_handler"]
         with execution.graph_request_scope() as adopted:
-            while True:
-                try:
-                    if chain is None:
-                        response, extra = await execute_model(request), None
-                    else:
-                        result = await chain(request, execute_model)
-                        response, extra = result.model_response, result.commands
-                    return build_commands(response, extra, adopted())
-                except SteerModelRestart:
-                    # 每次局部续跑重新进入原 pause boundary，不让补充输入阻挡暂停。
-                    continue
+            if chain is None:
+                response, extra = await execute_model(request), None
+            else:
+                result = await chain(request, execute_model)
+                response, extra = result.model_response, result.commands
+            return build_commands(response, extra, adopted())
 
     graph.builder.nodes["model"] = replace(
         node, runnable=RunnableCallable(model_node, amodel_node, trace=False),

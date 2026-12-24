@@ -120,7 +120,7 @@ async def _submit(runtime: PersistentTaskRuntime, goal: SessionGoalStateDTO,
             raise RuntimeError("任务已记录投递，但原准入回执缺失")
         await runtime._dispatcher.submit(
             goal.session_id, goal.thread_id, dispatch.message, source_id=dispatch.source_id,
-            idempotency_key=key, queue_dispatch_policy="after_execution", background=True,
+            idempotency_key=key, background=True,
             task_trigger="goal",
         )
         wakeup = runtime._dispatcher.submitted(goal.session_id, goal.thread_id, idempotency_key=key)

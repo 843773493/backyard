@@ -17,7 +17,6 @@ from app.domain.itemized.execution_queue import (
 from app.schemas.internal_v2.common import ControlAction, JobStatus
 from app.schemas.internal_v2.execution_control import ThreadExecutionControlDTO
 from app.schemas.internal_v2.job import JobControlRequest, JobControlResponseDTO
-from app.schemas.internal_v2.message import ExecutionSteerReceiptDTO
 from app.schemas.internal_v2.pending_request import PendingRequestListDTO
 from app.services.business.job.lifecycle import (
     ACTIVE_JOB_STATUSES,
@@ -35,8 +34,8 @@ from app.services.infrastructure.events.event_channel_service import (
     channel_name,
 )
 
-ThreadControlFrame = ThreadExecutionControlDTO | PendingRequestListDTO | ExecutionSteerReceiptDTO
-ThreadControlSnapshot = tuple[ThreadExecutionControlDTO, PendingRequestListDTO, tuple[ExecutionSteerReceiptDTO, ...]]
+ThreadControlFrame = ThreadExecutionControlDTO | PendingRequestListDTO
+ThreadControlSnapshot = tuple[ThreadExecutionControlDTO, PendingRequestListDTO]
 
 
 @dataclass
@@ -93,7 +92,6 @@ class JobControlService:
     async def changes(
         self, session_id: str, thread_id: str, *,
         admit: Callable[[], AbstractAsyncContextManager[None]],
-        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
     ) -> AsyncIterator[ThreadControlFrame]:
         key = (session_id, thread_id)
         observation = self._observations.get(key)
@@ -104,13 +102,13 @@ class JobControlService:
             observation = _ThreadControlObservation(channel, asyncio.Event())
             self._observations[key] = observation
             observation.task = asyncio.create_task(
-                self._project_changes(observation, session_id, thread_id, admit, read_receipt),
+                self._project_changes(observation, session_id, thread_id, admit),
             )
         subscription = observation.channel.subscribe(label="thread-execution-control")
         try:
             sequence = 0
             previous_control = previous_queue = None
-            # 同一份最新快照可以覆盖积压。跳过的补充输入由客户端用已知 ID 核对。
+            # 同一份最新快照可以覆盖积压。
             while True:
                 current = observation.channel.replay(after_sequence=sequence, limit=1)
                 if not current:
@@ -120,9 +118,7 @@ class JobControlService:
                 sequence = delivery.sequence
                 if isinstance(delivery.event, Exception):
                     raise delivery.event
-                control, pending, receipts = delivery.event
-                for receipt in receipts:
-                    yield receipt
+                control, pending = delivery.event
                 if control != previous_control:
                     yield control
                     previous_control = control
@@ -141,21 +137,14 @@ class JobControlService:
     async def _project_changes(
         self, observation: _ThreadControlObservation, session_id: str, thread_id: str,
         admit: Callable[[], AbstractAsyncContextManager[None]],
-        read_receipt: Callable[[ExecutionSteerReceiptDTO], Awaitable[ExecutionSteerReceiptDTO]],
     ) -> None:
-        previous_steers: list[ExecutionSteerReceiptDTO] = []
         try:
             while True:
                 observation.changed.clear()
                 async with admit():
                     snapshot = await self.snapshot(session_id, thread_id)
                     pending = await self._pending_requests.list(session_id, thread_id=thread_id)
-                active_operations = {item.operation_id for item in snapshot.pending_steers}
-                receipts = tuple([
-                    await read_receipt(item) for item in previous_steers if item.operation_id not in active_operations
-                ])
-                previous_steers = snapshot.pending_steers
-                observation.channel.publish((snapshot, pending, receipts))
+                observation.channel.publish((snapshot, pending))
                 job = self._current(session_id, thread_id)
                 gate = self._paused_threads.get((session_id, thread_id)) or (job.execution_pause if job else None)
                 if gate is None:
@@ -196,10 +185,6 @@ class JobControlService:
                  if gate is not None and job is None else None)
         if job is not None and job.queue_record is None:
             raise JobControlRuntimeError(f"当前 Job 缺少权威 execution admission: {job.job_id}")
-        inputs = await self._pending_requests.execution_queue.steer_snapshot(session_id, thread_id)
-        reason = ("paused" if gate is not None else "idle" if job is None else
-                  "internal_execution" if job.queue_record.cursor.admission.turn_id is None else
-                  "queued_input" if inputs.queued_user_input else None)
         return ThreadExecutionControlDTO(
             session_id=session_id, thread_id=thread_id,
             job_id=job.job_id if job else None,
@@ -210,9 +195,6 @@ class JobControlService:
             state=gate.state if gate else "running" if job else "idle",
             advancement_paused=gate is not None,
             can_resume=gate is not None,
-            can_steer=reason is None, steer_unavailable_reason=reason,
-            steer_revision=inputs.revision,
-            pending_steers=[ExecutionSteerReceiptDTO.model_validate(item) for item in inputs.pending],
         )
 
     async def snapshot(self, session_id: str, thread_id: str) -> ThreadExecutionControlDTO:

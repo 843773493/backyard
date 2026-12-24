@@ -305,7 +305,7 @@ async def _run_browser_action(
     elif action == "navigate" and "created_page_id" in receipt:
         result["created_page_id"] = receipt["created_page_id"]
     elif action == "screenshot":
-        result.update({key: receipt[key] for key in ("screenshot_id", "screenshot_url", "mime_type", "byte_length")})
+        result.update({key: receipt[key] for key in ("screenshot_uri", "mime_type", "byte_length")})
     elif action == "run":
         value = receipt["result"]
         serialized = json.dumps(value, ensure_ascii=False, indent=2)
@@ -655,8 +655,7 @@ def create_screenshot_page_tool(context: CustomToolFactoryContext) -> BaseTool:
         metadata={"product_tool_contract": ("screenshotPage", 1),
                   "ui": context.config_service.get_plugin_tool_ui("screenshotPage", plugin_id="browser", service_id="http")},
         description=(
-            "捕获浏览器页面或元素截图，返回截图身份与可寻址的 "
-            "screenshot_url（由浏览器管理器只读端点提供），不返回文件系统路径。"
+            "捕获浏览器页面或元素截图。需要查看画面时，将 screenshot_uri 传给 read_file。"
         ),
         args_schema=ScreenshotPageInput,
     )

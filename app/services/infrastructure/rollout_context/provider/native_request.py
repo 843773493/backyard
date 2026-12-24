@@ -29,9 +29,9 @@ from app.services.mapping.itemized.prefix_frames import (
 )
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
-    project_responses_tool_content,
     project_runtime_notice_content,
     project_user_message_content,
+    responses_tool_output,
 )
 from app.services.mapping.itemized.selection import (
     resolve_selected_item,
@@ -65,9 +65,9 @@ def project_message_inputs(
         call_id = data.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             raise ValueError("source-mismatch: 摘要候选 tool result 缺少 call_id")
-        output = project_responses_tool_content(data.get("content"))
+        output = responses_tool_output(data.get("content"), image_input="image_input" in target_capabilities)
         return [{"type": "function_call_output", "call_id": call_id,
-                 "output": output if isinstance(output, str) else canonical_json_bytes(output).decode("utf-8")}], []
+                 "output": output}], []
     inputs: list[dict[str, object]] = []
     losses: list[str] = []
     if role == "user":
@@ -300,16 +300,17 @@ def project_native_context(
                         f"source-mismatch: native tool_result: {item.item_id}"
                     )
                 raw_call_id = item.tool_result_evidence.tool_call_id if item.tool_result_evidence is not None else payload["tool_call_id"]
-                output = project_responses_tool_content(payload.get("content", payload) if isinstance(payload, Mapping) else payload)
+                output = responses_tool_output(
+                    payload.get("content", payload) if isinstance(payload, Mapping) else payload,
+                    image_input="image_input" in target_capabilities,
+                )
                 inputs.append(
                     {
                         "type": "function_call_output",
                         "call_id": provider_tool_call_id(
                             item.projection_identity, raw_call_id
                         ),
-                        "output": output
-                        if isinstance(output, str)
-                        else canonical_json_bytes(output).decode("utf-8"),
+                        "output": output,
                     }
                 )
             elif kind == "compaction_summary":

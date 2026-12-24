@@ -8,7 +8,7 @@ import {
   reorderPendingRequests as apiReorderPendingRequests,
   listThreadPendingRequests as apiListThreadPendingRequests,
   removePendingRequest as apiRemovePendingRequest,
-  updatePendingRequestPolicy as apiUpdatePendingRequestPolicy,
+  steerPendingInput as apiSteerPendingInput,
   type PendingWithdrawalTarget,
 } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
@@ -16,7 +16,6 @@ import {
   writePendingSnapshot,
 } from "../../state/conversations";
 import type {
-  ComposerDelivery,
   PendingRequestList,
   Session,
 } from "../../types/backend";
@@ -185,27 +184,20 @@ export function usePendingRequestActions({
     return outcomes;
   }, [apiPort, applyServerMutation, requireTarget]);
 
-  const updatePendingRequestPolicy = useCallback(async (
-    messageId: string,
-    queueDispatchPolicy: ComposerDelivery,
-    expectedThreadRevision?: number,
-  ) => {
+  const steerPendingInput = useCallback(async (messageId: string, expectedRevision: number) => {
     const target = requireTarget();
-    if (expectedThreadRevision === undefined) throw new Error("待处理消息缺少 Thread revision");
-    await applyServerMutation(target, () =>
-      apiUpdatePendingRequestPolicy(
-        apiPort,
-        target.sessionId,
-        messageId,
-        {
-          queue_dispatch_policy: queueDispatchPolicy,
-          thread_id: target.threadId,
-          expected_thread_revision: expectedThreadRevision,
-        },
-        target.workspaceId,
-      ),
-    );
-  }, [apiPort, applyServerMutation, requireTarget]);
+    const { sessionId, threadId, workspaceId, cacheKey } = target;
+    const operationId = crypto.randomUUID();
+    const submit = () => apiSteerPendingInput(apiPort, sessionId, threadId, messageId, operationId, expectedRevision, workspaceId);
+    const receipt = await submit().catch(error => {
+      if (isDefinitiveHttpRejection(error)) throw error;
+      return submit();
+    });
+    if (receipt.session_id !== sessionId || receipt.thread_id !== threadId || receipt.message_id !== messageId) {
+      throw new Error("引导回执与原待发消息不一致");
+    }
+    await refreshSnapshot(sessionId, workspaceId, cacheKey, threadId);
+  }, [apiPort, refreshSnapshot, requireTarget]);
 
   const reorderPendingRequests = useCallback(async (messageIds: string[], expectedRevision: number) => {
     const target = requireTarget();
@@ -229,6 +221,6 @@ export function usePendingRequestActions({
     reorderPendingRequests,
     removePendingRequest,
     withdrawPendingRequests,
-    updatePendingRequestPolicy,
+    steerPendingInput,
   };
 }

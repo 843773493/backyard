@@ -199,12 +199,12 @@ async function verifyQueueDeletion(headers) {
   observeQueueFrame = (frame, message, socket) => {
     if (frame.event !== "pending" || frame.data?.thread_id !== sibling) return;
     if (!priorFrame && frame.data.requests.length === 1) priorFrame = frame;
-    if (holdAfter !== undefined && !delayed && frame.data.requests.length === 1
+    if (holdAfter !== undefined && !delayed && frame.data.requests.length === 2
         && frame.data.snapshot_version > holdAfter) {
       delayed = { message, version: frame.data.snapshot_version };
       return true;
     }
-    if (!replayed && delayed && frame.data.requests.length === 2) {
+    if (!replayed && delayed && frame.data.requests.length === 3) {
       assert.ok(frame.data.snapshot_version > delayed.version);
       // 只调整真实帧顺序，每个 Gateway 实际计费的帧仍只交付一次。
       socket.send(message);
@@ -245,25 +245,21 @@ async function verifyQueueDeletion(headers) {
     await expect(queue).toHaveText("队列 1");
 
     holdAfter = beforeSibling.snapshot_version;
-    const entry = beforeSibling.requests[0];
-    const { data: changed } = await api(page, `${path}/pending-requests/${entry.message_id}/policy`, {
-      method: "PATCH", headers, body: JSON.stringify({
-        thread_id: sibling, expected_thread_revision: beforeSibling.thread_revision,
-        queue_dispatch_policy: "after_execution_interrupt",
-      }),
-    });
+    await enqueue(sibling, "暂扣第二条兄弟队列消息");
+    const changed = await pending(sibling);
     await expect.poll(() => delayed?.version).toBe(changed.snapshot_version);
 
     const requestId = await enqueue(sibling, "删除以后增加的兄弟队列消息");
     const [latest, latestSibling] = await Promise.all([pending(), pending(sibling)]);
     assert.ok(latest.snapshot_version > after.snapshot_version);
     assert.ok(latestSibling.thread_revision > beforeSibling.thread_revision);
-    assert.deepEqual(latest.requests.map(entry => entry.thread_id), [sibling, sibling]);
+    assert.deepEqual(latest.requests.map(entry => entry.thread_id), [sibling, sibling, sibling]);
     await expect.poll(() => replayed).toBe(true);
-    await expect(queue).toHaveText("队列 2");
+    await expect(queue).toHaveText("队列 3");
     await queue.click();
     const queueDetails = parentThread.locator('[data-status-panel="queue"]');
     await expect(queueDetails).toContainText("兄弟队列原消息");
+    await expect(queueDetails).toContainText("暂扣第二条兄弟队列消息");
     await expect(queueDetails).toContainText("删除以后增加的兄弟队列消息");
     await expect(queueDetails).not.toContainText("删除目标");
     return { requestId, before: before.snapshot_version, after: after.snapshot_version,
@@ -703,6 +699,7 @@ async function run() {
     failedRequests.push({ url: request.url(), error: request.failure()?.errorText || "unknown" });
   });
   const parentSettlements = new Map();
+  const historyResponses = [];
   const debugSubscriptions = [];
   observeRealtime(page, { headers(request, response) {
     if (response.status === 200) {
@@ -719,6 +716,10 @@ async function run() {
   page.on("response", (response) => {
     if (response.status() === 200 && streamKind(response.request())) {
       streamResponses.push(response.request());
+    }
+    const path = new URL(response.url()).pathname;
+    if (path.endsWith("/history") && [200, 409].includes(response.status())) {
+      historyResponses.push({ path, conflict: response.status() === 409 ? response.json() : null });
     }
   });
 
@@ -1082,7 +1083,9 @@ async function run() {
   if (await reportButton.isVisible()) await reportButton.click();
   else {
     await conversation.getByRole("button", { name: "更多子线程操作" }).click();
-    await page.getByRole("menuitem", { name: "查看报告", exact: true }).click();
+    await page.keyboard.press("Home");
+    await expect(page.getByRole("menuitem", { name: "查看报告", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
   }
   assert.equal((await reopenedReport).status(), 200);
   await expect(history).toContainText(childFinalText);
@@ -1138,7 +1141,20 @@ async function run() {
     `parent 第三次请求角色形态不在预期集合内: ${JSON.stringify(result.persisted.parentUpstreamMessageRoles[2])}`,
   );
   assert.deepEqual(pageErrors, [], "浏览器 pageerror 出现");
-  assert.deepEqual(consoleErrors, [], "浏览器 console error 出现");
+  let recoveredConflicts = 0;
+  for (const [index, response] of historyResponses.entries()) {
+    if (!response.conflict) continue;
+    const { detail } = await response.conflict;
+    assert.equal(detail.code, "stale_turn_cursor");
+    assert.equal(detail.reason, "history_view_revision");
+    assert.ok(detail.current_history_view_revision > detail.cursor_history_view_revision);
+    assert.ok(historyResponses.slice(index + 1).some(next => next.path === response.path && !next.conflict),
+      `历史游标过期后未成功刷新 ${response.path}`);
+    recoveredConflicts++;
+  }
+  const staleHistoryConsoleError = "Failed to load resource: the server responded with a status of 409 (Conflict)";
+  assert.equal(consoleErrors.filter(error => error === staleHistoryConsoleError).length, recoveredConflicts);
+  assert.deepEqual(consoleErrors.filter(error => error !== staleHistoryConsoleError), [], "浏览器 console error 出现");
   assert.deepEqual(failedRequests, [], "浏览器请求失败");
 }
 

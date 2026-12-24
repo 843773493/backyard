@@ -15,7 +15,7 @@ import type { AppState } from "../../types/frontend";
 import type { Agent, SessionGoal } from "../../types/backend";
 import Composer from "./Composer";
 import { ComposerDiagnosticsContext } from "./ComposerDiagnosticsContext";
-import { installComposerTestGlobals } from "./composerTestFixtures";
+import { flushComposerPersistence, installComposerTestGlobals, settleComposerDraftReads } from "./composerTestFixtures";
 import type { ComposerTasks } from "./ComposerTaskList";
 import type { ModelPickerRequest } from "../../state/modelPlanState";
 import { conversation } from "../chat/turn/chatTurnTestFixtures";
@@ -346,7 +346,7 @@ describe("Composer 切换类动作失败必须可见", () => {
     const state = appState([agent("default")]);
     state.activeJobIdsByThreadScope.set(SCOPE_KEY, "job_running");
     const snapshot = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
-      state: "running" as const, advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 };
+      state: "running" as const, advancement_paused: false, can_resume: false };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
       listener.control?.(snapshot);
     });
@@ -383,22 +383,22 @@ describe("Composer 切换类动作失败必须可见", () => {
     installComposerEnvironment();
     const state = appState([agent("default")]);
     const paused = { session_id: SESSION_ID, thread_id: "main", job_id: "job_running", execution_id: "execution_running",
-      state: "paused" as const, advancement_paused: true, can_resume: true, pending_steers: [], steer_revision: 0 };
+      state: "paused" as const, advancement_paused: true, can_resume: true };
     const observe = spyOn(executionApi, "observeThreadExecution").mockImplementation(async (_port, _workspace, _session, _thread, listener) => {
       listener.control?.(paused);
     });
-    const control = spyOn(executionApi, "controlThreadExecution").mockResolvedValue({ ...paused, state: "running", advancement_paused: false, can_resume: false, pending_steers: [], steer_revision: 0 });
+    const control = spyOn(executionApi, "controlThreadExecution").mockResolvedValue({ ...paused, state: "running", advancement_paused: false, can_resume: false });
     executionMocks.push(() => observe.mockRestore(), () => control.mockRestore());
     const sent: string[] = [];
     const renderer = mountComposer(state, baseActions({ sendMessage: async content => { sent.push(content); } }));
-    await act(async () => { await Promise.resolve(); });
+    await settleComposerDraftReads();
     const input = () => renderer.root.findByProps({ id: "input" });
     const pressEnter = () => input().props.onKeyDown({ key: "Enter", nativeEvent: { isComposing: false }, preventDefault() {} });
     await act(async () => { pressEnter(); });
     expect(control).toHaveBeenCalledTimes(0);
     expect(sent).toEqual([]);
     act(() => input().props.onChange({ target: { value: "正常正文" } }));
-    await act(async () => { pressEnter(); });
+    await act(async () => { pressEnter(); await flushComposerPersistence(); });
     expect(sent).toEqual(["正常正文"]);
     expect(control).toHaveBeenCalledTimes(0);
     await act(async () => { renderer.root.findByProps({ id: "sendButton" }).props.onClick(); });

@@ -156,7 +156,6 @@ describe("ChatTurn 用户动作", () => {
   test("会话轮次不重复提供队列操作", () => {
     const value = conversation("queued");
     value.pending = true;
-    value.queueDispatchPolicy = "after_execution_interrupt";
     value.source = "pending";
     value.assistantMessages = [];
     value.events = [];

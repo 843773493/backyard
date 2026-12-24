@@ -35,7 +35,7 @@ function initialConfiguration(template: TaskTemplate): PersistentTaskConfigurati
     },
     condition: conditionConfiguration(template === "script" ? "builtin.script" : template === "model" ? "builtin.model" : "builtin.always"),
     context: { type_id: "builtin.literal", version: "1", content: "", mode: "event" },
-    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "context_and_run", queue_dispatch_policy: "after_execution" },
+    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "context_and_run" },
     policies: { completion: template === "script" ? "after_delivery" : "continuous", misfire: "skip", match_mode: "each_match" },
   };
 }
@@ -120,7 +120,6 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       <details open={template === "custom" || undefined}><summary>{t("tasks.editor.advanced")}</summary><fieldset disabled={busy}>
         <label>{t("tasks.editor.matchMode")}<select aria-label={t("tasks.editor.matchMode")} value={policies.match_mode} onChange={(event) => setDraft({ ...draft, policies: { ...policies, match_mode: event.target.value } })}><option value="each_match">{t("tasks.editor.eachMatch")}</option><option value="first_match">{t("tasks.editor.firstMatch")}</option><option value="rising_edge">{t("tasks.editor.risingEdge")}</option></select></label>
         <label>{t("tasks.editor.misfire")}<select aria-label={t("tasks.editor.misfire")} value={policies.misfire} onChange={(event) => setDraft({ ...draft, policies: { ...policies, misfire: event.target.value } })}><option value="skip">{t("tasks.editor.skip")}</option><option value="run_latest">{t("tasks.editor.runLatest")}</option><option value="catch_up">{t("tasks.editor.catchUp")}</option></select></label>
-        <label>{t("tasks.editor.queueDispatchPolicy")}<select aria-label={t("tasks.editor.queueDispatchPolicy")} value={action.queue_dispatch_policy} onChange={(event) => setDraft({ ...draft, action: { ...action, queue_dispatch_policy: event.target.value } })}><option value="after_execution">{t("tasks.editor.afterExecution")}</option><option value="after_execution_interrupt">{t("tasks.editor.afterExecutionInterrupt")}</option></select></label>
         <label>{t("tasks.editor.contentMode")}<select aria-label={t("tasks.editor.contentMode")} value={context.mode ?? "event"} onChange={(event) => setDraft({ ...draft, context: { ...context, mode: event.target.value } })}><option value="event">{t("tasks.editor.event")}</option><option value="state">{t("tasks.editor.sourceState")}</option></select></label>
         {condition.script ? <>
           <label>{t("tasks.editor.memory")}<input aria-label={t("tasks.editor.memory")} required type="number" min={16} value={condition.script.memory_limit_mb} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, memory_limit_mb: Number(event.target.value) } } })} /></label>

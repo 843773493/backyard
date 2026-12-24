@@ -1,4 +1,4 @@
-"""双浏览器经真实 Workbench、Gateway 和受控 HTTP 回放补充原执行。"""
+"""双浏览器经真实 Workbench、Gateway 和受控模型验证 Thread 引导及重连。"""
 from __future__ import annotations
 
 import asyncio
@@ -38,7 +38,7 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
 @pytest.mark.parametrize("scenario", ["transcript", "steering", "goal-control"])
-async def test_two_clients_steer_same_execution_and_reconnect(
+async def test_two_clients_observe_thread_steering_and_reconnect(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
     scenario: str,
@@ -47,7 +47,7 @@ async def test_two_clients_steer_same_execution_and_reconnect(
     # 两个浏览器同时进入产品页前，先等本次隔离工作区的冷启动完成。
     (await client.get("/api/v1/workspace")).raise_for_status()
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
-    assert chromium, "补充执行验收需要 Chromium"
+    assert chromium, "Thread 引导验收需要 Chromium"
     config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
     endpoint = config["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
     command = [*bounded_command_args(context.project_root), "--memory-limit-kb", "4194304", "--timeout-seconds", "150", "--",

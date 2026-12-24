@@ -27,7 +27,6 @@ export type ThreadExecutionControlDTO = Omit<ProtocolThreadExecutionControlDTO, 
 };
 
 export type {
-  ExecutionSteerRequest,
   ToolApproval,
   ToolApprovalAction,
   ToolApprovalDecision,
@@ -61,12 +60,12 @@ export type {
   MessageReplayAccepted,
   MessageReplayRequest,
   MessageRunAccepted,
+  ComposerAdmissionDelivery,
   ComposerDelivery,
   ComposerInputAccepted,
   MessageRunRequest,
   PendingRequest,
   PendingRequestList,
-  PendingRequestPolicyUpdateRequest,
   RunMode,
   RunOptions,
   Session,
@@ -147,11 +146,6 @@ export type {
   NodeDebugVariableDTO as NodeDebugVariable,
 } from "./protocol_generated/backyard/workspace/v2/public";
 export type { AttachmentRef } from "./protocol";
-export type QueueDispatchPolicy =
-  | "after_execution"
-
-  | "after_execution_interrupt";
-
 export type SessionGoalStatus =
   | "active"
   | "paused"

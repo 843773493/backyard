@@ -112,7 +112,7 @@ class CommunicationLedgerService:
                     request.payload.reply_to_communication_id
                 ),
                 payload_hash=strip_sha256_prefix(request_preimage_hash),
-                content=request.payload.content, queue_dispatch_policy=request.payload.queue_dispatch_policy,
+                content=request.payload.content, queue_dispatch_policy="after_execution",
                 request_id=request_id, target_ref=target_ref,
                 collaboration_json=(None if request.delivery is None else canonical_json_bytes(request.delivery.preimage()).decode()),
             )
@@ -204,7 +204,7 @@ class CommunicationLedgerService:
                 reply_to_communication_id=payload.reply_to_communication_id,
                 payload_hash=strip_sha256_prefix(payload_hash),
                 content=communication_id if mailbox else payload.content,
-                queue_dispatch_policy=payload.queue_dispatch_policy, request_id=request_id,
+                queue_dispatch_policy="after_execution", request_id=request_id,
                 collaboration_json=collaboration_json,
                 authorize=authorize,
                 mailbox_delivery=None if mailbox_message is None else (mailbox_message, lease),

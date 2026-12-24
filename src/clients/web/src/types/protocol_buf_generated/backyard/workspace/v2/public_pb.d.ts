@@ -4080,26 +4080,6 @@ export declare type ThreadExecutionControlDTO = Message<"backyard.workspace.v2.T
   canResume: boolean;
 
   /**
-   * @generated from field: optional bool can_steer = 8;
-   */
-  canSteer?: boolean | undefined;
-
-  /**
-   * @generated from field: optional string steer_unavailable_reason = 9;
-   */
-  steerUnavailableReason?: string | undefined;
-
-  /**
-   * @generated from field: optional int64 steer_revision = 10;
-   */
-  steerRevision?: bigint | undefined;
-
-  /**
-   * @generated from field: repeated backyard.workspace.v2.ExecutionSteerReceiptDTO pending_steers = 11;
-   */
-  pendingSteers: ExecutionSteerReceiptDTO[];
-
-  /**
    * @generated from field: optional string turn_id = 12;
    */
   turnId?: string | undefined;
@@ -5643,7 +5623,7 @@ export declare type MessageRunRequest = Message<"backyard.workspace.v2.MessageRu
 export declare const MessageRunRequestSchema: GenMessage<MessageRunRequest>;
 
 /**
- * 最初只确认 Thread 内待发身份；Job、Turn 和补充封存在真实消费时产生。
+ * 最初只确认 Thread 内输入身份；Job、Turn 或同轮采用在消费时产生。
  *
  * @generated from message backyard.workspace.v2.ComposerInputAccepted
  */
@@ -5750,27 +5730,6 @@ export declare type MessageSubmissionResultDTO = Message<"backyard.workspace.v2.
  * Use `create(MessageSubmissionResultDTOSchema)` to create a new message.
  */
 export declare const MessageSubmissionResultDTOSchema: GenMessage<MessageSubmissionResultDTO>;
-
-/**
- * @generated from message backyard.workspace.v2.ExecutionSteerRequest
- */
-export declare type ExecutionSteerRequest = Message<"backyard.workspace.v2.ExecutionSteerRequest"> & {
-  /**
-   * @generated from field: string operation_id = 1;
-   */
-  operationId: string;
-
-  /**
-   * @generated from field: backyard.workspace.v2.MessageCreateRequest message = 2;
-   */
-  message?: MessageCreateRequest | undefined;
-};
-
-/**
- * Describes the message backyard.workspace.v2.ExecutionSteerRequest.
- * Use `create(ExecutionSteerRequestSchema)` to create a new message.
- */
-export declare const ExecutionSteerRequestSchema: GenMessage<ExecutionSteerRequest>;
 
 /**
  * applied 表示首次成功封存，不表示 Provider 已经接收或回答。
@@ -7520,6 +7479,16 @@ export declare type PendingRequestDTO = Message<"backyard.workspace.v2.PendingRe
    * @generated from field: optional string operation_id = 26;
    */
   operationId?: string | undefined;
+
+  /**
+   * @generated from field: bool pending_steering = 27;
+   */
+  pendingSteering: boolean;
+
+  /**
+   * @generated from field: bool steering_not_applied = 28;
+   */
+  steeringNotApplied: boolean;
 };
 
 /**
@@ -7872,30 +7841,25 @@ export declare type UserQuestionPageDTO = Message<"backyard.workspace.v2.UserQue
 export declare const UserQuestionPageDTOSchema: GenMessage<UserQuestionPageDTO>;
 
 /**
- * @generated from message backyard.workspace.v2.PendingRequestPolicyUpdateRequest
+ * @generated from message backyard.workspace.v2.PendingInputSteerRequest
  */
-export declare type PendingRequestPolicyUpdateRequest = Message<"backyard.workspace.v2.PendingRequestPolicyUpdateRequest"> & {
+export declare type PendingInputSteerRequest = Message<"backyard.workspace.v2.PendingInputSteerRequest"> & {
   /**
-   * @generated from field: string queue_dispatch_policy = 1;
+   * @generated from field: string operation_id = 1;
    */
-  queueDispatchPolicy: string;
+  operationId: string;
 
   /**
-   * @generated from field: string thread_id = 3;
-   */
-  threadId: string;
-
-  /**
-   * @generated from field: int64 expected_thread_revision = 4;
+   * @generated from field: int64 expected_thread_revision = 2;
    */
   expectedThreadRevision: bigint;
 };
 
 /**
- * Describes the message backyard.workspace.v2.PendingRequestPolicyUpdateRequest.
- * Use `create(PendingRequestPolicyUpdateRequestSchema)` to create a new message.
+ * Describes the message backyard.workspace.v2.PendingInputSteerRequest.
+ * Use `create(PendingInputSteerRequestSchema)` to create a new message.
  */
-export declare const PendingRequestPolicyUpdateRequestSchema: GenMessage<PendingRequestPolicyUpdateRequest>;
+export declare const PendingInputSteerRequestSchema: GenMessage<PendingInputSteerRequest>;
 
 /**
  * @generated from message backyard.workspace.v2.PendingRequestSummaryDTO
@@ -8193,9 +8157,9 @@ export declare type RunOptions = Message<"backyard.workspace.v2.RunOptions"> & {
   context?: JsonObject | undefined;
 
   /**
-   * @generated from field: optional string queue_dispatch_policy = 8;
+   * @generated from field: optional string delivery = 9;
    */
-  queueDispatchPolicy?: string | undefined;
+  delivery?: string | undefined;
 };
 
 /**
@@ -12654,11 +12618,6 @@ export declare type CommunicationPayload = Message<"backyard.workspace.v2.Commun
    * @generated from field: optional string reply_to_communication_id = 3;
    */
   replyToCommunicationId?: string | undefined;
-
-  /**
-   * @generated from field: string queue_dispatch_policy = 4;
-   */
-  queueDispatchPolicy: string;
 };
 
 /**
@@ -12728,14 +12687,14 @@ export declare type CommunicationAcceptanceRequest = Message<"backyard.workspace
   requestId: string;
 
   /**
-   * @generated from field: optional backyard.workspace.v2.DirectedCommunicationDelivery directed = 6;
-   */
-  directed?: DirectedCommunicationDelivery | undefined;
-
-  /**
    * @generated from field: optional bool mailbox = 7;
    */
   mailbox?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool start_or_steer_turn = 8;
+   */
+  startOrSteerTurn?: boolean | undefined;
 };
 
 /**
@@ -12743,32 +12702,6 @@ export declare type CommunicationAcceptanceRequest = Message<"backyard.workspace
  * Use `create(CommunicationAcceptanceRequestSchema)` to create a new message.
  */
 export declare const CommunicationAcceptanceRequestSchema: GenMessage<CommunicationAcceptanceRequest>;
-
-/**
- * @generated from message backyard.workspace.v2.DirectedCommunicationDelivery
- */
-export declare type DirectedCommunicationDelivery = Message<"backyard.workspace.v2.DirectedCommunicationDelivery"> & {
-  /**
-   * @generated from field: string mode = 1;
-   */
-  mode: string;
-
-  /**
-   * @generated from field: optional string execution_id = 2;
-   */
-  executionId?: string | undefined;
-
-  /**
-   * @generated from field: optional string source_execution_id = 3;
-   */
-  sourceExecutionId?: string | undefined;
-};
-
-/**
- * Describes the message backyard.workspace.v2.DirectedCommunicationDelivery.
- * Use `create(DirectedCommunicationDeliverySchema)` to create a new message.
- */
-export declare const DirectedCommunicationDeliverySchema: GenMessage<DirectedCommunicationDelivery>;
 
 /**
  * @generated from message backyard.workspace.v2.CommunicationReceipt
@@ -12815,11 +12748,6 @@ export declare type CommunicationReceipt = Message<"backyard.workspace.v2.Commun
    * @generated from field: optional string delivery = 8;
    */
   delivery?: string | undefined;
-
-  /**
-   * @generated from field: optional string targeted_execution_id = 9;
-   */
-  targetedExecutionId?: string | undefined;
 };
 
 /**
@@ -19633,11 +19561,6 @@ export declare type TaskActionDTO = Message<"backyard.workspace.v2.TaskActionDTO
    * @generated from field: optional string delivery_mode = 4;
    */
   deliveryMode?: string | undefined;
-
-  /**
-   * @generated from field: optional string queue_dispatch_policy = 5;
-   */
-  queueDispatchPolicy?: string | undefined;
 
   /**
    * @generated from field: optional string memory_audience = 7;

@@ -13,7 +13,7 @@ allowed-tools: listBrowserPage, openBrowserPage, closeBrowser, readPage, screens
 - **打开指定地址**：`openBrowserPage` 传 `url`，不用先列页。默认复用当前 Thread 可用的普通浏览器并导航，单纯查找请用 `listBrowserPage`。新实例才传 `forceNew: true`；`retention_scope: "workspace"` 只保留到工作区，不开启软保活。回执只确认页面，不自动读正文。已有目标要跳转时用 `navigatePage`，传 `pageId`、`url`。
 - **明确停止**：`closeBrowser` 传精确 `resource_id`（即 `browserId`），仅停止当前 Thread 所属的普通 Thread 浏览器，不删除记录。普通实例最后一页不能用 `close_tab` 结束。用户在连接或有受保护操作时，不绕过拒绝；跨轮复用不需要先停再建。
 - **查当前页面**：目标不明确才用 `listBrowserPage`（`arguments: {}`），它不创建或唤醒浏览器。只问标题或地址，列表或最近回执已回答就停止，不再读页。截断 URL 不是可直接导航的地址。
-- **按需观察和操作**：要正文、元素定位或文字验证才用 `readPage`；任务只要截图时直接用 `screenshotPage`，回执是截图引用，不是图像内容。点击、输入、悬停和拖拽复用目标标签的有效 `ref`，有可靠 `selector` 就直接用。仅在定位失效或需要验证结果时补观察，不在每个动作前后重复读页、截图或轮询。
+- **按需观察和操作**：要正文、元素定位或文字验证才用 `readPage`；需要截图时用 `screenshotPage`，需要查看画面时再把回执的 `screenshot_uri` 传给 `read_file` 的 `path`。点击、输入、悬停和拖拽复用目标标签的有效 `ref`，有可靠 `selector` 就直接用。仅在定位失效或需要验证结果时补观察，不在每个动作前后重复读页、截图或轮询。
 
 ## 目标和异常
 

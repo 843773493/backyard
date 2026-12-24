@@ -1,3 +1,5 @@
+> 成员对话的发送与引导入口见[后继合同](../../../separate-thread-steering-from-message-queue/specs/session-team-control/spec.md)。
+
 ## MODIFIED Requirements
 
 ### Requirement: 用户可在独立团队标签中管理成员

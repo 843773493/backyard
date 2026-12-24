@@ -20,7 +20,6 @@ from app.core.session_lifecycle_gate import (
 from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
     ComposerPendingRecord,
     ExecutionQueueDispatch,
     ExecutionQueueInput,
@@ -30,7 +29,6 @@ from app.domain.itemized.execution_queue import (
     QueueOrderConflictError,
     QueueWithdrawalOutcome,
 )
-from app.domain.itemized.execution_steering import ExecutionSteerSnapshot
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import RuntimeNoticePayload, task_input_notice
 from app.schemas.internal_v2.attachment import AttachmentRef
@@ -85,9 +83,6 @@ class ExecutionQueueClaim:
 
 class ExecutionQueueService:
     """执行事实始终归 rollout owner，本服务不另存队列或消息正文。"""
-
-    async def steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
-        return await run_sync_shielded(self._owner.execution_steer_snapshot, session_id, thread_id)
 
     def __init__(self, *, sessions_dir: Path, owner: ExecutionQueueOwner,
                  input_reader: Callable[[PendingRequestControl], MessageDTO],
@@ -201,18 +196,12 @@ class ExecutionQueueService:
     async def composer_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | None:
         return await run_sync_shielded(self._owner.composer_queue_head, session_id, thread_id)
 
-    async def update_composer_delivery(
-        self, entry: ComposerPendingRecord, delivery: ComposerDelivery, *, expected_revision: int,
-    ) -> None:
-        await run_sync_shielded(
-            self._owner.update_composer_delivery, entry.session_id, entry.thread_id,
-            message_id=entry.message_id, delivery=delivery, expected_revision=expected_revision,
-        )
-
     async def withdraw_composer_inputs(
-        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False, user_only: bool = False,
     ) -> dict[str, QueueWithdrawalOutcome]:
-        return await run_sync_shielded(self._owner.withdraw_composer_inputs, session_id, thread_id, message_ids)
+        return await run_sync_shielded(
+            self._owner.withdraw_composer_inputs, session_id, thread_id, message_ids, for_edit=for_edit, user_only=user_only,
+        )
 
     async def withdraw_composer(self, entry: ComposerPendingRecord) -> None:
         results = await self.withdraw_composer_inputs(entry.session_id, entry.thread_id, (entry.message_id,))
@@ -293,10 +282,10 @@ class ExecutionQueueService:
         frozen = entry.projection_input
         assert frozen is not None  # 只有完整展示快照读取待发正文。
         payload = frozen.payload
-        if entry.background_result:
+        if entry.background_result or entry.collaboration:
             notice = task_input_notice(payload)
             display_part = None if isinstance(notice, str) else RuntimeNoticePayload.from_dict(notice).display_part
-            display = user_content_projection(display_part.text if display_part else "后台结果")
+            display = user_content_projection(display_part.text if display_part else "协作消息" if entry.collaboration else "后台结果")
         else:
             display = (user_content_projection(payload["content"], payload)
                        if isinstance(payload, dict) else user_content_projection(payload))
@@ -304,11 +293,13 @@ class ExecutionQueueService:
             job_id=None, turn_id=None, execution_binding=None, operation_id=entry.operation_id,
             session_id=entry.session_id, thread_id=entry.thread_id, message_id=entry.message_id,
             queue_dispatch_policy=entry.queue_dispatch_policy, enqueue_sequence=entry.received_commit_id,
-            reorderable=not entry.background_result, position=position, snapshot_version=version, agent_id=frozen.agent_id,
+            reorderable=not (entry.background_result or entry.collaboration or entry.pending_steering or entry.steering_not_applied),
+            pending_steering=entry.pending_steering, steering_not_applied=entry.steering_not_applied,
+            position=position, snapshot_version=version, agent_id=frozen.agent_id,
             waiting_reason=waiting_reason,
             gateway_id=frozen.gateway_id, request_id=frozen.request_id, created_at=datetime.fromisoformat(entry.created_at),
             updated_at=datetime.fromisoformat(entry.updated_at), content=display.visible_text,
-            task_trigger="follow_up" if entry.background_result else None,
+            task_trigger="follow_up" if entry.background_result else "communication" if entry.collaboration else None,
             attachments=[AttachmentRef.model_validate(ref) for ref in display.attachments],
             message_created_at=frozen.created_at,
             message_metadata={"updated_at": frozen.created_at, "backyard_model_plan_id": frozen.model_plan_id,
@@ -317,7 +308,7 @@ class ExecutionQueueService:
 
     @staticmethod
     def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
-        return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
+        return not entry.steering_not_applied if isinstance(entry, ComposerPendingRecord) else entry.phase == "queued"
 
     async def load(self, session_id: str, *, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
         version, snapshots = await run_sync_shielded(
@@ -381,12 +372,6 @@ class ExecutionQueueService:
         return next((entry.cursor.admission.job_id for entry in entries if isinstance(entry, ExecutionQueueRecord)
                      and entry.phase in {"claimed", "started"}), None)
 
-    async def update_policy(self, session_id: str, thread_id: str, job_id: str, policy: ComposerDelivery,
-                            *, expected_thread_revision: int) -> None:
-        await run_sync_shielded(self._owner.update_execution_queue_policy,
-                                session_id, thread_id, job_id=job_id,
-                                policy=policy, expected_revision=expected_thread_revision)
-
     async def snapshot(self, session_id: str, thread_id: str | None, *,
                        selected: ExecutionQueueSnapshot | None = None) -> PendingRequestListDTO:
         def read() -> tuple[tuple[ExecutionQueueRecord | ComposerPendingRecord, ...], int | None, int, frozenset[str]]:
@@ -410,12 +395,13 @@ class ExecutionQueueService:
                   and entry.phase in {"claimed", "started"}}
         queued_threads: set[str] = set()
         requests = []
-        for position, entry in enumerate(entry for entry in entries if self._pending(entry)):
+        visible = (entry for entry in entries if isinstance(entry, ComposerPendingRecord) or self._pending(entry))
+        for position, entry in enumerate(visible):
             if isinstance(entry, ComposerPendingRecord):
-                reason = ("Thread 已暂停" if entry.thread_id in paused_threads else
+                reason = ("执行已停止，原输入可取回" if entry.steering_not_applied else
+                          "Thread 已暂停" if entry.thread_id in paused_threads else
+                          "等待可用的请求准备点" if entry.pending_steering and entry.thread_id in active else
                           "等待前方队首" if entry.thread_id in queued_threads else
-                          "等待可用的请求准备点" if entry.queue_dispatch_policy == "supplement" and entry.thread_id in active else
-                          "等待前序执行打断" if entry.queue_dispatch_policy == "after_execution_interrupt" else
                           "等待当前执行结清" if entry.thread_id in active else None)
                 request = self._project_composer(entry, position=position, version=version, waiting_reason=reason)
             else:

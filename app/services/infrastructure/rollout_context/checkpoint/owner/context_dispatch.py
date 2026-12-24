@@ -577,10 +577,6 @@ class ContextDispatchOwnerMixin:
         view_id = checkpoints.active_view_id(snapshot)
         if view_id is None or not is_view_ancestor(connection, frozen.view_id, view_id):
             return None
-        if self._storage.executions.has_execution_steer(
-            connection, admission.execution_id, frozen.execution_id,
-        ):
-            return None
         if storage.provider_preflight_prefix_changed(
             connection, assembly_id=assembly_id, thread_id=snapshot.thread_id, branch_id=branch_id, tail=frozen.tail,
         ):

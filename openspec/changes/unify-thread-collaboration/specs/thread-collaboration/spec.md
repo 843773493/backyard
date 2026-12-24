@@ -1,3 +1,5 @@
+> 本文记录前置合同。新协作调用使用目标 Thread 的引导、普通排队或信箱，执行停止由原控制入口负责。 [现行 Thread 协作](../../../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)
+
 ## Purpose
 
 让会话间和团队内的 Agent 根据目标 Thread 的当前活动选择发送方式，使用统一的排队、补充、打断和撤回规则，同时保留消息来源、团队任务归属与已发生的执行事实。

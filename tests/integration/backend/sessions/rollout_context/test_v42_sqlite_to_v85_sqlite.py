@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -50,17 +49,8 @@ from tests.support.rollout.context_registry import (
 from tests.support.rollout.context_registry import (
     restore_rollout_v42,
     restore_rollout_v44,
+    restore_rollout_v82,
 )
-
-
-def _restore_v82(connection):
-    connection.execute("ALTER TABLE context_plan_details DROP COLUMN payload")
-    connection.execute("DROP TABLE item_tool_output_refs")
-    connection.execute("UPDATE database_meta SET schema_version=82")
-    connection.execute(
-        "UPDATE schema_migrations SET to_version=82,migration_name='rollout_sqlite_v82',migration_checksum=?",
-        (sha256(b"rollout_sqlite_v82").hexdigest(),),
-    )
 
 
 @pytest.mark.parametrize(("source_version", "interrupt_publish"), [(42, False), (43, False), (43, True), (82, False), (82, True)])
@@ -110,7 +100,6 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
     admission = saver.execution_admission_for_job(session, thread_id=thread, job_id="registry-job")
     terminal = saver.execution_terminal_result(admission)
     activity = saver.execution_queue_activity(session, thread, limit=8)
-    steer = saver.execution_steer_snapshot(session, thread)
     completions = saver.execution_completions(session, thread, after_commit_id=None)
     notice_ids = [f"execution:{admission.execution_id}"]
     notices = saver.thread_notices.snapshot(session, thread, notice_ids)
@@ -121,7 +110,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
             payload, = connection.execute("SELECT payload FROM context_plan_details").fetchone()
             old_detail_path.parent.mkdir(parents=True)
             old_detail_path.write_bytes(payload)
-            _restore_v82(connection)
+            restore_rollout_v82(connection)
             previous_journal.write_bytes(previous_receipt)
         else:
             restore_rollout_v42(connection)
@@ -188,7 +177,7 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
         storage.initialize(cold_session, thread_id=cold_thread)
         cold_index = storage.index_path(cold_session, thread_id=cold_thread)
         with closing(sqlite3.connect(cold_index)) as cold_source, cold_source:
-            _restore_v82(cold_source)
+            restore_rollout_v82(cold_source)
         cold_bytes = cold_index.read_bytes()
         assert "rollout_storage" not in prepare_startup_migrations(**startup)
         assert index.read_bytes() == original
@@ -198,7 +187,6 @@ def test_upgrade_compacts_in_one_publication(registry_db, source_version, interr
         assert saver.execution_terminal_result(admission) == terminal
         assert saver.pending_runtime_wakeups(session, thread) == ()
         assert saver.execution_queue_activity(session, thread, limit=8) == activity
-        assert saver.execution_steer_snapshot(session, thread) == steer
         assert saver.execution_completions(session, thread, after_commit_id=None) == completions
         assert saver.thread_notices.snapshot(session, thread, notice_ids) == notices
         assert saver.user_questions.summary(session, thread) == questions
@@ -335,7 +323,7 @@ async def test_message_stream_recovery_and_periodic_retirement_leave_v82_rollout
     await asyncio.gather(*store._snapshot_tasks.values())
     index = storage.index_path(session, thread_id=thread)
     with connection:
-        _restore_v82(connection)
+        restore_rollout_v82(connection)
     connection.close()
     before = index.read_bytes()
     cold = MessageStreamStore(path_resolver=storage._path_resolver)
@@ -378,10 +366,10 @@ def test_pending_v42_queue_upgrades_only_when_recovery_reads_its_input(registry_
     connection.close()
     original = index.read_bytes()
     assert saver.execution_queue_pause(session, thread) is None
-    assert saver.execution_queue_activity(session, thread, limit=1)["queued_user_input"] is True
+    queued, = saver.execution_queue_activity(session, thread, limit=1)["queue"]
+    assert queued["job_id"] == identity.job_id and not queued["pending_steering"]
     assert saver.execution_queue_phase(session, thread, identity.job_id) == "queued"
     assert saver.execution_queue_dispatch(session, thread, identity.job_id).phase == "queued"
-    assert saver.execution_steer_snapshot(session, thread).queued_user_input is True
     assert index.read_bytes() == original
     record, = saver.execution_queue_snapshot(session, thread, validate_inputs=True).records
     assert record.phase == "queued" and record.input == frozen

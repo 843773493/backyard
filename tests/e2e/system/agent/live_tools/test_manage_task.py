@@ -114,7 +114,7 @@ async def test_pause_running_goal_from_chat(
         async with asyncio.timeout(45):
             while True:
                 control = data(await client.get("/api/v1/jobs/control", params=control_params))
-                if control["can_steer"] and any(
+                if control["state"] == "running" and control["job_id"] and any(
                     row["type"] == "llm_request" for row in await read_job_trace(client, session, control["job_id"])
                 ):
                     baseline = control
@@ -126,12 +126,16 @@ async def test_pause_running_goal_from_chat(
             accepted = await live_tools.submit_message(run, prompt, seconds=145)
             assert accepted["job_id"] != baseline["job_id"] and accepted["status"] == "queued", accepted
             return accepted["job_id"]
-        steer_path = f"{root}/threads/{thread}/executions/{baseline['execution_id']}/steer"
-        response = await client.post(steer_path, json={"operation_id": operation_id, "message": {"content": prompt}})
+        steer_path = f"{root}/threads/{thread}/message-submissions/{operation_id}"
+        response = await client.post(f"{root}/threads/{thread}/messages", json={
+            "operation_id": operation_id, "message": {"content": prompt},
+            "run": {"delivery": "start_or_steer_turn"},
+        })
         receipt = data(response)
         run.observed["submission"] = {"request_id": response.headers["X-Request-ID"], **receipt}
-        assert receipt["job_id"] == baseline["job_id"] and receipt["execution_id"] == baseline["execution_id"]
-        return receipt["job_id"]
+        assert receipt["disposition"] in {"pending_steering", "applied"}, receipt
+        return baseline["job_id"]
+
 
     try:
         async with live_tools.exercise(session, prompt, submit=stop_from_chat) as run:
@@ -143,9 +147,9 @@ async def test_pause_running_goal_from_chat(
             assert any(prompt in item for item in users)
             assert any("untrusted_objective" in item and objective in item and goal["goal_id"] in item for item in users)
             if steer_path is not None:
-                receipt = data(await client.get(f"{steer_path}/{operation_id}"))
+                receipt = data(await client.get(steer_path))["accepted"]
                 run.observed["steer_receipt"] = receipt
-                assert receipt["status"] == "applied" and receipt["job_id"] == run.job_id, receipt
+                assert receipt["disposition"] == "applied" and receipt["execution_id"] == baseline["execution_id"], receipt
             else:
                 run.observed["previous_trace"] = await read_job_trace(client, session, baseline["job_id"])
             run.observed["pause_trace"] = await read_job_trace(client, session, run.job_id)

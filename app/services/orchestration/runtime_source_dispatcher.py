@@ -33,6 +33,7 @@ from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.contracts import ThreadSelection
+from app.core.shielded_cleanup import run_sync_shielded
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TaskTrigger,
@@ -42,7 +43,6 @@ from app.domain.itemized.execution_queue import (
     DispatchPrerequisite,
     ExecutionQueuePause,
     ExecutionQueueRecord,
-    InterruptDependency,
     MessageSubmissionConflictError,
 )
 from app.domain.itemized.hashing import canonical_json_bytes, sha256_jcs
@@ -124,7 +124,7 @@ class RuntimeSourceDispatcher:
                 "session_id": session_id, "thread_id": thread_id,
                 "received_commit_id": receipt.received_commit_id, "request_id": get_current_request_id(),
             })
-        if receipt.disposition == "queued":
+        if receipt.disposition in {"queued", "pending_steering"}:
             await self._jobs.dispatch_composer_input(session_id, thread_id)
         return receipt
 
@@ -140,9 +140,41 @@ class RuntimeSourceDispatcher:
         receipt = self.background_result_receipt(session_id, thread_id, idempotency_key=idempotency_key)
         if receipt is None:
             return False
-        if receipt.disposition == "queued":
+        if receipt.disposition in {"queued", "pending_steering"}:
             await self._jobs.dispatch_composer_input(session_id, thread_id)
         return True
+
+    async def submit_collaboration_input(
+        self, session_id: str, thread_id: str, message: PreparedInternalMessage, *, source_id: str,
+        operation_id: str, submission_hash: str, authorize: Callable[[], None] | None = None,
+    ) -> ComposerQueueReceipt:
+        validate_internal_message(message.content, message.metadata)
+
+        async with self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False):
+            receipt = await run_sync_shielded(self._saver.composer_queue_receipt, session_id, thread_id, operation_id)
+            first_received = receipt is None
+            if receipt is not None:
+                if receipt.submission_hash != submission_hash:
+                    raise MessageSubmissionConflictError("协作操作身份与原接收不一致")
+            else:
+                selection = await self._sessions.resolve_thread_input_selection(session_id, thread_id)
+                async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
+                    self._sessions.assert_new_work(session_id, thread_id)
+                    self._jobs.assert_session_control_open(session_id, thread_id)
+                    if authorize is not None:
+                        authorize()
+                    receipt = await run_sync_shielded(
+                        self._saver.enqueue_collaboration_input, session_id, thread_id,
+                        operation_id=operation_id, message_id=f"rmsg_{source_id}", message=message,
+                        submission_hash=submission_hash, source_id=source_id, agent_id=selection.agent_id,
+                        model_plan_id=selection.model_plan_id,
+                        gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
+                    )
+        if receipt.disposition == "pending_steering":
+            if first_received:
+                await observe_phase(source_id, "communication.inbox.input_received")
+            await self._jobs.dispatch_composer_input(session_id, thread_id)
+        return receipt
 
     async def resume_execution(self, pause: ExecutionQueuePause) -> str:
         """原暂停身份提供幂等键；新执行沿现有 source 准入，不重放旧工具节点。"""
@@ -321,7 +353,6 @@ class RuntimeSourceDispatcher:
         expected_agent_id: str | None = None,
         continuation_selection: ThreadSelection | None = None,
         task_trigger: TaskTrigger,
-        interrupt_dependency: InterruptDependency | None = None,
         dispatch_prerequisite: DispatchPrerequisite | None = None,
         state_dispatch_metadata: Mapping[str, object] | None = None,
         authorize: Callable[[], None] | None = None,
@@ -386,7 +417,6 @@ class RuntimeSourceDispatcher:
                         "background": background, "context_mode": context_mode,
                         "expected_agent_id": expected_agent_id,
                         "task_trigger": task_trigger,
-                        **({"interrupt_dependency": asdict(interrupt_dependency)} if interrupt_dependency is not None else {}),
                         **({"dispatch_prerequisite": asdict(dispatch_prerequisite)} if dispatch_prerequisite is not None else {}),
                     }).rsplit(":", 1)[1],
                     recovery_ref=_WAKEUP_RECOVERY_REF + canonical_json_bytes([execution_id, agent_id, model]).decode(),
@@ -417,7 +447,6 @@ class RuntimeSourceDispatcher:
                         },
                     ),
                     state_message=state_message, background=background, task_trigger=task_trigger,
-                    interrupt_dependency=interrupt_dependency,
                     dispatch_prerequisite=dispatch_prerequisite,
                 )
                 if lease.state == "settling":

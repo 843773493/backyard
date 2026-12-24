@@ -7,7 +7,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractContextManager, closing
 from dataclasses import asdict
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from langchain_core.messages import HumanMessage
 
@@ -27,7 +27,7 @@ from app.domain.itemized.execution_admission import (
     TurnExecutionIdentity,
 )
 from app.domain.itemized.execution_queue import (
-    ComposerDelivery,
+    ComposerAdmissionDelivery,
     ComposerPendingRecord,
     ComposerQueueInput,
     ComposerQueueReceipt,
@@ -38,13 +38,8 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
-    InterruptDependency,
     QueueWithdrawalOutcome,
     TurnExecutionState,
-)
-from app.domain.itemized.execution_steering import (
-    ExecutionSteerReceipt,
-    ExecutionSteerSnapshot,
 )
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.identity.item_projection import ItemProvenanceRelation
@@ -73,7 +68,6 @@ from app.services.infrastructure.rollout_context.checkpoint.codec.metadata impor
     message_annotations,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
-    LangChainMessageCodec,
     runtime_notice_payload,
 )
 from app.services.infrastructure.rollout_context.checkpoint.mutation.saver_mutation_intents import (
@@ -104,10 +98,16 @@ from app.services.mapping.itemized.thread_seed import (
 if TYPE_CHECKING:
     from threading import RLock
 
+    from app.services.infrastructure.rollout_context.execution.composer_queue import (
+        CollaborationAdoption,
+    )
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
 
 
 class RuntimeExecutionOwnerMixin:
+    def bind_collaboration_adoption(self, adoption: CollaborationAdoption) -> None:
+        self._storage.executions.collaboration_adoption = adoption
+
     def bind_background_result_guard(
         self, guard: Callable[[str, str, str, str, str], bool | None], *, publication_lock: RLock,
     ) -> None:
@@ -127,7 +127,7 @@ class RuntimeExecutionOwnerMixin:
         body = message.content if notice is None else notice.to_dict()
         return self._storage.executions.enqueue_composer_input(
             session_id, thread_id, operation_id=operation_id, message_id=message_id,
-            submission_hash=submission_hash, delivery="after_execution", result_batch=batch,
+            submission_hash=submission_hash, delivery="after_execution", result_batch=batch, start_or_steer_turn=True,
             result_boundary_execution_id=source_execution_id,
             frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, created_at,
@@ -138,14 +138,32 @@ class RuntimeExecutionOwnerMixin:
             ),
         )
 
+    def enqueue_collaboration_input(
+        self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
+        message: PreparedInternalMessage, submission_hash: str, source_id: str,
+        agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
+    ) -> ComposerQueueReceipt:
+        notice = runtime_notice_payload(message.content, message.metadata)
+        return self._storage.executions.enqueue_composer_input(
+            session_id, thread_id, operation_id=operation_id, message_id=message_id,
+            submission_hash=submission_hash, delivery="after_execution", start_or_steer_turn=True, collaboration=True,
+            frozen=ComposerQueueInput(
+                agent_id, model_plan_id, gateway_id, request_id, utc_now_text(),
+                payload={"trigger": "communication", "source_id": source_id,
+                         "input": message.content if notice is None else notice.to_dict()},
+                payload_kind="structured_content", extensions=message_annotations(message.metadata),
+            ),
+        )
+
     def enqueue_composer_input(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
-        submission_hash: str, delivery: ComposerDelivery, frozen: ComposerQueueInput,
+        submission_hash: str, delivery: ComposerAdmissionDelivery, frozen: ComposerQueueInput,
         replacement: TurnReplacement | None = None,
     ) -> ComposerQueueReceipt:
         return self._storage.executions.enqueue_composer_input(
             session_id, thread_id, operation_id=operation_id, message_id=message_id,
-            submission_hash=submission_hash, delivery=delivery, frozen=frozen,
+            submission_hash=submission_hash, delivery="after_execution", frozen=frozen,
+            start_or_steer_turn=delivery == "start_or_steer_turn",
             rewind=None if replacement is None else lambda connection: self.write_turn_replacement(
                 MutationIntentOwner(session_id, thread_id), replacement, connection,
             ),
@@ -157,17 +175,19 @@ class RuntimeExecutionOwnerMixin:
     def composer_queue_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | None:
         return self._storage.executions.composer_queue_head(session_id, thread_id)
 
-    def update_composer_delivery(
-        self, session_id: str, thread_id: str, *, message_id: str, delivery: ComposerDelivery, expected_revision: int,
-    ) -> None:
-        self._storage.executions.update_composer_delivery(
-            session_id, thread_id, message_id=message_id, delivery=delivery, expected_revision=expected_revision,
+    def steer_queued_input(
+        self, session_id: str, thread_id: str, *, message_id: str, operation_id: str, expected_revision: int,
+    ) -> ComposerQueueReceipt:
+        return self._storage.executions.steer_queued_input(
+            session_id, thread_id, message_id=message_id, operation_id=operation_id, expected_revision=expected_revision,
         )
 
     def withdraw_composer_inputs(
-        self, session_id: str, thread_id: str, message_ids: tuple[str, ...],
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False, user_only: bool = False,
     ) -> dict[str, QueueWithdrawalOutcome]:
-        return self._storage.executions.withdraw_composer_inputs(session_id, thread_id, message_ids)
+        return self._storage.executions.withdraw_composer_inputs(
+            session_id, thread_id, message_ids, for_edit=for_edit, user_only=user_only,
+        )
 
     def claim_composer_root(
         self, session_id: str, thread_id: str, *, operation_id: str, claim_owner: str, completed_execution_id: str | None,
@@ -176,43 +196,6 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, operation_id=operation_id, claim_owner=claim_owner,
             completed_execution_id=completed_execution_id,
         )
-
-    def execution_steer_snapshot(self, session_id: str, thread_id: str) -> ExecutionSteerSnapshot:
-        return self._storage.executions.execution_steer_snapshot(session_id, thread_id)
-
-    def steer_request_messages(
-        self, admission: ExecutionAdmission, *, known_message_ids: frozenset[str], previous_candidate_id: str | None = None,
-    ) -> tuple[tuple[ExecutionSteerReceipt, ...], tuple[HumanMessage, ...], str | None, bool]:
-        pending, items, operation, discard = self._storage.executions.steer_request_inputs(
-            admission.session_id, admission.thread_id, admission.execution_id, known_message_ids=known_message_ids,
-            previous_candidate_id=previous_candidate_id,
-        )
-        codec = LangChainMessageCodec()
-        messages = tuple(codec.from_dict(codec.project_message((item,))) for item in items)
-        if any(not isinstance(message, HumanMessage) for message in messages):
-            raise TypeError("steer 请求输入必须投影为原 canonical user 消息")
-        return pending, messages, operation, discard
-
-    def accept_execution_steer(self, session_id: str, thread_id: str, *, execution_id: str,
-                               operation_id: str, message_id: str, submission_hash: str,
-                               payload: object, payload_kind: str,
-                               extensions: Mapping[str, object] | None = None,
-                               source_invocation_id: str | None = None, source_kind: str | None = None) -> ExecutionSteerReceipt:
-        return self._storage.executions.accept_execution_steer(
-            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
-            message_id=message_id, submission_hash=submission_hash, payload=payload,
-            payload_kind=payload_kind, extensions=extensions, source_invocation_id=source_invocation_id, source_kind=source_kind,
-        )
-
-    def withdraw_execution_steer(self, session_id: str, thread_id: str, operation_id: str) -> bool:
-        return self._storage.executions.withdraw_execution_steer(session_id, thread_id, operation_id)
-
-    def get_execution_steer_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ExecutionSteerReceipt | None:
-        return self._storage.executions.get_execution_steer_receipt(session_id, thread_id, operation_id)
-
-    def pending_execution_steers(self, session_id: str, thread_id: str,
-                                 execution_id: str) -> tuple[ExecutionSteerReceipt, ...]:
-        return self._storage.executions.pending_execution_steers(session_id, thread_id, execution_id)
 
     _storage: RolloutContextStore
 
@@ -371,12 +354,6 @@ class RuntimeExecutionOwnerMixin:
             completed_execution_id=completed_execution_id,
         )
 
-    def update_execution_queue_policy(self, session_id: str, thread_id: str, *, job_id: str,
-                                      policy: str, expected_revision: int) -> None:
-        self._storage.executions.update_execution_queue_policy(
-            session_id, thread_id, job_id=job_id, policy=policy, expected_revision=expected_revision,
-        )
-
     def attachment_message_references(self, session_id: str, thread_id: str, message_id: str) -> tuple[str, ...] | None:
         """核完整 canonical 使用索引后，仅向目录 owner 返回受管附件；缺消息与损坏须区分。"""
         storage = self._storage.storage
@@ -389,7 +366,8 @@ class RuntimeExecutionOwnerMixin:
                 if row is None:
                     pending = connection.execute(
                         "SELECT composer_received_commit_id FROM execution_queue "
-                        "WHERE checkpoint_ns='' AND composer_message_id=? AND composer_result IS NULL",
+                        "WHERE checkpoint_ns='' AND composer_message_id=? "
+                        "AND (composer_result IS NULL OR steering_stopped_by IS NOT NULL)",
                         (message_id,),
                     ).fetchone()
                     if pending is None:
@@ -404,12 +382,12 @@ class RuntimeExecutionOwnerMixin:
                     admission = self._storage.executions._read_execution_admission_connection(
                         connection, session_id=session_id, thread_id=thread_id, execution_id=row[0], checkpoint_ns="",
                     )
-                    composer_supplement = connection.execute(
+                    adopted_boundary_input = connection.execute(
                         "SELECT 1 FROM execution_queue WHERE checkpoint_ns='' AND composer_message_id=? "
                         "AND composer_result='applied' AND composer_target_execution_id=?",
                         (message_id, admission.execution_id),
                     ).fetchone()
-                    if composer_supplement is None:
+                    if adopted_boundary_input is None:
                         if admission.execution_origin != "turn":
                             cursor = self._storage.executions.execution_admission_cursor(admission, connection=connection)
                             accepted = connection.execute(
@@ -459,7 +437,7 @@ class RuntimeExecutionOwnerMixin:
                         "UNION SELECT json_extract(a.value,'$.file_id') FROM composer_input_payloads p "
                         "JOIN execution_queue q ON q.composer_received_commit_id=p.received_commit_id "
                         "JOIN json_each(p.payload_json,'$.payload.attachments') a "
-                        "WHERE q.checkpoint_ns='' AND q.composer_result IS NULL",
+                        "WHERE q.checkpoint_ns='' AND (q.composer_result IS NULL OR q.steering_stopped_by IS NOT NULL)",
                     ))
                     projected = self._storage.attachment_projection.project_attachment_payload(session_id, candidate, {
                         "attachments": [{"file_id": uri} for uri in references],
@@ -642,7 +620,6 @@ class RuntimeExecutionOwnerMixin:
         state_message: PreparedInternalMessage | None = None,
         background: bool = False,
         task_trigger: TaskTrigger,
-        interrupt_dependency: InterruptDependency | None = None,
         dispatch_prerequisite: DispatchPrerequisite | None = None,
     ) -> RuntimeExecutionWakeup:
         if wakeup.execution_id != intent.execution_id:
@@ -655,7 +632,7 @@ class RuntimeExecutionOwnerMixin:
             model_plan_id=message.response_metadata["backyard_model_plan_id"],
             queue_dispatch_policy=wakeup.queue_dispatch_policy, gateway_id=wakeup.gateway_id,
             request_id=wakeup.request_id, created_at=wakeup.message_created_at,
-            background=background, interrupt_dependency=interrupt_dependency,
+            background=background,
             dispatch_prerequisite=dispatch_prerequisite,
         )
         state = None if state_message is None else runtime_context_decision(
@@ -794,6 +771,13 @@ class RuntimeExecutionOwnerMixin:
 
     def cold_execution_observations(self, session_id: str, thread_id: str, *, job_ids: list[str] | None = None, turn_id: str | None = None) -> list[dict[str, str]]:
         return self._storage.executions.cold_execution_observations(session_id, thread_id, job_ids=job_ids, turn_id=turn_id)
+
+    def historical_input_settlement(
+        self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
+    ) -> tuple[Literal["completed", "cancelled"], str] | None:
+        return self._storage.executions.historical_input_settlement(
+            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+        )
 
     def runtime_execution_outcome(self, session_id: str, thread_id: str, execution_id: str) -> str:
         return self._storage.executions.runtime_execution_outcome(session_id, thread_id, execution_id)

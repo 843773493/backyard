@@ -1,3 +1,5 @@
+> 本文记录前置实现。旧执行引导与等待打断已退役。 [现行 Thread 引导](../separate-thread-steering-from-message-queue/design.md)
+
 ## Context
 
 动机见 proposal.md。源码核对显示：`ModelCallExecution._ainvoke` 等待完整 AIMessage，Graph 随后进入项目适配的 ToolNode，框架使用 `asyncio.gather` 执行本批工具。流式 delta 用于展示，不是执行工具的准入依据。旧 `after_tool_result` 没有生产工具边界通知，活动 Job 又阻止派发，实际在执行结束时通过 `tool_result_available=False` 回退；因此它是应删除的伪选项，不是待改名保留的能力。普通消息准入已经分配独立 Job／Turn，不能改写它们的身份去注入当前执行。

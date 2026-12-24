@@ -132,7 +132,7 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
         *,
         deadline: float | None = None,
     ) -> list[BaseMessage]:
-        normalized_messages = _project_tool_history(messages, deadline=deadline)
+        normalized_messages = _project_tool_history(messages, deadline=deadline, image_input=self.image_input_replay)
         target_capabilities = responses_wire_profile(self).replay_capabilities()
         prepared: list[BaseMessage] = []
         for message in normalized_messages:

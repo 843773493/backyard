@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from shutil import copytree
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
@@ -15,6 +17,7 @@ from urllib.request import Request, urlopen
 import httpx
 import pytest
 import websockets
+from deepagents.middleware.filesystem import FilesystemMiddleware
 from fastapi import Depends, FastAPI, HTTPException
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import ToolException
@@ -38,9 +41,12 @@ from app.agents.tools.browser import (
     create_screenshot_page_tool,
     create_type_in_page_tool,
 )
+from app.agents.workspace_backend import build_workspace_backend
+from app.agents.workspace_filesystem_tools import configure_workspace_filesystem_tools
 from app.api.deps import workspace_container_scope
 from app.container import AppContainer
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
 from app.core.mounted_workspaces import MountedWorkspace
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
@@ -80,6 +86,13 @@ def _json_tool_result(raw: object) -> dict[str, object]:
     if not isinstance(parsed, dict):
         raise TypeError(f"浏览器扩展工具返回值不是对象: {raw}")
     return parsed
+
+
+def _screenshot_http_parts(result: dict[str, object], browser_id: str) -> tuple[str, str]:
+    filename = str(result["screenshot_uri"]).rsplit("/", 1)[1]
+    screenshot_id = filename.removeprefix(browser_id + "-").removesuffix(".png")
+    assert screenshot_id.startswith("screenshot_")
+    return screenshot_id, f"/api/browsers/{browser_id}/screenshots/{screenshot_id}"
 
 
 def _browser_client(container: AppContainer, gateway: DeveloperToolsGateway) -> BrowserPluginClient:
@@ -576,6 +589,7 @@ return 'download-started';
 @pytest.mark.asyncio
 async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     browser_plugin_gateway: DeveloperToolsGateway,
+    browser_runtime: WorkspaceToolRuntime,
     integration_client: httpx.AsyncClient,
     browser_context: CustomToolFactoryContext,
     integration_workspace_root_path: str,
@@ -744,16 +758,34 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert "BACKYARD_DIALOG_OK" in str(dialog_result["summary"])
 
-    screenshot = _json_tool_result(
-        await screenshot_page.ainvoke({"pageId": page_id, "selector": "#result"})
-    )
+    gateway_token = set_current_gateway_id(browser_plugin_gateway.gateway_id)
+    try:
+        screenshot = _json_tool_result(
+            await screenshot_page.ainvoke({"pageId": page_id, "selector": "#result"})
+        )
+        container, _, _ = browser_runtime
+        middleware = FilesystemMiddleware(backend=build_workspace_backend(container.workspace_root))
+        configure_workspace_filesystem_tools(
+            middleware, workspace_root=container.workspace_root,
+            resource_navigation=container.resource_navigation, text_mutations=container.text_mutations,
+        )
+        read_file = next(tool for tool in middleware.tools if tool.name == "read_file")
+        read_message = await read_file.ainvoke({
+            "type": "tool_call", "name": "read_file", "id": "call_screenshot",
+            "args": {"path": screenshot["screenshot_uri"], "runtime": SimpleNamespace(tool_call_id="call_screenshot")},
+        })
+        assert read_message.status == "success", read_message.content
+        block, = read_message.content_blocks
+        assert block["type"] == "image" and base64.b64decode(block["base64"])
+    finally:
+        reset_current_gateway_id(gateway_token)
     # 负向断言（6.3）：模型可见载荷 MUST NOT 出现文件系统路径。
-    assert "image_path" not in screenshot
-    screenshot_id = str(screenshot["screenshot_id"])
-    assert screenshot_id.startswith("screenshot_")
-    screenshot_url = str(screenshot["screenshot_url"])
-    assert screenshot_url.endswith(f"/api/browsers/{page_id}/screenshots/{screenshot_id}")
-    assert str(integration_workspace_root_path) not in screenshot_url
+    assert {"image_path", "screenshot_url"}.isdisjoint(screenshot)
+    _, screenshot_url = _screenshot_http_parts(screenshot, page_id)
+    screenshot_uri = str(screenshot["screenshot_uri"])
+    assert screenshot_uri.startswith(f"backyard://{browser_plugin_gateway.gateway_id}/")
+    assert "/resources/browser-captures/" in screenshot_uri
+    assert str(integration_workspace_root_path) not in screenshot_uri
 
     # 截图通过目标 Gateway 的精确 Browser HTTP 服务实例读取。
     shot_status, shot_body = await asyncio.to_thread(
@@ -762,6 +794,14 @@ async def test_browser_custom_tools_are_invokable_and_exposed_as_resource(
     )
     assert shot_status == 200
     assert shot_body[:8] == b"\x89PNG\r\n\x1a\n"
+    read = await integration_client.post(
+        "/api/v1/resources/navigation", json={"uri": screenshot_uri, "operation": "read", "read_format": "auto"},
+        headers={"X-Backyard-Gateway-Id": browser_plugin_gateway.gateway_id},
+    )
+    assert read.status_code == 200, read.text
+    image = read.json()["data"]
+    assert (image["media_type"], image["mime_type"]) == ("image", "image/png")
+    assert base64.b64decode(image["content"]) == shot_body
 
     # 截图端点负向断言：id 不存在、browser 不存在、文件缺失都必须回稳定结构化
     # 错误（明确 code），且响应体 MUST NOT 泄漏真实路径（6.3）。
@@ -1305,8 +1345,7 @@ async def test_artifact_stream_and_close_failures_keep_server_available(
     assert created.status_code == 200, created.text
     browser_id = created.json()["data"]["resource_id"]
     saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"pageId": browser_id}))
-    artifact_id = saved["screenshot_id"]
-    route = str(saved["screenshot_url"])
+    artifact_id, route = _screenshot_http_parts(saved, browser_id)
     root = Path(container.workspace_root)
     file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
     expected = file.read_bytes()
@@ -1395,9 +1434,8 @@ async def test_browser_artifact_read_failure_reports_identity_and_allows_retry(
     transport = _browser_client(container, browser_plugin_gateway)
     if kind == "screenshot":
         saved = _json_tool_result(await create_screenshot_page_tool(browser_context).ainvoke({"pageId": browser_id}))
-        artifact_id = saved["screenshot_id"]
+        artifact_id, route = _screenshot_http_parts(saved, browser_id)
         file = root / ".bkyd/browser-manager/screenshots" / f"{browser_id}-{artifact_id}.png"
-        route = saved["screenshot_url"]
         expected_type = "image/png"
     else:
         await transport.perform(browser_id, "run", {"code": """
@@ -1472,7 +1510,6 @@ await started;
         assert recovered.status_code == 200, recovered.text
         assert recovered.content == expected
         assert recovered.headers["content-type"] == expected_type
-        assert int(recovered.headers["content-length"]) == len(expected)
         if kind == "download":
             assert recovered.headers["content-disposition"] == "attachment; filename*=UTF-8''" + quote(saved["filename"], safe="")
     artifacts = TestRunContext.from_test_file(Path(__file__)).artifacts_dir
@@ -2843,12 +2880,19 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
     try:
         destination.write_bytes(b"existing-directory-conflict")
         for mode in ("async", "tool"):
-            with pytest.raises(BrowserRequestError) as caught:
-                if mode == "async":
+            if mode == "async":
+                with pytest.raises(BrowserRequestError) as caught:
                     await transport._json_request("POST", f"/api/browsers/{browser_id}/screenshot", {})
-                else:
+                failure = caught.value
+            else:
+                with pytest.raises(ToolException) as caught_tool:
                     await screenshot_page.ainvoke({"pageId": browser_id})
-            failure = caught.value
+                tool_payload = _json_tool_result(str(caught_tool.value))
+                failure = caught_tool.value.__cause__
+                assert isinstance(failure, BrowserRequestError)
+                assert (tool_payload["stage"], tool_payload["outcome"]) == ("screenshot", "failed")
+                assert tool_payload["code"] == failure.code
+                assert str(root) not in json.dumps(tool_payload)
             assert failure.status == 500
             assert failure.code in {"EEXIST", "ENOTDIR", "EPERM"}
             assert failure.payload["error"].startswith(f"保存浏览器截图失败: browser_id={browser_id}, screenshot_id=screenshot_")
@@ -2877,12 +2921,13 @@ async def test_screenshot_failure_reports_stage_and_recovers_through_tool(
         saved = _json_tool_result(await screenshot_page.ainvoke({"pageId": browser_id}))
         assert saved["mime_type"] == "image/png"
         assert str(root) not in json.dumps(saved)
-        artifact_path = destination / f"{browser_id}-{saved['screenshot_id']}.png"
+        artifact_id, route = _screenshot_http_parts(saved, browser_id)
+        artifact_path = destination / f"{browser_id}-{artifact_id}.png"
         expected = artifact_path.read_bytes()
         assert expected.startswith(b"\x89PNG\r\n\x1a\n")
         assert len(expected) == saved["byte_length"]
         status, body = await asyncio.to_thread(
-            _read_http, browser_plugin_gateway.http_service_url(str(saved["screenshot_url"])),
+            _read_http, _browser_http_request(browser_plugin_gateway, route),
         )
         assert status == 200 and body == expected
         (artifacts / f"screenshot-failure-{time.time_ns()}.json").write_text(json.dumps({

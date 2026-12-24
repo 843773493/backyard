@@ -80,8 +80,8 @@ export function threadHistoryAvailability({ cached, initializing = false, error,
 
 /** 只统计后端已接受的队列；提交结果未知不能冒充已排队。 */
 export function queuedThreadMessages(conversations: readonly ConversationView[]): ConversationView[] {
-  return conversations.filter(item => item.pending && item.status === "queued" && (item.jobId || item.queueThreadRevision !== undefined)
-    && !item.activeJobOverlay && item.userMessage && item.queueDispatchPolicy)
+  return conversations.filter(item => item.source === "pending" && item.pending && item.status === "queued"
+    && (item.jobId || item.queueOperationId) && !item.activeJobOverlay && item.userMessage)
     .sort((a, b) => (a.pendingPosition ?? Number.MAX_SAFE_INTEGER) - (b.pendingPosition ?? Number.MAX_SAFE_INTEGER));
 }
 

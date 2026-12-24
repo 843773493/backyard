@@ -903,7 +903,7 @@ class FederationRpcService:
         local_deadline = time.monotonic() + remaining
         if target.gateway_id != self.gateway_id:
             raise FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "target audience 不是本 Gateway")
-        explicit = operation in {"thread_activity", "thread_steer", "thread_interrupt_then_send"} and origin != self.gateway_id
+        explicit = operation in {"thread_activity", "thread_start_or_steer_turn"} and origin != self.gateway_id
         self._require_current_policy(capability=operation, origin=origin, session=None, require_explicit=explicit)
         if not isinstance(body, dict):
             raise FederationError(FEDERATION_MALFORMED_FRAME, "relay 必须包含完整业务 envelope")
@@ -946,13 +946,13 @@ class FederationRpcService:
             if body.get("target") != frozen_target:
                 raise FederationError(FEDERATION_MALFORMED_FRAME, "通信正文与授权的完整 Thread 地址不一致")
         ordinary_scope: Capability | None = None
-        if operation in {"thread_steer", "thread_interrupt_then_send"}:
+        if operation == "thread_start_or_steer_turn":
             from app.schemas.internal_v2.communication import (
                 CommunicationAcceptanceRequest,
             )
 
             accepted = CommunicationAcceptanceRequest.model_validate(body)
-            if accepted.directed is None or "thread_" + accepted.directed.mode != operation:
+            if not accepted.start_or_steer_turn:
                 raise FederationError(FEDERATION_MALFORMED_FRAME, "定向 relay 必须绑定准确投递方式")
             ordinary_scope = "reply" if accepted.payload.kind == "reply" else "send"
             self._require_current_policy(capability=ordinary_scope, origin=origin, session=None)
@@ -963,13 +963,9 @@ class FederationRpcService:
             message_scopes = self._message_scopes(origin)
             body = {**body, "message_scopes": message_scopes}
             if operation == "thread_activity":
-                body["can_steer"] = snapshot.evaluate(
-                    capability="thread_steer", origin_gateway_id=origin, principal_ref=principal_ref_for_gateway(origin),
+                body["can_start_or_steer_turn"] = snapshot.evaluate(
+                    capability="thread_start_or_steer_turn", origin_gateway_id=origin, principal_ref=principal_ref_for_gateway(origin),
                     require_explicit=origin != self.gateway_id,
-                )
-                body["can_interrupt"] = snapshot.evaluate(
-                    capability="thread_interrupt_then_send", origin_gateway_id=origin,
-                    principal_ref=principal_ref_for_gateway(origin), require_explicit=origin != self.gateway_id,
                 )
             elif not body["message_scopes"]:
                 raise FederationError(FEDERATION_AUTHORIZATION_REVOKED, "未授权任何原通信类型，拒绝撤回")

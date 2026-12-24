@@ -30,11 +30,13 @@ function queuedConversation(
     assistantMessages: [],
     events: [],
     status: "queued",
-    jobId: `job_${conversationId}`,
+    jobId: null,
+    queueOperationId: `op_${conversationId}`,
     pending: true,
-    queueDispatchPolicy: "after_execution",
     enqueueSequence: sequence,
     waitingReason,
+    queueReorderable: true,
+    queueThreadRevision: 8,
     source: "pending",
   };
 }
@@ -65,7 +67,7 @@ describe("PendingQueueDetails", () => {
     const edits: unknown[] = [];
     act(() => {
       renderer = create(<PendingQueueDetails
-        queued={[queued, queuedConversation("job", 2, "已绑定执行"),
+        queued={[queued, { ...queuedConversation("job", 2, "已绑定执行"), jobId: "job_bound" },
           { ...queued, conversationId: "background", queueOperationId: "background", queueReorderable: false }]}
         editAction={{ run: async (message, operationId) => { edits.push([message, operationId]); } }}
       />);
@@ -87,7 +89,7 @@ describe("PendingQueueDetails", () => {
     const user = (id: string, position: number) => ({ ...queuedConversation(id, position + 1, id),
       pendingPosition: position, queueReorderable: true, queueThreadRevision: 8 });
     const conversations = [user("a", 0), { ...user("system", 1), queueReorderable: false }, user("b", 2)];
-    const props = { onRemove: async () => {}, onChangePolicy: async () => {},
+    const props = { onRemove: async () => {},
       onReorder: async (ids: string[], revision: number) => { calls.push([ids, revision]); await new Promise<void>(resolve => { finish = resolve; }); } };
     act(() => { renderer = create(<PendingQueueDetails {...props} queued={conversations} />); });
     const order = () => renderer.root.findAllByProps({ role: "listitem" }).map(node => node.props["data-message-id"]);
@@ -109,6 +111,7 @@ describe("PendingQueueDetails", () => {
   });
   test("只显示仍在队列中的消息，并位于 Composer 前的队列区域", async () => {
     let renderer!: ReactTestRenderer;
+    const steered: [string, number][] = [];
     act(() => {
       renderer = create(
         <PendingQueueDetails
@@ -118,10 +121,10 @@ describe("PendingQueueDetails", () => {
               activeJobOverlay: true,
             },
             queuedConversation("queued_a", 2, "等待第一条完成"),
-            queuedConversation("queued_b", 3, "等待中断边界", "等待已提交的 interrupt 边界"),
+            queuedConversation("queued_b", 3, "等待执行结束", "等待当前执行结束"),
           ])}
           onRemove={async () => undefined}
-          onChangePolicy={async () => undefined}
+          onSteer={async (messageId, revision) => { steered.push([messageId, revision]); }}
         />,
       );
     });
@@ -138,7 +141,7 @@ describe("PendingQueueDetails", () => {
     expect(queue[0]?.props["data-queue-size"]).toBe(2);
     expect(hasText("已经发送")).toHaveLength(0);
     expect(hasText("等待第一条完成")).toHaveLength(1);
-    expect(hasText("等待中断边界")).toHaveLength(1);
+    expect(hasText("等待执行结束")).toHaveLength(1);
     expect(activeRenderer.root.findAllByType("textarea")).toHaveLength(0);
     expect(hasText("已排队")).toHaveLength(2);
     expect(activeRenderer.root.findAllByType("span").filter(node => node.props.className === "chat-pending-state")).toHaveLength(2);
@@ -147,13 +150,11 @@ describe("PendingQueueDetails", () => {
     expect(clearAction()).toBeUndefined();
 
     expect(activeRenderer.root.findAllByType("button").filter(node => node.props.className === "chat-pending-direction-button")).toHaveLength(2);
-    const directionButtons = activeRenderer.root.findAllByProps({
-      className: "chat-pending-direction-button",
-    });
-    act(() => {
-      directionButtons[0]?.props.onClick();
-    });
-    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(1);
+    const directionButtons = activeRenderer.root.findAllByType("button")
+      .filter(node => node.props.className === "chat-pending-direction-button");
+    await act(async () => directionButtons[0]!.props.onClick());
+    expect(steered).toEqual([["queued_a", 8]]);
+    expect(activeRenderer.root.findAllByProps({ role: "menu" })).toHaveLength(0);
 
     expect(clearAction()).toBeUndefined();
     activeRenderer.unmount();

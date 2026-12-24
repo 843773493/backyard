@@ -170,22 +170,6 @@ class JobPendingQueue:
                 entry.waiting_reason = None
                 self._sync_positional_waiting_reason(entry, is_head=position == 0)
 
-    def update_policy(
-        self,
-        session_id: str,
-        job_id: str,
-        queue_dispatch_policy: QueueDispatchPolicy,
-    ) -> QueueEntry:
-        entry = self.entry(job_id)
-        # 非队首允许修改策略，但不得触发投递或改变位置。
-        entry.queue_dispatch_policy = queue_dispatch_policy
-        entry.waiting_reason = (
-            None
-            if self.peek_head(session_id, entry.thread_id) is entry
-            else _POSITIONAL_WAITING_REASON
-        )
-        return entry
-
     def remove(self, session_id: str, job_id: str) -> QueueEntry:
         entry = self.entry(job_id)
         waiting = self._waiting.get(session_id)

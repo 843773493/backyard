@@ -15,7 +15,6 @@ from app.schemas.gateway.federation_targets import (
     ResourceNavigationGrantTarget,
     TextMutationGrantTarget,
 )
-from app.schemas.internal_v2.pending_request import QueueDispatchPolicy
 from app.schemas.internal_v2.resource_navigation import ResourceNavigationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
@@ -28,7 +27,6 @@ from app.services.business.communication.addresses import GlobalThreadAddress
 from app.services.business.communication.admission import (
     CommunicationKind,
     CommunicationPayload,
-    DirectedDelivery,
 )
 from app.services.business.communication.wait import DurableDeadline, WaitSelector
 
@@ -53,20 +51,13 @@ class CommunicationAcceptanceRequest(BaseModel):
     target: GlobalThreadAddress
     payload: CommunicationPayload
     request_id: str = Field(min_length=1)
-    directed: DirectedDelivery | None = None
+    start_or_steer_turn: bool = False
     mailbox: bool = False
 
     @model_validator(mode="after")
-    def validate_directed(self) -> CommunicationAcceptanceRequest:
-        if self.mailbox and (self.directed is not None or self.payload.queue_dispatch_policy != "after_execution"):
-            raise ValueError("信箱投递不能同时指定执行或队列策略")
-        if self.directed is not None:
-            if self.source == self.target or self.payload.queue_dispatch_policy != "after_execution":
-                raise ValueError("定向协作不能发给当前 Thread 或混用被动队列策略")
-            if not self.directed.source_execution_id:
-                raise ValueError("定向协作必须具有来源执行身份")
-            if self.directed.execution_id == "" or (self.directed.mode != "steer" and self.directed.execution_id is None):
-                raise ValueError("指定目标执行时必须使用有效 execution_id")
+    def validate_delivery(self) -> CommunicationAcceptanceRequest:
+        if self.start_or_steer_turn and (self.mailbox or self.source == self.target):
+            raise ValueError("引导须发往另一个 Thread，不能与信箱组合")
         return self
 
 
@@ -80,15 +71,13 @@ class CommunicationReceipt(BaseModel):
     admission_id: str
     state: Literal["target_accepted"] = "target_accepted"
     accepted_at: str = Field(description="target 首次持久接受此通信的 UTC 时刻，与 inbox.created_at 同源；重放保留原值，不表示 execution 或 Job 开始。")
-    delivery: Literal["queue", "steer", "interrupt_then_send", "mailbox"] = "queue"
-    targeted_execution_id: str | None = None
+    delivery: Literal["queue", "start_or_steer_turn", "mailbox"] = "queue"
 
 
 class ThreadMessageToolReceipt(CommunicationReceipt):
     kind: CommunicationKind
     reply_required: bool
     reply_to_communication_id: str | None
-    queue_dispatch_policy: QueueDispatchPolicy | None = None
 
 
 class ThreadActivityRequest(BaseModel):
@@ -112,8 +101,7 @@ class ThreadActivityRequest(BaseModel):
 
 class TargetThreadActivityRequest(ThreadActivityRequest):
     message_scopes: tuple[Literal["send", "reply"], ...] = Field(max_length=2)
-    can_steer: bool = False
-    can_interrupt: bool = False
+    can_start_or_steer_turn: bool = False
 
 
 WithdrawMode = Literal["one", "latest_pending", "all_pending"]
@@ -237,7 +225,7 @@ class TextMutationRelayRequest(BaseModel):
 class CommunicationGatewayRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    operation: Literal["send", "reply", "read", "wait", "fork_source", "fork_target", "file_write", "thread_activity", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"]
+    operation: Literal["send", "reply", "read", "wait", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "thread_withdraw"]
     target: GlobalThreadAddress | None = None
     resource_target: ContextGrantTarget | None = None
     fork_target: ForkGrantTarget | None = None

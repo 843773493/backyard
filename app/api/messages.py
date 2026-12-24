@@ -55,7 +55,6 @@ from app.domain.itemized.execution_queue import (
     MessageSubmissionConflictError,
     QueueOrderConflictError,
 )
-from app.domain.itemized.execution_steering import SteerConflictError
 from app.protocol.gateway_http import MESSAGE_SUBMISSION_OUTCOME_HEADER
 from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.common import APIResponse, CursorPage
@@ -70,8 +69,6 @@ from app.schemas.internal_v2.message import (
     AgentStateMessagesDTO,
     AttachmentRef,
     ComposerInputAccepted,
-    ExecutionSteerReceiptDTO,
-    ExecutionSteerRequest,
     MessageDTO,
     MessageReplayAccepted,
     MessageReplayRequest,
@@ -79,8 +76,8 @@ from app.schemas.internal_v2.message import (
     MessageSubmissionResultDTO,
 )
 from app.schemas.internal_v2.pending_request import (
+    PendingInputSteerRequest,
     PendingRequestListDTO,
-    PendingRequestPolicyUpdateRequest,
     PendingRequestReorderRequest,
     PendingRequestWithdrawalDTO,
     PendingRequestWithdrawalRequest,
@@ -228,33 +225,30 @@ async def withdraw_pending_requests(
     return APIResponse(data=result, request_id=request_id)
 
 
-@router.patch(
-    "/{session_id}/pending-requests/{message_id}/policy",
-    response_model=APIResponse[PendingRequestListDTO],
-    summary="修改待处理消息投递策略",
+@router.post(
+    "/{session_id}/threads/{thread_id}/pending-requests/{message_id}/steer",
+    response_model=APIResponse[ComposerInputAccepted],
+    summary="将原待发输入转为 Thread 引导",
 )
-async def update_pending_request_policy(
-    session_id: CanonicalSessionId,
-    message_id: str,
-    payload: PendingRequestPolicyUpdateRequest,
+async def steer_queued_input(
+    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, message_id: str,
+    payload: PendingInputSteerRequest,
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
-    job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
+    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
 ):
     try:
-        result = await job_service.update_pending_policy(
-            session_id,
-            message_id,
-            queue_dispatch_policy=payload.queue_dispatch_policy,
-            thread_id=payload.thread_id,
-            expected_thread_revision=payload.expected_thread_revision,
+        result = await orchestrator.steer_queued_input(
+            session_id, thread_id, message_id=message_id, operation_id=payload.operation_id,
+            expected_revision=payload.expected_thread_revision,
         )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except ValueError as error:
+    except (QueueOrderConflictError, SessionArchiveConflictError, SessionDeletionPendingError,
+            MessageSubmissionConflictError) as error:
         raise state_conflict_http_error(error) from error
-    except RuntimeError as error:
-        raise state_conflict_http_error(error) from error
+    except JobAdmissionClosedError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -338,51 +332,6 @@ async def get_message_submission(
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
     except MessageSubmissionConflictError as error:
-        raise state_conflict_http_error(error) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.post(
-    "/{session_id}/threads/{thread_id}/executions/{execution_id}/steer",
-    response_model=APIResponse[ExecutionSteerReceiptDTO],
-    summary="协作：补充精确的活动任务执行",
-)
-async def steer_execution(
-    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, execution_id: str,
-    payload: ExecutionSteerRequest,
-    _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
-    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
-):
-    try:
-        result = await orchestrator.submit_execution_steer(session_id, thread_id, execution_id, payload)
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except SessionArchiveConflictError as error:
-        raise state_conflict_error(error) from error
-    except (SteerConflictError, SessionDeletionPendingError) as error:
-        raise state_conflict_http_error(error) from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except JobAdmissionClosedError as error:
-        raise HTTPException(status_code=503, detail=str(error)) from error
-    return APIResponse(data=result, request_id=request_id)
-
-
-@router.get(
-    "/{session_id}/threads/{thread_id}/executions/{execution_id}/steer/{operation_id}",
-    response_model=APIResponse[ExecutionSteerReceiptDTO],
-    summary="只读查询补充操作的接收和首次应用事实",
-)
-async def get_execution_steer(
-    session_id: CanonicalSessionId, thread_id: CanonicalThreadId, execution_id: str, operation_id: str,
-    _: Annotated[str, Depends(verify_local_token)], request_id: Annotated[str, Depends(get_request_id)],
-    orchestrator: Annotated[SessionMessageOrchestrator, Depends(get_session_orchestrator)],
-):
-    try:
-        result = await orchestrator.get_execution_steer_receipt(session_id, thread_id, execution_id, operation_id)
-    except (KeyError, NotFoundError) as error:
-        raise not_found_http_error(error) from error
-    except (SteerConflictError, SessionDeletionPendingError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 

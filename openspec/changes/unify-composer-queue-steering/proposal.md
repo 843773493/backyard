@@ -1,3 +1,5 @@
+> 本前置变更的队首补充、策略下拉及等待打断由后继变更退役。新引导复用统一 Thread 入参和独立待采用顺序。 [后继规范](../separate-thread-steering-from-message-queue/specs/session-fifo-message-delivery/spec.md)
+
 ## Why
 
 目前 Composer 的普通消息进入待发队列，显式 Steer 则立即尝试绑定当前执行，有普通消息在等待时直接拒绝。用户无法在保持队列顺序的同时，把某条待发消息改为补充执行，也无法让它补进前一条消息即将开启的轮次。

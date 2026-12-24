@@ -372,21 +372,6 @@ async def process_agent_event_stream(
             if is_model_failed_event:
                 if not isinstance(data, dict):
                     raise TypeError("模型失败自定义事件 data 必须是 dict")
-                if data.get("completion_reason") == "steer":
-                    model_run_id = str(data["model_call_id"])
-                    boundary = execution_scope.model_response_boundary if execution_scope is not None else None
-                    if boundary is None or boundary.model_call_id != model_run_id:
-                        raise RuntimeError("模型 steer 收尾缺少原响应边界")
-                    if message_stream_runtime is not None and message_stream_runtime.current_model_call_id == model_run_id:
-                        await message_stream_runtime.steer_model(model_run_id)
-                    await close_model_scope(model_run_id)
-                    latest_model_part_ids_in_order.clear()
-                    latest_model_parts_by_id.clear()
-                    collected_text_parts.clear()
-                    latest_model_output_seen = latest_model_reasoning_seen = False
-                    final_message_id = None
-                    boundary.settled.set_result(None)
-                    continue
                 await publish(EventType.MODEL_FAILED, dict(data))
                 if message_stream_runtime is not None:
                     error_type = data.get("error_type")

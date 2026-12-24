@@ -6,7 +6,7 @@ import type {
   AttachmentRef,
   ComposerInputAccepted,
   MessageReplayRequest,
-  ComposerDelivery,
+  ComposerAdmissionDelivery,
   SessionResourceAction,
   SessionResourceKind,
   Session,
@@ -39,7 +39,7 @@ export interface AppContextType {
   sendMessage: (
     content: string,
     attachments?: AttachmentRef[],
-    queueDispatchPolicy?: ComposerDelivery,
+    delivery?: ComposerAdmissionDelivery,
     skillRefs?: string[],
     operationId?: string,
     composerScope?: string,
@@ -47,11 +47,7 @@ export interface AppContextType {
   ) => Promise<ComposerInputAccepted | void>;
   removePendingRequest: (messageId: string) => Promise<void>;
   withdrawPendingRequests: (targets: readonly import("../../pendingRequestsApi").PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
-  updatePendingRequestPolicy: (
-    messageId: string,
-    queueDispatchPolicy: ComposerDelivery,
-    expectedThreadRevision?: number,
-  ) => Promise<void>;
+  steerPendingInput: (messageId: string, expectedThreadRevision: number) => Promise<void>;
   loadAroundTurn: LoadAroundTurn;
   loadNewerMessages: () => Promise<void>;
   loadOlderMessages: () => Promise<void>;

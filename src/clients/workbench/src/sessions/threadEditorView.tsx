@@ -384,7 +384,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
           mcpAuthorizationHref: observeMcpAuthorization ? mcpAuthorizationHref : undefined,
           threadOwner: { port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onWithdraw: actions.withdrawPendingRequests,
-            onRemove: actions.removePendingRequest, onChangePolicy: actions.updatePendingRequestPolicy, onReorder: actions.reorderPendingRequests } }} />
+            onSteer: actions.steerPendingInput, onReorder: actions.reorderPendingRequests } }} />
     </div>{resourcesVisible && !maximizingBrowser ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
       role="separator" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(splitRatio * 100)}
       title={t('thread.host.resizeResourcesHint')} onDoubleClick={() => updateSplitRatio(showingBrowser ? 0.73 : 0.42)}

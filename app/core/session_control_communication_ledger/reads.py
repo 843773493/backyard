@@ -75,6 +75,21 @@ _INBOX_REPLY_DIRECTION_FIELDS = (
 )
 
 
+def unsettled_legacy_communication(
+    connection: sqlite3.Connection, *, schema_version: int,
+) -> str | None:
+    """定位仍需原投递规则的操作，已绑定历史不参与升级裁决。"""
+    legacy = "queue_dispatch_policy<>'after_execution'"
+    if schema_version >= 26:
+        legacy += " OR json_extract(collaboration_json,'$.directed') IS NOT NULL"
+    pending = connection.execute(
+        f"SELECT communication_id FROM communication_inbox WHERE state='target_accepted' AND ({legacy}) "
+        "UNION ALL SELECT communication_id FROM communication_outbox "
+        f"WHERE state IN ('accepted','routing') AND ({legacy}) LIMIT 1",
+    ).fetchone()
+    return None if pending is None else str(pending[0])
+
+
 def _ensure_reply_direction(
     row: sqlite3.Row,
     fields: tuple[tuple[str, str], ...],
@@ -134,6 +149,9 @@ class ReadsMixin:
             f"SELECT {_COMMUNICATION_INBOX_COLUMNS} "
             "FROM communication_inbox WHERE state = 'target_accepted' "
             "AND json_extract(collaboration_json, '$.mailbox') IS NOT 1 "
+            "AND NOT EXISTS (SELECT 1 FROM session_operation_leases AS lease "
+            "WHERE lease.operation_identity='communication-target|' || communication_inbox.communication_id "
+            "AND lease.state='completed') "
             "ORDER BY created_at, communication_id"
         ).fetchall()
         return tuple(_communication_inbox_from_row(row) for row in rows)
@@ -165,7 +183,7 @@ class ReadsMixin:
         self._ensure_open()
         row = self._connection.execute(
             "SELECT communication_id,source_gateway_id,source_workspace_id,source_session_id,source_thread_id,"
-            "target_thread_id,kind,state,admission_id,job_id,execution_id,turn_id,terminal_outcome,collaboration_json,updated_at "
+            "target_gateway_id,target_thread_id,kind,state,admission_id,job_id,execution_id,turn_id,terminal_outcome,collaboration_json,updated_at "
             "FROM communication_inbox WHERE communication_id=?", (communication_id,),
         ).fetchone()
         if row is None:

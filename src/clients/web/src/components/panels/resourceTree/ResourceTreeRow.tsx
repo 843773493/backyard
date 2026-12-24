@@ -197,12 +197,12 @@ export default function ResourceTreeRow<Action extends ResourceDisplayAction>({
           </div>
           {["terminal", "browser"].includes(resource.kind) ? <div className="resource-tree-lifecycle">
             <span>{t(resource.metadata.retention_scope === "workspace" ? "resources.retainedInWorkspace" : "resources.releaseWithThread")}</span>
-            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t(resource.kind === "terminal" && typeof resource.metadata.command === "string" ? "resources.keepTerminalExecution" : "resources.keep")}</button> : null}
-            {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span key={`${ref.session_id}/${ref.thread_id}`}>
+            {resource.metadata.retention_scope === "thread" && onOwnerControl ? <button type="button" className="resource-lifecycle-button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "promote")}>{t(resource.kind === "terminal" && typeof resource.metadata.command === "string" ? "resources.keepTerminalExecution" : "resources.keep")}</button> : null}
+            {resourceThreadAssociations(resource).filter((ref) => extensionWindow || previewContext === "workspace" || ref.session_id === resource.session_id).map((ref) => <span className="resource-tree-association" key={`${ref.session_id}/${ref.thread_id}`}>
               <TooltipText tooltip={`${ref.session_id} / ${ref.thread_id}`}>{t("resources.thread", ref.thread_id.slice(-8))}</TooltipText>
-              {onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}
+              {onOwnerControl ? <button type="button" className="resource-lifecycle-button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "detach", ref)}>{t("resources.detach")}</button> : null}
             </span>)}
-            {canAttachCurrent && onOwnerControl ? <button type="button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "attach")}>{t("resources.attach")}</button> : null}
+            {canAttachCurrent && onOwnerControl ? <button type="button" className="resource-lifecycle-button" disabled={busy || resource.metadata.reconciliation_status !== "verified"} onClick={() => onOwnerControl(resource.resource_id, "attach")}>{t("resources.attach")}</button> : null}
             {typeof resource.metadata.reclaim_at === "string" ? <span><TooltipText tooltip={t("resources.reclaimCancelHint")}>{t("resources.reclaim", formatDateTime(resource.metadata.reclaim_at))}</TooltipText></span> : null}
             {lifecycleControl}
             {typeof resource.metadata.error === "string" && resource.metadata.error ? <PanelFeedback summary={failureSummary(resource.metadata.error)} message={resource.metadata.error} /> : null}

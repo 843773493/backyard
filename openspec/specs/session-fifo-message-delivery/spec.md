@@ -1,5 +1,7 @@
 # session-fifo-message-delivery Specification
 
+> 普通队列的补充和等待打断策略由后继变更退役。新实现依后继变更划分普通 FIFO 和 Thread 引导。 [后继规范](../../changes/separate-thread-steering-from-message-queue/specs/session-fifo-message-delivery/spec.md)
+
 ## Purpose
 为每个 Thread 提供可预测且适合 Web 操作的用户消息队列，默认按接受顺序逐条消费，允许显式重排未领取的普通消息，普通消息优先于持久任务续跑；策略决定独立执行的合法启动边界。领取与启动沿原 durable claim 和执行恢复合同处理，不承诺端到端 exactly-once，不借查询或客户端重试重新执行未知结果。
 ## Requirements

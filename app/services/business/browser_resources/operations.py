@@ -10,6 +10,8 @@ from app.abstractions.workspace_resources import (
     ResourceSnapshot,
     RetentionScope,
 )
+from app.core.execution_identity import get_current_gateway_id
+from app.core.resource_uri import resource_display_uri
 from app.services.business.workspace_resources.facts import (
     observe_resource,
     resource_projection,
@@ -111,6 +113,12 @@ class BrowserOperations(ResourceOperations):
                 await owner._store.save(record)
                 await owner._sync_ledger(record)
                 projected = {**result, "browser": resource_projection(record, runtime, owner.kind)}
+                if failure is None and action == "screenshot":
+                    projected["screenshot_uri"] = resource_display_uri(
+                        scope="workspace", scope_id=owner.workspace_id, kind="browser-captures",
+                        tail_segments=(f"{record.resource_id}-{result['screenshot_id']}.png",),
+                        gateway_authority=get_current_gateway_id(),
+                    )
         except BaseException as error:
             if failure is not None and error is not failure:
                 raise error from failure

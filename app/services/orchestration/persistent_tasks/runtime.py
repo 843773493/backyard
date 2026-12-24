@@ -836,7 +836,6 @@ class PersistentTaskRuntime:
                         assert message is not None
                         await self._dispatcher.submit(
                             session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
-                            queue_dispatch_policy=action.queue_dispatch_policy,
                             context_mode=context_mode, background=True, task_trigger=TASK_APPLICATION_TYPE,
                             state_dispatch_metadata={
                                 "task_id": run.task_id, "task_revision": run.task_revision, "task_check_only": run.check_only,

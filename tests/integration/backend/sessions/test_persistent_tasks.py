@@ -60,7 +60,7 @@ def _configuration(target: str, mode: Literal["context_only", "context_and_run"]
         "condition": {"type_id": "builtin.always", "version": "1", "script": None, "rule": None, "model": None},
         "context": {"type_id": "builtin.literal", "version": "1", "mode": "event", "content": "task-original-private：服务已经就绪。"},
         "action": {"type_id": "builtin.runtime_source", "version": "1", "target_uri": target,
-                   "delivery_mode": mode, "queue_dispatch_policy": "after_execution"},
+                   "delivery_mode": mode},
         "policies": {"completion": "continuous", "misfire": "skip", "match_mode": "each_match"}, "token_budget": None,
     }
 
@@ -913,7 +913,7 @@ async def test_persistent_task_policy_retires_legacy_goal_prompt_at_toolset_boun
         (role, policy), = policy_frames(call)
         assert not policy_frames(call, old_id)
         assert role == "system" and policy.root_placement == "root_eligible"
-        assert policy.revision != old_policy.revision and policy.body == body
+        assert policy.body == body
         messages = case.request(call)["messages"]
         assert messages[-1] == {"role": "user", "content": prompt}
         assert case.request(old_call)["tools"] == case.request(call)["tools"]
@@ -1288,8 +1288,9 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
         competing = with_message_run_operation_id({"message": {"content": "archiving-race"}, "run": {"mode": "single_agent", "agent_id": "default"}})
         rejected = await case.client.post(f"{root}/messages", json=competing)
         assert rejected.status_code == 409 and rejected.json()["detail"]["code"] == "archive_in_progress", rejected.text
-        steer = await case.client.post(f"{root}/threads/{thread_id}/executions/{execution['execution_id']}/steer", json={
-            "operation_id": f"op_{uuid4().hex}", "message": {"content": "归档期间的补充"},
+        steer = await case.client.post(f"{root}/threads/{thread_id}/messages", json={
+            "operation_id": f"op_{uuid4().hex}", "message": {"content": "归档期间的引导"},
+            "run": {"delivery": "start_or_steer_turn"},
         })
         assert steer.status_code == 409 and steer.json()["detail"]["code"] == "archive_in_progress", steer.text
         address = {"gateway_id": gateway_id, "workspace_id": workspace_id, "session_id": session_id, "thread_id": thread_id}
@@ -1346,7 +1347,9 @@ async def test_session_archival_serializes_with_messages_and_persistent_task(res
     waiting, = pending["requests"]
     assert waiting["message_id"] == queued["message_id"] and waiting["job_id"] is None
     for response in (
-        await case.client.delete(queue_path),
+        await case.client.post(f"{root}/threads/{thread_id}/pending-requests/withdraw", json={
+            "message_ids": [waiting["message_id"]],
+        }),
         await case.client.delete(f"{queue_path}/{waiting['message_id']}"),
         await case.client.post(f"{root}/stop"),
     ):

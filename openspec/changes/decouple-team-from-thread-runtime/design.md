@@ -1,3 +1,5 @@
+> 文中沿用的旧 Steer 入口由后继变更退役。新引导通过统一 Thread 输入提交，成员执行控制按原目标处理。 [后继规范](../separate-thread-steering-from-message-queue/design.md)
+
 ## Context
 
 `TeamFanoutService` 已按目标 Thread 发布成员和任务两类语义资源。执行器专门订阅团队资源，rollout 又维护团队观察记录，并在请求准备阶段临时构造团队来源。Thread 创建事务同时负责协作记录与创建记录的准备、发布、取消。现有通信层已有精确的目标身份、成员资格和操作回执。

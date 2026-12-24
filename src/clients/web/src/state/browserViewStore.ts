@@ -1,4 +1,5 @@
 import { LOCAL_DATABASES, openBrowserDatabase } from "./browserPersistence";
+import { migrateUiSettingsV2ToV3 } from "./uiSettings/migrations/v2_indexeddb_to_v3_indexeddb";
 import { migrateUiSettingsV1ToV2 } from "./uiSettings/migrations/v1_indexeddb_to_v2_indexeddb";
 
 /** 浏览器展示数据的唯一持久化入口；事务提交后才向调用方报告成功。 */
@@ -9,8 +10,13 @@ let database: Promise<IDBDatabase> | undefined;
 export function openBrowserViewDatabase(): Promise<IDBDatabase> {
   if (!database) {
     database = openBrowserDatabase(LOCAL_DATABASES.views, (db, transaction, oldVersion, fail) => {
-      if (oldVersion === 0) db.createObjectStore(STORE);
-      else if (oldVersion === 1) migrateUiSettingsV1ToV2(transaction.objectStore(STORE), fail);
+      if (oldVersion === 0) {
+        db.createObjectStore(STORE);
+        return;
+      }
+      const store = transaction.objectStore(STORE);
+      if (oldVersion === 1) migrateUiSettingsV1ToV2(store, fail, () => migrateUiSettingsV2ToV3(store, fail));
+      else if (oldVersion === 2) migrateUiSettingsV2ToV3(store, fail);
       else throw new Error(`不支持的浏览器视图来源版本：${oldVersion}`);
     }).then(db => {
       db.onversionchange = () => { db.close(); database = undefined; };

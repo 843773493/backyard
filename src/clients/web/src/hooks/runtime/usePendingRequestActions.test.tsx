@@ -207,100 +207,46 @@ describe("待处理请求动作的失败补偿", () => {
     expect(currentState.status).toBe("");
   });
 
-  test("变更失败且补偿重取成功时抛出原始错误", async () => {
+  test("引导回执丢失时以同一动作身份重试，采用权威队列", async () => {
     await mount();
-    route = (path, method) => {
-      if (method === "PATCH") {
-        return Response.json({ detail: "队列快照已过期" }, { status: 409 });
+    const threadId = session().thread_id;
+    const path = `/api/v1/sessions/${SESSION_ID}/threads/${threadId}/pending-requests/msg_c/steer`;
+    const transmitted: string[] = [];
+    route = (target, method, payload) => {
+      if (target === path && method === "POST") {
+        const { operation_id, expected_thread_revision } = payload as { operation_id: string; expected_thread_revision: number };
+        expect(expected_thread_revision).toBe(1);
+        expect(operation_id).toBeString();
+        transmitted.push(operation_id);
+        if (transmitted.length === 1) return Response.json({ detail: "回执丢失" }, { status: 502 });
+        return apiResponse({ session_id: SESSION_ID, thread_id: threadId, message_id: "msg_c" });
       }
-      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
-        return apiResponse(snapshot("msg_a", "服务端真值", 3));
+      if (target === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
+        const next = snapshot("msg_c", "原消息", 5);
+        return apiResponse({ ...next, requests: [{ ...next.requests![0], pending_steering: true }] });
       }
-      throw new Error(`未预期请求: ${method} ${path}`);
+      throw new Error(`未预期请求: ${method} ${target}`);
     };
-
-    const error = await actions.updatePendingRequestPolicy("msg_a", "after_execution_interrupt", 1)
-      .then(() => null, (thrown: unknown) => thrown);
-
-    expect(error).toBeInstanceOf(HttpRequestError);
-    expect((error as HttpRequestError).status).toBe(409);
-    expect((error as Error).message).toContain("队列快照已过期");
-    expect((error as Error).message).not.toContain("也失败");
-    // 补偿成功时必须用后端真值整表替换本地快照。
-    expect(calls).toEqual([
-      `PATCH /api/v1/sessions/${SESSION_ID}/pending-requests/msg_a/policy`,
-      `GET /api/v1/sessions/${SESSION_ID}/pending-requests`,
-    ]);
-    expect(currentState.pendingConversations.get(CACHE_KEY)?.[0].conversationId)
-      .toBe("msg_a");
-    expect(currentState.activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_msg_a");
+    await actions.steerPendingInput("msg_c", 1);
+    expect(transmitted).toEqual([transmitted[0], transmitted[0]]);
+    expect(currentState.pendingConversations.get(CACHE_KEY)?.[0]).toMatchObject({
+      conversationId: "msg_c", pendingSteering: true, queueSnapshotVersion: 5,
+    });
   });
 
-  test("变更失败且补偿重取也失败时仍抛原始错误并拼接补偿信息", async () => {
+  test("引导冲突不重试，也不提交另一个引导", async () => {
     await mount();
-    route = (path, method) => {
-      if (method === "PATCH") {
-        return Response.json({ detail: "队列快照已过期" }, { status: 409 });
-      }
-      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
-        return Response.json(
-          { detail: "待处理队列服务不可用" },
-          { status: 500 },
-        );
-      }
-      throw new Error(`未预期请求: ${method} ${path}`);
+    route = (_path, method) => {
+      expect(method).toBe("POST");
+      return Response.json({ detail: "队列版本已变化" }, { status: 409 });
     };
-
-    const error = await actions.updatePendingRequestPolicy("msg_b", "after_execution_interrupt", 1)
-      .then(() => null, (thrown: unknown) => thrown);
-
-    // 必须仍是原始 HttpRequestError 对象：上层按 status 判断语义，不能被包装。
-    expect(error).toBeInstanceOf(HttpRequestError);
-    expect((error as HttpRequestError).status).toBe(409);
-    expect((error as Error).name).toBe("HttpRequestError");
-    expect((error as Error).message).toContain("队列快照已过期");
-    expect((error as Error).message)
-      .toContain("重新读取待处理队列也失败: 待处理队列服务不可用");
+    await expect(actions.steerPendingInput("msg_c", 1)).rejects.toThrow("队列版本已变化");
+    expect(calls).toHaveLength(1);
   });
 
-  test.each([false, true])("修改回执按目标范围交接（错误范围：%s）", async (wrongOwner) => {
-    await mount();
-    route = (path, method, payload) => {
-      if (method === "PATCH") {
-        expect(payload).toEqual({ queue_dispatch_policy: "after_execution_interrupt",
-          thread_id: "thr_018f0000000070008000000000000001", expected_thread_revision: 1 });
-        const result = snapshot("msg_c", "服务端返回内容", 5);
-        return apiResponse(wrongOwner ? { ...result, thread_id: "thr_child" } : result);
-      }
-      if (path === `/api/v1/sessions/${SESSION_ID}/pending-requests`) {
-        return apiResponse(snapshot("msg_c", "服务端返回内容", 5));
-      }
-      throw new Error(`未预期请求: ${method}`);
-    };
-
-    const action = actions.updatePendingRequestPolicy("msg_c", "after_execution_interrupt", 1);
-    if (wrongOwner) await expect(action).rejects.toThrow("Session / Thread 归属不一致");
-    else await action;
-
-    expect(calls).toEqual([
-      `PATCH /api/v1/sessions/${SESSION_ID}/pending-requests/msg_c/policy`,
-      ...(wrongOwner ? [`GET /api/v1/sessions/${SESSION_ID}/pending-requests`] : []),
-    ]);
-    const conversations = currentState.pendingConversations.get(CACHE_KEY);
-    expect(conversations).toHaveLength(1);
-    expect(conversations?.[0].conversationId).toBe("msg_c");
-    expect(conversations?.[0].userMessage?.content).toBe("服务端返回内容");
-    expect(conversations?.[0].queueSnapshotVersion).toBe(5);
-    expect(currentState.activeJobIdsByThreadScope.get(CACHE_KEY)).toBe("job_msg_c");
-  });
   test("Thread 全部撤回直接采用同一 owner 回执，完整替换队列镜像", async () => {
     currentThreadId = "thr_018f0000000070008000000000000001";
     await mount();
-    route = () => apiResponse({ ...snapshot("msg_removed", "等待撤回", 6), active_job_id: "job_active" });
-    await actions.updatePendingRequestPolicy("msg_removed", "after_execution", 6);
-    expect(currentState.pendingConversations.get(CACHE_KEY)).toHaveLength(1);
-    calls.length = 0;
-    queries.length = 0;
     route = () => apiResponse({
       snapshot: { ...snapshot("msg_removed", "已撤回", 7), active_job_id: "job_active", requests: [] },
       outcomes: { msg_removed: "withdrawn" },

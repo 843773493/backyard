@@ -46,7 +46,7 @@ from app.core.execution_identity import (
 )
 from app.core.execution_pause import ExecutionPause, bind_execution_pause
 from app.core.filesystem import native_io_path
-from app.core.resource_uri import resource_display_uri
+from app.core.resource_uri import parse_resource_uri, resource_display_uri
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.turn_execution_scope import (
     TurnExecutionScope,
@@ -880,6 +880,7 @@ async def test_terminal_extension_tools_are_scoped_to_owner_session(
     assert killed["release_reason"] == "model_requested"
     assert killed["output"] == "last line"
     assert listed["sessions"][0]["command"] == long_command[:319] + "…"
+    assert parse_resource_uri(listed["sessions"][0]["workdir_uri"]).tail_segments == ("root",)
     assert client.terminals[rid]["last_command"] == long_command
     client.terminals[rid].update(status="exited", release_reason=None)
     already_exited = await call("kill_terminal", {"session_id": rid})

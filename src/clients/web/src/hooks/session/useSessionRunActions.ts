@@ -17,7 +17,7 @@ import type {
   AttachmentRef,
   MessageReplayRequest,
   ComposerInputAccepted,
-  ComposerDelivery,
+  ComposerAdmissionDelivery,
   Session,
   SessionCompactResult,
   ThreadSelectionDTO,
@@ -165,7 +165,7 @@ export function useSessionRunActions({
     async (
       content: string,
       attachments: AttachmentRef[] = [],
-      queueDispatchPolicy: ComposerDelivery = "after_execution",
+      delivery: ComposerAdmissionDelivery = "after_execution",
       skillRefs: string[] = [],
       pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
       composerScope?: string,
@@ -234,7 +234,7 @@ export function useSessionRunActions({
           activeJobOverlay: false,
           pendingSubmissionId,
           source: "pending",
-          queueDispatchPolicy,
+          pendingSteering: delivery === "start_or_steer_turn",
         };
         updateSessionAttachmentSummary(
           next.sessionAttachmentSummaries,
@@ -264,7 +264,7 @@ export function useSessionRunActions({
           undefined,
           attachments,
           activeSessionGatewayWorkspaceId,
-          queueDispatchPolicy,
+          delivery,
           targetThreadId,
           pendingSubmissionId,
           selection.revision,

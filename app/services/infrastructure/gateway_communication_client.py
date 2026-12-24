@@ -164,7 +164,7 @@ class GatewayCommunicationClient:
                             code, message, unconfirmed=unconfirmed,
                         )
                     if (response.status_code == 409 and code == FEDERATION_TARGET_OWNER_REJECTED
-                            and body.get("operation") in ("send", "reply", "thread_steer", "thread_interrupt_then_send")):
+                            and body.get("operation") in ("send", "reply", "thread_start_or_steer_turn")):
                         refusal = detail.get("detail")
                         target = body["target"]
                         if isinstance(refusal, dict) and isinstance(target, dict):
@@ -224,6 +224,6 @@ class GatewayCommunicationClient:
                 "operation": operation, "target": asdict(target), "body": body,
             }, wait_budget_seconds=wait_budget_seconds)
         except httpx.RequestError as error:
-            if operation not in {"send", "reply", "thread_steer", "thread_interrupt_then_send", "thread_withdraw"}:
+            if operation not in {"send", "reply", "thread_start_or_steer_turn", "thread_withdraw"}:
                 raise
             raise CommunicationRelayRefused("gateway_transport_failure", str(error), unconfirmed=True) from error

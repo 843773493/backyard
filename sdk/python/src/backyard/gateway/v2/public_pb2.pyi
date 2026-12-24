@@ -1659,7 +1659,7 @@ class WebUIGatewayConsoleSettingsDTO(_message.Message):
     def __init__(self, view: _Optional[str] = ...) -> None: ...
 
 class WebUILayoutSettingsDTO(_message.Message):
-    __slots__ = ("workbench_view", "agent_sessions_panel_open", "chat_visible", "auxiliary_visible", "panel_visible", "auxiliary_tab", "auxiliary_tab_order", "main_area_ratios", "bottom_panel_by_workspace", "workspace_preview_visible", "workspace_preview_maximized", "workspace_preview_file_paths", "workspace_preview_active_file_path", "customizations_collapsed", "customizations_height", "panel_height", "content_view", "queue_dispatch_policy_default")
+    __slots__ = ("workbench_view", "agent_sessions_panel_open", "chat_visible", "auxiliary_visible", "panel_visible", "auxiliary_tab", "auxiliary_tab_order", "main_area_ratios", "bottom_panel_by_workspace", "workspace_preview_visible", "workspace_preview_maximized", "workspace_preview_file_paths", "workspace_preview_active_file_path", "customizations_collapsed", "customizations_height", "panel_height", "content_view")
     WORKBENCH_VIEW_FIELD_NUMBER: _ClassVar[int]
     AGENT_SESSIONS_PANEL_OPEN_FIELD_NUMBER: _ClassVar[int]
     CHAT_VISIBLE_FIELD_NUMBER: _ClassVar[int]
@@ -1677,7 +1677,6 @@ class WebUILayoutSettingsDTO(_message.Message):
     CUSTOMIZATIONS_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     PANEL_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     CONTENT_VIEW_FIELD_NUMBER: _ClassVar[int]
-    QUEUE_DISPATCH_POLICY_DEFAULT_FIELD_NUMBER: _ClassVar[int]
     workbench_view: str
     agent_sessions_panel_open: bool
     chat_visible: bool
@@ -1695,8 +1694,7 @@ class WebUILayoutSettingsDTO(_message.Message):
     customizations_height: int
     panel_height: int
     content_view: str
-    queue_dispatch_policy_default: str
-    def __init__(self, workbench_view: _Optional[str] = ..., agent_sessions_panel_open: _Optional[bool] = ..., chat_visible: _Optional[bool] = ..., auxiliary_visible: _Optional[bool] = ..., panel_visible: _Optional[bool] = ..., auxiliary_tab: _Optional[str] = ..., auxiliary_tab_order: _Optional[_Iterable[str]] = ..., main_area_ratios: _Optional[_Union[WebUIMainAreaRatiosDTO, _Mapping]] = ..., bottom_panel_by_workspace: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., workspace_preview_visible: _Optional[bool] = ..., workspace_preview_maximized: _Optional[bool] = ..., workspace_preview_file_paths: _Optional[_Iterable[str]] = ..., workspace_preview_active_file_path: _Optional[str] = ..., customizations_collapsed: _Optional[bool] = ..., customizations_height: _Optional[int] = ..., panel_height: _Optional[int] = ..., content_view: _Optional[str] = ..., queue_dispatch_policy_default: _Optional[str] = ...) -> None: ...
+    def __init__(self, workbench_view: _Optional[str] = ..., agent_sessions_panel_open: _Optional[bool] = ..., chat_visible: _Optional[bool] = ..., auxiliary_visible: _Optional[bool] = ..., panel_visible: _Optional[bool] = ..., auxiliary_tab: _Optional[str] = ..., auxiliary_tab_order: _Optional[_Iterable[str]] = ..., main_area_ratios: _Optional[_Union[WebUIMainAreaRatiosDTO, _Mapping]] = ..., bottom_panel_by_workspace: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., workspace_preview_visible: _Optional[bool] = ..., workspace_preview_maximized: _Optional[bool] = ..., workspace_preview_file_paths: _Optional[_Iterable[str]] = ..., workspace_preview_active_file_path: _Optional[str] = ..., customizations_collapsed: _Optional[bool] = ..., customizations_height: _Optional[int] = ..., panel_height: _Optional[int] = ..., content_view: _Optional[str] = ...) -> None: ...
 
 class WebUIMainAreaRatiosDTO(_message.Message):
     __slots__ = ("agent_sessions", "chat", "workspace_preview", "auxiliary")

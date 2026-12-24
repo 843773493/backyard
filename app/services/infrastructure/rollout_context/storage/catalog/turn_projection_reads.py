@@ -225,19 +225,13 @@ class TurnProjectionReadMixin:
         reasoning_truncated = "CASE WHEN rb.reasoning_text IS NOT NULL THEN rb.reasoning_truncated ELSE rb.summary_truncated END" if read_reasoning else (
             "rb.summary_truncated" if read_summary else "0"
         )
-        # 下载回执是可直接操作的短摘要。仅从本页已绑定的成功结果读取，不打开消息正文。
-        download_sequences = {sequence for _, _, _, name, _, sequence, *_ in tool_rows
-                              if name == "workspace_file_transfer" and sequence is not None}
-        download_parameters = (json.dumps(sorted(download_sequences)),) if download_sequences else ()
-        download_content = (
-            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' "
-            "AND item_message.message_sequence IN (SELECT value FROM json_each(?)) THEN "
-            "ip.content"
-        ) if download_sequences else ""
+        # 工具结果的投影正文只含下载确认预览。读本页选中载体的短摘要，
+        # 避免用 tool_calls 指向的另一条等价消息序号过滤掉历史中的回执。
         content_sql = (
             "CASE WHEN ic.semantic_kind='reasoning' THEN " + reasoning_content
             + " WHEN ic.semantic_kind IN (" + ",".join("'" + kind + "'" for kind in sorted(content_kinds)) + ") THEN ip.content"
-            + download_content + " ELSE '' END, "
+            " WHEN ic.semantic_kind='tool_result' AND ic.status='completed' THEN ip.content"
+            " ELSE '' END, "
         )
         activity_rows = connection.execute(
             "SELECT ic.turn_id, ic.item_sequence, ic.item_id, ic.semantic_kind, "
@@ -253,7 +247,7 @@ class TurnProjectionReadMixin:
             "AND item_message.jsonl_length=ic.jsonl_length "
             "LEFT JOIN reasoning_blocks rb ON rb.item_id=ic.item_id "
             "ORDER BY ic.turn_id,position.value",
-            (*download_parameters, json.dumps(item_positions)),
+            (json.dumps(item_positions),),
         ).fetchall() if item_positions else []
         result: dict[str, dict[str, object]] = {}
         for row in turns:

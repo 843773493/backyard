@@ -1,3 +1,5 @@
+> 本文记录前置合同。绑定 execution 的输入和模型抢占已退役。 [现行 Thread 引导](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## Purpose
 
 允许用户在一个正在运行的任务 Turn 内显式补充要求，在模型生成时尽快抢占，在工具批次已准入时等待完整结果边界；保持执行身份、输入顺序、可读历史与停止控制的一致性，避免通过新建任务或不完整工具调用实现伪 steering。

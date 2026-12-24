@@ -223,20 +223,6 @@ class MessageStreamFinalizationMixin:
             )
         self._model_completed = True
 
-    async def steer_model(self, model_call_id: str) -> None:
-        """只闭合被抢占的调用，不结束 Turn，也不影响已准入的工具批次。"""
-        async with self._stream_state_lock:
-            if model_call_id != self.current_model_call_id:
-                raise RuntimeError("steer 闭合与当前模型调用身份不一致")
-            if self._model_completed:
-                return
-            if any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
-                   for execution in self._active_tool_executions.values()):
-                raise RuntimeError("不能抢占已准入工具批次的模型调用")
-            await self._close_unexecuted_tool_calls(completion_reason="steer", model_call_id=model_call_id)
-            await self._fail_model(code="steer", message="用户补充要求，重新请求模型",
-                                   outcome="interrupted", retryable=False, completion_reason="steer")
-
     async def finalize_interruption_facts(self) -> None:
         async with self._stream_state_lock:
             await self._finalize_interruption_facts()

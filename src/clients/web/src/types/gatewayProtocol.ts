@@ -183,7 +183,6 @@ export type WebUILayoutSettingsDTO = Omit<
   | "workspace_preview_file_paths"
   | "workspace_preview_active_file_path"
   | "content_view"
-  | "queue_dispatch_policy_default"
 > & {
   workbench_view?: "sessions" | "gateway" | null;
   auxiliary_tab?: "changes" | "files" | "goal" | "resources" | "debug" | null;
@@ -193,7 +192,6 @@ export type WebUILayoutSettingsDTO = Omit<
   workspace_preview_file_paths?: string[] | null;
   workspace_preview_active_file_path?: string | null;
   content_view?: "default" | "events" | "requests" | "changes" | "resources" | "agent" | null;
-  queue_dispatch_policy_default?: "after_execution" | "after_execution_interrupt" | null;
 };
 export type WebUISessionSidebarSettingsDTO = Omit<
   OptionalFields<GatewayProtocol.WebUISessionSidebarSettingsDTO>,

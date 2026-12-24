@@ -660,11 +660,10 @@ async def test_execution_notification_does_not_manufacture_terminal_boundary(job
     )
     queued = await service.start_job(
         session_id,
-        "等待中断", thread_id=job_fixture_thread_id(session_id),
+        "等待原执行终态", thread_id=job_fixture_thread_id(session_id),
         message_id="msg_queued",
         message_metadata={"backyard_model_plan_id": "default"},
         message_created_at="2026-07-27T00:00:01+00:00",
-        queue_dispatch_policy="after_execution_interrupt",
     )
 
     snapshot = await service.notify_execution_boundary(
@@ -741,12 +740,7 @@ async def test_direct_cancel_releases_after_execution_head_without_interrupt_bou
     monkeypatch,
     session_lifecycle_guard,
 ):
-    """直接取消（未经过 notify_execution_boundary）也必须交还 Session。
-
-    旧实现把 cancelled 的续跑条件锁定在 queue_dispatch_boundary == "after_execution_interrupt"，
-    只有中断边界路径才能放行 after_execution 队首；直接取消会让该会话的活动槽被腾空
-    而队列队首永久滞留 pending。
-    """
+    """直接取消提交终态后应归还执行槽，让原 FIFO 队首继续。"""
     service = create_job_service(session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
     started: list[str] = []
 

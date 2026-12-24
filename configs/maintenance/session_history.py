@@ -54,6 +54,9 @@ from app.core.session_catalog_store.subtree_delete import (
     read_pending_subtree_deletes,
 )
 from app.core.session_catalog_store.validators import validate_session_storage_identity
+from app.core.session_control_communication_ledger.reads import (
+    unsettled_legacy_communication,
+)
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.migrations.v18_sqlite_to_v20_sqlite import (
@@ -193,8 +196,11 @@ from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_t
     # backyard.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v84_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v85_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_to_v85_sqlite import (
+    require_settled_legacy_thread_inputs,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_FORMAT_VERSION,
@@ -480,6 +486,26 @@ def _rollout_index_version(source: sqlite3.Connection, path: Path, session_id: s
     return int(owner[2])
 
 
+def validate_frozen_rollout_storage_target(
+    journal_path: Path, journal: SessionHistoryJournal | None = None,
+) -> None:
+    """仅当前格式的冻结候选能由新版继续发布，旧备份仍可显式回退。"""
+    if journal is None:
+        journal = cast(SessionHistoryJournal, json.loads(journal_path.read_bytes()))
+    if journal["state"] in {"restoring", "restored"}:
+        return
+    for asset in journal["assets"]:
+        if asset["kind"] != "file":
+            continue
+        with closing(_readonly(Path(asset["after"]))) as candidate:
+            version = candidate.execute("SELECT schema_version FROM database_meta WHERE singleton_id=1").fetchone()[0]
+        if version != ROLLOUT_SCHEMA_VERSION:
+            raise UnsupportedHistorySchemaError(
+                f"冻结的 Rollout v{version} 候选与当前 v{ROLLOUT_SCHEMA_VERSION} 不兼容，"
+                f"保留原件和迁移记录: {journal_path}"
+            )
+
+
 def preview_session_naming(workspace: Path, *, include_rollouts: bool = True) -> SessionHistoryPlan | None:
     """只转换已交付 0.0.58 的 control v27 和 rollout v40；不接管旧隔离记录。"""
     if not include_rollouts:
@@ -514,16 +540,25 @@ def preview_rollout_schema_upgrades(
     storage = []
     requires_upgrade = False
     oldest_storage_version = ROLLOUT_SCHEMA_VERSION
+    journal_path = workspace / ".bkyd" / ROLLOUT_STORAGE_JOURNAL
+    if journal_path.exists():
+        journal = cast(SessionHistoryJournal, json.loads(journal_path.read_bytes()))
+        if journal["state"] != "completed":
+            validate_frozen_rollout_storage_target(journal_path, journal)
     for session_id, thread_id, path in _registered_rollout_indexes(workspace):
-        if path.with_name(ROLLOUT_STORAGE_JOURNAL).exists():
+        journal_path = path.with_name(ROLLOUT_STORAGE_JOURNAL)
+        if journal_path.exists():
+            validate_frozen_rollout_storage_target(journal_path)
             if startup_preview:
                 requires_upgrade = True
                 continue  # 独立 Thread 的发布由其 owner 在首次实际访问时继续。
             raise RuntimeError(f"该 Thread 已有独立 Rollout 升级记录；请先访问 Thread 完成原计划: {path}")
+        jsonl = path.with_name("rollout.jsonl")
         with closing(_readonly(path)) as source:
             version = _rollout_index_version(source, path, session_id, thread_id)
+            if version in {40, 41, *ROLLOUT_STORAGE_UPGRADES}:
+                require_settled_legacy_thread_inputs(source, jsonl=jsonl)
         requires_upgrade |= version != ROLLOUT_SCHEMA_VERSION
-        jsonl = path.with_name("rollout.jsonl")
         if version == 41:
             notices.append((path, partial(upgrade_rollout_v41, jsonl=jsonl)))
         elif version in ROLLOUT_STORAGE_UPGRADES:
@@ -554,7 +589,12 @@ def preview_session_control_versions(workspace: Path) -> tuple[tuple[Path, int],
     versions = []
     for _session_id, _main, control in _registered_session_controls(workspace, allow_older_catalog=True):
         with closing(_readonly(control)) as source:
-            versions.append((control, source.execute("PRAGMA user_version").fetchone()[0]))
+            version = source.execute("PRAGMA user_version").fetchone()[0]
+            if 25 <= version <= SessionControlStore.SCHEMA_VERSION:
+                pending = unsettled_legacy_communication(source, schema_version=version)
+                if pending is not None:
+                    raise UnsupportedHistorySchemaError(f"旧 Thread 通信尚未结算，保留原件: {pending} ({control})")
+            versions.append((control, version))
     return tuple(versions)
 
 
@@ -990,15 +1030,18 @@ def migrate_thread_rollout(workspace: Path, index: Path, session_id: str, thread
             or journal["state"] not in {"prepared", "applying", "completed"}
         ):
             raise RuntimeError(f"Thread Rollout 升级记录与当前存储不符，保留原件: {journal_path}")
+        validate_frozen_rollout_storage_target(journal_path, journal)
     else:
         require_settled_config_migration(index)
+        jsonl = index.with_name("rollout.jsonl")
         with closing(_readonly(index)) as source:
             version = _rollout_index_version(source, index, session_id, thread_id)
+            if version in sources:
+                require_settled_legacy_thread_inputs(source, jsonl=jsonl)
         if version == ROLLOUT_SCHEMA_VERSION:
             return
         if version not in sources:
             raise UnsupportedHistorySchemaError(f"无独立升级入口的 Rollout v{version}，保留原件: {index}")
-        jsonl = index.with_name("rollout.jsonl")
         if not jsonl.is_file() or jsonl.is_symlink():
             raise ValueError(f"Thread Rollout 正文文件缺失或非法，保留原件: {jsonl}")
         source_commit = sources[version][0]
@@ -1130,6 +1173,8 @@ def migrate_session_history(
                 return None
             journal = _prepare(plan, journal_name)
             atomic_write(journal_path, _json_bytes(journal), 0o600)
+        if journal_path.name == ROLLOUT_STORAGE_JOURNAL and not restore:
+            validate_frozen_rollout_storage_target(journal_path, journal)
         if restore or journal["state"] != "completed":
             # 发布时也先合入 WAL，再按冻结原件做 CAS，避免遗漏备份之后的已提交页。
             for entry in journal["assets"]:
@@ -1165,7 +1210,7 @@ if __name__ == "__main__":
                         help=f"预检或恢复子 Thread 删除的控制库 v29／v30→v{SessionControlStore.SCHEMA_VERSION} 升级")
     source.add_argument("--pending-delete-control", action="store_true", help="预检或恢复待收尾删除的旧会话控制库升级")
     source.add_argument("--thread-notices", action="store_true", help="预检或恢复 rollout v41→v42 提示确认升级")
-    source.add_argument("--rollout-storage", action="store_true", help=f"预检或恢复 rollout v42／v43／v82→v{ROLLOUT_SCHEMA_VERSION} 存储升级")
+    source.add_argument("--rollout-storage", action="store_true", help=f"预检或恢复 rollout v42／v43／v82／v84→v{ROLLOUT_SCHEMA_VERSION} 存储升级")
     args = parser.parse_args()
     if args.preview:
         workspace = args.workspace.expanduser().resolve(strict=True)

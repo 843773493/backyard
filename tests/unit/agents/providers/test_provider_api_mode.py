@@ -1156,11 +1156,18 @@ def test_responses_history_recovers_from_persisted_orphan_tool_result(direct_pro
     assert "新 job 继续执行" in serialized
 
 
-def test_responses_history_replays_image_tool_result_as_portable_text_pair(direct_proxy_routes):
+@pytest.mark.parametrize("vision", [False, True])
+def test_responses_history_replays_image_tool_result_with_capability(direct_proxy_routes, vision):
     from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+
+    from app.agents.providers.wire_finalize import responses_wire_profile
+    from app.services.infrastructure.rollout_context.provider.native_request import (
+        project_message_inputs,
+    )
 
     call_id = "call_UDf0yQNxKcvfzQMU265h0Egf"
     model = build_model_from_provider(_provider("responses", direct_proxy_routes), {}, invocation_purpose="tool_test")
+    model.image_input_replay = vision
     payload = model._responses_payload(
         [
             HumanMessage(content="继续处理附件任务"),
@@ -1201,6 +1208,19 @@ def test_responses_history_replays_image_tool_result_as_portable_text_pair(direc
     assert payload["input"][call_indexes[0]]["type"] == "function_call"
     output = payload["input"][call_indexes[1]]
     assert output["type"] == "function_call_output"
+    native_input, losses = project_message_inputs(
+        {"type": "tool", "data": {
+            "tool_call_id": call_id,
+            "content": [{"type": "image", "base64": "eA==", "mime_type": "image/png"}],
+        }},
+        target_source=None, target_capabilities=responses_wire_profile(model).replay_capabilities(),
+    )
+    assert losses == []
+    if vision:
+        assert output["output"] == [{"type": "input_image", "image_url": "data:image/png;base64,eA=="}]
+        assert native_input == [output]
+        return
+    assert "base64" not in native_input[0]["output"]
     assert output["output"] == (
         "[工具结果包含 1 个图片媒体，路径：verification.png。"
         "图片仍保留在会话记录中；本次 Responses 请求将其按文本占位符回放，"

@@ -1,3 +1,5 @@
+> 草稿快捷键的引导语义与队列行入口以[后继合同](../../../separate-thread-steering-from-message-queue/specs/responsive-session-composer/spec.md)为准。
+
 ## ADDED Requirements
 
 ### Requirement: Composer 快捷键明确选择当前草稿的投递方式

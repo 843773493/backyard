@@ -47,7 +47,7 @@ function SupplementalUserMessage({ input, parent, sessionId, media, onForkItem }
 }) {
   const item_id = input.supplement_item_id;
   const status = input.steer?.status;
-  // 普通补充只在写入会话历史后出现；只有精确协作携带独立投递回执。
+  // 同轮已采用的输入可以直接作为历史展示。原历史携带的回执维持其已结算状态。
   const applied = status === undefined || status === "applied";
   const receiptLabel = status && status !== "pending" ? t(`composer.steer.${status}`) : undefined;
   const userNode = nodeKey({ kind: "item", id: item_id });

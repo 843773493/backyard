@@ -21,8 +21,13 @@ from app.abstractions.workspace_resources import (
     ResourceThreadResolver,
     RetentionScope,
 )
+from app.core.execution_identity import get_current_gateway_id
 from app.core.failures import mark_public_failure, report_failure
-from app.core.resource_uri import parse_resource_uri
+from app.core.resource_uri import (
+    ResourceUriGrammarError,
+    parse_resource_uri,
+    resource_display_uri,
+)
 from app.core.shielded_cleanup import run_sync_shielded
 from app.services.business.terminal_resources.operations import TerminalOperations
 from app.services.business.workspace_resources.creation import create_resource
@@ -48,6 +53,24 @@ class TerminalResourceOwner(WorkspaceResourceOwner):
     kind = "terminal"
     lease_kind = "terminal"
     _transport: TerminalTransport
+
+    def tool_workdir(self, snapshot: TerminalSnapshot) -> TerminalSnapshot:
+        relative = snapshot.get("cwd_relative")
+        if not isinstance(relative, str):
+            return snapshot
+        path = Path(relative)
+        if path.anchor or ".." in path.parts:
+            # 外部 Shell 目录允许执行；列表查询不为其隐式登记 Gateway 文件根。
+            return snapshot
+        try:
+            uri = resource_display_uri(
+                scope="workspace", scope_id=self.workspace_id, kind="files",
+                tail_segments=("root", *path.parts), gateway_authority=get_current_gateway_id(),
+            )
+        except ResourceUriGrammarError:
+            # 原生 Shell 接受某些无法用文件 URI 表达的目录名。
+            return snapshot
+        return {**snapshot, "workdir_uri": uri}
 
     def __init__(
         self, *, file_paths: WorkspaceFilePaths,

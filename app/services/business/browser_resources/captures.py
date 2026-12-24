@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import stat
+import time
 from heapq import nlargest
 from os import scandir
 from pathlib import Path
 
+from app.abstractions.resource_file_content import ResourceFileContent
 from app.core.exceptions import ForbiddenError
 from app.core.filesystem import native_io_path
 from app.core.resource_uri import (
     BROWSER_CAPTURE_ID,
+    BROWSER_SCREENSHOT_ID,
     parse_resource_uri,
     resource_display_uri,
 )
@@ -20,7 +23,9 @@ from app.schemas.internal_v2.workspace_resource import (
 )
 from app.services.infrastructure.workspace_files.filesystem import PreparedFileDownload
 
-_CONTENT_TYPES = {"jpg": "image/jpeg", "webm": "video/webm"}
+_CONTENT_TYPES = {"jpg": "image/jpeg", "webm": "video/webm", "png": "image/png"}
+# 与 Browser 插件现有工具截图过期规则一致。
+_SCREENSHOT_RETENTION_SECONDS = 30 * 24 * 60 * 60
 
 
 def _capture_directory(workspace_root: Path) -> Path:
@@ -64,10 +69,23 @@ def resolve_browser_capture(
     capture_id = resource.logical_name
     media_type = _CONTENT_TYPES[capture_id.rsplit(".", 1)[1]]
     directory = _capture_directory(workspace_root)
+    is_screenshot = BROWSER_SCREENSHOT_ID.fullmatch(capture_id) is not None
+    if is_screenshot:
+        directory = directory.with_name("screenshots")
     path = directory / capture_id
     if path.resolve(strict=True) != path:
         raise ForbiddenError("浏览器产物指向符号链接或其它工作区")
     metadata = native_io_path(path).lstat()
-    if not stat.S_ISREG(metadata.st_mode):
+    if not stat.S_ISREG(metadata.st_mode) or (
+        is_screenshot and time.time() - metadata.st_mtime >= _SCREENSHOT_RETENTION_SECONDS
+    ):
         raise FileNotFoundError(capture_id)
     return PreparedFileDownload(path, uri, capture_id, media_type, metadata)
+
+
+def read_browser_capture(
+    workspace_root: Path, workspace_id: str, gateway_id: str, uri: str, max_bytes: int,
+) -> ResourceFileContent:
+    download = resolve_browser_capture(workspace_root, workspace_id, gateway_id, uri)
+    with native_io_path(download.path).open("rb") as stream:
+        return ResourceFileContent(stream.read(max_bytes + 1), download.media_type)

@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.config_migration_guard import config_migration_marker
 from app.core.config_sources import config_revision
 from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_store import SessionCatalogStore
@@ -32,6 +33,15 @@ from app.gateway.control.gateway_state import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v85_sqlite import (
+    ROLLOUT_STORAGE_UPGRADES,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v82_sqlite_to_v83_sqlite import (
+    upgrade_rollout_v82,
+)
+from app.services.infrastructure.rollout_context.storage.migrations.v83_sqlite_to_v84_sqlite import (
+    upgrade_rollout_v83,
+)
 from app.services.infrastructure.rollout_context.storage.schema import (
     ROLLOUT_SCHEMA_VERSION,
 )
@@ -43,11 +53,14 @@ from app.services.infrastructure.session_trace.trace_database import (
 from app.services.infrastructure.session_trace.trace_database import (
     _migrations as trace_migrations,
 )
-from app.services.infrastructure.workspace_state_store import WorkspaceStateStore
+from app.services.infrastructure.workspace_state_store import (
+    _WORKSPACE_MIGRATIONS,
+    WorkspaceStateStore,
+)
 from configs import WORKSPACE_CONFIG_VERSION
 from configs.cli import main
 from configs.maintenance import runtime_logging_commit as publisher
-from configs.maintenance import startup
+from configs.maintenance import session_history, startup
 from configs.maintenance.session_history import (
     FORK_INDEX_JOURNAL,
     LEGACY_THREAD_DELETION_JOURNAL,
@@ -72,9 +85,44 @@ from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 from tests.support.rollout.context_registry import (
     restore_rollout_v42,
     restore_rollout_v46,
+    restore_rollout_v82,
 )
 from tests.support.workspaces import write_model_fixture_inline
 from tests.unit.configs.conftest import LegacyGateway
+
+
+@pytest.mark.parametrize("strategy", ["after_execution", "after_execution_interrupt", "supplement"])
+def test_startup_previews_legacy_task_action_without_changing_source(tmp_path: Path, strategy: str) -> None:
+    workspace = tmp_path / "workspace"
+    database = workspace / ".bkyd/state/workspace.sqlite"
+    with (
+        closing(SQLiteStateDatabase(path=database, schema_version=34, migrations=_WORKSPACE_MIGRATIONS[:34])) as source,
+        source.connection() as connection,
+    ):
+        connection.execute(
+            "INSERT INTO persistent_tasks(task_id,workspace_id,creation_key,creation_hash,revision,definition_revision,"
+            "lifecycle,created_at,updated_at) VALUES ('task-example','workspace','key','hash',1,1,'active','date','date')"
+        )
+        connection.execute(
+            "INSERT INTO persistent_task_definitions VALUES ('task-example',1,?)",
+            (json.dumps({"action": {"queue_dispatch_policy": strategy, "content": "原文"}}),),
+        )
+    source_bytes = database.read_bytes()
+
+    def preview() -> dict[str, object]:
+        return prepare_startup_migrations(
+            backyard_home=tmp_path / "home", project_root=Path.cwd(), gateway_root=tmp_path / "gateway",
+            workspaces=(workspace,), preview=True,
+        )
+
+    if strategy == "after_execution":
+        assert preview()["sqlite"] == {"state": "migration_required", "databases": [{
+            "path": str(database), "current_schema_version": 34, "target_schema_version": 35,
+        }]}
+    else:
+        with pytest.raises(ValueError, match="持久任务动作仍使用旧投递策略.*task-example"):
+            preview()
+    assert database.read_bytes() == source_bytes
 
 
 def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
@@ -457,6 +505,97 @@ def test_initialize_accepts_current_rollout_without_migration(
     assert index.read_bytes() == before and startup_home.is_dir()
 
 
+@pytest.mark.parametrize(("scope", "target", "published"), [
+    ("thread", 84, False), ("thread", 84, True), ("workspace", 84, False),
+    ("workspace", 84, True),
+    ("thread", ROLLOUT_SCHEMA_VERSION, False), ("workspace", ROLLOUT_SCHEMA_VERSION, False),
+    ("workspace", ROLLOUT_SCHEMA_VERSION, True),
+])
+def test_frozen_rollout_target_is_verified_before_resuming(
+    tmp_path: Path, startup_home: Path, scope: str, target: int, published: bool,
+) -> None:
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".bkyd/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = index.with_name("rollout.jsonl")
+    with closing(sqlite3.connect(index)) as connection, connection:
+        restore_rollout_v82(connection)
+    source_commit, upgrade_to_current = ROLLOUT_STORAGE_UPGRADES[82]
+
+    def convert(candidate: sqlite3.Connection) -> None:
+        if target == 84:
+            upgrade_rollout_v82(candidate, jsonl=jsonl)
+            upgrade_rollout_v83(candidate, jsonl=jsonl)
+        else:
+            upgrade_to_current(candidate, jsonl=jsonl)
+
+    journal_dir = index.parent if scope == "thread" else workspace / ".bkyd"
+    journal_path = journal_dir / ROLLOUT_STORAGE_JOURNAL
+    plan = session_history.SessionHistoryPlan(workspace, ((index, convert),), (), source_commit)
+    journal = session_history._prepare(plan, ROLLOUT_STORAGE_JOURNAL)
+    if scope == "thread":
+        journal["guards"] = []
+    journal_path.write_text(json.dumps(journal), encoding="utf-8")
+    if published:
+        publisher._publish(journal_path, journal, {}, restore=False)
+    asset, = journal["assets"]
+    files = (index, jsonl, journal_path, Path(asset["before"]), Path(asset["after"]))
+    frozen = {path: path.read_bytes() for path in files}
+
+    def preview() -> dict[str, object]:
+        return prepare_startup_migrations(
+            backyard_home=startup_home, project_root=Path.cwd(), gateway_root=startup_home / "state/gateway",
+            workspaces=(workspace,), preview=True, include_deferred_rollouts=True,
+        )
+
+    def resume() -> None:
+        if scope == "thread":
+            with storage.read_connection(session_id, thread_id):
+                pass
+        else:
+            result = migrate_session_history(workspace, rollout_storage=True)
+            assert result is not None and result["state"] == "completed"
+
+    if target == 84:
+        frozen_target_error = "冻结的 Rollout v84 候选.*保留原件"
+        if scope == "workspace" and published:
+            preview()
+        else:
+            with pytest.raises(UnsupportedHistorySchemaError, match=frozen_target_error):
+                preview()
+        with pytest.raises(UnsupportedHistorySchemaError, match=frozen_target_error):
+            resume()
+        assert {path: path.read_bytes() for path in files} == frozen
+        if scope == "thread" and published:
+            # 模拟旧版已经归档完成回执，v84 仍须按真实来源版本裁决。
+            config_migration_marker(index).unlink()
+            journal_path.rename(Path(journal["backup_root"]) / journal_path.name)
+            preview()
+            resume()
+            with storage.read_connection(session_id, thread_id) as connection:
+                assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
+            assert jsonl.read_bytes() == frozen[jsonl]
+        if scope == "workspace":
+            restored = migrate_session_history(workspace, rollout_storage=True, restore=True)
+            assert restored is not None and restored["state"] == "restored"
+            assert index.read_bytes() == frozen[Path(asset["before"])]
+            with pytest.raises(ValueError, match="已显式回退"):
+                resume()
+    else:
+        preview()
+        resume()
+        if published:
+            assert {path: path.read_bytes() for path in files} == frozen
+        with storage.read_connection(session_id, thread_id) as connection:
+            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (target,)
+        assert Path(asset["before"]).read_bytes() == frozen[Path(asset["before"])]
+        assert jsonl.read_bytes() == frozen[jsonl]
+
+
 @pytest.mark.parametrize(("source_version", "control_version"), [(40, 27), (41, 27), (41, 28)])
 def test_initialize_upgrades_control_and_defers_naming_history(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
@@ -618,6 +757,47 @@ def test_initialize_reports_unmapped_control_history_before_writing(
     with pytest.raises(UnsupportedHistorySchemaError, match="collaboration_boards.*保留原件"):
         main()
     assert control.read_bytes() == original and not startup_home.exists()
+
+
+@pytest.mark.parametrize("schema_version", [25, SessionControlStore.SCHEMA_VERSION])
+def test_unsettled_legacy_communication_blocks_only_its_workspace(
+    tmp_path: Path, startup_home: Path, schema_version: int,
+) -> None:
+    workspace = tmp_path / "workspace"
+    session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
+    bundle = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session)
+    control = bundle.directory / "session-control.sqlite"
+    communication_id = "comm_" + "a" * 32
+    with closing(SessionControlStore(control)) as store:
+        store.create_or_get_communication_outbox(
+            session_id=session, source_workspace_id=bundle.node.workspace_id,
+            source_thread_id=bundle.main_thread_id, source_gateway_id="source-gateway",
+            send_operation_id="legacy-outbox", communication_id=communication_id,
+            target_workspace_id="target-workspace", target_gateway_id="target-gateway",
+            target_session_id=session, target_thread_id=bundle.main_thread_id, target_ref="frozen-target",
+            kind="progress", reply_to_communication_id=None, payload_hash="b" * 64,
+            content="原投递正文", request_id="original-request",
+            queue_dispatch_policy="after_execution_interrupt" if schema_version == 25 else "after_execution",
+            collaboration_json=None if schema_version == 25 else json.dumps({
+                "directed": {"mode": "steer", "execution_id": "original-execution"},
+            }),
+        )
+    if schema_version == 25:
+        with closing(sqlite3.connect(control)) as source, source:
+            source.execute("ALTER TABLE communication_inbox DROP COLUMN collaboration_json")
+            source.execute("ALTER TABLE communication_outbox DROP COLUMN collaboration_json")
+            source.execute("PRAGMA user_version=25")
+    original = control.read_bytes()
+    startup_options = {
+        "backyard_home": startup_home, "project_root": Path.cwd(),
+        "gateway_root": startup_home / "state/gateway", "workspaces": (workspace,),
+    }
+    with pytest.raises(UnsupportedHistorySchemaError, match=f"旧 Thread 通信尚未结算.*{communication_id}"):
+        prepare_startup_migrations(**startup_options, preview=True, allow_incompatible_workspaces=True)
+    with pytest.raises(UnsupportedHistorySchemaError, match=f"旧 Thread 通信尚未结算.*{communication_id}"):
+        prepare_startup_migrations(**startup_options)
+    assert prepare_startup_migrations(**startup_options, allow_incompatible_workspaces=True) == {}
+    assert control.read_bytes() == original
 
 
 async def test_initialize_upgrades_pending_delete_after_previous_upgrade_completed(

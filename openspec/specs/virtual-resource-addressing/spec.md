@@ -471,7 +471,7 @@ backyard://{gateway_authority?}/{scope}/{scope_id}/resources/{kind}/{...canonica
 
 ### Requirement: kind 闭集定稿且描述符闭集独立不可混用
 
-URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder`。`attachments` 只允许 workspace scope，目录根为 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。
+URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files` | `attachments` | `workspace` | `folder` | `browser-captures`。`attachments` 只允许 workspace scope，目录根为 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/attachments/{attachment_id}`，其后按同一文件路径段规则访问 child；原件与预览只读，派生区复用原文件 owner 的写入能力。`files` 用于 `workspace` scope 的文件树根 `backyard://{gateway_authority?}/workspace/{workspace_id}/resources/files/root`，以及 requirement「原生目录根绑定必须由目标 Gateway 唯一持有」登记的 `gateway` scope 原生目录根；`workspace`/`folder` 沿用现行领域导航模板。config 定位配置逻辑来源，session 定位领域对象或由原 owner 公布的产物引用，二者不得被文件工具自行解释成私有目录。`browser-captures` 只允许 workspace scope，URI 指向浏览器 owner 已保存的一份截图或录制，公开精确单文件读取能力。
 
 语法 kind 与语义来源描述符 kind MUST 分开：描述符仍只有 `agent-spec`/`skills`，普通 files 导航不会创建来源描述符。后续扩展必须先在本 owner 更新模板和能力，不存在通用未知 kind fallback；旧 memory 两点式仍拒绝。
 
@@ -489,6 +489,11 @@ URI kind 闭集 MUST 为 `agent-spec` | `skills` | `config` | `session` | `files
 
 - **WHEN** 普通 files 目录列举或搜索返回许多文件
 - **THEN** 系统不将 files 加入语义来源描述符闭集，也不逐文件建立来源或长期身份
+
+#### Scenario: 工具截图可作为图片继续读取
+
+- **WHEN** `screenshotPage` 成功，模型把回执的 `screenshot_uri` 传给 `read_file`
+- **THEN** 目标工作区按同一截图的原保留期读取 PNG，复用已有模型图片预览。具备视觉能力的 Responses 模型收到 `input_image`，纯文本模型收到文本占位符。截图 URI 无目录浏览、追加子路径或写入能力。
 
 ### Requirement: 导航形态与操作能力必须由资源 owner 公布
 

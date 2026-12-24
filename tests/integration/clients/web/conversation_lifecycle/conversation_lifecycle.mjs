@@ -10290,20 +10290,19 @@ async function runTeamMemberMessage(surface) {
     await testControl({ action: "acknowledged", operation_id, phase });
     const memberMessage = "请在这个工具批次完成后复核结果";
     await memberSurface.getByTestId("composer-input").fill(memberMessage);
-    await memberSurface.getByTestId("composer-send").click({ button: "right" });
     const [sent] = await Promise.all([
       owner.page.waitForResponse(response => response.request().method() === "POST"
         && new URL(response.url()).pathname === `/api/v1/sessions/${owner.sessionId}/threads/${member.threadId}/messages`),
-      owner.page.getByRole("menuitem", { name: "补充执行", exact: true }).click({ delay: 120 }),
+      memberSurface.getByRole("button", { name: "引导", exact: true }).click(),
     ]);
     assert.equal(sent.status(), 200, await sent.text());
     const messagePayload = sent.request().postDataJSON();
-    assert.equal(messagePayload.run.queue_dispatch_policy, "supplement");
+    assert.equal(messagePayload.run.delivery, "start_or_steer_turn");
     assert.equal(messagePayload.message.content, memberMessage);
     const messageReceipt = (await sent.json()).data;
     assert.equal(messageReceipt.operation_id, messagePayload.operation_id);
     assert.equal(messageReceipt.thread_id, member.threadId);
-    assert.equal(messageReceipt.delivery, "supplement");
+    assert.equal(messageReceipt.delivery, "start_or_steer_turn");
     await testControl({ action: "release", operation_id, phase });
     await waitForJobStatus(member, prompt.jobId);
     await expect(memberSurface.getByText(memberMessage, { exact: true }).first()).toBeVisible();

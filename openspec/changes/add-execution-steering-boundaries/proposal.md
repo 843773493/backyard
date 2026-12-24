@@ -1,3 +1,5 @@
+> 本前置变更保留已落地合同的演进记录。绑定 execution 的旧引导及模型抢占由后继变更退役；独立执行控制继续使用原合同。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+
 ## Why
 
 当前模型响应完整收集后才进入批量工具执行，但用户补充要求仍按独立 Job 排队，无法及时影响正在生成的回答。需要独立的 steer 语义：模型生成中截断并重新请求，工具批次已准入则等整批收尾，保持现有工具执行结构。

@@ -11,15 +11,12 @@ import type { PendingRequestList } from '../types/backend';
 import { consumeRealtimeSubscription } from './stream/realtime';
 import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
 import { validateThreadExecutionControlDTO, validatePendingRequestListDTO } from '../../../../shared/sseRuntimeValidators.js';
-import { validateExecutionSteerReceiptDTO } from '../../../../shared/sseRuntimeValidators.js';
-import type { ExecutionSteerReceiptDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 
 const AGENT_STATE_TIMEOUT_MS = 10000;
 
 interface ExecutionObserver {
   control?: (snapshot: ThreadExecutionControlDTO) => void;
   pending?: (snapshot: PendingRequestList) => void;
-  steer?: (receipt: ExecutionSteerReceiptDTO) => void;
   disconnected?: () => void;
   finish: (error?: unknown) => void;
 }
@@ -33,7 +30,7 @@ const observations = new Map<string, ExecutionObservation>();
 
 /** 同一 Thread 的控制与队列消费者共享一个逻辑订阅；每个视图独立释放。 */
 export function observeThreadExecution(port: number, workspaceId: string, sessionId: string, threadId: string,
-  callbacks: Pick<ExecutionObserver, 'control' | 'pending' | 'steer' | 'disconnected'>, signal: AbortSignal): Promise<void> {
+  callbacks: Pick<ExecutionObserver, 'control' | 'pending' | 'disconnected'>, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.resolve();
   const key = JSON.stringify([port, workspaceId, sessionId, threadId]);
   let source = observations.get(key);
@@ -64,7 +61,7 @@ export function observeThreadExecution(port: number, workspaceId: string, sessio
       const decode = (data: unknown, frame: RealtimeFrame) => {
         const value = data;
         const valid = frame.event === 'control' ? validateThreadExecutionControlDTO(value)
-          : frame.event === 'steer' ? validateExecutionSteerReceiptDTO(value) : validatePendingRequestListDTO(value);
+          : validatePendingRequestListDTO(value);
         if (!valid) throw new Error('Thread 执行事件不符合公开合同');
         const owner = value as { session_id: string; thread_id: string };
         if (owner.session_id !== sessionId || owner.thread_id !== threadId) throw new Error('Thread 执行事件归属不匹配');
@@ -89,12 +86,6 @@ export function observeThreadExecution(port: number, workspaceId: string, sessio
         }, events: {
           control: defineRealtimeEvent(decode, value => publish('control', value)),
           pending: defineRealtimeEvent(decode, value => publish('pending', value)),
-          steer: defineRealtimeEvent(decode, value => {
-            for (const observer of [...current.observers]) {
-              try { observer.steer?.(value as ExecutionSteerReceiptDTO); }
-              catch (error) { observer.finish(error); }
-            }
-          }),
         },
       }).then(() => {
         const error = current.controller.signal.aborted ? undefined : new Error('Thread 执行观察流已结束');

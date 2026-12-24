@@ -1,3 +1,5 @@
+> Goal 接收的自然语言引导使用后继变更的 Thread 输入入口。显式暂停和清除仍由 Goal owner 提交。 [后继规范](../separate-thread-steering-from-message-queue/specs/workspace-persistent-tasks/spec.md)
+
 ## Context
 
 这次失败有两层，不能只改提示词。隔离工作区用 `backup-3 / gpt-6-luna` 验收，Goal 已运行且当时允许 steer，但测试走的是普通发送（`after_execution`）：受理约 0.19 秒，旧执行结束约 14.55 秒，用户消息进入模型约 16.01 秒。模型在约 23.17 秒口头答应暂停，没有调用工具，最终仍为 `active` 并再次自动开轮。对应封存选集已包含任务根；5 次 Responses 实际请求都没有对应 Goal 正文，而逻辑消息有。用户文本和 `manage_task` 定义确实已发出。原始证据位于 `out/tests/temp/2026/12/05/goal-natural-pause/artifacts/180517/`，以及该工作区的会话请求日志。

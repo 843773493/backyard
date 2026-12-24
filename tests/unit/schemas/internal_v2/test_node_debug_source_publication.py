@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from pathlib import PurePosixPath
 from typing import Literal
 
 import pytest
@@ -10,6 +11,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticSerializationError
 
 from app.agents.tools.debugging.payloads import _success
+from app.core.resource_uri import file_uri_child
 from app.schemas.internal_v2.node_debug import (
     NodeDebugBreakpointDTO,
     NodeDebugConfigurationDTO,
@@ -110,7 +112,7 @@ def test_state_construction_preserves_native_display_path(
 @pytest.mark.parametrize("field", ["script_path", "working_directory", "source_changed_paths",
                                  "breakpoints"])
 @pytest.mark.parametrize("native", NATIVE)
-@pytest.mark.parametrize("mode", ["python", "json", "json-text", "tool"])
+@pytest.mark.parametrize("mode", ["python", "json", "json-text"])
 def test_mutated_state_preserves_native_display_path(
     state: NodeDebugStateDTO, field: str, native: str, mode: Mode,
 ) -> None:
@@ -120,10 +122,7 @@ def test_mutated_state_preserves_native_display_path(
         damaged.breakpoints[0] = damaged.breakpoints[0].model_copy(update={"path": native})
     else:
         damaged = damaged.model_copy(update={field: [native] if field == "source_changed_paths" else native})
-    if mode == "tool":
-        published = _success("调试状态", damaged, tool_name="start_debugging")
-        assert native in published or native.replace("\\", "\\\\") in published
-    elif mode == "json-text":
+    if mode == "json-text":
         assert NodeDebugStateDTO.model_validate_json(damaged.model_dump_json()) == damaged
     else:
         payload = damaged.model_dump(mode=mode)
@@ -173,7 +172,10 @@ def test_mutated_frame_refuses_publication(
             # 工具复用同一 State 序列化入口，不能在模型响应里绕过检查。
             if container == "frame":
                 damaged.call_stack[0] = frame
-            _success("调用栈", damaged.model_copy(update={"status": "exited"}), tool_name="stop_debugging")
+            _success(
+                "调用栈", damaged.model_copy(update={"status": "exited"}), tool_name="stop_debugging",
+                file_uri=lambda path: file_uri_child(FILE.rsplit("/", 1)[0], *PurePosixPath(path).parts),
+            )
         elif mode == "json-text":
             published.model_dump_json()
         else:

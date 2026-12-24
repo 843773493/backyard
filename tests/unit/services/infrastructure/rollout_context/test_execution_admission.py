@@ -24,7 +24,6 @@ from app.domain.itemized.execution_admission import (
     internal_execution_request_preimage,
 )
 from app.domain.itemized.execution_queue import ExecutionQueueInput
-from app.domain.itemized.execution_steering import SteerConflictError
 from app.domain.itemized.hashing import content_hash, sha256_jcs
 from app.domain.itemized.identity.item_projection import (
     ItemProjectionIdentity,
@@ -126,19 +125,6 @@ def notice_turn_factory(saver: RolloutCheckpointSaver) -> Callable[[str], Execut
             SESSION_ID, thread_id=thread_id, execution_id=execution_id,
         )
     return accept
-
-
-def test_steer_rejects_accepted_turn_before_execution_starts(
-    saver: RolloutCheckpointSaver, notice_turn_factory: Callable[[str], ExecutionAdmission],
-) -> None:
-    admission = notice_turn_factory("not-started")
-    with pytest.raises(SteerConflictError, match="当前执行尚未开始"):
-        saver.accept_execution_steer(
-            SESSION_ID, admission.thread_id, execution_id=admission.execution_id,
-            operation_id="steer-not-started", message_id="msg-steer-not-started",
-            submission_hash=sha256_jcs("补充要求"), payload="补充要求", payload_kind="text",
-        )
-    assert saver.execution_steer_snapshot(SESSION_ID, admission.thread_id).pending == ()
 
 
 @pytest.mark.parametrize("timing", ["prior_before_acceptance", "prior_after_acceptance", "current_after_acceptance"])
@@ -399,18 +385,6 @@ def test_internal_admission_creates_turnless_execution_and_reuses_exact_identity
     )
 
     assert first == repeated == expected
-    with pytest.raises(SteerConflictError, match="目标执行不存在或不属于当前 Thread"):
-        saver.accept_execution_steer(
-            SESSION_ID, thread_id, execution_id="unknown-execution", operation_id="steer-unknown",
-            message_id="steer-unknown-message", submission_hash=sha256_jcs("补充要求"),
-            payload="补充要求", payload_kind="text",
-        )
-    with pytest.raises(SteerConflictError, match="没有已准入的任务 Turn"):
-        saver.accept_execution_steer(
-            SESSION_ID, thread_id, execution_id=first.execution_id, operation_id="steer-turnless",
-            message_id="steer-turnless-message", submission_hash=sha256_jcs("补充要求"),
-            payload="补充要求", payload_kind="text",
-        )
     assert asdict(first) == {
         "session_id": SESSION_ID, "thread_id": thread_id,
         "execution_id": expected.execution_id, "job_id": expected.job_id,

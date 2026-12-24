@@ -70,10 +70,8 @@ def create_connections_tool(context: CustomToolFactoryContext) -> BaseTool:
                     operation_id=context.invocation_context.require_operation_id(f"mcp_{request.operation}"),
                     server_id=request.server_id, action=request.operation,
                 ))
-            # TODO(5.6/8.1)：授权 UI 需消费该精确工作区／操作入口；此处不伪造页面。
             result: dict[str, object] = {
                 "authorization_layer": "server", "operation": operation.model_dump(mode="json"),
-                "management_path": service.operation_path(operation),
             }
             if isinstance(request, (ConnectServer, ConnectionStatus)) and request.continuation is not None:
                 if operation.action != "connect":

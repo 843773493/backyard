@@ -1,3 +1,5 @@
+> 成员对话的引导采用统一 Thread 输入合同。工作项取消继续引用原任务身份。 [现行团队交互](../separate-thread-steering-from-message-queue/specs/session-team-control/spec.md)
+
 ## Why
 
 用户可以 fork 并打开子 Thread 继续对话，但已有 Thread 无法加入或退出团队。Thread 按创建时间排列，难以找到最近处理任务的成员。团队面板还需要用实际运行状态支持执行控制，并给工作区计划留出清楚的边界。

@@ -206,6 +206,7 @@ def _project_tool_history(
     messages: Sequence[BaseMessage],
     *,
     deadline: float | None = None,
+    image_input: bool = False,
 ) -> list[BaseMessage]:
     """按一次连续模型回合投影工具历史，隔离跨 job 的未完成调用。
 
@@ -307,7 +308,7 @@ def _project_tool_history(
             if call_id not in pending_tool_call_ids:
                 orphaned_tool_results.append((call_id, index))
                 continue
-            projected_messages.append(_portable_tool_result_message(message))
+            projected_messages.append(_portable_tool_result_message(message, image_input=image_input))
             pending_tool_call_ids.remove(call_id)
             completed_tool_call_ids.add(call_id)
             if not pending_tool_call_ids:
@@ -343,10 +344,10 @@ def _project_tool_history(
     return projected_messages
 
 
-def _portable_tool_result_message(message: ToolMessage) -> ToolMessage:
+def _portable_tool_result_message(message: ToolMessage, *, image_input: bool) -> ToolMessage:
     """与 sealed native request 共用同一工具媒体投影，不另拼正文。"""
     raw_path = (message.additional_kwargs or {}).get("read_file_path")
     content = project_responses_tool_content(
-        message.content, path=raw_path if isinstance(raw_path, str) else None,
+        message.content, path=raw_path if isinstance(raw_path, str) else None, image_input=image_input,
     )
     return message if content is message.content else message.model_copy(update={"content": content})

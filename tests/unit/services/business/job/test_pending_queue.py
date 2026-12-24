@@ -3,19 +3,15 @@ import pytest
 from app.services.business.job.pending_queue import JobPendingQueue, QueueEntry
 
 
-def test_queue_is_strict_fifo_and_tail_policy_update_preserves_order() -> None:
+def test_queue_is_strict_fifo() -> None:
     queue = JobPendingQueue()
     first = queue.append("session", "job_1", "after_execution", thread_id="thread", enqueue_sequence=10)
-    second = queue.append("session", "job_2", "after_execution_interrupt", thread_id="thread", enqueue_sequence=14)
+    second = queue.append("session", "job_2", "after_execution", thread_id="thread", enqueue_sequence=14)
 
     assert first.enqueue_sequence == 10
     assert second.enqueue_sequence == 14
     assert queue.queued_job_ids("session") == ("job_1", "job_2")
 
-    updated = queue.update_policy("session", "job_2", "after_execution")
-
-    assert updated.queue_dispatch_policy == "after_execution"
-    assert queue.queued_job_ids("session") == ("job_1", "job_2")
     assert queue.peek_head("session", "thread") is first
 
 
@@ -32,11 +28,11 @@ def test_remove_head_makes_successor_the_new_head() -> None:
 
 def test_restore_preserves_authoritative_order_and_acceptance_identity() -> None:
     queue = JobPendingQueue()
-    queue.restore("session", [QueueEntry("job_2", "thread", 2, "after_execution_interrupt"),
+    queue.restore("session", [QueueEntry("job_2", "thread", 2, "after_execution"),
                               QueueEntry("job_1", "thread", 1, "after_execution")])
     assert queue.queued_job_ids("session", "thread") == ("job_2", "job_1")
     assert queue.peek_head("session", "thread").enqueue_sequence == 2
-    assert queue.peek_head("session", "thread").queue_dispatch_policy == "after_execution_interrupt"
+    assert queue.peek_head("session", "thread").queue_dispatch_policy == "after_execution"
 
 
 def test_restore_only_restores_still_queued_messages() -> None:
@@ -86,19 +82,6 @@ def test_clear_is_idempotent_and_reusable_session_keeps_admission_cursor() -> No
     assert entry.enqueue_sequence == 19
     assert entry.waiting_reason is None
     assert queue.snapshot_version("session") == 0
-
-
-def test_policy_update_keeps_positional_reason_semantics() -> None:
-    """改策略不改位置：队首保持无位置理由，非队首标注「等待队首」。"""
-    queue = JobPendingQueue()
-    head = queue.append("session", "job_head", "after_execution", thread_id="thread", enqueue_sequence=3)
-    tail = queue.append("session", "job_tail", "after_execution", thread_id="thread", enqueue_sequence=8)
-
-    assert queue.update_policy("session", "job_head", "after_execution_interrupt") is head
-    assert head.waiting_reason is None
-    assert queue.update_policy("session", "job_tail", "after_execution_interrupt") is tail
-    assert tail.waiting_reason == "等待队首"
-    assert queue.peek_head("session", "thread") is head
 
 
 def test_admission_cursor_may_have_gaps_but_same_thread_may_not_move_backwards() -> None:

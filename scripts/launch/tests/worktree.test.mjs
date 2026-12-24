@@ -252,12 +252,16 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
   const source = commit("声明版本");
   writeFileSync(path.join(root, "notes.txt"), "同版本的另一提交\n");
   const differentSource = commit("另一来源");
+  writeFileSync(path.join(root, "notes.txt"), "同版本但未经核验的提交\n");
+  const unverifiedSource = commit("未核验来源");
   writeFileSync(declaration, schema(36));
   const missing = commit("提升版本但缺少转换");
   const registry = path.join(root, "configs/maintenance.py");
   writeFileSync(registry, [
     'SOURCE = "' + source + '"',
-    'MIGRATIONS: Annotated[dict, "backyard.migrations:test.schema", "backyard.plan:fixture", "backyard.source:SOURCE"] = {(35, 36): upgrade}',
+    'SECOND_SOURCE = "' + differentSource + '"',
+    'MIGRATIONS: Annotated[dict, "backyard.migrations:test.schema", "backyard.plan:fixture",',
+    '    "backyard.source:SOURCE", "backyard.source:SECOND_SOURCE"] = {(35, 36): upgrade}',
     "",
   ].join("\n"));
   const registered = commit("登记转换");
@@ -283,6 +287,10 @@ test("release 比较两个 Git ref 时直接读取版本声明和维护登记", 
     fixed_migrations: [{ plan: "fixture", matches_source_ref: true }],
   });
   expect(await compare(differentSource, registered)).toMatchObject({
+    status: "fixed-maintenance-review",
+    fixed_migrations: [{ plan: "fixture", source_commits: [source, differentSource], matches_source_ref: true }],
+  });
+  expect(await compare(unverifiedSource, registered)).toMatchObject({
     status: "fixed-maintenance-source-mismatch", registered_path: null,
     fixed_migrations: [{ plan: "fixture", matches_source_ref: false }],
   });

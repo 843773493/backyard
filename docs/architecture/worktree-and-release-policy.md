@@ -134,7 +134,7 @@ bun run release:policy record <published-sha> --accepted-by-user --evidence='<�
 
 版本标记使用 owner 运行时消费的 `Annotated[int, "backyard.version:<稳定 ID>"]`。已有有序 SQLite 迁移清单直接标记原元组，版本取其长度。检查会指出旧步骤的变动，包括原顺序中的 SQL 文件和同文件回调。`registered_path` 只用于原有序清单，表示源码步骤覆盖，执行仍需原预检。`backyard.contract-files:` 接受声明目录下的模式，前缀 `/` 表示仓库相对路径，`*` 可以匹配子目录。客户端标记放在实际使用的导出整数字面量前。
 
-显式转换从实际导入或定义的函数上的 `# backyard.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "backyard.migrations:<契约 ID>"]` 映射读取。`backyard.plan:` 标识所属维护方案，`backyard.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `backyard.source:` 引用现有 SHA 常量。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
+显式转换从实际导入或定义的函数上的 `# backyard.migrations:<契约 ID>:<来源版>:<目标版>`，或已被维护代码消费的 `Annotated[..., "backyard.migrations:<契约 ID>"]` 映射读取。`backyard.plan:` 标识所属维护方案，`backyard.artifact:` 可标识 JSONC 文档、SQLite 配置快照等独立资产。仅在固定提交确实具有该输入版本时用 `backyard.source:` 引用现有 SHA 常量。同一转换经核验适用于多个固定提交时，可逐条声明 `backyard.source:`，仍登记一条转换。逐项列出的 `fixed_migrations` 供原方案预检，报告不会跨方案拼接版本路径。新增版本或迁移登记时只改所属 owner 或维护入口。
 
 正式 package 和本地 release 安装入口都检查固定来源、SHA、子模块及脏状态，release 不接受开发 `.env` / `_local.jsonc`。CI 从本次明确 checkout 的 HEAD 创建同样的 release 树，在其中安装和构建并上传其产物；Electron 源码测试显式传 `--development`。创建 release 候选后仍需用户验收和发布。部署账户通过已安装的 `bkyd` 和标准 Home 管理 installed 服务。
 

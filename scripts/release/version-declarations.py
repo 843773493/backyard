@@ -126,19 +126,24 @@ def _version(value: ast.expr, metadata: list[str], symbols: dict, location: str,
 def _fixed_steps(tag: str, value: ast.expr, metadata: list[str], symbols: dict, location: str, file: str):
     contract, *single_edge = tag.removeprefix(MIGRATIONS).split(":")
     plan = _metadata(metadata, PLAN)
-    source_symbol = _metadata(metadata, SOURCE)
+    source_symbols = [item[len(SOURCE):] for item in metadata if item.startswith(SOURCE)]
     artifact = _metadata(metadata, ARTIFACT)
-    if source_symbol and source_symbol not in symbols:
-        raise ValueError(f"{location} 找不到维护方案来源常量：{source_symbol}")
-    source_commit = ast.literal_eval(symbols[source_symbol]) if source_symbol else None
+    source_commits = []
+    for source_symbol in source_symbols:
+        if source_symbol not in symbols:
+            raise ValueError(f"{location} 找不到维护方案来源常量：{source_symbol}")
+        commit = ast.literal_eval(symbols[source_symbol])
+        if not isinstance(commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", commit):
+            raise ValueError(f"{location} 维护方案来源须引用完整提交 SHA")
+        if commit in source_commits:
+            raise ValueError(f"{location} 重复登记维护方案来源：{commit}")
+        source_commits.append(commit)
     # 由原 owner 启动时直接调用的转换可以只登记版本边和实现。
     direct_handler = isinstance(value, ast.Name) and isinstance(
         symbols.get(value.id), (ast.FunctionDef, ast.AsyncFunctionDef),
     )
-    if not plan and (not single_edge or not direct_handler or source_symbol or artifact):
+    if not plan and (not single_edge or not direct_handler or source_commits or artifact):
         raise ValueError(f"{location} 显式转换缺少维护方案")
-    if source_symbol and (not isinstance(source_commit, str) or not re.fullmatch(r"[a-f0-9]{40,64}", source_commit)):
-        raise ValueError(f"{location} 维护方案来源须引用完整提交 SHA")
     if single_edge:
         steps = [(tuple(map(int, single_edge)), value)]
     elif isinstance(value, ast.Dict):
@@ -152,10 +157,14 @@ def _fixed_steps(tag: str, value: ast.expr, metadata: list[str], symbols: dict, 
         if edge[0] == edge[1] and not (plan and artifact):
             raise ValueError(f"{location} 同版维护须登记所属方案及资产")
         start, end = edge
-        yield contract, (plan or "", artifact or "", start, end), {
-            "from": start, "to": end, "plan": plan, "artifact": artifact, "source_commit": source_commit,
+        info = {
+            "from": start, "to": end, "plan": plan, "artifact": artifact,
+            "source_commit": source_commits[0] if source_commits else None,
             "handler": ast.unparse(handler), "declared_in": file,
         }
+        if len(source_commits) > 1:
+            info["source_commits"] = source_commits
+        yield contract, (plan or "", artifact or "", start, end), info
 
 
 def _read(files: dict[str, str]):
@@ -227,7 +236,8 @@ def compare(before: dict[str, str], after: dict[str, str], changed_files: list[s
             if left != right or changed.intersection(right.sql_files)
         ] if old and new else []
         fixed = [
-            {**step, "matches_source_ref": step["source_commit"] == source_commit if step["source_commit"] else None}
+            {**step, "matches_source_ref": source_commit in step.get("source_commits", [step["source_commit"]])
+             if step["source_commit"] else None}
             for _, step in sorted(current.items())
         ]
         status, path = _status(old, new, files, modified_steps, fixed)

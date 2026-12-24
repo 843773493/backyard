@@ -17,6 +17,7 @@
 - 固定实验来源的显式离线目标为 catalog v12、control v20、rollout v28 和 Trace SQLite v3。缺少到当前结构的完整链时，显式预检报告不兼容，普通启动可保留不兼容工作区的原件并让该 Workspace 拒绝就绪。固定来源的显式离线转换及原备份恢复仍由原入口提供。
 - 受支持且无需取舍的迁移由生命周期自动触发，显式命令保留预检、选择及恢复用途；两者复用原资源 owner 的写入与并发合同，不维护两套实现。
 - Rollout v40／v41／v42／v43／v82／v84 首次历史访问由原 owner 持 Thread 独占锁调用本模块，在单一候选上合并既有转换步骤。显式会话命名、提示和 `--rollout-storage` 沿各原计划执行；已经开始的工作区迁移由启动入口按原记录收尾。
+- 从 Insiders 1.0.11／1.0.12 升级时，原 `.rollout-storage-v84-migration.json` 在原锁内按冻结目标和原恢复方向结算。确认为 v84 后再用独立的 v85 回执升级；原回执和备份保留。1.0.13 沿用旧文件名写入的 v85 候选按原回执结算。
 - 缺少来源证据或发现冲突时明确失败；不猜测来源、不静默择一。
 - `session_history --queue-dispatch` 仅处理用户明确授权的 dev control v20／rollout v34，复用本模块的 ownership、备份、候选和 CAS 发布；使用独立的原格式 journal，避免覆盖更早的历史转换回执。它不接入自动启动迁移，`--restore` 沿同一入口恢复。
 - `session_history --thread-selection` 处理已核验的 dev catalog v13 和 control v22 主 Thread 来源。先生成并校验控制库候选，再发布移除 Session 选择字段后的 catalog。复用原维护入口的停写、备份、发布和恢复。

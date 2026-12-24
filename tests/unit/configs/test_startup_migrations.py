@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from app.core.config_migration_guard import config_migration_marker
+from app.core.config_migration_guard import (
+    ROLLOUT_V84_MIGRATION_JOURNAL,
+)
 from app.core.config_sources import config_revision
 from app.core.session_catalog_components import build_session_catalog_components
 from app.core.session_catalog_store import SessionCatalogStore
@@ -505,14 +507,20 @@ def test_initialize_accepts_current_rollout_without_migration(
     assert index.read_bytes() == before and startup_home.is_dir()
 
 
-@pytest.mark.parametrize(("scope", "target", "published"), [
-    ("thread", 84, False), ("thread", 84, True), ("workspace", 84, False),
-    ("workspace", 84, True),
-    ("thread", ROLLOUT_SCHEMA_VERSION, False), ("workspace", ROLLOUT_SCHEMA_VERSION, False),
-    ("workspace", ROLLOUT_SCHEMA_VERSION, True),
+@pytest.mark.parametrize(("scope", "target", "phase", "legacy"), [
+    ("thread", 84, "prepared", False), ("workspace", 84, "prepared", False),
+    ("workspace", 84, "completed", False),
+    ("thread", 84, "prepared", True), ("thread", 84, "completed", True),
+    ("workspace", 84, "prepared", True), ("workspace", 84, "completed", True),
+    ("workspace", 84, "restoring", True),
+    ("thread", ROLLOUT_SCHEMA_VERSION, "applying", True),
+    ("workspace", ROLLOUT_SCHEMA_VERSION, "applying", True),
+    ("thread", ROLLOUT_SCHEMA_VERSION, "prepared", False),
+    ("workspace", ROLLOUT_SCHEMA_VERSION, "prepared", False),
+    ("workspace", ROLLOUT_SCHEMA_VERSION, "completed", False),
 ])
 def test_frozen_rollout_target_is_verified_before_resuming(
-    tmp_path: Path, startup_home: Path, scope: str, target: int, published: bool,
+    tmp_path: Path, startup_home: Path, scope: str, target: int, phase: str, legacy: bool,
 ) -> None:
     workspace = tmp_path / "workspace"
     sessions = workspace / ".bkyd/sessions"
@@ -534,14 +542,18 @@ def test_frozen_rollout_target_is_verified_before_resuming(
             upgrade_to_current(candidate, jsonl=jsonl)
 
     journal_dir = index.parent if scope == "thread" else workspace / ".bkyd"
-    journal_path = journal_dir / ROLLOUT_STORAGE_JOURNAL
+    journal_path = journal_dir / (ROLLOUT_V84_MIGRATION_JOURNAL if legacy else ROLLOUT_STORAGE_JOURNAL)
     plan = session_history.SessionHistoryPlan(workspace, ((index, convert),), (), source_commit)
     journal = session_history._prepare(plan, ROLLOUT_STORAGE_JOURNAL)
     if scope == "thread":
         journal["guards"] = []
     journal_path.write_text(json.dumps(journal), encoding="utf-8")
-    if published:
+    if phase != "prepared":
         publisher._publish(journal_path, journal, {}, restore=False)
+        if phase != "completed":
+            # 索引已切换，模拟最终发布回执或回退尚未落盘。
+            journal["state"] = phase
+            journal_path.write_text(json.dumps(journal), encoding="utf-8")
     asset, = journal["assets"]
     files = (index, jsonl, journal_path, Path(asset["before"]), Path(asset["after"]))
     frozen = {path: path.read_bytes() for path in files}
@@ -556,13 +568,19 @@ def test_frozen_rollout_target_is_verified_before_resuming(
         if scope == "thread":
             with storage.read_connection(session_id, thread_id):
                 pass
+        elif legacy and journal["state"] != "completed":
+            report = prepare_startup_migrations(
+                backyard_home=startup_home, project_root=Path.cwd(), gateway_root=startup_home / "state/gateway",
+                workspaces=(workspace,), preview=False,
+            )
+            assert report["rollout_storage_v84"]["state"] == "completed"
         else:
             result = migrate_session_history(workspace, rollout_storage=True)
             assert result is not None and result["state"] == "completed"
 
-    if target == 84:
+    if target == 84 and not legacy:
         frozen_target_error = "冻结的 Rollout v84 候选.*保留原件"
-        if scope == "workspace" and published:
+        if scope == "workspace" and phase == "completed":
             preview()
         else:
             with pytest.raises(UnsupportedHistorySchemaError, match=frozen_target_error):
@@ -570,28 +588,32 @@ def test_frozen_rollout_target_is_verified_before_resuming(
         with pytest.raises(UnsupportedHistorySchemaError, match=frozen_target_error):
             resume()
         assert {path: path.read_bytes() for path in files} == frozen
-        if scope == "thread" and published:
-            # 模拟旧版已经归档完成回执，v84 仍须按真实来源版本裁决。
-            config_migration_marker(index).unlink()
-            journal_path.rename(Path(journal["backup_root"]) / journal_path.name)
-            preview()
-            resume()
-            with storage.read_connection(session_id, thread_id) as connection:
-                assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
-            assert jsonl.read_bytes() == frozen[jsonl]
         if scope == "workspace":
             restored = migrate_session_history(workspace, rollout_storage=True, restore=True)
             assert restored is not None and restored["state"] == "restored"
             assert index.read_bytes() == frozen[Path(asset["before"])]
             with pytest.raises(ValueError, match="已显式回退"):
                 resume()
+    elif phase == "restoring":
+        preview()
+        with pytest.raises(RuntimeError, match="已完成原回退"):
+            resume()
+        assert json.loads(journal_path.read_bytes())["state"] == "restored"
+        assert index.read_bytes() == frozen[Path(asset["before"])]
+        assert jsonl.read_bytes() == frozen[jsonl]
+        with pytest.raises(RuntimeError, match="已显式回退"):
+            resume()
     else:
         preview()
         resume()
-        if published:
+        if legacy:
+            receipt = Path(journal["backup_root"]) / journal_path.name if scope == "thread" else journal_path
+            assert json.loads(receipt.read_bytes())["state"] == "completed"
+            assert Path(asset["after"]).read_bytes() == frozen[Path(asset["after"])]
+        elif phase == "completed":
             assert {path: path.read_bytes() for path in files} == frozen
         with storage.read_connection(session_id, thread_id) as connection:
-            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (target,)
+            assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (ROLLOUT_SCHEMA_VERSION,)
         assert Path(asset["before"]).read_bytes() == frozen[Path(asset["before"])]
         assert jsonl.read_bytes() == frozen[jsonl]
 

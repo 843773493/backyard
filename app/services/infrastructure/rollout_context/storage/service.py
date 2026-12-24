@@ -15,7 +15,10 @@ from contextlib import AbstractContextManager, asynccontextmanager, contextmanag
 from pathlib import Path
 from typing import Protocol
 
-from app.core.config_migration_guard import ROLLOUT_V84_MIGRATION_JOURNAL
+from app.core.config_migration_guard import (
+    ROLLOUT_V84_MIGRATION_JOURNAL,
+    ROLLOUT_V85_MIGRATION_JOURNAL,
+)
 from app.core.path_utils import get_session_path_resolver
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -240,7 +243,7 @@ class RolloutStorage(
         )
         if not read_only:
             try:
-                pending = self._thread_rollout_journal(index_path).exists() or self._deferred_rollout_version(connection)
+                pending = self._has_thread_rollout_journal(index_path) or self._deferred_rollout_version(connection) is not None
             except BaseException:
                 connection.close()
                 raise
@@ -263,8 +266,8 @@ class RolloutStorage(
         return None
 
     @staticmethod
-    def _thread_rollout_journal(index: Path) -> Path:
-        return index.with_name(ROLLOUT_V84_MIGRATION_JOURNAL)
+    def _has_thread_rollout_journal(index: Path) -> bool:
+        return any(index.with_name(name).exists() for name in (ROLLOUT_V84_MIGRATION_JOURNAL, ROLLOUT_V85_MIGRATION_JOURNAL))
 
     def _upgrade_thread_rollout(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> None:
         # 只在旧库首次实际使用时加载维护入口；独占锁内由原计划复核版本和 owner。
@@ -285,7 +288,7 @@ class RolloutStorage(
             with self._connect(
                 thread_id, checkpoint_ns, session_id=session_id, read_only=True,
             ) as connection:
-                return self._thread_rollout_journal(index).exists() or self._deferred_rollout_version(connection) is not None
+                return self._has_thread_rollout_journal(index) or self._deferred_rollout_version(connection) is not None
 
     def thread_rollout_upgrade_pending(self, session_id: str, thread_id: str, checkpoint_ns: str = "") -> bool:
         lock = self.read_lock(session_id, thread_id, checkpoint_ns)

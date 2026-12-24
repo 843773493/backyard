@@ -36,7 +36,7 @@ migrations/
 ├── v81_sqlite_to_v82_sqlite.{py,sql}  迁入冻结 Fork 工具结果、后台投递批次与 Item 时间索引
 ├── v82_sqlite_to_v83_sqlite.{py,sql}  从 canonical 工具结果补齐独立产物定位
 ├── v83_sqlite_to_v84_sqlite.{py,sql}  按登记从旧文件导入冻结 detail 原字节
-├── v84_sqlite_to_v85_sqlite.{py,sql}  转换 Insiders 1.0.12 已结算的投递历史
+├── v84_sqlite_to_v85_sqlite.{py,sql}  转换 Insiders 1.0.11／1.0.12 已结算的投递历史
 ├── assembly/         请求引用、共享内容、计划与工具快照
 ├── checkpoint/       通道值与消息版本
 ├── context_sources/  来源控制状态、版本与索引

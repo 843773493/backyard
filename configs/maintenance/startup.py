@@ -54,6 +54,7 @@ from configs.maintenance.session_history import (
     REPLAY_HEADER_INDEX_JOURNAL,
     REQUEST_BUDGET_INDEX_JOURNAL,
     ROLLOUT_STORAGE_JOURNAL,
+    ROLLOUT_V84_MIGRATION_JOURNAL,
     SESSION_ARCHIVE_JOURNAL,
     SESSION_NAMING_JOURNAL,
     THREAD_COLLABORATION_JOURNAL,
@@ -181,6 +182,7 @@ def prepare_startup_migrations(
         "thread_notices": THREAD_NOTICES_JOURNAL,
         "legacy_rollout_manifests": LEGACY_ROLLOUT_MANIFESTS_JOURNAL,
         "legacy_rollout_storage": LEGACY_ROLLOUT_STORAGE_JOURNAL,
+        "rollout_storage_v84": ROLLOUT_V84_MIGRATION_JOURNAL,
         "rollout_storage": ROLLOUT_STORAGE_JOURNAL,
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
@@ -209,8 +211,9 @@ def prepare_startup_migrations(
         state = _journal_state(root / ".bkyd" / SESSION_ARCHIVE_JOURNAL)
         index_states = {key: _journal_state(root / ".bkyd" / journal) for key, journal in history_journals.items()}
         try:
-            if index_states["rollout_storage"] not in {None, "completed"}:
-                validate_frozen_rollout_storage_target(root / ".bkyd" / ROLLOUT_STORAGE_JOURNAL)
+            for key in ("rollout_storage_v84", "rollout_storage"):
+                if index_states[key] not in {None, "completed"}:
+                    validate_frozen_rollout_storage_target(root / ".bkyd" / history_journals[key])
             sql_upgrade = _sqlite_upgrade(root / ".bkyd/state/workspace.sqlite", _WORKSPACE_MIGRATIONS)
             archive_upgrade = state in {None, "completed"} and preview_session_archive(root) is not None
             copy_upgrade = index_states["workspace_copy"] in {None, "completed"} and (
@@ -312,7 +315,7 @@ def prepare_startup_migrations(
     index_reports: dict[str, list[dict[str, object]]] = {key: [] for key in history_journals}
     for key, roots_to_recover in index_recoveries.items():
         for root in roots_to_recover:
-            migration = "rollout_storage" if key == "legacy_rollout_storage" else key
+            migration = "rollout_storage" if key in {"legacy_rollout_storage", "rollout_storage_v84"} else key
             report = migrate_session_history(root, **{migration: True})
             if report is not None:
                 if report["state"] == "restored":

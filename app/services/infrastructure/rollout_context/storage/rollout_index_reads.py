@@ -126,7 +126,7 @@ class RolloutIndexMixin:
                 self._host._require_current_rollout_format(connection)
                 deferred = self._host._deferred_rollout_version(connection)
                 if not stable_metadata and self._host.fork_paths.source_snapshot(session_id) is None and (
-                    deferred is not None or self._host._thread_rollout_journal(index_path).exists()
+                    deferred is not None or self._host._has_thread_rollout_journal(index_path)
                 ):
                     raise DeferredRolloutUpgrade
                 if deferred is not None and stable_metadata:
@@ -313,7 +313,7 @@ class RolloutIndexMixin:
             ) as connection:
                 index = self._host.index_path(session_id, checkpoint_ns, thread_id=thread_id)
                 if self._host.fork_paths.source_snapshot(session_id) is not None or not (
-                    self._host._thread_rollout_journal(index).exists() or self._host._deferred_rollout_version(connection)
+                    self._host._has_thread_rollout_journal(index) or self._host._deferred_rollout_version(connection)
                 ):
                     yield connection
                     return

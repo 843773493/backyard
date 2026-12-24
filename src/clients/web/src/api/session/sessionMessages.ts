@@ -18,7 +18,7 @@ import type { TraceEvent } from "../../types/backend";
 import { HttpRequestError } from "../http";
 import {
   acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission, releaseMessageSubmission,
-  requireFrozenComposerDelivery,
+  requestForFrozenSubmission,
   type FrozenMessageSubmission, type MessageSubmissionOwner,
 } from "../../state/messageSubmissions/storage";
 import type { MessageSubmissionResultDTO as GeneratedSubmissionResult } from "../../types/protocol_generated/backyard/workspace/v2/public";
@@ -373,9 +373,15 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
   activeMessageSubmissions.set(key, (activeMessageSubmissions.get(key) ?? 0) + 1);
   try {
     let accepted: ComposerInputAccepted;
+    let attemptedSend = false;
     try {
-      requireFrozenComposerDelivery(request);
-      accepted = await sendMessage(port, owner.sessionId, request, owner.workspaceKey, owner.threadId);
+      const outgoing = requestForFrozenSubmission(request);
+      const recovered = outgoing !== request ? (await queryMessageSubmission(port, owner, request.operation_id)).accepted : null;
+      if (recovered) accepted = recovered;
+      else {
+        attemptedSend = true;
+        accepted = await sendMessage(port, owner.sessionId, outgoing, owner.workspaceKey, owner.threadId);
+      }
     } catch (error) {
       let result: ComposerInputAccepted | null;
       try {
@@ -384,7 +390,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
         throw new MessageSubmissionUnknownError(request.operation_id, queryError);
       }
       if (result) accepted = result;
-      else if (error instanceof HttpRequestError && error.status === 409
+      else if (attemptedSend && error instanceof HttpRequestError && error.status === 409
         && error.detail && typeof error.detail === "object" && "code" in error.detail
         && error.detail.code === "thread_selection_changed") {
         try {
@@ -394,7 +400,7 @@ export async function submitFrozenMessage(port: number, record: FrozenMessageSub
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }
         throw new ThreadSelectionChangedError(error.message, { cause: error });
       }
-      else if (error instanceof HttpRequestError && [400, 422].includes(error.status)) {
+      else if (attemptedSend && error instanceof HttpRequestError && [400, 422].includes(error.status)) {
         // 消息入口在准入前拒绝且原身份查询未接收，才允许用户编辑为新操作。
         try { await rejectMessageSubmission(record, error.message); }
         catch (storageError) { throw new MessageSubmissionUnknownError(request.operation_id, storageError); }

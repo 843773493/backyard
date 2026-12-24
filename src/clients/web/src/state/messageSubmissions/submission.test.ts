@@ -120,22 +120,19 @@ test("响应丢失按原身份查询并交接，不产生第二个POST", async (
   expect(await loadMessageSubmissions(owner)).toEqual([]);
 });
 
-test.each(["after_execution", "after_execution_interrupt", "supplement"])(
+test.each(["after_execution_interrupt", "supplement"])(
   "旧冻结投递 %s 在刷新和手动重试时只查原回执，未知时完整保留", async strategy => {
     const { run: { delivery: _delivery, ...run }, ...request } = input();
     const old = { owner, createdAt: new Date().toISOString(), state: "unconfirmed",
       request: { ...request, run: { ...run, queue_dispatch_policy: strategy } } };
     await updateBrowserView(messageSubmissionKey(owner), () => [old]);
-    let confirmed = false;
     const receiptPath = `/message-submissions/${encodeURIComponent(request.operation_id)}`;
-    const accepted = { ...receipt(request.operation_id), delivery: "after_execution", disposition: "queued" };
     const methods: string[] = [];
     installSessionApiFetchMock(({ method, path }) => {
       methods.push(method);
       expect(method).toBe("GET");
       expect(path.endsWith(receiptPath)).toBe(true);
-      return confirmed ? response({ session_id: owner.sessionId, thread_id: owner.threadId,
-        operation_id: request.operation_id, status: "accepted", accepted }) : unknown(request.operation_id);
+      return unknown(request.operation_id);
     });
 
     await reconcileMessageSubmissions(PORT, owner);
@@ -143,14 +140,29 @@ test.each(["after_execution", "after_execution_interrupt", "supplement"])(
     await expect(submitFrozenMessage(PORT, reopened!)).rejects.toThrow("原提交的投递格式不可用");
     expect(await loadMessageSubmissions(owner)).toEqual([old]);
     expect(methods).toEqual(["GET", "GET"]);
-    if (strategy === "after_execution") {
-      confirmed = true;
-      await expect(submitFrozenMessage(PORT, reopened!)).resolves.toEqual(accepted);
-      expect(await loadMessageSubmissions(owner)).toEqual([]);
-      expect(methods).toEqual(["GET", "GET", "GET"]);
-    }
   },
 );
+
+test.each([false, true])("旧普通发送先查询原操作，仅未知时用等价入参重试（已接收 %s）", async alreadyReceived => {
+  const { run: { delivery: _delivery, ...run }, ...request } = input();
+  const old = { owner, createdAt: new Date().toISOString(), state: "unconfirmed",
+    request: { ...request, run: { ...run, queue_dispatch_policy: "after_execution" } } };
+  await updateBrowserView(messageSubmissionKey(owner), () => [old]);
+  const accepted = { ...receipt(request.operation_id), delivery: "after_execution", disposition: "opened" };
+  const methods: string[] = [];
+  installSessionApiFetchMock(async ({ method, init }) => {
+    methods.push(method);
+    if (method === "GET") return alreadyReceived ? response({ session_id: owner.sessionId, thread_id: owner.threadId,
+      operation_id: request.operation_id, status: "accepted", accepted }) : unknown(request.operation_id);
+    expect(JSON.parse(String(init?.body))).toEqual({ ...request, run: { ...run, delivery: "after_execution" } });
+    expect(await loadMessageSubmissions(owner)).toEqual([old]);
+    return response(accepted);
+  });
+  const [reopened] = await loadMessageSubmissions(owner);
+  await expect(submitFrozenMessage(PORT, reopened!)).resolves.toEqual(accepted);
+  expect(methods).toEqual(alreadyReceived ? ["GET"] : ["GET", "POST"]);
+  expect(await loadMessageSubmissions(owner)).toEqual([]);
+});
 
 test("编辑明确失败的旧冻结提交时保留原操作和附件", async () => {
   const { run: { delivery: _delivery, ...run }, ...request } = input();

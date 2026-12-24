@@ -13,6 +13,7 @@ from app.services.infrastructure.rollout_context.storage.rollout_schema_introspe
 )
 
 ROLLOUT_V84_SOURCE_COMMIT = "916e6993a7ab57dc4b5aceb3e764d6f547b1f37f"
+_ROLLOUT_V84_INSIDERS_1_0_11 = "8509a4c87068d103ad97cfc814edc5d48f7e5209"
 
 
 def require_settled_legacy_thread_inputs(connection: sqlite3.Connection, *, jsonl: Path) -> None:
@@ -31,6 +32,7 @@ def require_settled_legacy_thread_inputs(connection: sqlite3.Connection, *, json
 
 # backyard.migrations:rollout.schema:84:85
 # backyard.plan:rollout-storage
+# backyard.source:_ROLLOUT_V84_INSIDERS_1_0_11
 # backyard.source:ROLLOUT_V84_SOURCE_COMMIT
 def upgrade_rollout_v84(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     connection.execute("BEGIN IMMEDIATE")

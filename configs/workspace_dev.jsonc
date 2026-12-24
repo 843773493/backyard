@@ -81,7 +81,7 @@
               },
               {
                 "provider_id": "backup_3",
-                "model_id": "deepseek-v4.1-flash-1017"
+                "model_id": "deepseek-flash"
               },
               {
                 "provider_id": "DeepSeek-V4.1-Flash",
@@ -128,9 +128,9 @@
                 "model": "gpt-6-luna",
                 "config_ref": "#/profiles/model.backup_3.default"
               },
-              "deepseek-v4.1-flash-1017": {
-                "model": "deepseek-v4.1-flash-1017",
-                "config_ref": "#/profiles/model.backup_3.deepseek-v4.1-flash-1017"
+              "deepseek-flash": {
+                "model": "deepseek-flash",
+                "config_ref": "#/profiles/model.backup_3.deepseek-flash"
               }
             },
             "config_ref": "#/profiles/provider.backup_3"
@@ -409,7 +409,7 @@
         }
       }
     },
-    "model.backup_3.deepseek-v4.1-flash-1017": {
+    "model.backup_3.deepseek-flash": {
       "extends": "context:provider/backup_3",
       "settings": {
         "model_options": {

@@ -85,10 +85,10 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     new_api = providers["backup_3"]
     assert {model_id: node["model"] for model_id, node in new_api["models"].items()} == {
         "default": "gpt-6-luna",
-        "deepseek-v4.1-flash-1017": "deepseek-v4.1-flash-1017",
+        "deepseek-flash": "deepseek-flash",
     }
     luna = workspace_graph.resolve_model("backup_3", "default").settings["model_options"]
-    deepseek = workspace_graph.resolve_model("backup_3", "deepseek-v4.1-flash-1017").settings["model_options"]
+    deepseek = workspace_graph.resolve_model("backup_3", "deepseek-flash").settings["model_options"]
     assert luna["endpoint"] == deepseek["endpoint"]
     assert luna["api_mode"]["protocol"] == "responses"
     assert luna["api_key"] == "${CCTQ_API_KEY}"
@@ -97,7 +97,7 @@ def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes
     assert deepseek["api_key"] == "${HYF_NEW_API_KEY}"
     assert deepseek["request_options"]["parameters"] == {"reasoning_effort": "xhigh"}
     fallbacks = scope.settings["workspace"]["llm"]["model_plans"]["default"]["fallbacks"]
-    assert {"provider_id": "backup_3", "model_id": "deepseek-v4.1-flash-1017"} in fallbacks
+    assert {"provider_id": "backup_3", "model_id": "deepseek-flash"} in fallbacks
     assert workspace_graph.resolve_provider("DeepSeek-V4.1-Flash").settings["network"]["proxy"]["mode"] == "direct"
 
 

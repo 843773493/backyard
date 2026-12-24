@@ -41,6 +41,8 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object], profile
     }
     names = {path: alias.replace(":", "_") for alias, path in aliases.items()}
     names[entry] = "workspace_root"
+    if profile == "development":
+        names[config_root / "workspace_dev.jsonc"] = "workspace_dev"
     return ConfigGraph(
         domain="workspace", version=WORKSPACE_CONFIG_VERSION, owner_id="workspace-test", entry=entry, aliases=aliases,
         settings_schema={"$ref": "#/$defs/effectiveSettings", "$defs": workspace_schema["$defs"]},
@@ -54,7 +56,7 @@ def workspace_graph(tmp_path: Path, workspace_schema: dict[str, object], profile
 @pytest.mark.parametrize("profile", ["default", "development"])
 def test_workspace_initialization_resolves_the_written_chain_and_all_model_nodes(workspace_graph: ConfigGraph, profile: ConfigProfile) -> None:
     scope = workspace_graph.resolve_scope()
-    assert len(scope.chain) == 4
+    assert len(scope.chain) == (5 if profile == "development" else 4)
     assert scope.settings["model_options"]["api_mode"]["streaming"] is True
     log_limits = scope.settings["workspace"]["logging"]["llm_requests"]["retention"]
     if profile == "development":

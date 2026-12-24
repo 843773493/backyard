@@ -106,9 +106,17 @@ def test_development_restart_preserves_plugin_choices_and_environment(tmp_path: 
     document["settings"].setdefault("gateway", {}).setdefault("plugins", {})["workspace_defaults"] = {"entries": []}
     saved = json.dumps(document)
     (config_root / "gateway.jsonc").write_text(saved)
+    workspace_user = config_root / "workspace.jsonc"
+    before = workspace_user.read_bytes() + "// 用户备注\n".encode()
+    workspace_user.write_bytes(before)
     (config_root / ".env").write_text("USER_VALUE=2\n")
+    template = project / "configs/workspace_dev.jsonc"
+    updated = template.read_bytes() + "// 模板更新\n".encode()
+    template.write_bytes(updated)
     install_source_development_configuration(project_root=project, config_root=config_root)
     assert (config_root / "gateway.jsonc").read_text() == saved
+    assert workspace_user.read_bytes() == before
+    assert (config_root / "workspace_dev.jsonc").read_bytes() == updated
     assert (config_root / ".env").read_text() == "USER_VALUE=2\n"
 
 
@@ -387,8 +395,9 @@ def test_changed_schema_is_validated_before_replacing_installed_resources(
     assert {path.name: path.read_bytes() for path in config_root.iterdir()} == before
 
 
-def test_source_development_install_uses_dev_profiles_and_source_env(
-    tmp_path: Path,
+@pytest.mark.parametrize("local_only", [False, True])
+def test_source_development_install_uses_dev_workspace_and_source_env(
+    tmp_path: Path, local_only: bool,
 ) -> None:
     source_project_root = tmp_path / "source-project"
     source_configs_root = source_project_root / "configs"
@@ -399,6 +408,7 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
     )
     for config_resource_name in (
         "gateway_dev.jsonc",
+        "gateway_inline.jsonc",
         "gateway_schema.jsonc",
         "workspace_dev.jsonc",
         "workspace_schema.jsonc",
@@ -414,13 +424,20 @@ def test_source_development_install_uses_dev_profiles_and_source_env(
     result = install_source_development_configuration(
         project_root=source_project_root,
         config_root=config_root,
+        local_only=local_only,
         force=True,
     )
 
     assert result.env_path is not None
     assert result.env_path.read_text(encoding="utf-8") == "BACKYARD_TEST=source\n"
-    assert _load_jsonc_object(config_root / "gateway.jsonc")["settings"]["gateway"]["workspaces"][0]["enabled"] is True  # type: ignore[index]
-    assert _load_jsonc_object(config_root / "workspace.jsonc")["settings"]["workspace"]["development"] == {"test_tools": True}
+    gateway = _load_jsonc_object(config_root / "gateway.jsonc")
+    if local_only:
+        assert gateway["extends"] == "builtin:gateway"
+        assert gateway["settings"] == {}
+    else:
+        assert gateway["settings"]["gateway"]["workspaces"][0]["enabled"] is True  # type: ignore[index]
+    assert _load_jsonc_object(config_root / "workspace.jsonc")["extends"] == "workspace_dev.jsonc"
+    assert (config_root / "workspace_dev.jsonc").read_bytes() == (source_configs_root / "workspace_dev.jsonc").read_bytes()
 
 
 def test_install_source_development_configuration_requires_source_env(

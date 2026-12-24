@@ -91,13 +91,15 @@ def install_user_configuration(
     force: bool = False,
     bundled_packages: Sequence[dict[str, str]] = (),
     workspace_root: Path | None = None,
+    gateway_local_only: bool = False,
 ) -> ConfigurationInstallation:
-    """从静态资源安装双配置；普通模式只补缺失配置。"""
+    """安装双域配置，并刷新源码开发的受管 Workspace 模板。"""
     resolved_root = config_root.expanduser().resolve()
-    sources: list[tuple[Path, Path, Path, bytes | None]] = []
+    sources: list[tuple[Path, Path, Path, bytes | None, Path | None, bytes | None]] = []
     for domain in CONFIG_DOMAINS:
+        domain_profile = "default" if domain == "gateway" and gateway_local_only else profile
         config_source = resolve_config_resource_source(
-            _profile_config_resource(domain, profile),
+            _profile_config_resource(domain, domain_profile),
             project_root=project_root,
         )
         schema_source = resolve_config_resource_source(
@@ -111,8 +113,14 @@ def install_user_configuration(
             force or not schema_target.exists()
             or schema_target.read_bytes() != schema_content
         )
-        # 只校验实际安装的资源；既有用户配置由对应运行时校验合并结果。
-        if force or not config_target.exists() or schema_changed:
+        managed_target = resolved_root / config_source.name if domain == "workspace" and profile == "development" else None
+        managed_content = None
+        if managed_target is not None:
+            content = config_source.read_bytes()
+            if force or not managed_target.exists() or managed_target.read_bytes() != content:
+                managed_content = content
+        # 先校验所有待发布的模板，再写入任何目标文件。
+        if force or not config_target.exists() or schema_changed or managed_content is not None:
             validate_config_resource_pair(config_source, schema_source)
         sources.append(
             (
@@ -120,24 +128,33 @@ def install_user_configuration(
                 config_target,
                 schema_target,
                 schema_content if schema_changed else None,
+                managed_target,
+                managed_content,
             )
         )
 
     config_paths: list[Path] = []
     schema_paths: list[Path] = []
     created_config_paths: list[Path] = []
-    for config_source, config_target, schema_target, schema_content in sources:
+    for config_source, config_target, schema_target, schema_content, managed_target, managed_content in sources:
         config_paths.append(config_target)
         schema_paths.append(schema_target)
+        domain = config_target.stem
+        if managed_target is not None:
+            config_paths.append(managed_target)
+            if managed_content is not None:
+                atomic_write(managed_target, managed_content, 0o600)
+                created_config_paths.append(managed_target)
         if force or not config_target.exists():
-            content = config_source.read_bytes()
-            if profile == "default":
+            if managed_target is not None or config_source.name == f"{domain}_inline.jsonc":
                 config = _read_jsonc_object(config_source)
-                domain = config_target.stem
                 content = (json.dumps({
                     "$schema": f"./{domain}_schema.jsonc", "config_version": config["config_version"],
-                    "extends": f"builtin:{domain}", "settings": {},
+                    "extends": managed_target.name if managed_target is not None else f"builtin:{domain}",
+                    "settings": {},
                 }, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            else:
+                content = config_source.read_bytes()
             if config_target.name == "gateway.jsonc" and bundled_packages:
                 # 系统默认项记录跟随意图，已有来源不按推测重写。
                 bundled_ids = {entry["package_id"] for entry in bundled_packages}
@@ -155,7 +172,6 @@ def install_user_configuration(
             created_config_paths.append(config_target)
         if schema_content is not None:
             atomic_write(schema_target, schema_content, 0o600)
-        domain = config_target.stem
         local_target = resolved_root / f"{domain}_local.jsonc"
         config_paths.append(local_target)
         if force or not local_target.exists():
@@ -195,11 +211,12 @@ def install_source_development_configuration(
         raise FileNotFoundError(f"源码环境配置不存在: {source_env_path}")
     installation = install_user_configuration(
         config_root=config_root,
-        profile="default" if local_only else "development",
+        profile="development",
         project_root=resolved_project_root,
         force=force,
         bundled_packages=bundled_packages,
         workspace_root=workspace_root,
+        gateway_local_only=local_only,
     )
     env_path = config_root.expanduser().resolve() / ".env"
     if force or not env_path.exists():

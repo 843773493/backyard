@@ -36,14 +36,18 @@
 - **THEN** 两个 schema 和两个普通配置模板来自已打包的 runtime 资源，且每个 `$schema` 解析到配置同目录
 
 ### Requirement: 开发配置隔离
-源码开发启动 MUST（必须）在进程启动前将源码 `.env`、完整 `gateway_dev.jsonc`、完整 `workspace_dev.jsonc` 和两个 schema 安装到 development `BACKYARD_HOME`。运行期 MUST NOT（不得）直接读取源码 `.env` 或源码配置模板，且不得修改正常安装使用的 `BACKYARD_HOME`。
+源码开发启动 MUST（必须）在进程启动前将 `workspace_dev.jsonc` 安装或更新到 development `BACKYARD_HOME/config/`，新建的 Workspace 用户层显式继承该模板。初始化同时安装缺失的 `.env`、Gateway 用户层和当前 schema。仅本地模式使用普通 Gateway 模板，其它源码开发启动使用 `gateway_dev.jsonc` 初始化 Gateway 用户层。运行期 MUST NOT（不得）直接读取源码 `.env` 或源码开发模板，且不得修改正常安装使用的 `BACKYARD_HOME`。
 
 #### Scenario: 源码开发启动
 - **WHEN** development profile 启动
-- **THEN** 启动器原子替换 development home 中的 `.env`、两个完整配置和两个 schema，再通过与安装发行相同的加载路径启动 Launcher
+- **THEN** 启动器原子发布变更的受管模板和 schema，保留已有的用户配置及 `.env`，再通过与安装发行相同的加载路径启动 Launcher
+
+#### Scenario: 仅本地模式源码开发启动
+- **WHEN** 使用仅本地模式初始化源码开发实例
+- **THEN** Gateway 不加载开发 SSH 测试目标，Workspace 仍通过同一父链得到开发模型和默认方案
 
 #### Scenario: 源码开发配置无效
-- **WHEN** 源码 `.env`、任一 development 配置或 schema 缺失或校验失败
+- **WHEN** 源码 `.env`、本次选择的配置模板或 schema 缺失，或者待发布模板或 schema 校验失败
 - **THEN** development profile 在启动任何服务前失败，并报告源配置路径
 
 ### Requirement: 统一运行时配置来源

@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 
 from langchain_core.messages import BaseMessage, message_to_dict
 
+from app.agents.provider_capabilities import IMAGE_INPUT, ProviderCapability
 from app.domain.itemized.compaction import CanonicalTextRange
 from app.domain.itemized.epoch.seal_binding import ContextSealBinding
 from app.domain.itemized.hashing import canonical_json_bytes
@@ -30,7 +31,7 @@ from app.services.mapping.itemized.prefix_frames import (
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
     project_runtime_notice_content,
-    project_user_message_content,
+    project_user_request_content,
     responses_tool_output,
 )
 from app.services.mapping.itemized.selection import (
@@ -43,16 +44,21 @@ from app.services.mapping.itemized.selection import (
 def _summary_message_inputs(
     body: object, *, target_source: ModelSource | None,
     target_capabilities: frozenset[str],
+    omitted_required: set[ProviderCapability] | None,
 ) -> tuple[list[dict[str, object]], list[str]]:
     """候选正文来自同一封存 frame；直接按其声明角色编码 Responses。"""
     if not isinstance(body, Mapping) or set(body) != {"message", "result_ref", "output_refs", "dispatch_ref", "coverage"}:
         raise ValueError("source-mismatch: 摘要候选缺少精确 message manifest")
     message = body["message"]
-    return project_message_inputs(message, target_source=target_source, target_capabilities=target_capabilities)
+    return project_message_inputs(
+        message, target_source=target_source, target_capabilities=target_capabilities,
+        omitted_required=omitted_required,
+    )
 
 
 def project_message_inputs(
     message: object, *, target_source: ModelSource | None, target_capabilities: frozenset[str],
+    omitted_required: set[ProviderCapability] | None = None,
 ) -> tuple[list[dict[str, object]], list[str]]:
     """完整封存 frame 与稳定增量共用 Responses 的安全消息编码。"""
     if not isinstance(message, Mapping) or not isinstance(message.get("data"), Mapping):
@@ -65,16 +71,16 @@ def project_message_inputs(
         call_id = data.get("tool_call_id")
         if not isinstance(call_id, str) or not call_id:
             raise ValueError("source-mismatch: 摘要候选 tool result 缺少 call_id")
-        output = responses_tool_output(data.get("content"), image_input="image_input" in target_capabilities)
+        output = responses_tool_output(data.get("content"), image_input=IMAGE_INPUT in target_capabilities)
         return [{"type": "function_call_output", "call_id": call_id,
                  "output": output}], []
     inputs: list[dict[str, object]] = []
     losses: list[str] = []
     if role == "user":
-        projection = project_user_message_content(data.get("content"), target_format="responses", image_input=True)
-        if projection["diagnostics"]:
-            raise ValueError("source-mismatch: 摘要候选 user content 无法编码")
-        content = projection["content"]
+        content = project_user_request_content(
+            data.get("content"), target_format="responses", image_input=IMAGE_INPUT in target_capabilities,
+            omitted_required=omitted_required,
+        )
         content = _text_blocks(content, role=role) if isinstance(content, str) else content
     else:
         projection = project_ai_message_content(
@@ -130,12 +136,14 @@ def project_native_context(
     attachment_projector: Callable[[object], object] | None = None,
     target_source: ModelSource | None = None,
     target_capabilities: frozenset[str] = frozenset(),
+    omitted_required: set[ProviderCapability] | None = None,
 ) -> tuple[list[BaseMessage] | None, dict[str, object]]:
     """编码封存消息、Native 请求与来源映射；assembly 身份由调用 owner 附加。"""
     if plan.plan_state != "sealed" or plan.assembly_id is None:
         raise ValueError("context plan 未 sealed，不能进入 projector")
     # Responses 的另一份消息视图直接消费此次校验结果，不再重放整段封存前缀。
     messages = project_sealed_prefix(plan, seal_binding, items, request_only_content) if seal_binding is not None else None
+    image_input = IMAGE_INPUT in target_capabilities
     entries = list(validate_projection_selection(plan.selection))
     # 只有本次确实发送的事实才参与载体归并。派生请求可以加载未选原件
     # 供溯源校验，截点外的 checkpoint 结果不能屏蔽入选的 stream 结果。
@@ -209,6 +217,7 @@ def project_native_context(
                     raise ValueError("source-mismatch: model_message 只能属于摘要候选")
                 summary_inputs, summary_losses = _summary_message_inputs(
                     body, target_source=target_source, target_capabilities=target_capabilities,
+                    omitted_required=omitted_required,
                 )
                 inputs.extend(summary_inputs)
                 losses.extend(f"{ref.ref_id}:{loss}" for loss in summary_losses)
@@ -238,16 +247,12 @@ def project_native_context(
             if kind in {"user_input", "assistant_output", "reasoning"}:
                 role = "user" if kind == "user_input" else "assistant"
                 if role == "user":
-                    projection = project_user_message_content(
+                    content = project_user_request_content(
                         attachment_projector(item.payload) if attachment_projector is not None else item.payload,
                         target_format="responses",
-                        image_input=True,
+                        image_input=image_input,
+                        omitted_required=omitted_required,
                     )
-                    if projection["diagnostics"]:
-                        raise ValueError(
-                            f"source-mismatch: native user content: {item.item_id}"
-                        )
-                    content = projection["content"]
                     if isinstance(content, str):
                         content = _text_blocks(content, role=role)
                 else:
@@ -302,7 +307,7 @@ def project_native_context(
                 raw_call_id = item.tool_result_evidence.tool_call_id if item.tool_result_evidence is not None else payload["tool_call_id"]
                 output = responses_tool_output(
                     payload.get("content", payload) if isinstance(payload, Mapping) else payload,
-                    image_input="image_input" in target_capabilities,
+                    image_input=image_input,
                 )
                 inputs.append(
                     {
@@ -323,13 +328,10 @@ def project_native_context(
                 payload = task_input_notice(item.payload) if kind == "task_input" else item.payload
                 if attachment_projector is not None:
                     payload = attachment_projector(payload)
-                projection = project_user_message_content(
+                content = project_user_request_content(
                     project_runtime_notice_content(payload),
-                    target_format="responses", image_input=True,
+                    target_format="responses", image_input=image_input, omitted_required=omitted_required,
                 )
-                if projection["diagnostics"]:
-                    raise ValueError(f"source-mismatch: native {kind} content: {item.item_id}")
-                content = projection["content"]
                 if isinstance(content, str):
                     content = _text_blocks(content, role="user")
                 if kind == "task_input" and not any(

@@ -18,12 +18,13 @@ from langchain_core.messages import (
     is_data_content_block,
 )
 
+from app.agents.provider_capabilities import ProviderCapability
 from app.agents.providers.litellm_stream_types import _openai_tool_call
 from app.services.mapping.itemized.provider_history import reasoning_projection_rows
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
     project_tool_message_content,
-    project_user_message_content,
+    project_user_request_content,
     tool_resource_link_text,
 )
 
@@ -147,9 +148,11 @@ def _tool_result_path(message: ToolMessage) -> str | None:
     return path if isinstance(path, str) and path else None
 
 
-def _finalize_chat_tool_content(content: Any, *, image_input: bool, path: str | None = None) -> Any:
+def _finalize_chat_tool_content(content: Any, *, profile: ChatWireProfile, path: str | None = None) -> Any:
     """工具结果独立于 AI 思考过滤，标准媒体复用官方 OpenAI 编码。"""
-    projected = project_tool_message_content(content, image_input=image_input, path=path)["content"]
+    projected = project_tool_message_content(
+        content, image_input=profile.image_input_replay, audio_input=profile.audio_input_replay, path=path,
+    )["content"]
     normalized = normalize_chat_history_content(projected)
     if not isinstance(normalized, list):
         return normalized
@@ -192,6 +195,7 @@ def finalize_chat_messages(
     messages: Sequence[BaseMessage | dict[str, Any]],
     *,
     profile: ChatWireProfile,
+    omitted_required: set[ProviderCapability] | None = None,
 ) -> list[dict[str, Any]]:
     """Chat Completions 真实消息编码；封存与发送共用这一份实现。"""
     target_capabilities = profile.replay_capabilities()
@@ -207,20 +211,18 @@ def finalize_chat_messages(
                 item["role"] = "assistant"
             original_content = item.get("content")
             if item.get("role") == "tool":
-                item["content"] = _finalize_chat_tool_content(
-                    original_content, image_input=profile.image_input_replay,
-                )
+                item["content"] = _finalize_chat_tool_content(original_content, profile=profile)
                 result.append(item)
                 continue
             if item.get("role") == "user":
                 item.pop("response_metadata", None)
                 item.pop("additional_kwargs", None)
-                user_projection = project_user_message_content(
+                item["content"] = project_user_request_content(
                     original_content,
                     target_format="chat_completions",
                     image_input=profile.image_input_replay,
+                    omitted_required=omitted_required,
                 )
-                item["content"] = user_projection["content"]
                 result.append(item)
                 continue
             projection = project_ai_message_content(
@@ -243,13 +245,14 @@ def finalize_chat_messages(
             continue
 
         if isinstance(message, HumanMessage):
-            user_projection = project_user_message_content(
+            content = project_user_request_content(
                 message.content,
                 target_format="chat_completions",
                 image_input=profile.image_input_replay,
+                omitted_required=omitted_required,
             )
             message_dict = {
-                "content": user_projection["content"],
+                "content": content,
                 "role": "user",
             }
             if message.name:
@@ -261,7 +264,7 @@ def finalize_chat_messages(
             message_dict = {
                 "role": "tool", "tool_call_id": message.tool_call_id,
                 "content": _finalize_chat_tool_content(
-                    message.content, image_input=profile.image_input_replay,
+                    message.content, profile=profile,
                     path=_tool_result_path(message),
                 ),
             }

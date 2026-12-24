@@ -35,7 +35,6 @@ from langchain_core.runnables import Runnable, RunnableBinding
 from app.abstractions.internal_message import PreparedInternalMessage
 from app.agents.llm_logging_middleware import LLMLoggingMiddleware, ModelCallLogRequest
 from app.agents.model_capability_routing import (
-    ProviderCapabilityError,
     RejectedModelResponse,
     current_selected_provider,
     require_provider_capabilities,
@@ -44,6 +43,7 @@ from app.agents.model_retry_policy import (
     admit_model_attempt,
     prepare_model_attempt_retry,
 )
+from app.agents.provider_capabilities import ProviderCapabilityError
 from app.agents.providers.request_budget import estimate_wire_input, request_capacity
 from app.agents.providers.wire_finalize import (
     ChatWireProfile,
@@ -930,8 +930,8 @@ class ModelCallExecution:
                 model_capacity=context.capacity, target_format=context.target_format, checkpoint_ns=context.checkpoint_ns,
                 model_call_id=callback_id, activation_snapshot=activation,
             )
-            require_provider_capabilities(request.model, frozen.request.semantic_messages
-                                          if isinstance(frozen, PreparedProviderContext) else frozen["messages"])
+            require_provider_capabilities(request.model, frozen.request.input_requirements
+                                          if isinstance(frozen, PreparedProviderContext) else frozen["input_requirements"])
             return self._checkpointer.seal_context_for_provider(
                 frozen, callback_model_call_id=callback_id, checkpoint_ns=context.checkpoint_ns,
             )
@@ -1271,7 +1271,7 @@ class ModelCallExecution:
             if estimated is None or budget.exceeds_capacity or estimated - retained_tokens > replaceable_tokens // 2:
                 return None
             try:
-                require_provider_capabilities(request.model, replacement.semantic_messages)
+                require_provider_capabilities(request.model, replacement.input_requirements)
             except ProviderCapabilityError:
                 return None
             return _CompactionPreparation(
@@ -1433,7 +1433,7 @@ class ModelCallExecution:
                 )
                 if ready is not None and sufficient:
                     try:
-                        require_provider_capabilities(request.model, replacement.semantic_messages)
+                        require_provider_capabilities(request.model, replacement.input_requirements)
                     except ProviderCapabilityError:
                         if decision == "compact" or manual_requested:
                             raise
@@ -1457,12 +1457,12 @@ class ModelCallExecution:
                         raise ContextCapacityError(retained, apply_fraction=policy.apply_fraction, retained_only=True)
                     if ready is not None:
                         if not sufficient:
-                            require_provider_capabilities(request.model, replacement.semantic_messages)
+                            require_provider_capabilities(request.model, replacement.input_requirements)
                         return _CompactionPreparation(
                             prepared_context, simulated, candidate, policy,
                             sufficient=sufficient, manual_requested=manual_requested, retained_budget=retained,
                         )
-                    require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
+                    require_provider_capabilities(request.model, prepared_context.request.input_requirements)
                     return _CompactionPreparation(prepared_context, budget, None, policy, retained_budget=retained)
                 if (idle_policy is not None and idle_period is not None and budget.capacity.capacity_known
                         and prepared_context.compaction_item_ids is not None and prepared_context.project_retained_input is not None):
@@ -1480,10 +1480,10 @@ class ModelCallExecution:
                     if prepared_context.project_retained_input is None:
                         raise RuntimeError("provider-preparation-missing: 主模型缺少强制保留输入投影")
                     background_target = self._compaction_target(budget, policy, prepared_context.project_retained_input(None).budget(context.capacity))
-            require_provider_capabilities(request.model, prepared_context.request.semantic_messages)
+            require_provider_capabilities(request.model, prepared_context.request.input_requirements)
         else:
             # 重用原封存正文仍须核实际模型能力，不能因跳过新计划而绕过检查。
-            require_provider_capabilities(request.model, prepared_context["messages"])
+            require_provider_capabilities(request.model, prepared_context["input_requirements"])
         draft_retry = state.unsealed_retry if state is not None else None
         sealed_payload = dict(self._checkpointer.seal_context_for_provider(
             prepared_context, callback_model_call_id=callback_id, checkpoint_ns=checkpoint_ns,

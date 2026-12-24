@@ -15,6 +15,7 @@ from typing import Any
 
 from langchain_core.messages import BaseMessage
 
+from app.agents.provider_capabilities import ProviderCapability
 from app.agents.providers.chat_history_projection import finalize_chat_messages
 from app.agents.providers.request_parameters import (
     WIRE_EXCLUDED_KEYS,
@@ -29,7 +30,7 @@ from app.domain.itemized.identity.model_source import ModelSource
 
 # 最终 wire 转换算法身份独立于 provider/model/capability profile。
 WIRE_PROJECTOR_ID = "itemized-context-provider"
-WIRE_PROJECTOR_VERSION = "v8"
+WIRE_PROJECTOR_VERSION = "v9"
 
 # 封存正文的 wire 字段只能来自 Saver 已投影结果；模型实例参数携带这些字段
 # 必须显式拒绝，避免出现“发送一份、哈希另一份”。
@@ -56,6 +57,7 @@ class ChatWireProfile:
     image_input_replay: bool = False
     streaming: bool = True
     model_source: ModelSource | None = None
+    audio_input_replay: bool = False
 
     def replay_capabilities(self) -> frozenset[str]:
         return frozenset(name for name, enabled in (
@@ -70,6 +72,7 @@ class ChatWireProfile:
             "thinking_blocks_replay": self.thinking_blocks_replay,
             "redacted_thinking_replay": self.redacted_thinking_replay,
             "image_input_replay": self.image_input_replay,
+            **({"audio_input_replay": True} if self.audio_input_replay else {}),
             "streaming": self.streaming,
         }
 
@@ -342,6 +345,7 @@ def finalize_provider_wire(
     native_request: Mapping[str, Any] | None,
     profile: ChatWireProfile | ResponsesWireProfile,
     params: Mapping[str, Any],
+    omitted_required: set[ProviderCapability] | None = None,
 ) -> dict[str, Any]:
     """消费 Saver 已解析的投影与纯值配置，生成完整实际 wire 正文。
 
@@ -352,7 +356,7 @@ def finalize_provider_wire(
         if native_request is not None:
             raise ValueError("source-mismatch: Chat wire 不接受 Responses input")
         return finalize_chat_wire(
-            messages=finalize_chat_messages(messages, profile=profile),
+            messages=finalize_chat_messages(messages, profile=profile, omitted_required=omitted_required),
             tools=tools or None,
             params=params,
             custom_llm_provider=profile.custom_llm_provider,
@@ -376,9 +380,11 @@ def finalize_provider_wire(
 
 def chat_wire_profile(model: object) -> ChatWireProfile:
     """从模型实例只读提取 Chat profile；不持有实例引用、不触发网络。"""
+    provider = str(getattr(model, "custom_llm_provider", "") or "")
+    profile = getattr(model, "profile", None)
     return ChatWireProfile(
         provider_id=getattr(model, "provider_id", None),
-        custom_llm_provider=str(getattr(model, "custom_llm_provider", "") or ""),
+        custom_llm_provider=provider,
         model=str(getattr(model, "model_name", None) or getattr(model, "model", "") or ""),
         reasoning_content_replay=bool(getattr(model, "reasoning_content_replay", False)),
         thinking_blocks_replay=bool(getattr(model, "thinking_blocks_replay", False)),
@@ -386,6 +392,7 @@ def chat_wire_profile(model: object) -> ChatWireProfile:
         image_input_replay=bool(getattr(model, "image_input_replay", False)),
         streaming=bool(getattr(model, "streaming", True)),
         model_source=getattr(model, "model_source", None),
+        audio_input_replay=provider != "anthropic" and isinstance(profile, Mapping) and profile.get("audio_inputs") is True,
     )
 
 

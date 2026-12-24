@@ -52,9 +52,9 @@ def test_xxx_provider_format():
 
 ### 5. 工具结果媒体必须经过 `project_tool_message_content`
 
-`read_file` 等工具会按扩展名把图片以 `image`/`image_url` block 返回。工具结果进入请求前，**必须**经过 `project_tool_message_content`，按目标 provider 的 `image_input` 能力决定透传还是降级为文本占位符；不要把媒体 block 直接交给 ChatLiteLLM 的 `_convert_message_to_dict`，它会无条件转成 `image_url`，部分兼容后端会直接拒绝请求。
+`read_file` 等工具返回的媒体在请求组装时通过 `project_tool_message_content` 按候选能力与协议编码。无法编码的工具媒体使用文本占位符。能力路由根据实际请求体以及直接用户输入中缺失的必需媒体决定候选是否可用。
 
-- Chat Completions 路径：图片按能力决定是否采用占位符；保留的标准媒体经官方编码，在连续工具结果组之后按原调用 ID 投影为明确标注的数据消息，工具结果只含文本。封存和发送必须共用这一转换，不让 LiteLLM 再移动图片后改变请求 hash。
+- Chat Completions 路径可发送声明支持的图片和内嵌 WAV／MP3。Anthropic Messages 路径仅保留受支持的图片。编码后的媒体在连续工具结果组之后按原调用 ID 附上，工具结果只含文本。封存和发送共用这一转换。
 - Responses 路径复用 mapping 的 `project_responses_tool_content`。目标声明 `image_input` 时，`function_call_output.output` 支持带 `input_image` 的内容块。其它媒体使用文本占位符，保留资源 URI。封存 native request 与 `_portable_tool_result_message` 共用同一投影。
 - 两条路径必须共用 `tool_media_placeholder_text` 构造占位符文案，不要各写一份。
 

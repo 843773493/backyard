@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
+from dataclasses import replace
 
 from langchain_core.messages import (
     AIMessage,
@@ -17,6 +18,11 @@ from langchain_core.messages import (
     messages_from_dict,
 )
 
+from app.agents.provider_capabilities import (
+    ProviderCapability,
+    ProviderInputRequirements,
+    detect_wire_input_capabilities,
+)
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
     WIRE_PROJECTOR_VERSION,
@@ -370,34 +376,33 @@ class ContextOwnerMixin(
     ) -> ProviderContextRequest:
         """预算与 seal 共用冻结材料；不创建 assembly 或刷新 CSM／工具目录。"""
         snapshot = context.assembly
-        # 能力核对必须在 Provider 对不支持媒体降级之前消费实际选集。
-        # 非原生分支的消息本身就是该语义投影，复用同一结果。
-        semantic_messages = None
-        if isinstance(wire_profile, ResponsesWireProfile):
-            semantic_messages = self.project_message_attachment_refs(snapshot.session_id, snapshot.thread_id, project_context_plan(
-                context.plan, items, include_runtime_notices=True, include_summaries=True,
-                request_only_content=request_content, seal_binding=snapshot.seal_binding,
-            ))
+        omitted_required: set[ProviderCapability] = set()
         projection = self._project_context_projection(
             snapshot.session_id, snapshot.thread_id, context, items, request_content,
             include_runtime_notices=True, include_summaries=True,
             target_format=snapshot.target_format,
             include_native=isinstance(wire_profile, ResponsesWireProfile),
             wire_profile=wire_profile,
+            omitted_required=omitted_required,
         )
-        if prepared_request is not None and (
-            projection.messages != prepared_request.projection.messages
-            or projection.tools != prepared_request.projection.tools
-        ):
-            raise ValueError("source-mismatch: seal 投影与本次冻结请求不一致")
+        if prepared_request is not None:
+            if (
+                projection.messages != prepared_request.projection.messages
+                or projection.tools != prepared_request.projection.tools
+            ):
+                raise ValueError("source-mismatch: seal 投影与本次冻结请求不一致")
+            return replace(prepared_request, projection=projection, input_estimate=None)
+        wire_request = normalize_wire_request(finalize_provider_wire(
+            messages=projection.messages, tools=projection.tools,
+            native_request=None if projection.native is None else projection.native["request"],
+            profile=wire_profile, params=wire_params, omitted_required=omitted_required,
+        ))
         return ProviderContextRequest(
             projection=projection,
-            semantic_messages=tuple(projection.messages if semantic_messages is None else semantic_messages),
-            wire_request=prepared_request.wire_request if prepared_request is not None else normalize_wire_request(finalize_provider_wire(
-                messages=projection.messages, tools=projection.tools,
-                native_request=None if projection.native is None else projection.native["request"],
-                profile=wire_profile, params=wire_params,
-            )),
+            wire_request=wire_request,
+            input_requirements=ProviderInputRequirements(
+                sent=detect_wire_input_capabilities(wire_request), omitted_required=frozenset(omitted_required),
+            ),
         )
 
     def _project_context_projection(
@@ -415,6 +420,7 @@ class ContextOwnerMixin(
         include_request_only: bool = True,
         include_native: bool = False,
         wire_profile: ChatWireProfile | ResponsesWireProfile | None = None,
+        omitted_required: set[ProviderCapability] | None = None,
     ) -> ContextProjectionResult:
         """只映射当前 seal owner 或冷读取 owner 已验证的材料，不读取持久化。"""
         # 正文解析、LangChain/Native 投影共用本次已构造的 plan；不跨操作缓存。
@@ -426,6 +432,7 @@ class ContextOwnerMixin(
             session_id, thread_id, context, items, resolved_request_content,
             resource_refs=resources,
             wire_profile=wire_profile if isinstance(wire_profile, ResponsesWireProfile) else None,
+            omitted_required=omitted_required,
         ) if include_native else (None, None)
         losses: list[str] = []
         if include_request_only and native_messages is not None:

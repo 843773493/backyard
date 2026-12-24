@@ -1223,8 +1223,8 @@ def test_responses_history_replays_image_tool_result_with_capability(direct_prox
     assert "base64" not in native_input[0]["output"]
     assert output["output"] == (
         "[工具结果包含 1 个图片媒体，路径：verification.png。"
-        "图片仍保留在会话记录中；本次 Responses 请求将其按文本占位符回放，"
-        "以兼容仅接受字符串 function_call_output 的 provider。]"
+        "图片仍保留在会话记录中；本次请求将其按文本占位符回放，"
+        "以兼容未声明 vision 能力的 provider。]"
     )
 
 

@@ -8,9 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from app.agents.provider_capabilities import (
-    detect_required_capabilities,
-)
 from app.core.execution_identity import get_current_gateway_id
 from app.core.resource_uri import resource_display_uri
 from app.core.workspace_identity import read_workspace_id
@@ -216,34 +213,6 @@ def test_user_content_builder_labels_multiple_attachments_in_order(empty_workspa
         _file_uri(workspace_root, "assets", "first.jpg"),
         _file_uri(workspace_root, "assets", "second.png"),
     ]
-
-
-def test_detect_required_capabilities_detects_multimodal_content():
-    assert detect_required_capabilities(
-        [
-            {"type": "text", "text": "请描述图片"},
-            {"type": "image_url", "image_url": {"url": "data:image/png;base64,x"}},
-        ]
-    ) == {"text_input", "image_input"}
-    assert detect_required_capabilities("请描述图片") == {"text_input"}
-
-
-def test_generated_attachment_preview_is_optional_for_capability_routing():
-    assert detect_required_capabilities(
-        [
-            {"type": "text", "text": "附件路径"},
-            {
-                "type": "image_url",
-                "image_url": {"url": "data:image/webp;base64,preview"},
-                "metadata": {
-                    "origin": "generated",
-                    "kind": "attachment_preview",
-                    "schema_version": 1,
-                    "file_id": "backyard://workspace/019d1b4a-1111-7000-8000-000000000001/resources/session/ses_3f3af1ecebbd74108b417ec0d27bbfcb/attachments/att_7f071235805fbf58a2524f77bff76e13",
-                },
-            },
-        ]
-    ) == {"text_input"}
 
 
 def test_user_content_builder_keeps_generic_file_as_manifest_only(empty_workspace_scope):

@@ -75,7 +75,6 @@ from app.services.infrastructure.rollout_context.runtime.context_sources.context
 )
 from app.services.infrastructure.rollout_history.reader import RolloutHistoryReader
 from app.services.mapping.itemized.canonical_langchain import validate_summary_source
-from app.services.mapping.itemized.provider_request import project_user_message_content
 from app.services.mapping.message_content import checkpoint_message_to_dto
 from app.services.orchestration.session_messages import SessionMessageOrchestrator
 from tests.support.api_helpers import new_message_operation_id
@@ -87,9 +86,10 @@ BODY = b"attachment survives until canonical acceptance"
 @pytest.mark.parametrize("kind", ["generated_session_result", "session_message"])
 @pytest.mark.parametrize("media_type", ["text/plain", "image/png"])
 @pytest.mark.parametrize("target_format", ["chat_completions", "responses"])
+@pytest.mark.parametrize("vision", [False, True])
 async def test_internal_attachment_admission_cold_read_and_provider_request(
     message_lifetime_case, integration_workspace_root_path, frozen_provider_wire,
-    frozen_provider_activation, monkeypatch, kind, media_type, target_format,
+    frozen_provider_activation, monkeypatch, kind, media_type, target_format, vision,
 ):
     """经真实消息准备和 Job 准入生成 notice，再冷读、重试及封存请求。"""
     case = message_lifetime_case
@@ -179,6 +179,7 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         admission = cold.execution_admission_for_job(owner.session_id, thread_id=owner.thread_id, job_id=job_id)
         manager = ContextSourceManager(owner=ContextSourceOwnerKey(owner.session_id, owner.thread_id), control_state_port=cold)
         key = f"internal-attachment:{target_format}"
+        wire_args = frozen_provider_wire("attachment-test", target_format, image_input_replay=vision)
         with (session_thread_owner_scope(owner, langgraph_thread_id=owner.thread_id),
               execution_admission_scope(admission, langgraph_thread_id=owner.thread_id)):
             # 使用真实 LangGraph checkpoint 协议消费已准入输入；这里不执行模型。
@@ -189,51 +190,48 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
             await graph.compile(checkpointer=cold).ainvoke(
                 {"messages": [frozen]}, build_checkpoint_config(owner.thread_id),
             )
-            result = cold.prepare_context_for_provider(
-                owner.session_id, owner.thread_id, turn_id=None, execution_id=intent.execution_id,
+            request_args = dict(
+                turn_id=None, execution_id=intent.execution_id,
                 plan_creation_idempotency_key=key, seal_idempotency_key="seal:" + key,
                 context_source_manager=manager,
                 tool_set_supplier=lambda: ToolSetSnapshot(selection_revision=sha256_jcs({}), tools=()),
-                **frozen_provider_wire("attachment-test", target_format),
+                **wire_args,
                 **frozen_provider_activation(cold, plan_creation_idempotency_key=key),
             )
+            result = cold.prepare_context_for_provider(owner.session_id, owner.thread_id, **request_args)
+            if media_type == "image/png" and not vision:
+                retry = cold.prepare_context_for_provider(owner.session_id, owner.thread_id, **request_args)
+                assert retry["snapshot"].request_hash == result["snapshot"].request_hash
+                assert retry["input_requirements"].sent == {"text_input"}
         selected = [entry for entry in result["snapshot"].selection if entry.included and entry.ref.ref_id == notice.item_id]
         StructuredPromptValidationMiddleware._validate(SimpleNamespace(messages=result["messages"]))
         for carrier in result["messages"]:
             if carrier.response_metadata.get("attachments"):
                 assert "attachment_blocks" not in carrier.response_metadata
         assert len(selected) == 1 and selected[0].content_hash == notice.content_hash
-        if target_format == "responses":
-            wire = result["native_projection"]["request"]["input"]
-            candidates = [entry["content"] for entry in wire if any(
-                block.get("text") == prepared.content for block in entry.get("content", [])
-            )]
-            assert len(candidates) == 1, wire
-            blocks = candidates[0]
-        else:
-            candidates = [entry for entry in result["messages"] if isinstance(entry.content, list)
-                          and entry.content and entry.content[0].get("text") == prepared.content]
-            assert len(candidates) == 1, result["messages"]
-            carrier = candidates[0]
-            projection = project_user_message_content(carrier.content, target_format=target_format, image_input=True)
-            assert projection["diagnostics"] == []
-            blocks = projection["content"]
+        preimage = result["snapshot"].request_hash_preimage
+        wire = preimage["input" if target_format == "responses" else "messages"]
+        candidates = [
+            entry["content"] for entry in wire if isinstance(entry.get("content"), list)
+            and any(block.get("text") == prepared.content for block in entry["content"])
+        ]
+        assert len(candidates) == 1, wire
+        blocks = candidates[0]
         assert isinstance(blocks, list)
         text_type = "input_text" if target_format == "responses" else "text"
         assert blocks[0] == {"type": text_type, "text": prepared.content}
         assert message.attachments[0].file_id in blocks[1]["text"]
         images = [block for block in blocks if block["type"] in {"image_url", "input_image"}]
-        assert len(images) == int(media_type == "image/png")
+        assert len(images) == int(vision and media_type == "image/png")
         if images:
             url = images[0]["image_url"]
             assert (url["url"] if isinstance(url, dict) else url).startswith("data:image/")
         assert cold.read_canonical_items(owner.session_id, owner.thread_id) == (notice,)
-        wire = frozen_provider_wire("attachment-test", target_format)
         native = result.get("native_projection")
         assert normalize_wire_request(finalize_provider_wire(
             messages=result["messages"], tools=result["tools"],
             native_request=None if native is None else native["request"],
-            profile=wire["wire_profile"], params=wire["wire_params"],
+            profile=wire_args["wire_profile"], params=wire_args["wire_params"],
         )) == result["snapshot"].request_hash_preimage
         history = RolloutHistoryReader(cold._context_reader).load(
             owner.session_id, owner.thread_id,
@@ -242,11 +240,6 @@ async def test_internal_attachment_admission_cold_read_and_provider_request(
         assert history.items == []
         assert private not in history.model_dump_json()
         assert "data:image/" not in history.model_dump_json()
-        if media_type == "image/png":
-            without_vision = project_user_message_content(
-                result["messages"][-1].content, target_format=target_format, image_input=False,
-            )
-            assert [diagnostic["status"] for diagnostic in without_vision["diagnostics"]] == ["not_sent"]
         _, resources, _, _ = await cold.forks.source.read_display_point(
             source_session_id=owner.session_id, source_owner=owner, mode="full_rollout_copy",
         )

@@ -6,6 +6,15 @@ import copy
 from collections.abc import Mapping
 from typing import Any
 
+from app.agents.provider_capabilities import (
+    AUDIO_INPUT,
+    IMAGE_INPUT,
+    VIDEO_INPUT,
+    ProviderCapability,
+    ProviderInputRequirements,
+    is_attachment_preview,
+    media_input_capability,
+)
 from app.domain.itemized.hashing import canonical_json_bytes
 from app.domain.itemized.identity.model_source import ModelSource
 from app.domain.itemized.records import RuntimeNoticePayload
@@ -25,7 +34,7 @@ _SERVER_OWNED_FIELDS = {
 
 _RUNTIME_NOTICE_TEXT_TYPES = frozenset({"text", "input_text", "output_text"})
 
-_TOOL_IMAGE_BLOCK_TYPES = frozenset({"image", "image_url", "input_image"})
+_TOOL_MEDIA_NAMES = {IMAGE_INPUT: "图片", AUDIO_INPUT: "音频", VIDEO_INPUT: "视频"}
 
 
 def project_runtime_notice_content(content: object) -> str | list[dict[str, object]]:
@@ -100,7 +109,19 @@ def project_user_message_content(
                 }
             )
             continue
-        if block_type not in _TOOL_IMAGE_BLOCK_TYPES:
+        media = media_input_capability(block_type)
+        if media is not None and (media != IMAGE_INPUT or not image_input):
+            diagnostic = {
+                "block_index": index,
+                "block_type": block_type,
+                "status": "not_sent",
+                "detail": f"当前模型与协议无法发送 {media}",
+            }
+            if not is_attachment_preview(source):
+                diagnostic["required_capability"] = media
+            diagnostics.append(diagnostic)
+            continue
+        if media != IMAGE_INPUT:
             if isinstance(block_type, str) and block_type not in {
                 "reasoning",
                 "thinking",
@@ -117,17 +138,6 @@ def project_user_message_content(
                     }
                 )
             continue
-        if not image_input:
-            diagnostics.append(
-                {
-                    "block_index": index,
-                    "block_type": block_type,
-                    "status": "not_sent",
-                    "detail": "目标 provider 未声明 image_input 能力",
-                }
-            )
-            continue
-
         image_url = source.get("image_url")
         if block_type in {"image_url", "input_image"}:
             image_url = (
@@ -177,6 +187,28 @@ def project_user_message_content(
     }
 
 
+def project_user_request_content(
+    content: object, *, target_format: str, image_input: bool,
+    omitted_required: set[ProviderCapability] | None = None,
+) -> str | list[dict[str, object]]:
+    """必需媒体缺失随正文投影报告；预算准备仍可模拟用摘要替代旧媒体。"""
+    projected = project_user_message_content(content, target_format=target_format, image_input=image_input)
+    missing: set[ProviderCapability] = set()
+    for diagnostic in projected["diagnostics"]:
+        if required := diagnostic.get("required_capability"):
+            missing.add(required)
+        elif diagnostic["status"] == "projection_failed" and (
+            target_format == "responses" or media_input_capability(diagnostic["block_type"])
+        ):
+            raise ValueError(f"source-mismatch: {target_format} user content: {diagnostic['detail']}")
+    if missing:
+        if omitted_required is None:
+            ProviderInputRequirements(frozenset(), frozenset(missing)).require_encodable()
+        else:
+            omitted_required.update(missing)
+    return projected["content"]
+
+
 _TOOL_MEDIA_UNSUPPORTED_NOTE = (
     "图片仍保留在会话记录中；本次请求将其按文本占位符回放，"
     "以兼容未声明 vision 能力的 provider。"
@@ -208,10 +240,11 @@ def project_responses_tool_content(content: object, *, path: str | None = None, 
     """支持视觉的 Responses 工具回执保留图片，其余媒体使用有界文本。"""
     if not isinstance(content, list):
         return content
-    media_counts: dict[str, int] = {}
+    projected = project_tool_message_content(content, image_input=image_input, path=path)["content"]
+    file_count = 0
     link_count = 0
     parts: list[dict[str, str]] = []
-    for block in content:
+    for block in projected:
         if isinstance(block, str):
             parts.append({"type": "input_text", "text": block})
             continue
@@ -222,7 +255,7 @@ def project_responses_tool_content(content: object, *, path: str | None = None, 
             parts.append({"type": "input_text", "text": tool_resource_link_text(block)})
             link_count += 1
             continue
-        if image_input and isinstance(kind, str) and kind in _TOOL_IMAGE_BLOCK_TYPES:
+        if media_input_capability(kind) == IMAGE_INPUT:
             url = block.get("image_url", block.get("url"))
             if isinstance(url, Mapping):
                 url = url.get("url")
@@ -232,25 +265,19 @@ def project_responses_tool_content(content: object, *, path: str | None = None, 
                 raise ValueError("Responses 工具图片缺少有效内容")
             parts.append({"type": "input_image", "image_url": url})
             continue
-        media_kind = {
-            "image": "图片", "image_url": "图片", "input_image": "图片",
-            "audio": "音频", "input_audio": "音频", "audio_url": "音频",
-            "video": "视频", "video_url": "视频", "input_video": "视频", "file": "文件",
-        }.get(kind) if isinstance(kind, str) else None
-        if media_kind is not None:
-            media_counts[media_kind] = media_counts.get(media_kind, 0) + 1
+        if kind == "file":
+            file_count += 1
         elif kind in {"text", "input_text", "output_text"} and isinstance(block.get("text"), str):
             parts.append({"type": "input_text", "text": block["text"]})
         else:
             parts.append({"type": "input_text", "text": canonical_json_bytes(dict(block)).decode("utf-8")})
     has_image = any(part["type"] == "input_image" for part in parts)
-    if not media_counts and not link_count and not has_image:
+    if projected is content and not file_count and not link_count and not has_image:
         return content
-    for kind, count in media_counts.items():
+    if file_count:
         parts.append({"type": "input_text", "text": tool_media_placeholder_text(
-            media_count=count, media_kind=kind, path=path,
-            note=f"{kind}仍保留在会话记录中；本次 Responses 请求将其按文本占位符回放，"
-                 "以兼容仅接受字符串 function_call_output 的 provider。",
+            media_count=file_count, media_kind="文件", path=path,
+            note="文件仍保留在会话记录中；本次 Responses 请求将其按文本占位符回放。",
         )})
     return parts if has_image else "\n".join(part["text"] for part in parts)
 
@@ -270,55 +297,70 @@ def project_tool_message_content(
     content: Any,
     *,
     image_input: bool,
+    audio_input: bool = False,
     path: str | None = None,
 ) -> dict[str, Any]:
-    """按目标 provider 的 image_input 能力投影工具结果 content。
-
-    工具结果里的图片以 ``image``/``image_url`` block 形式进入 checkpoint。
-    不支持 vision 的 provider 收到这些 block 时，部分兼容后端会直接拒绝请求。
-    此处把不支持的图片 block 合并成一个文本占位符，保留图片数量和路径线索；
-    消息在会话记录中的原始形态不变。
-
-    音频／视频由完整上下文的能力路由选择 provider；此处保留既有图片占位行为。
-    """
-    if image_input or not isinstance(content, list):
+    """工具媒体按实际协议的可发送形态投影；缺失的媒体合并成文本占位符。"""
+    if not isinstance(content, list):
         return {"content": content, "diagnostics": []}
 
     projected: list[Any] = []
     diagnostics: list[dict[str, Any]] = []
-    media_count = 0
+    media_counts: dict[ProviderCapability, int] = {}
+    audio_encoded = False
     for index, block in enumerate(content):
-        if not isinstance(block, Mapping):
-            projected.append(copy.deepcopy(block))
+        block_type = block.get("type") if isinstance(block, Mapping) else None
+        capability = media_input_capability(block_type)
+        if capability == AUDIO_INPUT and audio_input and isinstance(block, Mapping) and (encoded := _chat_tool_audio(block)):
+            projected.append(encoded)
+            audio_encoded = True
             continue
-        block_type = block.get("type")
-        if isinstance(block_type, str) and block_type in _TOOL_IMAGE_BLOCK_TYPES:
-            media_count += 1
+        if capability is not None and not (capability == IMAGE_INPUT and image_input):
+            media_counts[capability] = media_counts.get(capability, 0) + 1
             diagnostics.append(
                 {
                     "block_index": index,
                     "block_type": block_type,
                     "status": "not_sent",
-                    "detail": "目标 provider 未声明 image_input 能力",
+                    "detail": f"当前模型与协议无法发送 {capability}",
                 }
             )
             continue
-        projected.append(copy.deepcopy(dict(block)))
+        projected.append(block)
 
-    if media_count == 0:
+    if not media_counts and not audio_encoded:
         return {"content": content, "diagnostics": []}
 
-    projected.append(
-        {
+    for capability, count in media_counts.items():
+        kind = _TOOL_MEDIA_NAMES[capability]
+        projected.append({
             "type": "text",
             "text": tool_media_placeholder_text(
-                media_count=media_count,
+                media_count=count,
+                media_kind=kind,
                 path=path,
-                note=_TOOL_MEDIA_UNSUPPORTED_NOTE,
+                note=_TOOL_MEDIA_UNSUPPORTED_NOTE if capability == IMAGE_INPUT else (
+                    f"{kind}仍保留在会话记录中；当前模型与协议通过文本占位符接收此结果。"
+                ),
             ),
-        }
-    )
+        })
     return {"content": projected, "diagnostics": diagnostics}
+
+
+def _chat_tool_audio(block: Mapping[str, object]) -> dict[str, object] | None:
+    """Chat Completions 接受内嵌 WAV／MP3；其它音频形态保留为工具文本占位。"""
+    audio = block.get("input_audio")
+    if block.get("type") == "input_audio" and isinstance(audio, Mapping):
+        data, audio_format = audio.get("data"), audio.get("format")
+    else:
+        mime = block.get("mime_type")
+        audio_format = {
+            "audio/wav": "wav", "audio/x-wav": "wav", "audio/mpeg": "mp3", "audio/mp3": "mp3",
+        }.get(mime) if isinstance(mime, str) else None
+        data = block.get("data") if block.get("source_type") == "base64" else block.get("base64")
+    if isinstance(data, str) and data and audio_format in ("wav", "mp3"):
+        return {"type": "input_audio", "input_audio": {"data": data, "format": audio_format}}
+    return None
 
 
 def _summary_text(value: Any) -> str:
@@ -467,6 +509,7 @@ __all__ = [
     "project_responses_tool_content",
     "project_tool_message_content",
     "project_user_message_content",
+    "project_user_request_content",
     "tool_media_placeholder_text",
     "tool_resource_link_text",
 ]

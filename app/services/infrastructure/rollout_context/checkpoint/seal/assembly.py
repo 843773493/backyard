@@ -95,6 +95,7 @@ def _project_wire_snapshot(
         wire_profile=wire_profile, wire_params=wire_params,
         prepared_request=prepared_request,
     )
+    request.input_requirements.require_encodable()
     preimage = request.wire_request
     if model_capacity is not None and model_capacity.capacity_known:
         budget = request.budget(model_capacity)

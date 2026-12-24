@@ -20,12 +20,12 @@ from app.agents.llm_logging_middleware import LLMLoggingMiddleware
 from app.agents.model_call_execution import DerivedModelRequest, ModelCallExecution
 from app.agents.model_call_graph import run_derived_agent
 from app.agents.model_capability_routing import (
-    ProviderCapabilityError,
     ProviderModelCandidate,
     RejectedModelResponse,
     require_provider_capabilities,
 )
 from app.agents.model_retry_policy import allows_external_model_retry
+from app.agents.provider_capabilities import ProviderCapabilityError
 from app.agents.providers.request_budget import request_capacity
 from app.agents.providers.request_parameters import output_token_reservation
 from app.agents.summarization.retry import (
@@ -348,7 +348,7 @@ class CompactionGenerator:
                     items=sources.items, source_refs=sources.refs, derived_summaries=sources.summaries,
                     model=model, checkpoint_ns=frozen.checkpoint_ns,
                 )
-                require_provider_capabilities(model, request.semantic_messages, candidate=candidate)
+                require_provider_capabilities(model, request.input_requirements, candidate=candidate)
                 profile = model.profile or {}
                 protocol = "responses" if "input" in request.wire_request else "chat_completions"
                 capacity = request_capacity(profile, request.wire_request, protocol=protocol, summary=True)

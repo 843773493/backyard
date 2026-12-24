@@ -10,6 +10,10 @@ from typing import Literal
 
 from langchain_core.messages import BaseMessage
 
+from app.agents.provider_capabilities import (
+    ProviderInputRequirements,
+    detect_wire_input_capabilities,
+)
 from app.agents.providers.request_budget import estimate_wire_input_suffix
 from app.agents.providers.wire_finalize import (
     WIRE_PROJECTOR_ID,
@@ -855,13 +859,15 @@ def prepare_context_or_reuse_seal(
             )
         plan = projection.plan
         preimage = _require_sealed_wire(snapshot, projection, wire_profile=wire_profile, wire_params=wire_params)
+        input_requirements = ProviderInputRequirements(detect_wire_input_capabilities(preimage))
         if reused_sealed and model_capacity is not None and model_capacity.capacity_known:
-            budget = ProviderContextRequest(projection, preimage, tuple(projection.messages)).budget(model_capacity)
+            budget = ProviderContextRequest(projection, preimage, input_requirements).budget(model_capacity)
             if budget.exceeds_capacity:
                 raise mark_public_failure(ContextCapacityError(budget))
         pending = {
             "assembly_id": snapshot.assembly_id, "execution_id": snapshot.execution_id,
             "snapshot": snapshot, "plan": plan, "messages": projection.messages,
+            "input_requirements": input_requirements,
             "tools": projection.tools, "losses": projection.losses,
             "resource_refs": projection.resource_refs,
             "provider_params": {**wire_params, **({"tools": projection.tools} if projection.tools else {})},

@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -27,7 +27,8 @@ from app.agents.model_retry_policy import (
 )
 from app.agents.provider_capabilities import (
     ProviderCapability,
-    detect_required_capabilities_from_messages,
+    ProviderCapabilityError,
+    ProviderInputRequirements,
     parse_provider_capabilities,
 )
 from app.core.failures import (
@@ -62,14 +63,10 @@ def current_selected_provider() -> BaseChatModel | None:
     return None if candidate is None else candidate.model
 
 
-class ProviderCapabilityError(RuntimeError):
-    """实际模型请求的必要能力不足；属于本地候选拒绝。"""
-
-
 def require_provider_capabilities(
-    model: BaseChatModel, messages: Iterable[object], *, candidate: ProviderModelCandidate | None = None,
+    model: BaseChatModel, required: ProviderInputRequirements, *, candidate: ProviderModelCandidate | None = None,
 ) -> None:
-    """只核已投影的实际请求；能力取本次候选或构造时冻结的模型 profile。"""
+    """消费请求组装的能力要求；模型能力取本次候选或冻结 profile。"""
     candidate = candidate if candidate is not None else _SELECTED_PROVIDER.get()
     if candidate is not None and candidate.model is model:
         capabilities = candidate.capabilities
@@ -78,7 +75,8 @@ def require_provider_capabilities(
         capabilities = frozenset({"text_input", *(capability for name, capability in (
             ("image_inputs", "image_input"), ("audio_inputs", "audio_input"), ("video_inputs", "video_input"),
         ) if profile.get(name) is True)})
-    missing = detect_required_capabilities_from_messages(messages) - capabilities
+    required.require_encodable()
+    missing = required.sent - capabilities
     if missing:
         raise ProviderCapabilityError(f"provider-capability-insufficient: 当前实际请求缺少模型输入能力 [{', '.join(sorted(missing))}]")
 

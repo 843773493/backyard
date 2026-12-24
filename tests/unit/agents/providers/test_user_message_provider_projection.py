@@ -185,26 +185,32 @@ def multimodal_tool_result():
 
 
 @pytest.mark.parametrize("as_dict", [False, True])
-def test_chat_tool_results_preserve_media_in_actual_wire(multimodal_tool_result, as_dict):
+@pytest.mark.parametrize("audio_url", [False, True])
+def test_chat_tool_results_preserve_media_in_actual_wire(multimodal_tool_result, as_dict, audio_url):
     message = multimodal_tool_result
+    if audio_url:
+        message.content[2] = {"type": "audio", "url": "https://example.invalid/audio", "mime_type": "audio/mpeg"}
     source = deepcopy(message)
     model = BackyardLiteLLMChatModel(
         model="openai/test-model", api_key="test-key", api_base="https://example.com/v1",
-        image_input_replay=True,
+        image_input_replay=True, profile={"audio_inputs": True},
         proxy_routes=DIRECT_PROXY_ROUTES,
     )
     value = {"role": "tool", "content": message.content, "tool_call_id": message.tool_call_id} if as_dict else message
     projected, media = model._convert_messages_to_dicts([value])
     assert projected["tool_call_id"] == message.tool_call_id
-    assert projected["content"] == [
+    assert projected["content"][:2] == [
         {"type": "text", "text": "完整回执"},
         {"type": "text", "text": "[资源引用：https://example.invalid/report，类型：text/plain]"},
     ]
     assert media["role"] == "user" and "media-call" in media["content"][0]["text"]
-    assert media["content"][1:] == [
-        {"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}},
-        {"type": "input_audio", "input_audio": {"data": "YXVkaW8=", "format": "wav"}},
-    ]
+    assert media["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}}
+    if audio_url:
+        assert "1 个音频媒体" in projected["content"][2]["text"]
+        assert len(media["content"]) == 2
+    else:
+        assert len(projected["content"]) == 2
+        assert media["content"][2:] == [{"type": "input_audio", "input_audio": {"data": "YXVkaW8=", "format": "wav"}}]
     assert message == source
 
 

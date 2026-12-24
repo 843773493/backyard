@@ -91,7 +91,7 @@ from app.runtime.provider_errors import ProviderStreamFailure, classify_provider
 from app.services.mapping.agent_content_mapper import extract_reasoning_summary
 from app.services.mapping.itemized.provider_request import (
     project_ai_message_content,
-    project_user_message_content,
+    project_user_request_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -143,13 +143,13 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
                 )
             if not isinstance(message, AIMessage):
                 if isinstance(message, HumanMessage):
-                    projection = project_user_message_content(
+                    content = project_user_request_content(
                         message.content,
                         target_format="responses",
                         image_input=self.image_input_replay,
                     )
                     prepared.append(
-                        message.model_copy(update={"content": projection["content"]})
+                        message.model_copy(update={"content": content})
                     )
                 else:
                     prepared.append(message)

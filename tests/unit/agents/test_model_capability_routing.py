@@ -15,16 +15,19 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from app.agents import model_retry_policy
 from app.agents.model_capability_routing import (
     CapabilityRoutingMiddleware,
-    ProviderCapabilityError,
     ProviderModelCandidate,
     require_provider_capabilities,
     route_model_candidates,
 )
 from app.agents.model_retry_policy import ModelCooldown, asend_model_request
 from app.agents.provider_capabilities import (
-    detect_required_capabilities_from_messages,
+    ProviderCapabilityError,
+    ProviderInputRequirements,
+    detect_wire_input_capabilities,
     parse_provider_capabilities,
 )
+from app.agents.providers.chat_history_projection import finalize_chat_messages
+from app.agents.providers.wire_finalize import ChatWireProfile
 from app.core.failures import is_provider_failure, mark_provider_failure
 from app.core.turn_execution_scope import ScopeCancelledError
 from app.domain.context_compaction import (
@@ -51,6 +54,15 @@ def _candidate(
         model_id=provider_id,
         model=model,
         capabilities=frozenset({"text_input", *capabilities}),
+    )
+
+
+def _check_chat_input(model, messages):
+    profile = ChatWireProfile(None, "openai", "test", image_input_replay=model.profile.get("image_inputs", False))
+    omitted = set()
+    wire = finalize_chat_messages(messages, profile=profile, omitted_required=omitted)
+    require_provider_capabilities(
+        model, ProviderInputRequirements(detect_wire_input_capabilities({"messages": wire}), frozenset(omitted)),
     )
 
 
@@ -367,13 +379,11 @@ def test_provider_capabilities_reject_legacy_reasoning_name_in_api_mode() -> Non
         ("input_audio", {"text_input", "audio_input"}),
     ],
 )
-def test_message_capability_scan_ignores_unknown_blocks_and_keeps_media_requirements(
+def test_wire_capability_scan_ignores_unknown_blocks_and_keeps_media_requirements(
     block_type: str,
     expected: set[str],
 ) -> None:
-    capabilities = detect_required_capabilities_from_messages(
-        [{"content": [{"type": block_type}]}]
-    )
+    capabilities = detect_wire_input_capabilities({"messages": [{"role": "user", "content": [{"type": block_type}]}]})
 
     assert capabilities == expected
 
@@ -385,6 +395,7 @@ async def test_routing_checks_projected_request_and_preserves_new_media_requirem
     middleware = CapabilityRoutingMiddleware([
         _candidate("text", primary), _candidate("vision", fallback, "image_input"),
     ])
+    fallback.profile = {"image_inputs": True}
     media = HumanMessage(content=[{"type": "image_url", "image_url": {"url": "data:image/png;base64,eA=="}}])
     physical = [media, HumanMessage(content="当前问题")]
     projected = physical if retained_media else [HumanMessage(content="已采用的纯文本摘要"), physical[-1]]
@@ -398,7 +409,7 @@ async def test_routing_checks_projected_request_and_preserves_new_media_requirem
 
     def handle(request):
         prepared.append(request.model)
-        require_provider_capabilities(request.model, projected)
+        _check_chat_input(request.model, projected)
         sent.append(request.model)
         return ModelResponse(result=[AIMessage(content="完整回答")])
 
@@ -413,20 +424,26 @@ async def test_routing_checks_projected_request_and_preserves_new_media_requirem
     assert request.messages == physical
 
 
-def test_nonrouting_capabilities_use_frozen_model_profile():
+@pytest.mark.parametrize("wire", [
+    {"messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.invalid/image"}}]}]},
+    {"messages": [{"role": "user", "content": [{"type": "tool_result", "content": [{"type": "image"}]}]}]},
+    {"input": [{"type": "function_call_output", "call_id": "call-1", "output": [{"type": "input_image", "image_url": "https://example.invalid/image"}]}]},
+])
+def test_sealed_wire_media_uses_frozen_model_profile(wire):
     model = _model()
-    image = [{"role": "user", "content": [{"type": "input_image", "image_url": "data:image/png;base64,eA=="}]}]
+    required = ProviderInputRequirements(detect_wire_input_capabilities(wire))
     with pytest.raises(ProviderCapabilityError, match="image_input") as failure:
-        require_provider_capabilities(model, image)
+        require_provider_capabilities(model, required)
     assert not is_provider_failure(failure.value)
     model.profile = {"image_inputs": True}
-    require_provider_capabilities(model, image)
+    require_provider_capabilities(model, required)
 
 
 @pytest.mark.asyncio
 async def test_direct_image_attachment_skips_text_only_model() -> None:
     text_model = _model()
     image_model = _model()
+    image_model.profile = {"image_inputs": True}
     middleware = CapabilityRoutingMiddleware(
         [
             _candidate("text", text_model),
@@ -436,7 +453,7 @@ async def test_direct_image_attachment_skips_text_only_model() -> None:
     requested_models: list[BaseChatModel] = []
 
     async def handler(request: ModelRequest) -> AIMessage:
-        require_provider_capabilities(request.model, request.messages)
+        _check_chat_input(request.model, request.messages)
         requested_models.append(request.model)
         return AIMessage(content="ok")
 
@@ -461,9 +478,10 @@ async def test_direct_image_attachment_skips_text_only_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_tool_returned_image_uses_same_context_capability_routing() -> None:
+async def test_optional_tool_image_keeps_configured_text_candidate() -> None:
     text_model = _model()
     image_model = _model()
+    image_model.profile = {"image_inputs": True}
     middleware = CapabilityRoutingMiddleware(
         [
             _candidate("text", text_model),
@@ -473,7 +491,7 @@ async def test_tool_returned_image_uses_same_context_capability_routing() -> Non
     requested_models: list[BaseChatModel] = []
 
     async def handler(request: ModelRequest) -> AIMessage:
-        require_provider_capabilities(request.model, request.messages)
+        _check_chat_input(request.model, request.messages)
         requested_models.append(request.model)
         return AIMessage(content="ok")
 
@@ -496,7 +514,7 @@ async def test_tool_returned_image_uses_same_context_capability_routing() -> Non
 
     await middleware.awrap_model_call(request, handler)
 
-    assert requested_models == [image_model]
+    assert requested_models == [text_model]
 
 
 @pytest.mark.asyncio
@@ -733,32 +751,32 @@ async def test_scope_cancellation_is_not_retried_on_fallback_provider() -> None:
 @pytest.mark.asyncio
 async def test_missing_context_capability_fails_before_model_request() -> None:
     text_model = _model()
-    middleware = CapabilityRoutingMiddleware([_candidate("text", text_model)])
+    text_model.profile = {"audio_inputs": True}
+    middleware = CapabilityRoutingMiddleware([_candidate("audio", text_model, "audio_input")])
     handler_called = False
 
     async def handler(request: ModelRequest) -> AIMessage:
         nonlocal handler_called
-        require_provider_capabilities(request.model, request.messages)
+        _check_chat_input(request.model, request.messages)
         handler_called = True
         return AIMessage(content="unexpected")
 
     request = ModelRequest(
         model=text_model,
         messages=[
-            ToolMessage(
+            HumanMessage(
                 content_blocks=[
                     {
-                        "type": "image",
+                        "type": "audio",
                         "base64": "eA==",
-                        "mime_type": "image/png",
+                        "mime_type": "audio/wav",
                     }
                 ],
-                tool_call_id="read-file-call",
             )
         ],
     )
 
-    with pytest.raises(ProviderCapabilityError, match="image_input"):
+    with pytest.raises(ProviderCapabilityError, match="audio_input"):
         await middleware.awrap_model_call(request, handler)
 
     assert handler_called is False

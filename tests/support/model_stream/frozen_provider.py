@@ -49,14 +49,14 @@ from tests.harness.performance.observers import observe_calls
 from tests.harness.performance.record import stage
 
 
-def frozen_provider_wire(model: str, target_format: str) -> dict[str, object]:
+def frozen_provider_wire(model: str, target_format: str, *, image_input_replay: bool = False) -> dict[str, object]:
     """返回供 prepare_context_for_provider 展开的 profile/语义参数，不发送 HTTP。"""
     params: dict[str, object] = {"model": model, "stream": True}
     if target_format == "chat_completions":
-        profile = ChatWireProfile(None, "openai", model)
+        profile = ChatWireProfile(None, "openai", model, image_input_replay=image_input_replay)
         params["stream_options"] = {"include_usage": True}
     elif target_format == "responses":
-        profile = ResponsesWireProfile(None, "openai", model)
+        profile = ResponsesWireProfile(None, "openai", model, image_input_replay=image_input_replay)
         params.update({"include": [], "store": False})
     else:
         raise ValueError("测试未定义 Provider 协议: " + target_format)

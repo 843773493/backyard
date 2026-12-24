@@ -221,27 +221,34 @@ def media_inspection_tool():
     @tool("inspect_file")
     def inspect_media(path: str, tool_call_id: Annotated[str, InjectedToolCallId]):
         """返回含媒体与资源引用的检查结果。"""
-        return ToolMessage(content=[
+        blocks = [
             {"type": "text", "text": path},
             {"type": "image", "base64": RESULT_IMAGE_BASE64, "mime_type": "image/png"},
             {"type": "audio", "base64": RESULT_AUDIO_BASE64, "mime_type": "audio/wav"},
+            {"type": "video", "base64": "dmlkZW8=", "mime_type": "video/mp4"},
             {"type": "file", "url": "https://example.invalid/report", "mime_type": "text/plain"},
-        ], artifact={"structured_content": {"path": path}}, tool_call_id=tool_call_id, name="inspect_file")
+        ]
+        return ToolMessage(content_blocks=blocks, artifact={"structured_content": {"path": path}},
+                           tool_call_id=tool_call_id, name="inspect_file")
     return inspect_media
 
 
 @pytest.mark.parametrize("mode", ["sync", "async"])
-@pytest.mark.parametrize("protocol", ["chat_completions", "responses"])
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses", "anthropic_messages"])
+@pytest.mark.parametrize("vision", [True, False])
 async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
-    dispatch_saver, native_http_server, dispatch_bridge, media_inspection_tool, mode, protocol,
+    dispatch_saver, native_http_server, dispatch_bridge, media_inspection_tool, mode, protocol, vision,
 ):
     saver, session, turn, sessions = dispatch_saver
     state, endpoint = native_http_server
     state.call_tool = True
-    model_type = BackyardLiteLLMChatModel if protocol == "chat_completions" else BackyardOpenAIResponsesModel
-    model = model_type(model="openai/gpt-4.1", api_key=state.api_key, api_base=endpoint,
-                       custom_llm_provider="openai", streaming=True, max_retries=0,
-                       image_input_replay=True, proxy_routes=ProxyRoutes(()))
+    model_type = BackyardOpenAIResponsesModel if protocol == "responses" else BackyardLiteLLMChatModel
+    anthropic = protocol == "anthropic_messages"
+    model = model_type(model="anthropic/claude-test" if anthropic else "openai/gpt-4.1",
+                       api_key=state.api_key, api_base=endpoint.removesuffix("/v1") if anthropic else endpoint,
+                       custom_llm_provider="anthropic" if anthropic else "openai", streaming=True, max_retries=0,
+                       image_input_replay=vision, profile={"image_inputs": vision, "audio_inputs": vision},
+                       proxy_routes=ProxyRoutes(()))
     agent = create_dispatch_agent(
         model, tools=[media_inspection_tool], checkpointer=saver,
         execution=dispatch_bridge(session_id=session, instruction="读取媒体", checkpointer=saver,
@@ -250,24 +257,47 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
     with dispatch_execution_scope(saver, session, turn) as thread:
         config = cast(RunnableConfig, build_checkpoint_config(thread))
         if mode == "sync":
-            await asyncio.to_thread(agent.invoke, {"messages": []}, config)
+            reply = await asyncio.to_thread(agent.invoke, {"messages": []}, config)
         else:
-            await agent.ainvoke({"messages": []}, config)
+            reply = await agent.ainvoke({"messages": []}, config)
+    assert reply["messages"][-1].text == state.response_text
     assert len(state.requests) == 2
     body = state.requests[-1]["body"]
     if protocol == "chat_completions":
         result, = [message for message in body["messages"] if message.get("role") == "tool"]
-        assert [block["type"] for block in result["content"]] == ["text", "text"]
-        assert "https://example.invalid/report" in result["content"][1]["text"]
-        media = body["messages"][-1]
-        assert media["role"] == "user"
-        assert [block["type"] for block in media["content"]] == ["text", "image_url", "input_audio"]
-        assert "call-native" in media["content"][0]["text"]
-        assert media["content"][2]["input_audio"] == {"data": RESULT_AUDIO_BASE64, "format": "wav"}
-    else:
+        assert result["tool_call_id"] == "call-native"
+        assert "https://example.invalid/report" in str(result["content"])
+        if vision:
+            media = body["messages"][-1]
+            assert media["role"] == "user"
+            assert [block["type"] for block in media["content"]] == ["text", "image_url", "input_audio"]
+            assert "call-native" in media["content"][0]["text"]
+            assert media["content"][2]["input_audio"] == {"data": RESULT_AUDIO_BASE64, "format": "wav"}
+    elif protocol == "responses":
         result, = [item for item in body["input"] if item.get("type") == "function_call_output"]
-        assert "1 个图片媒体" in result["output"] and "1 个音频媒体" in result["output"]
-        assert "https://example.invalid/report" in result["output"]
+        assert result["call_id"] == "call-native"
+        output = result["output"]
+        assert "https://example.invalid/report" in str(output)
+        if vision:
+            assert {"type": "input_image", "image_url": f"data:image/png;base64,{RESULT_IMAGE_BASE64}"} in output
+    else:
+        assert state.requests[-1]["path"] == "/v1/messages"
+        blocks = [block for message in body["messages"] if isinstance(message.get("content"), list)
+                  for block in message["content"]]
+        result, = [block for block in blocks if block["type"] == "tool_result"]
+        assert result["tool_use_id"] == "call-1"
+        assert "https://example.invalid/report" in str(result["content"])
+        if vision:
+            image, = [block for block in blocks if block["type"] == "image"]
+            assert image["source"]["data"] == RESULT_IMAGE_BASE64
+    assert "1 个视频媒体" in str(result)
+    assert "dmlkZW8=" not in str(body)
+    if protocol != "chat_completions" or not vision:
+        assert "1 个音频媒体" in str(result)
+        assert RESULT_AUDIO_BASE64 not in str(body)
+    if not vision:
+        assert "1 个图片媒体" in str(result)
+        assert RESULT_IMAGE_BASE64 not in str(body)
     with RolloutCheckpointSaver(sessions) as cold:
         snapshots = read_retained_request_snapshots(cold._storage, session, thread)
         for request in state.requests:
@@ -278,7 +308,7 @@ async def test_media_tool_loop_preserves_actual_http_body_hash_and_cold_state(
         with session_thread_owner_scope(MutationIntentOwner(session, thread), langgraph_thread_id=thread):
             messages = await acheckpoint_messages(cold, await cold.aget_tuple(config))
         restored, = [message for message in messages if isinstance(message, ToolMessage)]
-        assert [block["type"] for block in restored.content] == ["text", "image", "audio", "file"]
+        assert [block["type"] for block in restored.content] == ["text", "image", "audio", "video", "file"]
         assert restored.artifact == {"structured_content": {"path": "README.md"}}
 
 

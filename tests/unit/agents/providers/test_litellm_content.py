@@ -588,7 +588,7 @@ def test_tool_projection_replaces_image_with_text_placeholder():
             "block_index": 1,
             "block_type": "image",
             "status": "not_sent",
-            "detail": "目标 provider 未声明 image_input 能力",
+            "detail": "当前模型与协议无法发送 image_input",
         }
     ]
     assert content[1]["base64"] == "eA=="

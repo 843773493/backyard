@@ -495,12 +495,15 @@ class AgentSummarizationCompactor:
                 # 先合拢索引小页再投影，消息／并行工具组不会被分页拆成伪 carrier。
                 all_items = (*retained_items, *items)
                 messages = project_canonical_items(items, include_runtime_notices=False, include_summaries=False, preserve_order=True)
+                # 增量预算仍可筹备替代旧媒体的摘要；派发会核对实际投影的必需输入。
+                omitted_required: set[str] = set()
                 if isinstance(profile, ChatWireProfile):
-                    wire = {"messages": finalize_chat_messages(messages, profile=profile)}
+                    wire = {"messages": finalize_chat_messages(messages, profile=profile, omitted_required=omitted_required)}
                 else:
                     wire = {"input": [entry for message in messages for entry in project_message_inputs(
                         message_to_dict(message), target_source=profile.model_source,
                         target_capabilities=profile.replay_capabilities(),
+                        omitted_required=omitted_required,
                     )[0]]}
                 increment = estimate_wire_input(wire) if messages else None
                 empty = estimate_wire_input({"messages" if isinstance(profile, ChatWireProfile) else "input": []})

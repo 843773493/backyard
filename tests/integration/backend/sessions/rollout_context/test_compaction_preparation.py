@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import replace
 
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
@@ -438,8 +439,7 @@ async def test_model_preparation_starts_background_then_adopts_ready_without_sec
 @pytest.mark.asyncio
 @pytest.mark.parametrize("required", [False, True])
 async def test_optional_ready_capability_rejection_preserves_sendable_original_request(model_preparation_case, monkeypatch, required):
-    from app.agents import model_call_execution
-    from app.agents.model_capability_routing import ProviderCapabilityError
+    from app.agents.provider_capabilities import ProviderCapabilityError
 
     execution, incoming, model, tokens, enabled, compactor, registry, connection, controller, session, _thread = model_preparation_case
     enabled[0] = True
@@ -448,18 +448,22 @@ async def test_optional_ready_capability_rejection_preserves_sendable_original_r
         await execution._aprepare(incoming("capability-background"))
     handle, = registry.list_handles(session)
     frozen, summary = await compactor.wait(handle)
-    original_check = model_call_execution.require_provider_capabilities
+    saver = execution._checkpointer
+    original_project = saver.project_frozen_context_request
 
-    def reject_summary(target, messages, **kwargs):
-        if any(summary.text in str(message.content) for message in messages):
-            raise ProviderCapabilityError("实际目标拒绝候选投影")
-        return original_check(target, messages, **kwargs)
+    def require_video_for_summary(*args, **kwargs):
+        request = original_project(*args, **kwargs)
+        if any(summary.text in str(message.content) for message in request.projection.messages):
+            return replace(request, input_requirements=replace(
+                request.input_requirements, sent=request.input_requirements.sent | {"video_input"},
+            ))
+        return request
 
-    monkeypatch.setattr(model_call_execution, "require_provider_capabilities", reject_summary)
+    monkeypatch.setattr(saver, "project_frozen_context_request", require_video_for_summary)
     model.profile = {**model.profile, "max_input_tokens": int(tokens / (0.95 if required else 0.85))}
     with execution.graph_request_scope() as adopted:
         if required:
-            with pytest.raises(ProviderCapabilityError, match="实际目标拒绝候选投影"):
+            with pytest.raises(ProviderCapabilityError, match="video_input"):
                 await execution._aprepare(incoming("capability-required"))
         else:
             result = await execution._aprepare(incoming("capability-optional"))
@@ -572,9 +576,9 @@ async def test_actual_background_model_wait_keeps_policy_without_qualified_cycle
 async def test_ready_old_media_summary_allows_text_model_but_new_media_still_requires_vision(model_preparation_case, monkeypatch):
     from app.agents.model_capability_routing import (
         _SELECTED_PROVIDER,
-        ProviderCapabilityError,
         ProviderModelCandidate,
     )
+    from app.agents.provider_capabilities import ProviderCapabilityError
     from app.domain.context_compaction import CompactionPolicy
     from app.domain.itemized.hashing import sha256_jcs
 
@@ -618,9 +622,9 @@ async def test_ready_old_media_summary_allows_text_model_but_new_media_still_req
 async def test_sealed_retry_rechecks_actual_model_capabilities_without_resealing(model_preparation_case):
     from app.agents.model_capability_routing import (
         _SELECTED_PROVIDER,
-        ProviderCapabilityError,
         ProviderModelCandidate,
     )
+    from app.agents.provider_capabilities import ProviderCapabilityError
 
     execution, incoming, model, _tokens, _enabled, _compactor, _registry, connection, controller, _session, _thread = model_preparation_case
     with execution.graph_request_scope():

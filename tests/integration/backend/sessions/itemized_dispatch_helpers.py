@@ -379,7 +379,9 @@ def native_http_server(
                 self.wfile.write(response)
                 return
             if self.path == "/v1/messages":
-                frames, protocol = anthropic_reply_frames(ordinal, text=state.response_text, tool_name=state.output_tool_name), "anthropic_messages_sse"
+                tool_name = state.output_tool_name or ("inspect_file" if state.call_tool and ordinal == 1 else None)
+                frames = anthropic_reply_frames(ordinal, text=state.response_text, tool_name=tool_name)
+                protocol = "anthropic_messages_sse"
             elif self.path == "/v1/responses":
                 frames = responses_reply_frames(
                     ordinal, call_tool=(state.call_tool or state.output_tool_name is not None or state.responses_failure == "partial_tool") and ordinal == 1,

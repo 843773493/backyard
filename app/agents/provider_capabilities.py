@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from app.agents.provider_api_mode import parse_provider_api_mode
@@ -13,17 +14,45 @@ VIDEO_INPUT = "video_input"
 AUDIO_INPUT = "audio_input"
 PROMPT_CACHE_KEY = "prompt_cache_key"
 
-CONTENT_BLOCK_CAPABILITY_REQUIREMENTS: dict[str, set[ProviderCapability]] = {
-    "image": {IMAGE_INPUT},
-    "image_url": {IMAGE_INPUT},
-    "input_image": {IMAGE_INPUT},
-    "video": {VIDEO_INPUT},
-    "video_url": {VIDEO_INPUT},
-    "input_video": {VIDEO_INPUT},
-    "audio": {AUDIO_INPUT},
-    "audio_url": {AUDIO_INPUT},
-    "input_audio": {AUDIO_INPUT},
+_MEDIA_INPUT_CAPABILITIES = {
+    "image": IMAGE_INPUT,
+    "image_url": IMAGE_INPUT,
+    "input_image": IMAGE_INPUT,
+    "video": VIDEO_INPUT,
+    "video_url": VIDEO_INPUT,
+    "input_video": VIDEO_INPUT,
+    "audio": AUDIO_INPUT,
+    "audio_url": AUDIO_INPUT,
+    "input_audio": AUDIO_INPUT,
 }
+
+
+class ProviderCapabilityError(RuntimeError):
+    """当前候选无法发送请求所需的输入。"""
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderInputRequirements:
+    sent: frozenset[ProviderCapability]
+    omitted_required: frozenset[ProviderCapability] = frozenset()
+
+    def require_encodable(self) -> None:
+        if self.omitted_required:
+            media = ", ".join(sorted(self.omitted_required))
+            raise ProviderCapabilityError(f"provider-capability-insufficient: 当前模型与协议无法发送必需输入 [{media}]")
+
+
+def media_input_capability(block_type: object) -> ProviderCapability | None:
+    return _MEDIA_INPUT_CAPABILITIES.get(block_type) if isinstance(block_type, str) else None
+
+
+def is_attachment_preview(block: Mapping[str, object]) -> bool:
+    metadata = block.get("metadata")
+    return (
+        isinstance(metadata, Mapping)
+        and metadata.get("origin") == "generated"
+        and metadata.get("kind") == "attachment_preview"
+    )
 
 
 def parse_provider_capabilities(provider: dict[str, Any]) -> set[ProviderCapability]:
@@ -50,44 +79,26 @@ def _add_content_capabilities(
         return
 
     for part in content:
-        if not isinstance(part, dict):
+        if not isinstance(part, Mapping):
             continue
-        block_type = part.get("type")
-        metadata = part.get("metadata")
-        if (
-            isinstance(metadata, dict)
-            and metadata.get("origin") == "generated"
-            and metadata.get("kind") == "attachment_preview"
-        ):
-            # User attachment preview 是可选 rich block；没有 vision 能力时
-            # UserContentBuilder 仍会发送 manifest 路径文本，由模型自行使用已有工具。
-            continue
-        if isinstance(block_type, str):
-            capabilities = CONTENT_BLOCK_CAPABILITY_REQUIREMENTS.get(block_type)
-            if capabilities:
-                required.update(capabilities)
+        if capability := media_input_capability(part.get("type")):
+            required.add(capability)
 
 
-def detect_required_capabilities(content: object) -> set[ProviderCapability]:
-    """根据消息 content blocks 推导当前请求需要的模型输入能力。"""
+def detect_wire_input_capabilities(wire_request: Mapping[str, object]) -> frozenset[ProviderCapability]:
+    """根据最终请求的公开协议字段检测实际发送的媒体。"""
     required: set[ProviderCapability] = {TEXT_INPUT}
-    _add_content_capabilities(content, required)
-    return required
-
-
-def detect_required_capabilities_from_messages(
-    messages: Iterable[object],
-) -> set[ProviderCapability]:
-    """扫描完整模型消息上下文，包括工具返回的多模态 content blocks。"""
-    required: set[ProviderCapability] = {TEXT_INPUT}
-    for message in messages:
-        if isinstance(message, dict):
+    messages = wire_request.get("input", wire_request.get("messages"))
+    if isinstance(messages, list):
+        for message in messages:
+            if not isinstance(message, Mapping):
+                continue
             content = message.get("content")
-            content_blocks = message.get("content_blocks")
-        else:
-            content = getattr(message, "content", None)
-            content_blocks = getattr(message, "content_blocks", None)
-        _add_content_capabilities(content, required)
-        if content_blocks is not content:
-            _add_content_capabilities(content_blocks, required)
-    return required
+            _add_content_capabilities(content, required)
+            if message.get("type") == "function_call_output":
+                _add_content_capabilities(message.get("output"), required)
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, Mapping) and block.get("type") == "tool_result":
+                        _add_content_capabilities(block.get("content"), required)
+    return frozenset(required)

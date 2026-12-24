@@ -1,7 +1,9 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
-export const DEFAULT_COMPONENT_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
+export const GITHUB_LATEST_RELEASE_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
+export const GITHUB_UPDATE_ORIGIN = "https://843773493.github.io/backyard-updates/";
+export const GITHUB_UPDATE_REPOSITORY = "843773493/backyard-updates";
 const digestPattern = /^[a-f0-9]{64}$/;
 const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const componentIdPattern = /^[a-z][a-z0-9-]*$/;
@@ -67,14 +69,19 @@ export function githubReleaseAssetName(object) {
   return object.replaceAll("/", "--");
 }
 
-export function pinnedComponentOrigin(base, version) {
-  if (base.href !== DEFAULT_COMPONENT_ORIGIN) return base;
+export function pinnedComponentOrigin(base, version, channel) {
+  const pages = base.href === GITHUB_UPDATE_ORIGIN;
+  if (!pages && base.href !== GITHUB_LATEST_RELEASE_ORIGIN) return base;
   if (!versionPattern.test(version)) throw new Error("固定发行地址需要稳定版本号");
-  return new URL(`../../download/v${version}/`, base);
+  if (pages && channel === "insiders") {
+    return new URL(`https://github.com/${GITHUB_UPDATE_REPOSITORY}/releases/download/v${version}-insiders/`);
+  }
+  if (pages && channel !== "stable") throw new Error(`官方更新源不提供 ${channel} 渠道`);
+  return new URL(`../../download/v${version}/`, GITHUB_LATEST_RELEASE_ORIGIN);
 }
 
 export function componentAssetUrl(base, object) {
-  const github = base.href === DEFAULT_COMPONENT_ORIGIN || (base.origin === "https://github.com" &&
+  const github = base.href === GITHUB_LATEST_RELEASE_ORIGIN || (base.origin === "https://github.com" &&
     /^\/[^/]+\/[^/]+\/releases\/download\/v\d+\.\d+\.\d+(?:-insiders)?\/$/.test(base.pathname));
   return new URL(github ? githubReleaseAssetName(object) : object, base);
 }

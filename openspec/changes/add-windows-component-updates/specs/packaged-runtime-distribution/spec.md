@@ -118,13 +118,21 @@ Windows x64 和 Linux x64 GNU 的 npm 运行时代及可复用组件 SHALL 存�
 
 正式公开发布 SHALL 由操作者从 `main` 手动触发。工作流 MUST 核对固定候选 SHA、版本、摘要及对应原生验收，为该提交创建 `release/v<版本>`。两个原生构建、发布分支和正式 Git 标签 MUST 绑定同一提交。同一 GitHub Release SHALL 提供 Windows 桌面完整安装包、SHA-256、正式签名索引、固定清单和组件归档。只有附件和 npm 发行就绪后才设为 Latest。npm 组件包、平台包及主包 SHALL 使用 npm registry 的发布身份，组件和平台包齐备后再公布主包。隔离候选 MUST NOT 推进正式 GitHub Release、正式 npm 包或稳定更新渠道。
 
-本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 Backyard Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 通过本机设置选择 Insiders 镜像或 GitHub Pre-release 并按原渠道与发行类别验签，npm 组件从配置的 registry 的 `backyard-ai-insiders` 和 `@backyard/insiders-runtime-*` 取得。
+本地受管 release checkout SHALL 能通过同一入口构建本机目标并签发独立 Backyard Insiders。另一目标 SHALL 提供同一候选的原生产物，重试可复用两个目标的产物。Insiders 的 Windows 程序目录、安装登记、快捷方式、默认 Home、默认运行端口和更新渠道 MUST 与正式版隔离。Windows 默认使用官方固定地址，本机设置可选择 Insiders 镜像或 GitHub Pre-release，并按原渠道与发行类别验签。npm 组件从配置的 registry 的 `backyard-ai-insiders` 和 `@backyard/insiders-runtime-*` 取得。
 
 #### Scenario: 显式公开发布 Insiders
 
 - **WHEN** 操作者指定 GitHub 仓库，并为固定候选准备指向同一提交的 `v<版本>-insiders` 标签
-- **THEN** 发布入口以 Pre-release 提供 Windows 完整包及原签名组件附件
+- **THEN** 发布入口以 Pre-release 提供 Windows 完整包及原签名组件附件。使用官方独立更新仓库时，按产品仓库的候选标签核对构建来源，更新仓库只提供原签名索引、固定清单及组件，产品仓库提供可直接安装的完整包
+- **AND** 固定 GitHub 更新源只在对应预发行附件可取得后公布签名索引。过渡期的旧路径可并存一份有时限的完整组件源
 - **AND** 普通版 CI/CD 继续独立发布 `v<版本>`，其 Latest Release 与 `stable` 渠道保持原归属
+
+#### Scenario: 部署 Windows 应用更新索引
+
+- **WHEN** 操作者将已具备清单及全部组件附件的正式 Release 或 Insiders Pre-release 部署到固定 Pages 地址
+- **THEN** 工作流 SHALL 原样发布该渠道的 Windows x64 签名索引，逐渠道比较发布序号及同序号原件
+- **AND** 工作流 MUST 保留另一渠道的原索引及仍有效的 Insiders 过渡目录
+- **AND** 正式索引仍由产品仓库的 Latest Release 提供给既有普通版更新器
 
 #### Scenario: 打包完成后签发失败
 

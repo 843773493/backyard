@@ -1,18 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { get as httpGet } from "node:http";
-import { get as httpsGet } from "node:https";
+import { Agent as HttpsAgent, get as httpsGet } from "node:https";
 import path from "node:path";
 import { createGunzip } from "node:zlib";
 import { Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Parser } from "tar";
-import { componentAssetUrl, componentPath, componentTargets } from "./component-manifest.mjs";
+import { componentAssetUrl, componentPath, componentTargets, GITHUB_UPDATE_ORIGIN } from "./component-manifest.mjs";
 
 // Electron 将 app.asar 映射成虚拟目录。组件摘要按打包时的物理文件计算。
 const disk = process.versions.electron ? process.getBuiltinModule("original-fs") : fs;
 const { createReadStream, createWriteStream } = disk;
 const { lstat, mkdir, readdir, readlink, rename, rm } = disk.promises;
+const githubPagesOrigin = new URL(GITHUB_UPDATE_ORIGIN).origin;
+let githubAgent;
 
 function owns(paths, entry) {
   return paths.some((root) => entry === root || entry.startsWith(root + "/"));
@@ -106,10 +108,12 @@ export async function verifyComponentArchive(file, component, signal) {
 export async function readReleaseResponse(url, signal) {
   // Electron 内置 Undici 在 Connection: close 的组件响应上可能触发
   // Parser.finish 断言。原生 IncomingMessage 直接接入 Node 流。
+  const github = url.protocol === "https:" && (url.hostname === "github.com" || url.origin === githubPagesOrigin);
+  const agent = github ? (githubAgent ??= new HttpsAgent({ proxyEnv: process.env })) : undefined;
   for (let redirects = 0; ; redirects++) {
     const get = url.protocol === "https:" ? httpsGet : httpGet;
     const response = await new Promise((resolve, reject) => {
-      get(url, { signal, headers: { "Accept-Encoding": "identity" } }, resolve).once("error", reject);
+      get(url, { agent, signal, headers: { "Accept-Encoding": "identity" } }, resolve).once("error", reject);
     });
     if (![301, 302, 303, 307, 308].includes(response.statusCode)) return response;
     response.destroy();

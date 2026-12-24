@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
+  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, GITHUB_UPDATE_ORIGIN,
   missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject, sha256,
 } from "./component-manifest.mjs";
 import { installedComponentMatches } from "./component-roots.mjs";
@@ -34,7 +34,7 @@ export async function readWindowsComponentInstallation(root) {
 }
 
 export function windowsUpdateDefaultOrigin(channel) {
-  return channel === "insiders" ? null : componentOrigin(DEFAULT_COMPONENT_ORIGIN);
+  return channel === "stable" || channel === "insiders" ? componentOrigin(GITHUB_UPDATE_ORIGIN) : null;
 }
 
 export async function validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic = false } = {}) {
@@ -78,12 +78,15 @@ export async function checkWindowsUpdate(root, { signal, source, automatic } = {
   const { installed, trust, accepted } = installation;
   const origin = source ?? windowsUpdateDefaultOrigin(trust.channel);
   if (!origin) return { status: "source-required" };
-  const indexBytes = await fetchReleaseDocument(origin, componentChannelObject(installed.target, trust.channel), signal);
+  const indexObject = origin.href === GITHUB_UPDATE_ORIGIN
+    ? `updates/channels/${installed.target}/${trust.channel}.json`
+    : componentChannelObject(installed.target, trust.channel);
+  const indexBytes = await fetchReleaseDocument(origin, indexObject, signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   if (compareReleaseVersions(index.version, installed.version) < 0) {
     return { status: "current", installed };
   }
-  const base = pinnedComponentOrigin(origin, index.version);
+  const base = pinnedComponentOrigin(origin, index.version, index.channel);
   const manifestBytes = await fetchReleaseDocument(base, index.manifest, signal);
   const plan = await validateWindowsUpdate(installation, indexBytes, manifestBytes, { automatic });
   return { ...plan, indexBytes, manifestBytes, base };

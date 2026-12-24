@@ -1,15 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
-import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import fs, { createReadStream } from "node:fs";
 import { realpath, utimes, access, copyFile, cp, link, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import * as http from "node:http";
 import * as https from "node:https";
 import { promisify } from "node:util";
 import { c as createTar, t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
-import { componentAssetUrl, componentChannelObject, componentObject, DEFAULT_COMPONENT_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { componentAssetUrl, componentChannelObject, componentObject, GITHUB_LATEST_RELEASE_ORIGIN, GITHUB_UPDATE_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { cleanWindowsVersions, verifyWindowsVersion } from "../../packages/launcher/src/configuration/windows-installation.mjs";
 import { publishWindowsRoot } from "../../packages/launcher/src/configuration/component-roots.mjs";
 import { acceptNpmUpdate, verifyNpmGeneration, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
@@ -24,9 +25,9 @@ import { serveUpdateMirror } from "../../scripts/release/serve-update-mirror.mjs
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 
 test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => {
-  const latest = new URL(DEFAULT_COMPONENT_ORIGIN);
+  const latest = new URL(GITHUB_LATEST_RELEASE_ORIGIN);
   expect(componentAssetUrl(latest, "channels/stable.json").href)
-    .toBe(DEFAULT_COMPONENT_ORIGIN + "channels--stable.json");
+    .toBe(GITHUB_LATEST_RELEASE_ORIGIN + "channels--stable.json");
   const version = pinnedComponentOrigin(latest, "0.0.81");
   const prerelease = new URL("https://github.com/example/backyard/releases/download/v0.0.81-insiders/");
   expect(pinnedComponentOrigin(prerelease, "0.0.81")).toBe(prerelease);
@@ -36,6 +37,94 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
     .toBe(`https://github.com/843773493/backyard/releases/download/v0.0.81/manifests--windows-x64--0.0.81--${"a".repeat(64)}.json`);
   expect(componentAssetUrl(version, componentObject("b".repeat(64))).pathname)
     .toBe(`/843773493/backyard/releases/download/v0.0.81/components--${"b".repeat(64)}.tar.gz`);
+});
+
+test.each([
+  ["stable", "843773493/backyard", ""],
+  ["insiders", "843773493/backyard-updates", "-insiders"],
+])("固定 Pages 地址按 %s 索引从认证后的 Release 取得增量组件", async (channel, repository, suffix) => {
+  const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
+  const root = path.join(workspace, "installed");
+  const source = path.join(workspace, "candidate");
+  const target = "windows-x64";
+  const origin = new URL(GITHUB_UPDATE_ORIGIN);
+  const index = channel === "stable" ? "channels/stable.json" : "channels/windows-x64/insiders.json";
+  const release = new URL(`https://github.com/${repository}/releases/download/v1.0.16${suffix}/`);
+  const key = generateKeyPairSync("ed25519");
+  const archive = Buffer.from("已构建归档");
+  const digest = sha256(archive);
+  const component = { id: "application", layout: 1, paths: ["launcher/main.mjs"], content_sha256: "b".repeat(64),
+    archive_sha256: digest, archive: componentObject(digest), archive_bytes: archive.length, content_bytes: 20 };
+  const candidate = { protocol: 1, target, product: "desktop", edition: channel, version: "1.0.16",
+    os: "win32", arch: "x64", abi: "msvc", commit: "b".repeat(40), components: [component] };
+  await mkdir(path.join(source, "components"), { recursive: true });
+  await writeFile(path.join(source, component.archive), archive);
+  await writeFile(path.join(source, "manifest.unsigned.json"), JSON.stringify(candidate));
+  const storage = path.join(workspace, "published");
+  const signed = await publishComponentRelease({ source, destination: storage, privateKey: key.privateKey.export({ type: "pkcs8", format: "pem" }),
+    channel: { name: channel, sequence: 19, expiresAt: new Date(Date.now() + 60_000).toISOString() } });
+  const installed = { ...candidate, version: "1.0.15", commit: "a".repeat(40),
+    components: [{ ...component, content_sha256: "a".repeat(64) }] };
+  const bytes = JSON.stringify(installed);
+  const current = { version: installed.version, commit: installed.commit, manifest_sha256: sha256(bytes) };
+  const versionRoot = path.join(root, "versions", current.manifest_sha256);
+  await mkdir(versionRoot, { recursive: true });
+  await writeFile(path.join(versionRoot, ".backyard-release.json"), bytes);
+  const stateFile = path.join(root, "installation.json");
+  const writeTrust = public_key => writeFile(stateFile, JSON.stringify({ protocol: 2, home: workspace, current, edition: channel,
+    trust: { protocol: 1, public_key, channel, edition: channel } }));
+  const indexUrl = new URL(`updates/channels/${target}/${channel}.json`, origin).href;
+  const latestUrl = new URL("channels--stable.json", GITHUB_LATEST_RELEASE_ORIGIN).href;
+  const manifestUrl = new URL(signed.object.replaceAll("/", "--"), release).href;
+  const archiveUrl = new URL(component.archive.replaceAll("/", "--"), release).href;
+  const fixtures = new Map([[indexUrl, index], [manifestUrl, signed.object], [archiveUrl, component.archive]]);
+  if (channel === "stable") fixtures.set(latestUrl, index);
+  const envelope = await Bun.file(path.join(storage, index)).json();
+  const wrongChannel = channel === "stable" ? "insiders" : "stable";
+  const otherPayload = Buffer.from(JSON.stringify({
+    ...JSON.parse(Buffer.from(envelope.payload, "base64").toString("utf8")), channel: wrongChannel,
+  }));
+  const otherIndex = { payload: otherPayload.toString("base64"), signature: sign(null, otherPayload, key.privateKey).toString("base64") };
+  let crossChannel = false;
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+    const url = new URL(request.url).searchParams.get("url");
+    if (url === indexUrl && crossChannel) return Response.json(otherIndex);
+    const object = fixtures.get(url);
+    return object ? new Response(Bun.file(path.join(storage, object))) : new Response(null, { status: 404 });
+  } });
+  const requests = [];
+  const get = spyOn(https, "get").mockImplementation((url, options, callback) => {
+    requests.push(url.href);
+    const local = new URL(server.url);
+    local.searchParams.set("url", url.href);
+    expect(options.agent).toBeDefined();
+    return http.get(local, { ...options, agent: undefined }, callback);
+  });
+  try {
+    await writeTrust(generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" }));
+    await expect(checkWindowsUpdate(root)).rejects.toThrow("发行签名无效");
+    expect(requests).toEqual([indexUrl]);
+    requests.length = 0;
+    await writeTrust(signed.publicKey);
+    crossChannel = true;
+    await expect(checkWindowsUpdate(root)).rejects.toThrow("更新渠道不适用");
+    expect(requests.splice(0)).toEqual([indexUrl]);
+    crossChannel = false;
+    const plan = await checkWindowsUpdate(root);
+    expect(plan).toMatchObject({ status: "available", bytes: archive.length, required: [component] });
+    const staged = await stageWindowsUpdate(plan, path.join(workspace, "cache"));
+    expect(staged.received).toBe(archive.length);
+    expect(requests).toEqual([indexUrl, manifestUrl, archiveUrl]);
+    if (channel === "stable") {
+      requests.length = 0;
+      const firstHop = await checkWindowsUpdate(root, { source: new URL(GITHUB_LATEST_RELEASE_ORIGIN) });
+      expect(firstHop).toMatchObject({ status: "available", manifest: candidate });
+      expect(requests).toEqual([latestUrl, manifestUrl]);
+    }
+  } finally {
+    get.mockRestore();
+    await server.stop(true);
+  }
 });
 
 test.each(["GitHub", "本地签名目录", "Insiders"])("内网镜像从 %s 发布原签名和完整包", async (input) => {
@@ -758,8 +847,8 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     });
     const mainStates = [];
     const auxiliaryStates = [];
-    expect(await updates.readSource()).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: null });
-    expect(await updates.setSource(server.url.href)).toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: server.url.href });
+    expect(await updates.readSource()).toEqual({ defaultUrl: null, sourceUrl: null });
+    expect(await updates.setSource(server.url.href)).toEqual({ defaultUrl: null, sourceUrl: server.url.href });
     const disposeMain = updates.observe(state => mainStates.push(state));
     const disposeAuxiliary = updates.observe(state => auxiliaryStates.push(state));
     await trust(wrong);
@@ -838,7 +927,7 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     state.accepted = accepted;
     await trust(published.publicKey);
     expect(await updates.setSource(new URL("mirror", server.url).href))
-      .toEqual({ defaultUrl: DEFAULT_COMPONENT_ORIGIN, sourceUrl: new URL("mirror/", server.url).href });
+      .toEqual({ defaultUrl: null, sourceUrl: new URL("mirror/", server.url).href });
     expect(updates.state.phase).toBe("idle");
     await updates.check();
     const pending = updates.download();
@@ -851,20 +940,24 @@ async function verifyLocalChannel({ source, published, root: staging, newer, reb
     await updates.check(true);
     await updates.download(true);
     expect(updates.state).toMatchObject({ phase: 'idle', error: expect.stringContaining('候选组件校验失败'), backgroundError: true });
-    await trust(published.publicKey, 'insiders');
     expect(await updates.setSource(null)).toEqual({ defaultUrl: null, sourceUrl: null });
     const beforeDefault = requests.length;
     const download = spyOn(https, "get").mockImplementation(() => { throw new Error("隔离测试停止外部请求"); });
     try {
       await updates.check();
-      expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("Insiders 镜像或 GitHub 预发行地址") });
+      expect(updates.state).toMatchObject({ phase: "idle", error: expect.stringContaining("填写此安装渠道的更新地址") });
       await updates.check(true);
       expect(updates.state).toEqual({ phase: "idle" });
       expect(download).not.toHaveBeenCalled();
+      await trust(published.publicKey, 'insiders');
+      expect(await updates.readSource()).toEqual({ defaultUrl: GITHUB_UPDATE_ORIGIN, sourceUrl: null });
+      await updates.check();
+      expect(download.mock.calls[0][0].href).toBe(
+        GITHUB_UPDATE_ORIGIN + "updates/channels/windows-x64/insiders.json");
       await updates.setSource("https://github.com/example/backyard/releases/download/v0.1.2-insiders/");
       await updates.check();
-      expect(download).toHaveBeenCalledTimes(1);
-      expect(download.mock.calls[0][0].href).toBe(
+      expect(download).toHaveBeenCalledTimes(2);
+      expect(download.mock.calls[1][0].href).toBe(
         "https://github.com/example/backyard/releases/download/v0.1.2-insiders/channels--windows-x64--insiders.json");
       expect(requests).toHaveLength(beforeDefault);
     } finally {

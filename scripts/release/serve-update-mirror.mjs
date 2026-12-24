@@ -4,7 +4,7 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
-  compareReleaseVersions, componentAssetUrl, componentChannelObject, componentOrigin, DEFAULT_COMPONENT_ORIGIN,
+  compareReleaseVersions, componentAssetUrl, componentChannelObject, componentOrigin, GITHUB_LATEST_RELEASE_ORIGIN,
   pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import {
@@ -75,7 +75,7 @@ async function prepareInstaller(base, file, digest, localRelease) {
 
 export async function serveUpdateMirror({
   root, publicKey, host, port, channel = "stable", localRelease, windowsFirstHop,
-  upstream = componentOrigin(DEFAULT_COMPONENT_ORIGIN),
+  upstream = componentOrigin(GITHUB_LATEST_RELEASE_ORIGIN),
 }) {
   const target = "windows-x64";
   const edition = productEdition(channel === "insiders" ? channel : "stable");
@@ -160,7 +160,7 @@ export async function serveUpdateMirror({
     if (current && compareReleaseVersions(win.version, current.win.version) <= 0) {
       throw new Error("内网镜像拒绝回退或覆盖已公布的发行版本");
     }
-    const base = pinnedComponentOrigin(upstream, win.version);
+    const base = pinnedComponentOrigin(upstream, win.version, win.channel);
     const directory = path.join(snapshots, win.version);
     const bytes = await readDocument(base, win.manifest);
     const { document } = readSignedObject(bytes, publicKey, win.manifest_sha256);

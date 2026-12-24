@@ -5,7 +5,7 @@ import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promi
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
-import { COMPONENT_PROTOCOL, componentChannelObject, manifestObject, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, componentChannelObject, GITHUB_UPDATE_REPOSITORY, manifestObject, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
@@ -103,7 +103,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
       import { basename } from "node:path";
       const args = process.argv.slice(2);
       if (args[0] === "api") {
-        if (args[1] !== "repos/example/backyard/commits/refs%2Ftags%2Fv${version}-insiders") process.exit(1);
+        if (!["example/backyard", "843773493/backyard"].some(repo => args[1] === "repos/" + repo + "/commits/refs%2Ftags%2Fv${version}-insiders")) process.exit(1);
         console.log(${JSON.stringify(commit)});
       } else {
         const assets = args.filter(arg => arg.startsWith("/"));
@@ -173,6 +173,12 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
       { object: installerName, name: installerName },
       { object: installerName + ".sha256", name: installerName + ".sha256" },
     ].map(async ({ object, name }) => [name, sha256(await readFile(path.join(destination, object)))]))));
+    const split = run("--signing-key", signingKey, "--linux", linux, "--publish-github", GITHUB_UPDATE_REPOSITORY);
+    expect(split.status).toBe(0);
+    const splitRelease = JSON.parse(await readFile(githubReceipt, "utf8"));
+    expect(splitRelease.args.slice(0, 7)).toEqual(["release", "create", `v${version}-insiders`, "--repo", GITHUB_UPDATE_REPOSITORY,
+      "--prerelease", "--latest=false"]);
+    expect(splitRelease.files).toEqual(Object.fromEntries(result.desktop.github_assets.map(({ name }) => [name, files[name]])));
   }
   const windowsIndex = componentChannelObject(desktopTarget, edition.id);
   const regular = readComponentChannel(await readFile(path.join(destination, windowsIndex)), {

@@ -74,7 +74,7 @@ Windows 完整 EXE 安装和更新 SHALL 以当前用户权限运行，系统盘
 
 ### Requirement: 安装版仅携带渠道验签所需的公开信任
 
-支持在线更新的 Windows 正式版 SHALL 以 GitHub Latest Release 作为默认下载源，携带 `stable` 渠道和 Ed25519 公钥。Insiders 携带 `insiders` 渠道和测试公钥，SHALL 从本机设置选定的镜像或 GitHub Pre-release 附件目录检查更新。Insiders 未配置地址时，后台 SHALL 跳过检查，手动检查 SHALL 提示设置地址。隔离验收包仍可显式指定渠道及公钥，测试地址通过本机设置选择。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。Launcher MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档，核对签名清单与本机安装的发行类别，并查验对应的 Windows 安装登记。在线入口 MUST 核对实际安装目录与当前用户登记。桌面缺少按用户安装的 Home 登记时 SHALL 在联系渠道和下载前提示使用完整包按用户安装。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
+支持在线更新的 Windows x64 正式版和 Insiders SHALL 使用同一官方 GitHub Pages 默认源。正式版携带 `stable` 渠道和 Ed25519 公钥，Insiders 携带 `insiders` 渠道和测试公钥。隔离验收包可显式指定渠道及公钥；非官方渠道由本机设置选择地址，未配置时后台 SHALL 跳过检查，手动检查 SHALL 提示设置地址。签名私钥仅供发布步骤签署渠道索引和固定版本清单，MUST NOT 进入安装包、安装目录或静态源。Launcher MUST 在请求旧版停止前，使用当前安装中的可信公钥认证目标清单及归档，核对签名清单与本机安装的发行类别，并查验对应的 Windows 安装登记。在线入口 MUST 核对实际安装目录与当前用户登记。桌面缺少按用户安装的 Home 登记时 SHALL 在联系渠道和下载前提示使用完整包按用户安装。首次离线安装依赖离线包的受信交付，Windows 发布者身份按 Authenticode 验证。
 
 #### Scenario: 内网渠道验收
 
@@ -94,14 +94,23 @@ Windows 安装版 SHALL 在受信工作台的一级分类「软件更新」提�
 #### Scenario: 切换镜像并返回默认地址
 
 - **WHEN** 用户使用同一 Windows 安装更改下载源并再次检查
-- **THEN** 索引和组件从所选地址取得；同序号同字节可重试，较低序号、同序号异内容或其它签名均拒绝
-- **AND** 普通版恢复默认后从 GitHub Latest Release 请求原渠道的附件，继续使用原公钥和原记录
+- **THEN** 更新器按所选地址的发布布局取得索引和组件；同序号同字节可重试，较低序号、同序号异内容或其它签名均拒绝
+- **AND** 普通版或 Insiders 恢复默认后从官方 Pages 获取原渠道的索引，继续使用原公钥和原记录
 
 #### Scenario: Insiders 选择 GitHub 预发行
 
 - **WHEN** Insiders 安装版保存 `v<版本>-insiders` 的 GitHub Pre-release 附件目录并检查更新
 - **THEN** 更新器在该发行下读取签名索引、固定清单和组件，继续使用原 Insiders 渠道、公钥和记录
-- **AND** 清除地址后停止从该预发行检查，手动检查提示设置更新地址
+- **AND** 恢复默认后从官方 Pages 获取后续更新
+
+#### Scenario: 两版从同一个固定 GitHub 地址检查更新
+
+- **WHEN** Windows x64 普通版或 Insiders 使用官方默认地址 `https://843773493.github.io/backyard-updates/` 检查更新
+- **THEN** Launcher MUST 从 Pages 的 `updates/channels/windows-x64/` 获取对应的 `stable.json` 或 `insiders.json`。验签后，普通版按签名版本定位 `843773493/backyard` 的 `v<版本>` 发行附件，Insiders 定位 `843773493/backyard-updates` 的 `v<版本>-insiders` 预发行附件
+- **AND** Launcher MUST 使用同一安装、公钥和最高已接受序号，下载范围继续由本机已有的组件决定
+- **AND** 桌面更新器访问 GitHub 及其附件重定向时 SHALL 使用进程的 HTTPS 代理及绕过配置
+- **AND** 识别旧目录布局的 Windows Insiders 在过渡版本支持期内 SHALL 从原路径发现并安装固定的过渡版本，升级后继续使用已保存的地址
+- **AND** 使用 GitHub Latest 的既有普通版 SHALL 能从原发行附件升级到使用固定地址的版本
 
 #### Scenario: 更新操作尚未结算
 

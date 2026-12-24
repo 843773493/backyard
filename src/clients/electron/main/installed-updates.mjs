@@ -157,7 +157,7 @@ export function installedUpdates({ installRoot, backyardHome, userInstall, tray,
         plan = undefined;
         staged = undefined;
         publish(result.status === "source-required" && !automatic
-          ? { phase: "idle", error: "请在「设置 → 软件更新」填写 Insiders 镜像或 GitHub 预发行地址。" }
+          ? { phase: "idle", error: "请在「设置 → 软件更新」填写此安装渠道的更新地址。" }
           : result.status !== "offline-required" ? { phase: "idle" } :
           { phase: "idle", error: "当前安装需要先用完整离线安装包建立在线更新基线。", backgroundError: automatic });
       }

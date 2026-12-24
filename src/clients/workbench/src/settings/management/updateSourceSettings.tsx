@@ -55,7 +55,7 @@ export function UpdateSourceSettings() {
         {saved && <TooltipText role="status" tabIndex={0} aria-label={saved.message} tooltip={saved.message}
           className="codicon codicon-check" />}
       </div>
-      {source ? <p>{source.defaultUrl ? t('settings.updateSource.default', source.defaultUrl) : t('settings.updateSource.insiders')}</p>
+      {source ? <p>{source.defaultUrl ? t('settings.updateSource.default', source.defaultUrl) : t('settings.updateSource.customChannel')}</p>
         : error ? <ListFeedback kind="error" message={error} retry={() => { setError(''); setAttempt(n => n + 1); }} />
         : <ListFeedback kind="loading" message={t('gateway.diagnostics.loading')} />}
     </form>

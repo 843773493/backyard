@@ -245,3 +245,4 @@ jobs:
             --publication "$windows/runtime/component-release/publication.json" \
             --publication "$linux/component-release/publication.json"
           gh release edit "$RELEASE_TAG" --verify-tag --draft=false --latest
+          printf 'Publish the Windows stable index to Pages with [Publish Windows update feed](https://github.com/843773493/backyard-updates/actions/workflows/publish-windows-insiders.yml). Select `stable` and tag `%s`.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

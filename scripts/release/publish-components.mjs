@@ -85,16 +85,26 @@ if (linuxChannel) {
     if (review) {
       const reviewed = review.contracts ?? {};
       const ordered = review.ordered_paths ?? {};
-      if (!differences.length || differences.some(entry =>
-        (entry.status !== "same-version-contract-files-changed" && (
-          entry.status !== "ordered-path-registered" || entry.changed_ordered_steps.length ||
-          JSON.stringify(entry.registered_path) !== JSON.stringify(ordered[entry.id])
-        )) ||
-        entry.added_migrations.length || entry.removed_migrations.length ||
-        JSON.stringify(entry.changed_contract_files) !== JSON.stringify(reviewed[entry.id])) ||
+      const fixed = review.fixed_paths ?? {};
+      const fixedEntries = differences.filter(entry => entry.status === "fixed-maintenance-review");
+      if (!differences.length || differences.some(entry => {
+        const { id, status } = entry;
+        if (JSON.stringify(entry.changed_contract_files) !== JSON.stringify(reviewed[id])) return true;
+        if (status === "fixed-maintenance-review" && values["isolated-channel"]) {
+          const edges = entry.fixed_migrations.filter(step => step.from === entry.from_version);
+          return edges.length !== 1 || edges[0].to !== entry.to_version || !edges[0].matches_source_ref ||
+            JSON.stringify(edges[0]) !== JSON.stringify(fixed[id]);
+        }
+        return Boolean(entry.added_migrations.length || entry.removed_migrations.length) ||
+          (status !== "same-version-contract-files-changed" && (
+            status !== "ordered-path-registered" || entry.changed_ordered_steps.length ||
+            JSON.stringify(entry.registered_path) !== JSON.stringify(ordered[id])
+          ));
+      }) ||
         Object.keys(reviewed).length !== differences.length ||
-        Object.keys(ordered).length !== differences.filter(entry => entry.status === "ordered-path-registered").length) {
-        throw new Error(`在线迁移验收须覆盖全部同版变更和已登记有序链：${from} ${JSON.stringify(differences)}`);
+        Object.keys(ordered).length !== differences.filter(entry => entry.status === "ordered-path-registered").length ||
+        Object.keys(fixed).length !== fixedEntries.length) {
+        throw new Error(`在线迁移验收须覆盖全部合同变更和到达目标的登记路径：${from} ${JSON.stringify(differences)}`);
       }
       console.error(`已核对在线升级来源：${from} → ${release.commit}，证据 ${review.evidence}`);
       continue;

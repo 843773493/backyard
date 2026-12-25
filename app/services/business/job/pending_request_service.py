@@ -7,8 +7,7 @@ from app.abstractions.execution_queue import ExecutionQueueLoad, ExecutionQueueP
 from app.abstractions.job_executor import JobInputOwnerProtocol
 from app.domain.itemized.execution_queue import (
     ComposerPendingRecord,
-    ExecutionQueueSnapshot,
-    QueueWithdrawalOutcome,
+    QueueWithdrawal,
 )
 from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
@@ -38,6 +37,7 @@ class JobPendingRequestService:
     ) -> None:
         self._execution_queue = execution_queue
         self._pending_queue = pending_queue
+        self._head_waits: dict[tuple[str, str], tuple[str, str]] = {}
         self._controller = JobPendingRequestController(
             pending_queue=pending_queue,
             lock=lock,
@@ -57,19 +57,44 @@ class JobPendingRequestService:
         return await self._execution_queue.unpaused_composer_inputs()
 
     async def list(
-        self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
+        self, session_id: str, *, thread_id: str | None = None, after_commit: int | None = None,
+        expected_revision: int | None = None,
     ) -> PendingRequestListDTO:
-        snapshot = await self._controller.list(session_id, thread_id=thread_id, selected=selected)
+        snapshot = await self._controller.list(session_id, thread_id=thread_id, after_commit=after_commit, expected_revision=expected_revision)
         if thread_id is None and snapshot.snapshot_version > self._pending_queue.snapshot_version(session_id):
             self._pending_queue.set_snapshot_version(session_id, snapshot.snapshot_version)
-        return snapshot
+        if not self._head_waits:
+            return snapshot
+        requests = []
+        for request in snapshot.requests:
+            head = self._head_waits.get((request.session_id, request.thread_id))
+            if head is not None and head[0] == request.message_id and request.waiting_reason is None:
+                request = request.model_copy(update={"waiting_reason": head[1]})
+            requests.append(request)
+        return snapshot.model_copy(update={"requests": requests})
+
+    def set_head_wait(self, session_id: str, thread_id: str, message_id: str, reason: str) -> bool:
+        key = (session_id, thread_id)
+        waiting = (message_id, reason)
+        if self._head_waits.get(key) == waiting:
+            return False
+        self._head_waits[key] = waiting
+        return True
+
+    def clear_head_wait(self, session_id: str, thread_id: str | None) -> None:
+        if thread_id is not None:
+            self._head_waits.pop((session_id, thread_id), None)
+            return
+        for key in tuple(self._head_waits):
+            if key[0] == session_id:
+                del self._head_waits[key]
 
     async def list_summaries(
         self,
         session_id: str,
         *,
         limit: int,
-        thread_id: str | None = None,
+        thread_id: str,
     ) -> PendingRequestSummaryListDTO:
         if self._execution_queue is None:
             return await self._controller.list_summaries(session_id, limit=limit, thread_id=thread_id)
@@ -80,7 +105,7 @@ class JobPendingRequestService:
 
     async def withdraw(
         self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False,
-    ) -> dict[str, QueueWithdrawalOutcome]:
+    ) -> QueueWithdrawal:
         return await self._controller.withdraw(session_id, thread_id, message_ids, for_edit=for_edit)
 
     @property

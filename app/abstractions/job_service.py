@@ -68,7 +68,7 @@ class JobServiceProtocol(Protocol):
 
     async def control_thread_advancement(
         self, session_id: str, thread_id: str, *, action: str,
-        expected_execution_id: str | None,
+        expected_execution_id: str | None = None, operation_id: str | None = None,
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO: ...
 
@@ -93,6 +93,8 @@ class JobServiceProtocol(Protocol):
 
     def interruptible_execution(self, session_id: str, thread_id: str) -> ExecutionAdmission | None: ...
 
+    async def bind_thread_interrupt(self, session_id: str, thread_id: str, operation_id: str) -> str | None: ...
+
     def accept_user_interrupt(self, admission: ExecutionAdmission, request_id: str) -> JobInterrupt: ...
 
     def has_session_preparation(self, session_id: str) -> bool: ...
@@ -100,6 +102,8 @@ class JobServiceProtocol(Protocol):
     def thread_input_admission(
         self, session_id: str, thread_id: str, *, require_open_admission: bool = True,
     ) -> AbstractAsyncContextManager[None]: ...
+
+    async def permits_idle_input(self, session_id: str, thread_id: str) -> bool: ...
 
     async def run_thread_idle_operation(
         self,
@@ -161,6 +165,7 @@ class JobServiceProtocol(Protocol):
 
     async def list_pending(
         self, session_id: str, *, thread_id: str | None = None,
+        after_commit: int | None = None, expected_revision: int | None = None,
     ) -> PendingRequestListDTO: ...
 
     async def list_pending_summaries(
@@ -168,7 +173,7 @@ class JobServiceProtocol(Protocol):
         session_id: str,
         *,
         limit: int,
-        thread_id: str | None = None,
+        thread_id: str,
     ) -> PendingRequestSummaryListDTO:
         """在调用方持有的 Session 读准入内查询；不建立写入或执行准入。"""
         ...

@@ -28,7 +28,7 @@ def _raise(error: Exception):
 class _FakeJobService:
     """pending-request 入口在会话缺失时由存储层抛 KeyError。"""
 
-    async def list_pending(self, session_id: str, *, thread_id=None):
+    async def list_pending(self, session_id: str, *, thread_id=None, after_commit=None, expected_revision=None):
         raise CATALOG_KEY_ERROR
 
     async def withdraw_pending(self, session_id: str, thread_id: str, *, message_ids, for_edit=False):

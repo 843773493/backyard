@@ -21,6 +21,7 @@ from app.core.session_lifecycle_gate import OperationHolderGate
 from app.core.session_thread_context import session_thread_owner_scope
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.domain.itemized.execution_admission import ExecutionAdmission
+from app.domain.itemized.execution_queue import ComposerPendingRecord
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.schemas.internal_v2.common import JobStatus, RunMode
 from app.schemas.internal_v2.job import JobDTO
@@ -91,9 +92,10 @@ class RecordingDispatcher:
         self.dispatched_message_id = ""
 
     async def dispatch_composer_input(self, session_id: str, thread_id: str) -> None:
-        head = self.saver.composer_queue_head(session_id, thread_id)
+        head = self.saver.execution_queue_head(session_id, thread_id)
         if head is None:
             return
+        assert isinstance(head, ComposerPendingRecord)
         owner = MutationIntentOwner(session_id=session_id, thread_id=thread_id)
         with session_thread_owner_scope(owner, langgraph_thread_id=thread_id):
             checkpoint_tuple = await self.saver.aget_tuple(

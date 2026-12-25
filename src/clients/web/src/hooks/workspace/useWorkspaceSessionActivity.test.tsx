@@ -240,7 +240,7 @@ describe("useWorkspaceSessionActivity 重连与卸载", () => {
     const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity")
       .mockRejectedValueOnce(new sessionActivityApi.SessionActivityCursorGoneError(7))
       .mockImplementation(async (_port, _workspaceId, options) => {
-        options?.onReady?.(8);
+        options?.onReady?.(8, []);
         await new Promise<void>(resolve => options?.signal?.addEventListener("abort", () => resolve(), { once: true }));
       });
     const refreshSpy = spyOn(sessionRefresh, "refreshWorkspaceSessionList")
@@ -333,7 +333,7 @@ test("普通活动用流中的权威摘要替换已加载会话，无列表回�
   state.sessionsByWorkspace.set(WORKSPACE_ID, [other, session]);
   state.sessions = [other, session];
   const streamSpy = spyOn(sessionActivityApi, "streamSessionActivity").mockImplementation(async (_port, _target, options) => {
-    options?.onReady?.(2000);
+    options?.onReady?.(2000, []);
     options?.onEvent?.({ event_id: "evt-2001", session_id: session.session_id, event_seq: 2001,
       occurred_at: "2026-12-16T12:00:00Z", status: "completed", summary: "任务完成",
       session: { ...session, node_revision: 3, title: "活动摘要" } }, 2001);

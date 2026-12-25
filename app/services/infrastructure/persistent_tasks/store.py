@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import datetime
+from threading import RLock
 
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.identifier import create_prefixed_id
@@ -76,10 +77,11 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
         self.workspace_id = workspace_id
         self._paths = paths
         self.observations: TaskObservation | None = None
+        self.input_publication_lock = RLock()
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:
-        with closing(self._store.connection()) as connection, connection:
+        with self.input_publication_lock, closing(self._store.connection()) as connection, connection:
             connection.execute("BEGIN IMMEDIATE")
             yield connection
 
@@ -112,6 +114,27 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
     def get_persistent_task(self, task_id: str) -> PersistentTaskRecordDTO:
         with closing(self._store.connection()) as connection:
             return self._task(connection, task_id)
+
+    def can_adopt_input(self, task_id: str, run_id: str) -> bool:
+        """从原 Run 和当前任务控制事实读取待发项的采用资格。"""
+        with closing(self._store.connection()) as connection:
+            row = connection.execute(
+                "SELECT t.revision,t.lifecycle,r.task_revision,r.check_only,r.phase,"
+                "json_extract(d.configuration_json,'$.policies.completion') "
+                "FROM persistent_task_runs r JOIN persistent_tasks t USING(task_id) "
+                "JOIN persistent_task_definitions d ON d.task_id=r.task_id "
+                "AND d.definition_revision=r.definition_revision "
+                "WHERE r.task_id=? AND r.run_id=? AND t.workspace_id=? AND t.retired_at IS NULL",
+                (task_id, run_id, self.workspace_id),
+            ).fetchone()
+        if row is None:
+            return False
+        revision, lifecycle, run_revision, check_only, phase, completion = row
+        return phase in {"delivering", "delivered"} and (
+            revision == run_revision and (lifecycle == "active" or bool(check_only))
+            or phase == "delivered" and lifecycle == "complete" and completion == "after_delivery"
+            and revision == run_revision + 1
+        )
 
     def list_persistent_tasks(self) -> list[PersistentTaskRecordDTO]:
         with closing(self._store.connection()) as connection:
@@ -195,7 +218,7 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
             return [
                 {"task_id": row["task_id"], "lifecycle": row["lifecycle"], "revision": row["revision"],
                  "next_run_at": row["next_run_at"],
-                 "delivery": "wake_thread" if row["delivery_mode"] == "context_and_run" else "context_only"}
+                 "delivery": row["delivery_mode"] or "context_only"}
                 for row in rows
             ]
 

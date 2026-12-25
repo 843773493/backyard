@@ -8,6 +8,7 @@ from pydantic import Field
 
 from app.abstractions.session_subagent import (
     GENERAL_PURPOSE_SUBAGENT,
+    DelegatedResultDeliveryMode,
     SessionSubagentProtocol,
 )
 from app.agents.tool_invocation_context import ToolInvocationContext
@@ -65,6 +66,10 @@ def create_session_subagent_tool(
         agent_id: Annotated[
             str | None, Field(description="目标 Agent 的稳定 ID；省略时继承父执行的 Agent 和模型方案。", min_length=1),
         ] = None,
+        result_delivery: Annotated[
+            DelegatedResultDeliveryMode,
+            Field(description="自动回报方式。start_or_steer_turn 优先在父轮安全边界交付，queue 固定排队开启新轮。"),
+        ] = "start_or_steer_turn",
     ) -> dict[str, Any]:
         tool_call_id = invocation_context.require_tool_call_id()
         parent_job_id = get_current_job_id()
@@ -86,6 +91,7 @@ def create_session_subagent_tool(
                 subagent_type=subagent_type,
                 context=context,
                 agent_id=agent_id,
+                result_delivery=result_delivery,
             )
         except ValueError as error:
             # 目标 Agent 方案不可用或参数非法属于可归因失败：交回模型换用可用 Agent

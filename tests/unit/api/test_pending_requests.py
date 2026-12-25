@@ -86,7 +86,7 @@ def scoped_pending_readers(request: pytest.FixtureRequest):
                 outcomes={message_id: "withdrawn" for message_id in message_ids},
             )
 
-        async def list_pending(self, session_id, *, thread_id=None):
+        async def list_pending(self, session_id, *, thread_id=None, after_commit=None, expected_revision=None):
             calls.append(("pending", session_id, thread_id))
             if error is not None:
                 raise error

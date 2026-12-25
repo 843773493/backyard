@@ -11,6 +11,7 @@ from contextlib import closing
 from dataclasses import asdict
 from pathlib import Path
 from time import perf_counter
+from uuid import uuid4
 
 import commentjson
 import pytest
@@ -112,7 +113,7 @@ async def test_thread_activity_budget_with_history_queue_and_scheduled_wakeup(co
     for i in range(turns):
         await _completed(case.client, (await submit(f"历史第 {i} 轮"))["job_id"])
     uri = thread_resource_uri(case.backend.workspace_id, target_session, target["thread_id"])
-    configuration = _configuration(uri, "context_and_run")
+    configuration = _configuration(uri, "queue")
     configuration["trigger"] = {"type_id": "builtin.interval", "version": "1", "interval_seconds": 3600,
                                 "expression": None, "timezone": "UTC", "source_uri": None}
     task = (await case.client.post("/api/v1/persistent-tasks", json={
@@ -194,6 +195,106 @@ async def test_thread_activity_budget_with_history_queue_and_scheduled_wakeup(co
 
 
 @pytest.mark.asyncio
+async def test_mixed_queue_keeps_manual_order_when_next_user_input_arrives(communication_case: CommunicationCase) -> None:
+    case = communication_case
+    source_id = await create_session(case.client, "协作发送方")
+    session_id = await create_session(case.client, "混合队列")
+
+    async def address(session: str) -> dict[str, str]:
+        data = (await case.client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]
+        return {"gateway_id": case.gateway_id, "workspace_id": case.backend.workspace_id,
+                "session_id": session, "thread_id": data["thread_id"]}
+
+    async def send(content: str) -> dict[str, object]:
+        response = await case.client.post(f"/api/v1/sessions/{session_id}/messages", json=with_message_run_operation_id({
+            "message": {"content": content}, "run": {"agent_id": "default"},
+        }))
+        return response.raise_for_status().json()["data"]
+
+    source, target = await address(source_id), await address(session_id)
+    base = f"/api/v1/sessions/{session_id}"
+    order_url = f"{base}/threads/{target['thread_id']}/pending-requests/order"
+    markers = ["混合队列 C", "混合队列 U1", "混合队列 U2"]
+    steering_marker = "等现有执行或合法队首先开轮的协作引导"
+    active_call, *queued_calls = await case.plan(session_id, [{"content": "先占用当前执行"}] + [
+        {"content": f"完成 {marker}"} for marker in markers
+    ])
+    control = case.replay.control
+    control.arm(active_call, "model.response_ready")
+    try:
+        active = await send("开始受控执行")
+        await asyncio.to_thread(control.acknowledged, active_call, "model.response_ready", 40)
+        first_user = await send(markers[1])
+
+        async def submit_collaboration(content: str, *, steer: bool = False) -> None:
+            operation = "thread_start_or_steer_turn" if steer else "send"
+            (await case.client.post("/api/gateway/federation/relay", json={
+                "operation": operation, "target": target, "body": {
+                    "source": source, "target": target, "communication_id": "comm_" + uuid4().hex,
+                    "request_id": "mixed-queue-order", "payload": {"kind": "result", "content": content},
+                    **({"start_or_steer_turn": True} if steer else {}),
+                },
+            })).raise_for_status()
+
+        await submit_collaboration(steering_marker, steer=True)
+        async with asyncio.timeout(10):
+            while True:
+                waiting = (await case.client.get(f"{base}/main-thread/pending-requests")).raise_for_status().json()["data"]
+                if len(waiting["requests"]) == 2:
+                    break
+                await asyncio.sleep(.05)
+        assert waiting["requests"][0]["message_id"] == first_user["message_id"]
+        steering = waiting["requests"][1]
+        assert steering["pending_steering"] and not steering["reorderable"]
+
+        await submit_collaboration(markers[0])
+        async with asyncio.timeout(10):
+            while True:
+                initial = (await case.client.get(f"{base}/main-thread/pending-requests")).raise_for_status().json()["data"]
+                if len(initial["requests"]) == 3:
+                    break
+                await asyncio.sleep(.05)
+        first, collaboration, last = initial["requests"]
+        assert first["message_id"] == first_user["message_id"]
+        assert collaboration["task_trigger"] == "communication" and collaboration["reorderable"] and not collaboration["editable"]
+        assert last["message_id"] == steering["message_id"]
+        ordered_ids = [collaboration["message_id"], first["message_id"]]
+        body = {"message_ids": ordered_ids, "expected_thread_revision": initial["thread_revision"]}
+        reordered = (await case.client.put(order_url, json=body)).raise_for_status().json()["data"]
+        assert [row["message_id"] for row in reordered["requests"]] == [*ordered_ids, steering["message_id"]]
+        next_user = await send(markers[2])
+        stale = await case.client.put(order_url, json=body)
+        assert stale.status_code == 409, stale.text
+        final = (await case.client.get(f"{base}/main-thread/pending-requests")).raise_for_status().json()["data"]
+        ordered_ids.append(next_user["message_id"])
+        assert [row["message_id"] for row in final["requests"]] == [*ordered_ids, steering["message_id"]]
+        assert all(row["job_id"] is None for row in final["requests"])
+        assert not any(event["operation_id"] in queued_calls for event in control.events)
+    finally:
+        control.release(active_call, "model.response_ready")
+    await _completed(case.client, active["job_id"])
+    await _completed(case.client, (await wait_for_opened_message(case.client, next_user))["job_id"])
+    for index, call in enumerate(queued_calls):
+        request = json.dumps(case.request(call)["messages"], ensure_ascii=False)
+        assert markers[index] in request
+        assert not any(marker in request for marker in markers[index + 1:])
+    assert steering_marker in json.dumps(case.request(queued_calls[0])["messages"], ensure_ascii=False)
+    with closing(sqlite3.connect(case.main_thread_node(session_id) / "rollout/index.sqlite")) as database:
+        assert database.execute(
+            "SELECT composer_message_id FROM execution_queue WHERE dispatch_order IS NOT NULL ORDER BY dispatch_order",
+        ).fetchall() == [(active["message_id"],), *((message_id,) for message_id in ordered_ids)]
+        adoption = database.execute(
+            "SELECT steering.composer_result,root.composer_message_id FROM execution_queue steering "
+            "JOIN execution_queue root ON root.execution_id=steering.composer_target_execution_id "
+            "WHERE steering.composer_message_id=?", (steering["message_id"],),
+        ).fetchone()
+        assert adoption == ("applied", collaboration["message_id"])
+    case.record("mixed-queue-manual-order", {"default": [first["message_id"], collaboration["message_id"]],
+                                           "ordered_and_dispatched": ordered_ids, "stale_response": stale.status_code,
+                                           "steering": steering["message_id"], "steering_adoption": adoption})
+
+
+@pytest.mark.asyncio
 async def test_thread_steering_respects_user_queue_and_withdrawal_scope(communication_case: CommunicationCase) -> None:
     case = communication_case
     source = await create_session(case.client, "定向发送来源")
@@ -270,10 +371,11 @@ async def test_thread_steering_respects_user_queue_and_withdrawal_scope(communic
         batch_id = next(f"cop_{index:064x}" for index in range(1024)
                         if zlib.crc32(f"cop_{index:064x}".encode()) % KEY_LOCK_SHARDS == shard)
         await relay("send", **{**acceptance, "communication_id": batch_member})
-        # 用真实申请的持久队列项，而不是只覆盖尚未绑定的 inbox。
+        # 等原输入进入持久队列。活动轮结束前，普通协作项没有 Job。
         async with asyncio.timeout(10):
-            while (await relay("thread_activity", communication_id=batch_member))["job_id"] is None:
+            while (queued_member := await relay("thread_activity", communication_id=batch_member)).get("disposition") != "queued":
                 await asyncio.sleep(.05)
+        assert queued_member["job_id"] is None
         phase = "communication.withdrawal.selected"
         control.arm(batch_id, phase)
         batch_request = {"mode": "all_pending", "operation_id": batch_id}
@@ -348,7 +450,7 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
     source_call, _ = await case.plan(source_session, [
         _tool("send_message_to_thread", {
             "target_thread_uri": thread_resource_uri(case.backend.workspace_id, target_session, target["thread_id"]),
-            "content": "retained-until-seal",
+            "content": "retained-until-seal", "delivery": "queue",
         }, "default-steer"),
         {"content": "补充消息已发送"},
     ])
@@ -395,17 +497,31 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
         tool_result = case.tool_result(source_session, source_call + ":tool-call:default-steer")
         retained_acceptance = json.loads(tool_result["content"])
         retained = retained_acceptance["communication_id"]
-        assert dropped_receipt["delivery"] == retained_acceptance["delivery"] == "start_or_steer_turn"
+        assert dropped_receipt["delivery"] == "start_or_steer_turn"
+        assert retained_acceptance["delivery"] == "queue"
         source_node = await case.session_node(source_session)
         with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
             original_send = store.find_communication_outbox_by_id(retained)
         assert original_send is not None
-        assert original_send.collaboration_json is not None
+        assert original_send.collaboration_json is None  # 普通发送的冻结来源不需要特殊投递参数。
         for identity in (dropped, retained):
             async with asyncio.timeout(10):
                 while not (state := await relay("thread_activity", communication_id=identity)).get("disposition"):
                     await asyncio.sleep(.05)
-            assert state["disposition"] == "pending_steering"
+            assert state["disposition"] == ("queued" if identity == retained else "pending_steering")
+        root = f"/api/v1/sessions/{target_session}"
+        pending = (await case.client.get(f"{root}/pending-requests", params={"thread_id": target["thread_id"]})).raise_for_status().json()["data"]
+        row = next(item for item in pending["requests"] if item["operation_id"] == retained_acceptance["admission_id"])
+        assert row["steerable"] and not row["editable"]
+        transfer_path = f"{root}/threads/{target['thread_id']}/pending-requests/{row['message_id']}/steer"
+        transfer = {"operation_id": "test-convert-collaboration", "expected_thread_revision": pending["thread_revision"]}
+        transferred = (await case.client.post(transfer_path, json=transfer)).raise_for_status().json()["data"]
+        assert (transferred["operation_id"], transferred["message_id"], transferred["delivery"], transferred["disposition"]) == (
+            retained_acceptance["admission_id"], row["message_id"], "start_or_steer_turn", "pending_steering",
+        )
+        assert (await case.client.post(transfer_path, json=transfer)).raise_for_status().json()["data"] == transferred
+        with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
+            assert store.find_communication_outbox_by_id(retained) == original_send
         waiting = (await relay("thread_activity"))["queue"]
         assert len(waiting) == 2 and all(
             item["pending_steering"] and item["waiting_for"] == "steering_boundary" for item in waiting
@@ -431,7 +547,7 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
         assert "retained-until-seal" in json.dumps(wire)
         assert sum(message["role"] == "tool" and message["tool_call_id"] == "hold-batch" for message in wire) == 1
         case.record("steer-withdrawal", {
-            "unsealed": old_plan, "withdrawn": receipt, "sealed": retained_receipt, "wire": wire,
+            "unsealed": old_plan, "withdrawn": receipt, "transferred": transferred, "sealed": retained_receipt, "wire": wire,
         })
     finally:
         if armed:
@@ -439,11 +555,10 @@ async def test_real_gateway_steer_withdrawal_before_and_after_sealing(communicat
         control.release(holding, phase)
         control.release(next_call, "model.response_ready")
     await _completed(case.client, job_id)
-    # 重试时目标执行已结束，仍须回到原受理，不能回落为新队列。
+    # 目标转换未改写发送方的原准入。重复提交原普通发送只返回原接收回执。
     assert await relay(
-        "thread_start_or_steer_turn", communication_id=retained, request_id=original_send.request_id,
+        "send", communication_id=retained, request_id=original_send.request_id,
         payload={"content": original_send.content, "kind": original_send.kind},
-        start_or_steer_turn=True,
     ) == json.loads(original_send.latest_receipt)
     idle_call, _ = await case.plan(source_session, [
         _tool("send_message_to_thread", {
@@ -505,7 +620,7 @@ async def test_thread_steering_remains_unbound_during_pause(communication_case: 
         await asyncio.to_thread(control.acknowledged, running_call, "model.response_ready", 25)
         snapshot = (await case.client.get("/api/v1/jobs/control", params=params)).raise_for_status().json()["data"]
         expected = {"expected_execution_id": snapshot["execution_id"]}
-        paused = await case.client.post("/api/v1/jobs/control", params=params, json={**expected, "action": "pause"})
+        paused = await case.client.post("/api/v1/jobs/control", params=params, json={"action": "pause", "operation_id": uuid4().hex})
         paused.raise_for_status()
         activity = (await relay("thread_activity")).raise_for_status().json()["data"]
         assert activity["paused"]
@@ -536,9 +651,14 @@ async def test_thread_steering_remains_unbound_during_pause(communication_case: 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("communication_case", [{"barrier": True}, {"barrier": "after_job"}],
-                         indirect=True, ids=["no-job", "queue-accepted-before-inbox"])
-async def test_withdraw_before_inbox_binding_keeps_original_wait_and_restart(communication_case: CommunicationCase) -> None:
+@pytest.mark.parametrize(
+    ("communication_case", "target_withdraws"),
+    [({"barrier": True}, False), ({"barrier": "before_ack"}, False), ({"barrier": "before_ack"}, True)],
+    indirect=["communication_case"], ids=["no-job", "queue-accepted-before-inbox", "paused-target-composer"],
+)
+async def test_withdraw_before_inbox_binding_keeps_original_wait_and_restart(
+    communication_case: CommunicationCase, target_withdraws: bool,
+) -> None:
     case = communication_case
     source_session = await create_session(case.client, "撤回和等待来源")
     target_session = await create_session(case.client, "撤回和等待目标")
@@ -574,11 +694,18 @@ async def test_withdraw_before_inbox_binding_keeps_original_wait_and_restart(com
         return response.raise_for_status().json()["data"]
 
     try:
-        active = await submit(target_session, "先占用目标执行")
-        await asyncio.to_thread(control.acknowledged, running, phase, 20)
+        active = None
+        if target_withdraws:
+            (await case.client.post(
+                "/api/v1/jobs/control", params={"session_id": target_session, "thread_id": target["thread_id"]},
+                json={"action": "pause", "operation_id": uuid4().hex},
+            )).raise_for_status()
+        else:
+            active = await submit(target_session, "先占用目标执行")
+            await asyncio.to_thread(control.acknowledged, running, phase, 20)
         acceptance = {"request_id": "withdraw-before-inbox", "payload": {"content": "禁止出现在模型请求", "kind": "result"}}
         original = await relay("send", **acceptance)
-        marker = case.artifacts / ("barrier-after_job.json" if case.barrier_stage == "after_job" else "before-source.json")
+        marker = case.artifacts / ("barrier-before_ack.json" if case.barrier_stage == "before_ack" else "before-source.json")
         async with asyncio.timeout(15):
             while not marker.exists():
                 await asyncio.sleep(.05)
@@ -591,24 +718,43 @@ async def test_withdraw_before_inbox_binding_keeps_original_wait_and_restart(com
             while not any(event["operation_id"] == wait_op and event["phase"] == "observation.target.baseline_frozen"
                           for event in control.events):
                 await asyncio.sleep(.05)
-        result = await relay("thread_withdraw")
-        assert result["outcome"] == "withdrawn", result
+        if target_withdraws:
+            root = f"/api/v1/sessions/{target_session}"
+            page = (await case.client.get(f"{root}/pending-requests", params={
+                "thread_id": target["thread_id"],
+            })).raise_for_status().json()["data"]
+            item, = page["requests"]
+            assert item["operation_id"] == original["admission_id"] and item["job_id"] is None
+            assert item["withdrawable"] and not item["editable"]
+            path = f"{root}/threads/{target['thread_id']}/pending-requests/withdraw"
+            selection = {"message_ids": [item["message_id"]]}
+            refused = await case.client.post(path, params={"for_edit": True}, json=selection)
+            assert refused.status_code == 409
+            for _ in range(2):
+                result = (await case.client.post(path, json=selection)).raise_for_status().json()["data"]
+                assert result["outcomes"] == {item["message_id"]: "withdrawn"}
+                assert result["snapshot"]["requests"] == []
+        else:
+            result = await relay("thread_withdraw")
+            assert result["outcome"] == "withdrawn", result
         await _completed(case.client, waiting)
         wait, = [json.loads(message["content"]) for message in case.request(done_call)["messages"] if message["role"] == "tool"]
         assert wait["status"] == "cancelled" and wait["observed"][0]["state"] == "cancelled", wait
         control.release(running, phase)
-        await _completed(case.client, active)
+        if active is not None:
+            await _completed(case.client, active)
+        else:
+            assert not any(event["operation_id"] == running for event in control.events)
         await case.hard_restart()
         assert await relay("send", **acceptance) == original
         assert (await relay("thread_activity"))["terminal_outcome"] == "withdrawn"
         with closing(sqlite3.connect(case.main_thread_node(target_session) / "rollout/index.sqlite")) as db:
             rows = db.execute(
-                "SELECT q.phase,e.outcome FROM runtime_execution_wakeups w "
-                "JOIN execution_queue q USING(job_id) JOIN executions e ON e.execution_id=q.execution_id WHERE w.source_id=?",
-                (communication_id,),
+                "SELECT phase,composer_result,job_id FROM execution_queue WHERE composer_operation_id=?",
+                (original["admission_id"],),
             ).fetchall()
-        assert rows == ([("terminal", "cancelled")] if case.barrier_stage == "after_job" else [])
-        case.record("withdraw-while-waiting", {"acceptance": original, "wait": wait, "queue": rows})
+        assert rows == ([("terminal", "withdrawn", None)] if case.barrier_stage == "before_ack" else [])
+        case.record("withdraw-while-waiting", {"acceptance": original, "wait": wait, "queue": rows, "target_withdraws": target_withdraws})
     finally:
         control.release(running, phase)
 
@@ -770,21 +916,22 @@ async def test_c1_real_send_worker_wait_read(communication_case: CommunicationCa
 
 
 @pytest.mark.asyncio
-async def test_delegated_result_recovers_when_explicit_steering_is_withdrawn(
-    communication_case: CommunicationCase,
+@pytest.mark.parametrize("withdraw_explicit", [False, True], ids=["explicit-adopted", "explicit-withdrawn"])
+async def test_delegated_result_uses_one_report_when_explicit_steering_races_child_terminal(
+    communication_case: CommunicationCase, withdraw_explicit: bool,
 ) -> None:
     case = communication_case
-    session = await create_session(case.client, "委派显式回报未采用")
+    session = await create_session(case.client, "委派显式回报与子执行结算交错")
     parent = (await case.client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     child = "thr_" + case.replay.control.next_uuid("thr")
     control = case.replay.control
     child_call, _ = await case.plan(session, [
         _tool("send_message_to_thread", {
             "target_thread_id": parent, "delivery": "start_or_steer_turn", "kind": "result",
-            "content": "explicit-result-not-adopted",
+            "content": "explicit-child-report",
         }, "explicit"), {"content": "actual-child-terminal-result"},
     ], thread_id=child)
-    _, parent_tail, auto_call = await case.plan(session, [
+    _, parent_tail, result_call = await case.plan(session, [
         _tool("task", {"description": "运行并报告。", "subagent_type": "general-purpose"}, "create"),
         {"content": "父任务完成。"}, {"content": "已处理原委派结论。"},
     ])
@@ -810,30 +957,39 @@ async def test_delegated_result_recovers_when_explicit_steering_is_withdrawn(
             delegation_id = store.get_thread_creation_record(intent.creation_idempotency_key).delegation_id
             assert store.get_communication_inbox(communication_id).state == "target_accepted"
         await _completed(case.client, intent.job_id)
-        address = {"session_id": session, "gateway_id": case.gateway_id, "workspace_id": case.backend.workspace_id}
-        source, target = {**address, "thread_id": child}, {**address, "thread_id": parent}
-        withdrawal = await case.client.post("/api/gateway/federation/relay", json={
-            "operation": "thread_withdraw", "target": target,
-            "body": {"source": source, "target": target, "communication_id": communication_id},
-        })
-        assert withdrawal.raise_for_status().json()["data"]["outcome"] == "withdrawn"
+        if withdraw_explicit:
+            address = {"session_id": session, "gateway_id": case.gateway_id, "workspace_id": case.backend.workspace_id}
+            source, target = {**address, "thread_id": child}, {**address, "thread_id": parent}
+            withdrawal = await case.client.post("/api/gateway/federation/relay", json={
+                "operation": "thread_withdraw", "target": target,
+                "body": {"source": source, "target": target, "communication_id": communication_id},
+            })
+            assert withdrawal.raise_for_status().json()["data"]["outcome"] == "withdrawn"
         control.release(parent_tail, "model.response_ready")
         await _completed(case.client, parent_job)
         control_request(control_address, {"action": "release_match", "barrier_id": "hold-report-binding"})
         async with asyncio.timeout(30):
-            while not any(event["phase"] == "model.response_ready" and event["operation_id"] == auto_call
+            while not any(event["phase"] == "model.response_ready" and event["operation_id"] == result_call
                           for event in control.events):
                 await asyncio.sleep(0.05)
-        wire = json.dumps(case.request(auto_call)["messages"], ensure_ascii=False)
-        assert "actual-child-terminal-result" in wire
-        assert "explicit-result-not-adopted" not in wire
+        wire = json.dumps(case.request(result_call)["messages"], ensure_ascii=False)
+        expected, excluded = ("actual-child-terminal-result", "explicit-child-report") if withdraw_explicit else (
+            "explicit-child-report", "actual-child-terminal-result",
+        )
+        assert wire.count(expected) == 1 and excluded not in wire
         with closing(SessionControlStore(session_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
             inbox = store.get_communication_inbox(communication_id)
-            assert inbox.state == "cancelled" and inbox.terminal_outcome == "withdrawn"
+            if withdraw_explicit:
+                assert inbox.state == "cancelled" and inbox.terminal_outcome == "withdrawn"
         with closing(sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite")) as db:
             digest = runtime_source_operation_digest(session, parent, f"subagent-result:{delegation_id}")
-            assert db.execute("SELECT composer_operation_id,composer_result FROM execution_queue "
-                              "WHERE result_batch IS NOT NULL").fetchall() == [(f"result:{digest}", "opened")]
+            expected_operation = f"result:{digest}" if withdraw_explicit else inbox.admission_id
+            assert db.execute(
+                "SELECT composer_operation_id,composer_result FROM execution_queue "
+                "WHERE composer_operation_id IN (?,?)", (f"result:{digest}", inbox.admission_id),
+            ).fetchall() == [(expected_operation, "opened")]
+        assert sum(event["phase"] == "model.request_received" and event["operation_id"] == result_call
+                   for event in control.events) == 1
     finally:
         control.release(child_call, "model.response_ready")
         control.release(parent_tail, "model.response_ready")
@@ -841,6 +997,7 @@ async def test_delegated_result_recovers_when_explicit_steering_is_withdrawn(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("bundled_workspace_team")
 @pytest.mark.parametrize("communication_case", [{"prepare_workspace": _prepare_workspace_without_team}], indirect=True)
 async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
     communication_case: CommunicationCase,
@@ -944,12 +1101,21 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
         assert outbox.target_thread_id == inbox.target_thread_id == target_main
         assert outbox.session_id == inbox.source_session_id == source
         assert outbox.communication_id == receipt["communication_id"]
-        assert inbox.state == "execution_bound" and inbox.turn_id == f"turn-{inbox.execution_id}"
         assert outbox.target_session_id == inbox.session_id == target
-        target_job = await _completed(case.client, inbox.job_id)
-        assert target_job["thread_id"] == target_main
-        assert tools["inspect_thread_activity"]["job_id"] == inbox.job_id
         case.record("child-source-ledger", {"outbox": asdict(outbox), "inbox": asdict(inbox), "receipt": receipt})
+    assert receipt["delivery"] == "start_or_steer_turn"
+    assert inbox.state == "target_accepted" and inbox.job_id is None
+    with closing(sqlite3.connect(case.main_thread_node(target) / "rollout/index.sqlite")) as connection:
+        adoption, job_id, turn_id = connection.execute(
+            "SELECT q.composer_result,q.job_id,e.turn_id FROM execution_queue q "
+            "JOIN executions e ON e.execution_id=q.execution_id WHERE q.composer_operation_id=?",
+            (inbox.admission_id,),
+        ).fetchone()
+    assert adoption == "opened"
+    target_job = await _completed(case.client, job_id)
+    assert target_job["thread_id"] == target_main
+    assert tools["inspect_thread_activity"]["job_id"] == job_id
+    assert tools["inspect_thread_activity"]["turn_id"] == turn_id
     with sqlite3.connect((source_node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True) as connection:
         observations = [json.loads(row[0]) for row in connection.execute(
             "SELECT request_json FROM remote_observations WHERE side='source'",
@@ -1002,10 +1168,15 @@ async def test_real_child_execution_sends_and_waits_with_durable_source_owner(
         while True:
             with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME, read_only=True)) as store:
                 reverse_inbox = store.get_communication_inbox(reverse_receipt["communication_id"])
-            if reverse_inbox.job_id is not None:
+            reverse_activity = (await case.client.post("/api/gateway/federation/relay", json={
+                "operation": "thread_activity", "target": reverse_receipt["target"],
+                "body": {"source": reverse_receipt["source"], "target": reverse_receipt["target"],
+                         "communication_id": reverse_receipt["communication_id"]},
+            })).raise_for_status().json()["data"]
+            if reverse_activity["job_id"] is not None:
                 break
             await asyncio.sleep(0.05)
-    reverse_job = await _completed(case.client, reverse_inbox.job_id)
+    reverse_job = await _completed(case.client, reverse_activity["job_id"])
     assert reverse_job["thread_id"] == child and reverse_inbox.source_thread_id == target_main
     assert reverse_receipt["reply_to_communication_id"] == receipt["communication_id"]
     assert reply_marker in json.dumps(case.request(child_reply)["messages"], ensure_ascii=False)
@@ -1220,12 +1391,18 @@ async def test_c2_hard_restart_proactively_binds_accepted_inbox(communication_ca
         with sqlite3.connect(before.as_uri() + "?mode=ro", uri=True) as connection:
             assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
     await case.hard_restart()
-    # 启动 owner 必须自己绑定；此断言之前没有任何 read/wait 请求。
+    # 启动 owner 必须自己结清受理；此断言之前没有任何 read/wait 请求。
     with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
         inbox = store.get_communication_inbox(barrier["communication_id"])
-        assert inbox.state == "execution_bound" and inbox.admission_id == barrier["admission_id"]
+        assert inbox.state == "target_accepted" and inbox.admission_id == barrier["admission_id"]
+        assert inbox.job_id is None
         assert inbox.admission_claim_generation > claimed.admission_claim_generation
-    target_job = await _completed(case.client, inbox.job_id)
+        assert store.find_lease_by_operation("communication-target|" + inbox.communication_id).state == "completed"
+    observed = (await case.client.post("/api/gateway/federation/relay", json={
+        "operation": "thread_activity", "target": receipt["target"],
+        "body": {"source": receipt["source"], "target": receipt["target"], "communication_id": inbox.communication_id},
+    })).raise_for_status().json()["data"]
+    target_job = await _completed(case.client, observed["job_id"])
     resumed_calls = await case.plan(source_session, [
         _tool("wait_for_thread", {"target_thread_uri": thread_resource_uri(case.backend.workspace_id, target_session, receipt["target"]["thread_id"]), "communication_id": receipt["communication_id"], "timeout_seconds": 20}, "call_c2_wait"),
         {"content": "c2-observation-completed"},
@@ -1238,17 +1415,17 @@ async def test_c2_hard_restart_proactively_binds_accepted_inbox(communication_ca
     results["wait"], = [json.loads(message["content"]) for message in case.request(resumed_calls[-1])["messages"] if message["role"] == "tool" and message["name"] == "wait_for_thread"]
     assert results["wait"]["status"] == "completed", results
     with sqlite3.connect(before.as_uri() + "?mode=ro", uri=True) as connection:
-        assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(inbox.execution_id, "turn", inbox.turn_id)]
-        assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(inbox.turn_id,)]
-        assert connection.execute("SELECT source_id,job_id FROM runtime_execution_wakeups").fetchall() == [(barrier["communication_id"], inbox.job_id)]
+        assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(observed["execution_id"], "turn", observed["turn_id"])]
+        assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(observed["turn_id"],)]
+        assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
     case.record("c2-recovery", {"before": asdict(claimed), "after": asdict(inbox), "target_job": target_job, "tools": results})
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("communication_case", [
     {"barrier": "after_outbox"}, {"barrier": "after_receipt"},
-    {"barrier": "after_wakeup"}, {"barrier": "after_job", "trace": True},
-], indirect=True, ids=["source-outbox", "target-acceptance-before-source-receipt", "source-wakeup-before-job", "job-before-inbox-cas"])
+    {"barrier": "after_input"}, {"barrier": "before_ack", "trace": True},
+], indirect=True, ids=["source-outbox", "target-acceptance-before-source-receipt", "input-before-claim", "execution-before-inbox-ack"])
 async def test_communication_crash_windows_keep_original_identity(communication_case: CommunicationCase) -> None:
     """各 durable owner 之间硬杀进程，正常 startup 按原 communication/source/Job 恢复。"""
     case = communication_case
@@ -1324,13 +1501,14 @@ async def test_communication_crash_windows_keep_original_identity(communication_
             await _completed(case.client, response.json()["data"]["job_id"])
             database = case.main_thread_node(target_session) / "rollout/index.sqlite"
             with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-                assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 1
-                assert connection.execute("SELECT COUNT(*) FROM executions").fetchone()[0] == 1
-                if case.barrier_stage == "after_wakeup":
-                    assert connection.execute("SELECT state,dispatch_generation FROM runtime_execution_wakeups").fetchall() == [("pending", 0)]
+                assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
+                if case.barrier_stage == "after_input":
+                    assert connection.execute("SELECT job_id,execution_id,phase FROM execution_queue WHERE composer_operation_id=?",
+                                              (accepted.admission_id,)).fetchall() == [(None, None, "queued")]
+                    assert connection.execute("SELECT COUNT(*) FROM executions").fetchone()[0] == 0
                     assert connection.execute("SELECT COUNT(*) FROM model_calls").fetchone()[0] == 0
-            if case.barrier_stage == "after_job":
-                await _completed(case.client, marker["binding"]["job_id"])
+            if case.barrier_stage == "before_ack":
+                await _completed(case.client, marker["input"]["job_id"])
     await case.hard_restart()
     # 恢复 owner 主动收敛；此前和此循环中都没有 read/wait 调用。
     async with asyncio.timeout(40):
@@ -1340,25 +1518,31 @@ async def test_communication_crash_windows_keep_original_identity(communication_
             with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
                 try:
                     recovered_inbox = store.get_communication_inbox(communication_id)
+                    target_lease = store.find_lease_by_operation("communication-target|" + communication_id)
                 except KeyError:
                     recovered_inbox = None
-            if recovered_outbox.state == "target_accepted" and recovered_inbox is not None and recovered_inbox.state == "execution_bound":
+                    target_lease = None
+            if recovered_outbox.state == "target_accepted" and target_lease is not None and target_lease.state == "completed":
                 break
             await asyncio.sleep(0.02)
     assert recovered_outbox.payload_hash == outbox.payload_hash
     assert recovered_inbox.payload_hash == outbox.payload_hash
     receipt = json.loads(recovered_outbox.latest_receipt)
     assert receipt["admission_id"] == recovered_inbox.admission_id
-    if case.barrier_stage == "after_job":
-        assert recovered_inbox.job_id == marker["binding"]["job_id"]
-        assert recovered_inbox.execution_id == marker["binding"]["execution_id"]
+    assert recovered_inbox.job_id is None
     database = case.main_thread_node(target_session) / "rollout/index.sqlite"
     async with asyncio.timeout(40):
         while True:
             with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as connection:
-                outcome = connection.execute("SELECT outcome FROM executions WHERE execution_id = ?", (recovered_inbox.execution_id,)).fetchone()[0]
-            if outcome != "unknown":
+                adopted = connection.execute(
+                    "SELECT e.job_id,e.execution_id,e.turn_id,e.outcome,q.composer_root_assembly_id "
+                    "FROM execution_queue q JOIN executions e USING(execution_id) WHERE q.composer_operation_id=?",
+                    (recovered_inbox.admission_id,),
+                ).fetchone()
+            if adopted is not None and adopted[3] != "unknown":
+                job_id, execution_id, turn_id, outcome, assembly_id = adopted
                 assert outcome == "completed", outcome
+                assert assembly_id is not None
                 break
             await asyncio.sleep(0.02)
     with closing(SessionControlStore(source_node / CONTROL_DATABASE_NAME)) as store:
@@ -1370,9 +1554,11 @@ async def test_communication_crash_windows_keep_original_identity(communication_
         with sqlite3.connect(node / CONTROL_DATABASE_NAME) as connection:
             assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
     with sqlite3.connect((case.main_thread_node(target_session) / "rollout/index.sqlite").as_uri() + "?mode=ro", uri=True) as connection:
-        assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(recovered_inbox.execution_id, "turn", recovered_inbox.turn_id)]
-        assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(recovered_inbox.turn_id,)]
-        assert connection.execute("SELECT source_id,job_id FROM runtime_execution_wakeups").fetchall() == [(communication_id, recovered_inbox.job_id)]
+        assert connection.execute("SELECT execution_id,execution_origin,turn_id FROM executions").fetchall() == [(execution_id, "turn", turn_id)]
+        assert connection.execute("SELECT turn_id FROM turn_records").fetchall() == [(turn_id,)]
+        assert connection.execute("SELECT COUNT(*) FROM runtime_execution_wakeups").fetchone()[0] == 0
+    if case.barrier_stage == "before_ack":
+        assert (job_id, execution_id) == (marker["input"]["job_id"], marker["input"]["execution_id"])
     assert "matrix-private-message" in json.dumps(case.request(target_calls[-1])["messages"], ensure_ascii=False)
     case.record("crash-window", {"stage": case.barrier_stage, "marker": marker, "source_before": asdict(outbox), "source_after": asdict(recovered_outbox), "target_after": asdict(recovered_inbox), "target_execution_outcome": outcome})
 
@@ -1445,9 +1631,23 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
         assert question.target_gateway_id == target.gateway_id and question.target_workspace_id == target.workspace_id
         assert (answer.source_gateway_id, answer.source_workspace_id, answer.source_session_id) == (target.gateway_id, target.workspace_id, target_session)
         assert answer.reply_to_communication_id == question.communication_id
-        assert answer.state == question.state == "execution_bound"
-        reply_job = await _completed(source.client, answer.job_id)
-        target_job = await _completed(target.client, question.job_id)
+        assert answer.state == question.state == "target_accepted"
+        assert answer.job_id is question.job_id is None
+        # 执行归属只由目标 Thread 队列给出。联邦链路仍使用各自原目标身份。
+        async def actual_job(communication_receipt, owner):
+            async with asyncio.timeout(20):
+                while True:
+                    observed = (await owner.client.post("/api/gateway/federation/relay", json={
+                        "operation": "thread_activity", "target": communication_receipt["target"],
+                        "body": {"source": communication_receipt["source"], "target": communication_receipt["target"],
+                                 "communication_id": communication_receipt["communication_id"]},
+                    })).raise_for_status().json()["data"]
+                    if observed["job_id"] is not None:
+                        return await _completed(owner.client, observed["job_id"])
+                    await asyncio.sleep(.05)
+
+        reply_job = await actual_job(results["reply"], source)
+        target_job = await actual_job(results["question"], target)
         channels = {name: node.channels() for name, node in nodes.items()}
         assert source.channels() == [(nodes["a"].gateway_id, "inbound")]
         assert target.channels() == [(nodes["a"].gateway_id, "inbound")]
@@ -1663,6 +1863,20 @@ async def test_remote_collaboration_rechecks_native_policy_after_acceptance(comm
         ordinary_result = await relay("send", communication_id=ordinary, request_id="remote-ordinary",
                                       payload={"content": "普通发送获准", "kind": "result"})
         assert ordinary_result.status_code == 200 and ordinary_result.json()["data"]["target"] == target, ordinary_result.text
+        root = f"/api/v1/sessions/{target_session}"
+        async with asyncio.timeout(10):
+            while True:
+                pending = (await receiver.client.get(f"{root}/pending-requests", params={"thread_id": child})).raise_for_status().json()["data"]
+                if row := next((item for item in pending["requests"] if item["operation_id"] == ordinary_result.json()["data"]["admission_id"]), None):
+                    break
+                await asyncio.sleep(.05)
+        assert not row["steerable"] and not row["editable"]
+        conversion = await receiver.client.post(f"{root}/threads/{child}/pending-requests/{row['message_id']}/steer", json={
+            "operation_id": "remote-without-steer-scope", "expected_thread_revision": pending["thread_revision"],
+        })
+        assert conversion.status_code == 409 and "原协作来源当前无权引导" in conversion.text, conversion.text
+        original = (await relay("thread_activity", communication_id=ordinary)).raise_for_status().json()["data"]
+        assert (original["delivery"], original["disposition"]) == ("queue", "queued")
         steer_id = "comm_" + "a" * 32
         steer_refusal = await relay(
             "thread_start_or_steer_turn", communication_id=steer_id, request_id="remote-auto-steer-denied",
@@ -1726,7 +1940,8 @@ async def test_remote_collaboration_rechecks_native_policy_after_acceptance(comm
         assert (await _completed(receiver.client, delivered["job_id"]))["thread_id"] == child
         assert "允许后，恢复只能派发一次" in json.dumps(case.request(accepted_call)["messages"], ensure_ascii=False)
         (case.artifacts / "remote-collaboration-policy.json").write_text(json.dumps({
-            "denied": denied.json(), "revoked_after_acceptance": refused.json(), "reconciled": reconciled.json(),
+            "denied": denied.json(), "refused_conversion": conversion.json(),
+            "revoked_after_acceptance": refused.json(), "reconciled": reconciled.json(),
             "receipt": asdict(original), "delivery": delivered, "channels": {key: value.channels() for key, value in case.nodes.items()},
             "timings": timings,
         }, ensure_ascii=False, indent=2))

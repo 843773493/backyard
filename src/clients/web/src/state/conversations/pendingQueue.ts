@@ -84,10 +84,7 @@ export function pendingSnapshotToConversations(
   );
   const conversations: ConversationView[] = [];
   for (const request of orderedRequests) {
-    // 无 Turn 的内部执行隐藏，未领取的用户输入仍是可编辑队列行。
-    if (request.turn_id === null && request.operation_id == null) {
-      continue;
-    }
+    if (request.turn_id === null && request.operation_id == null && !request.task_trigger) continue;
     let userMessage: ConversationView["userMessage"] = null;
     if (!request.task_trigger) {
       const messageUpdatedAt = request.message_metadata?.updated_at;
@@ -126,6 +123,9 @@ export function pendingSnapshotToConversations(
       taskTrigger: request.task_trigger ?? undefined,
       pending: true,
       queueOperationId: request.operation_id ?? undefined,
+      queueSourcePreview: request.task_trigger && !request.pending_steering && !request.steering_not_applied
+        ? { content: request.content, attachments: request.attachments }
+        : undefined,
       pendingSteering: request.pending_steering,
       steeringNotApplied: request.steering_not_applied,
       enqueueSequence: request.enqueue_sequence,
@@ -133,11 +133,44 @@ export function pendingSnapshotToConversations(
       queueSnapshotVersion: snapshot.snapshot_version,
       queueThreadRevision: snapshot.thread_revision ?? undefined,
       queueReorderable: request.reorderable,
+      queueWithdrawable: request.withdrawable,
+      queueEditable: request.editable,
+      queueSteerable: request.steerable,
       pendingPosition: request.position,
       source: "pending",
     });
   }
+  if (conversations.length && snapshot.next_after_commit != null && snapshot.request_count != null) {
+    conversations[0].queuePage = { count: snapshot.request_count, nextAfterCommit: snapshot.next_after_commit };
+  }
   return conversations;
+}
+
+export function appendPendingQueuePage(
+  pendingMap: Map<string, ConversationView[]>,
+  mapKey: string,
+  snapshot: PendingRequestList,
+  requested: { afterCommit: number; revision: number },
+): void {
+  const current = pendingMap.get(mapKey);
+  const first = current?.find(item => item.queuePage && item.queueThreadRevision === requested.revision);
+  if (!current || !first || first.queuePage?.nextAfterCommit !== requested.afterCommit
+      || snapshot.thread_revision !== requested.revision || first.threadId !== snapshot.thread_id
+      || first.sessionId !== snapshot.session_id || snapshot.request_count == null) return;
+  const count = snapshot.request_count;
+  const incoming = pendingSnapshotToConversations(snapshot);
+  const lastPosition = current.reduce((last, item) =>
+    item.pending && !item.steeringNotApplied && item.queueThreadRevision === requested.revision
+      ? Math.max(last, item.pendingPosition ?? -1) : last, -1);
+  const more = incoming.map(item => ({
+    ...item, queuePage: undefined, pendingPosition: (item.pendingPosition ?? 0) + lastPosition + 1,
+  }));
+  writePendingList(pendingMap, mapKey, [
+    ...current.map(item => item === first ? {
+      ...item, queuePage: { count, nextAfterCommit: snapshot.next_after_commit ?? undefined },
+    } : item),
+    ...more,
+  ]);
 }
 
 export function writePendingSnapshot(
@@ -156,6 +189,19 @@ export function writePendingSnapshot(
     throw new Error("待处理快照与既有 live 对话的 Session/thread 范围不一致");
   }
   if (!confirmQueueVersion(queueVersions, mapKey, snapshot.thread_id ?? "", snapshot.snapshot_version)) return;
+  const head = incomingConversations.find(conversation => conversation.queuePage);
+  const loadedHead = head && existingPending.find(conversation => conversation.queuePage
+    && conversation.conversationId === head.conversationId
+    && conversation.queueThreadRevision === snapshot.thread_revision);
+  if (head && loadedHead?.queuePage) {
+    // 同一版本的首屏可以重复到达，已读续页仍属于这次快照。
+    head.queuePage = loadedHead.queuePage;
+    const firstPage = new Set(incomingConversations.map(conversation => conversation.conversationId));
+    for (const conversation of existingPending) {
+      if (conversation.queueThreadRevision === snapshot.thread_revision && conversation.pendingPosition !== undefined
+        && !firstPage.has(conversation.conversationId)) incomingConversations.push(conversation);
+    }
+  }
   const existingPendingByJobId = new Map<string, ConversationView>();
   for (const conversation of existingPending) {
     if (conversation.jobId && !existingPendingByJobId.has(conversation.jobId)) {
@@ -204,6 +250,7 @@ export function writePendingSnapshot(
       ...existingActiveConversation,
       pending: true,
       pendingPosition: undefined,
+      queuePage: undefined,
       activeJobOverlay: true,
     });
   }

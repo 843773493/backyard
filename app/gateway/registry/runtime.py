@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, cast
@@ -434,6 +434,35 @@ class RegistryRuntimeMixin:
         if runtime is None:
             raise RuntimeError(f"托管工作区缺少运行时: {workspace_id}")
         return runtime
+
+    @property
+    def workspace_directory_cursor(self) -> str:
+        return f"{self._directory_epoch}:{self._directory_sequence}"
+
+    def workspace_is_starting(self, target: WorkspaceTarget) -> bool:
+        return target.gateway_id == self.gateway_id and target.workspace_id in self._workspace_startup_counts
+
+    def begin_workspace_startup(self, workspace_ids: Iterable[str]) -> None:
+        changed = False
+        for workspace_id in workspace_ids:
+            count = self._workspace_startup_counts.get(workspace_id, 0)
+            self._workspace_startup_counts[workspace_id] = count + 1
+            changed |= count == 0
+        if changed:
+            self._notify_commit_observers()
+
+    def finish_workspace_startup(self, workspace_ids: Iterable[str]) -> None:
+        changed = False
+        for workspace_id in workspace_ids:
+            count = self._workspace_startup_counts.get(workspace_id, 0)
+            if count == 1:
+                del self._workspace_startup_counts[workspace_id]
+                changed = True
+            elif count > 1:
+                self._workspace_startup_counts[workspace_id] = count - 1
+        if changed:
+            self._notify_commit_observers()
+
     def has_runtime(self, workspace_id: WorkspaceSelector) -> bool:
         target = self.resolve(workspace_id)
         return target.gateway_id == self.gateway_id and target.workspace_id in self._runtimes

@@ -9,23 +9,23 @@ import traceback
 from dataclasses import asdict
 from pathlib import Path
 
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.main import app
 from app.services.business.communication.ledger import CommunicationLedgerService
 from app.services.infrastructure.gateway_communication_client import (
     GatewayCommunicationClient,
 )
 from app.services.mapping.itemized import carrier_dedup
+from app.services.orchestration import runtime_source_dispatcher
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionTarget,
-    InboxExecutionBinding,
 )
 from app.services.orchestration.communication.service import SessionCommunicationService
-from app.services.orchestration.runtime_source_dispatcher import RuntimeSourceDispatcher
 
 _bind = SessionCommunicationService._bind
 _outgoing = CommunicationLedgerService.admit_outgoing_send
 _operation = GatewayCommunicationClient.operation
-_dispatch = RuntimeSourceDispatcher.dispatch
+_observe_source = runtime_source_dispatcher.observe_phase
 
 
 async def _pause(stage: str, value: object) -> None:
@@ -35,11 +35,11 @@ async def _pause(stage: str, value: object) -> None:
     await asyncio.Event().wait()
 
 
-async def _before_source(self: SessionCommunicationService, target: InboxAdmissionTarget) -> InboxExecutionBinding:
+async def _before_source(self: SessionCommunicationService, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
     directory = Path(os.environ["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"])
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "before-source.json").write_text(json.dumps(asdict(target.inbox), ensure_ascii=False, indent=2) + "\n")
-    # 此处位于原 worker claim 与真实 source+wakeup admission 之间；父进程读取后硬杀。
+    # 此处位于原 inbox claim 与 Thread 输入受理之间；父进程读取后硬杀。
     await asyncio.Event().wait()
     return await _bind(self, target)
 
@@ -59,16 +59,19 @@ async def _after_receipt(self: GatewayCommunicationClient, **kwargs):
     return result
 
 
-async def _after_job(self: SessionCommunicationService, target: InboxAdmissionTarget) -> InboxExecutionBinding:
-    binding = await _bind(self, target)
-    # Job/source/wakeup 均经原生产 owner 提交；此处只挡住 worker 的 inbox CAS。
-    await _pause("after_job", {"communication_id": target.inbox.communication_id, "inbox": asdict(target.inbox), "binding": asdict(binding)})
-    return binding
+async def _before_ack(self: SessionCommunicationService, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
+    receipt = await _bind(self, target)
+    inbox = target.inbox
+    current = self._saver.composer_queue_receipt(inbox.session_id, inbox.target_thread_id, receipt.operation_id)
+    assert current is not None
+    await _pause("before_ack", {"communication_id": inbox.communication_id, "input": asdict(current)})
+    return receipt
 
 
-async def _after_wakeup(self: RuntimeSourceDispatcher, wakeup):
-    await _pause("after_wakeup", {"communication_id": wakeup.source_id, "wakeup": asdict(wakeup)})
-    return await _dispatch(self, wakeup)
+async def _after_input(operation_id: str, phase: str, **kwargs):
+    if phase == "communication.inbox.input_received":
+        await _pause("after_input", {"communication_id": operation_id})
+    await _observe_source(operation_id, phase, **kwargs)
 
 
 if os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"):
@@ -81,10 +84,10 @@ if os.environ.get("BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"):
         GatewayCommunicationClient.operation = _after_receipt
         # 同进程承载 source/target；目标停在 acceptance，避免混入运行中 Job 的崩溃窗口。
         SessionCommunicationService._bind = _before_source
-    elif stage == "after_job":
-        SessionCommunicationService._bind = _after_job
-    elif stage == "after_wakeup":
-        RuntimeSourceDispatcher.dispatch = _after_wakeup
+    elif stage == "before_ack":
+        SessionCommunicationService._bind = _before_ack
+    elif stage == "after_input":
+        runtime_source_dispatcher.observe_phase = _after_input
     else:
         raise ValueError(f"未知通信崩溃屏障: {stage}")
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from importlib.metadata import version
 from pathlib import Path
 from time import perf_counter_ns
+from uuid import uuid4
 from xml.etree import ElementTree
 
 import commentjson
@@ -48,6 +49,7 @@ from app.services.infrastructure.rollout_context.storage.catalog.history_scope i
     current_scope,
 )
 from app.testing.model_stream import build_cassette, chat_completion_frames
+from tests.harness.performance.report import distribution
 from tests.harness.python.run_context import TestRunContext
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.api_waiters import wait_for_job_done
@@ -329,6 +331,92 @@ async def _fork(
     finally:
         # HTTP 已结束；业务失败仍由原断言报告，不留活动监督器遮蔽失败。
         fork_deadlines.complete(deadline)
+
+
+@pytest.mark.asyncio
+async def test_warm_prefix_fork_end_to_end_latency(
+    history_target: HistoryTarget, request: pytest.FixtureRequest, fork_deadlines: ForkDeadlineRegistry,
+) -> None:
+    target = history_target
+    assert target.backend is not None
+    output = TestRunContext.from_test_file(Path(request.node.path)).artifacts_dir / "warm-prefix-fork.json"
+    async with httpx.AsyncClient(
+        base_url=f"http://127.0.0.1:{target.gateway_port}", timeout=30, trust_env=False,
+        headers={**LOCAL_TOKEN_HEADERS, "X-Workspace-ID": target.backend.workspace_id},
+    ) as client:
+        session = await create_session(client, "固定切点分支")
+        endpoint = f"/api/v1/sessions/{session}"
+        thread = (await client.get(f"{endpoint}/main-thread")).raise_for_status().json()["data"]["thread_id"]
+        target.replay.control.plan_model_calls(session, thread, [
+            _interaction({"content": f"关于固定切点的第 {index} 条回答。"}) for index in range(3)
+        ])
+        for index in range(3):
+            await _complete(client, session, f"第 {index} 个短问题")
+        resolver = get_session_path_resolver(target.workspace / ".bkyd/sessions")
+        rollout = resolver.resolve_thread_node(session, thread) / "rollout"
+        with closing(sqlite3.connect((rollout / "index.sqlite").as_uri() + "?mode=ro", uri=True)) as connection:
+            anchor, = connection.execute(
+                "SELECT item_id FROM item_catalog WHERE semantic_kind='assistant_output' ORDER BY item_sequence DESC LIMIT 1"
+            ).fetchone()
+        seed = (await client.get(f"{endpoint}/fork-source-point", params={
+            "thread_id": thread, "item_id": anchor, "quick": "true",
+        })).raise_for_status().json()["data"]
+        query = {"thread_id": thread, "upper_bound_item_id": anchor, "quick": "true",
+                 "source_view_id": seed["source_view_id"], "source_view_revision": seed["source_view_revision"]}
+
+        async def preflight() -> httpx.Response:
+            return (await client.get(f"{endpoint}/fork-source-point", params=query)).raise_for_status()
+
+        async def publish(point: dict, key: str) -> tuple[httpx.Response, int]:
+            response = await client.post(f"{endpoint}/fork-context", json={
+                "idempotency_key": key, "source_uri": point["source_uri"], "source_view_id": point["source_view_id"],
+                "source_view_revision": point["source_view_revision"], "anchor_item_id": point["anchor_item_id"],
+                "mode": point["resource_mode"], "anchor_mode": point["resource_anchor_mode"],
+                "target_container_uri": point["child_container_uri"], "creation_kind": "new_session_main",
+                "naming_intent": "after_publish", "branch_context": {}, "resources": [],
+            })
+            return response.raise_for_status(), perf_counter_ns()
+
+        groups = {}
+        children = set()
+        for parallel in (0, 4):
+            samples = []
+            for _ in range(21):
+                key = uuid4().hex
+                started = perf_counter_ns()
+                preview = await preflight()
+                point = preview.json()["data"]
+                preflight_done = perf_counter_ns()
+                deadline = fork_deadlines.for_operation(target=point["child_container_uri"], operation_key=key)
+                try:
+                    (response, published), *other_reads = await deadline.wait(asyncio.gather(
+                        publish(point, key), *(preflight() for _ in range(parallel)),
+                    ), "暖前缀 Fork 发布及并发预检")
+                finally:
+                    fork_deadlines.complete(deadline)
+                receipt = response.json()
+                assert response.headers["X-Request-ID"] == receipt["request_id"]
+                assert receipt["data"]["anchor_item_id"] == anchor
+                child = receipt["data"]["session"]["session_id"]
+                assert child not in children
+                children.add(child)
+                owner_key = "fork-" + hashlib.sha256(key.encode()).hexdigest()
+                phases = {event["phase"]: (int(event["at"] * 1e9) - preflight_done) / 1e6
+                          for event in target.replay.control.events if event["operation_id"] == owner_key}
+                assert "copy.target.prepared" in phases and "copy.target.published" in phases
+                samples.append({
+                    "preflight_ms": (preflight_done - started) / 1e6, "publish_ms": (published - preflight_done) / 1e6,
+                    "total_ms": (published - started) / 1e6, "publish_request_id": receipt["request_id"],
+                    "preflight_request_id": preview.headers["X-Request-ID"], "target_session_id": child,
+                    "parallel_request_ids": [read.headers["X-Request-ID"] for read in other_reads],
+                    "publish_phases_ms": phases,
+                })
+            groups[str(parallel)] = {"warmup": samples[0], "samples": samples[1:],
+                                     "preflight": distribution([sample["preflight_ms"] for sample in samples[1:]]),
+                                     "publish": distribution([sample["publish_ms"] for sample in samples[1:]]),
+                                     "total": distribution([sample["total_ms"] for sample in samples[1:]])}
+            output.write_text(json.dumps({"turns": 3, "source_rollout_bytes": (rollout / "rollout.jsonl").stat().st_size,
+                                         "anchor": anchor, "groups": groups}, indent=2) + "\n", encoding="utf-8")
 
 
 @pytest.mark.asyncio

@@ -164,6 +164,9 @@ class _Jobs:
     async def thread_input_admission(self, session_id, thread_id):
         yield
 
+    async def permits_idle_input(self, session_id, thread_id):
+        return not self.items and not self.advancement_paused(session_id, thread_id)
+
     async def get(self, job_id):
         return self.job
 
@@ -237,7 +240,7 @@ async def goal_runtime(goal_service, job_service, session_orchestrator):
         store=store, dispatcher=session_orchestrator, sessions=_Sessions(),
         events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=Mock(),
         job_events=_Bus(), goals=goal_service, jobs=job_service, messages=Mock(), trace=Mock(),
-        derived=Mock(), history_transport=Mock(), memory=Mock(),
+        derived=Mock(), history_transport=Mock(), memory=Mock(), mailbox=Mock(),
     )
 
     def record(session, thread, job):
@@ -247,9 +250,6 @@ async def goal_runtime(goal_service, job_service, session_orchestrator):
                                input=SimpleNamespace(created_at=created.isoformat()))
 
     runtime._saver.execution_queue_record.side_effect = record
-    runtime._saver.execution_queue_snapshot.side_effect = lambda _session, _thread: SimpleNamespace(
-        records=tuple(job_service.items), pause=None,
-    )
     runtime._saver.execution_progress.return_value = RuntimeExecutionProgress("completed", datetime.now(UTC).isoformat(), 17)
     runtime._sessions.session_read_admission = lambda _session: _read_admission()
     runtime._sessions.path_resolver = SimpleNamespace(

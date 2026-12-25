@@ -186,7 +186,7 @@ async function verifyQueueDeletion(headers) {
   // 使用正式暂停推进入口保留已提交队列，无须卡住模型或伪造待处理记录。
   for (const thread of [sibling, child]) {
     const { data } = await api(page, `/api/v1/jobs/control?session_id=${session}&thread_id=${thread}`, {
-      method: "POST", headers, body: JSON.stringify({ action: "pause", expected_execution_id: null }),
+      method: "POST", headers, body: JSON.stringify({ action: "pause", operation_id: crypto.randomUUID().replaceAll("-", "") }),
     });
     assert.equal(data.advancement_paused, true);
   }

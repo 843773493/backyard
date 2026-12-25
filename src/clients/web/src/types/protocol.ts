@@ -27,13 +27,17 @@ export type QueueDispatchPolicy = "after_execution";
 export type ComposerDelivery = QueueDispatchPolicy | "start_or_steer_turn";
 export type ComposerAdmissionDelivery = "after_execution" | "start_or_steer_turn";
 export type ComposerInputAccepted = Omit<WorkspaceProtocol.ComposerInputAccepted,
-  "delivery" | "disposition" | "job_id" | "turn_id" | "execution_id" | "assembly_id"> & {
+  "delivery" | "disposition" | "job_id" | "turn_id" | "execution_id" | "assembly_id" |
+  "model_call_id" | "model_dispatch_state" | "execution_outcome"> & {
   delivery: ComposerAdmissionDelivery;
   disposition: "queued" | "pending_steering" | "opened" | "applied" | "not_applied" | "withdrawn";
   job_id: string | null;
   turn_id: string | null;
   execution_id: string | null;
   assembly_id: string | null;
+  model_call_id?: string | null;
+  model_dispatch_state?: string | null;
+  execution_outcome?: string | null;
 };
 export type QueueDispatchBoundary = "idle" | "execution_finished" | "execution_interrupted";
 export type ConfigSourceLayer =
@@ -497,7 +501,9 @@ export type PendingRequest = Omit<
   created_at: string;
   updated_at: string;
 };
-export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "active_job_id" | "requests" | "thread_id"> & {
+export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "active_job_id" | "requests" | "thread_id" | "request_count" | "next_after_commit"> & {
+  request_count?: number | null;
+  next_after_commit?: number | null;
   active_job_id?: string | null;
   thread_id?: string | null;
   requests?: PendingRequest[];

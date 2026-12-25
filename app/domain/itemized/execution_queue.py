@@ -20,6 +20,12 @@ ComposerDelivery = QueueDispatchPolicy
 ComposerAdmissionDelivery = Literal["after_execution", "start_or_steer_turn"]
 ComposerDisposition = Literal["queued", "pending_steering", "opened", "applied", "not_applied", "withdrawn"]
 QueueWithdrawalOutcome = Literal["withdrawn", "claimed", "not_pending"]
+QueueWithdrawalScope = Literal["owner", "user", "composer"]
+
+
+class QueueWithdrawal(NamedTuple):
+    outcomes: dict[str, QueueWithdrawalOutcome]
+    communication_admissions: tuple[str, ...] = ()
 QueueDispatchBoundary = Literal["idle", "execution_finished", "execution_interrupted"]
 ExecutionQueuePhase = Literal["queued", "claimed", "started", "terminal"]
 
@@ -68,6 +74,9 @@ class ComposerQueueReceipt:
     turn_id: str | None
     assembly_id: str | None
     revision: int
+    model_call_id: str | None = None
+    model_dispatch_state: str | None = None
+    execution_outcome: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +98,9 @@ class ComposerQueueInput:
     required_source_revision: tuple[str, str, int] | None = None
 
 
+ComposerInputSource = Literal["user", "collaboration", "persistent_task"]
+
+
 @dataclass(frozen=True, slots=True)
 class ComposerPendingRecord:
     """不读取正文即可参与调度、摘要及有序队列投影。"""
@@ -105,7 +117,8 @@ class ComposerPendingRecord:
     background_result: bool = False
     pending_steering: bool = False
     steering_not_applied: bool = False
-    collaboration: bool = False
+    source: ComposerInputSource = "user"
+    source_steerable: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +239,14 @@ class ExecutionQueueSnapshot:
     def records(self) -> tuple[ExecutionQueueRecord, ...]:
         """仅供已绑定执行的生命周期消费者；面向输入的读写使用 entries。"""
         return tuple(entry for entry in self.entries if isinstance(entry, ExecutionQueueRecord))
+
+
+@dataclass(frozen=True, slots=True)
+class ComposerQueuePage:
+    snapshot: ExecutionQueueSnapshot
+    active_job_id: str | None
+    pending_count: int
+    next_after_commit: int | None
 
 
 class ExecutionQueueDispatch(NamedTuple):

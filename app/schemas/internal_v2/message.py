@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
+from app.domain.itemized.enums import ControlOutcome
 from app.domain.itemized.execution_queue import (
     ComposerAdmissionDelivery,
     ComposerDisposition,
@@ -117,6 +118,9 @@ class ComposerInputAccepted(BaseModel):
     execution_id: str | None
     turn_id: str | None
     assembly_id: str | None
+    model_call_id: str | None = None
+    model_dispatch_state: str | None = None
+    execution_outcome: ControlOutcome | None = None
 
 
 class MessageSubmissionResultDTO(BaseModel):

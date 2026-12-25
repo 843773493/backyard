@@ -71,7 +71,7 @@ async function runResourceAction(accessor: ServicesAccessor, action: ResourceAct
       const routes = await gateway.workspaces(false);
       assertAccess();
       const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-      if (!owner.gatewayConnectionId && target.status !== 'ready') throw new Error(t('workbench.resource.workspaceUnavailable', target.status));
+      if (!owner.gatewayConnectionId && !target.starting && target.status !== 'ready') throw new Error(t('workbench.resource.workspaceUnavailable', target.status));
     }
     const resource = explicit?.resource ? 'workspace_id' in explicit.resource ? explicit.resource
       : await getWorkspaceResource(0, workspaceKey, explicit.resource.resource_id) : (await quick.pick(

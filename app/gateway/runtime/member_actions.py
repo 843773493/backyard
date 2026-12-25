@@ -92,6 +92,7 @@ class ManagedWorkspaceMemberActions:
                 owner.editing_member = None
                 if owner.contract is contract:
                     owner.unsettled_mount = None
+        self._registry.begin_workspace_startup((workspace_id,))
         try:
             await run_cleanup_shielded(mount)
         except (OSError, ValueError, RuntimeError, httpx.HTTPError) as error:
@@ -102,6 +103,8 @@ class ManagedWorkspaceMemberActions:
                 except Exception as record_error:  # noqa: BLE001 — 状态写入失败不能掩盖原挂载错误。
                     error.add_note(f"记录工作区挂载失败状态出错: {record_error}")
             raise
+        finally:
+            self._registry.finish_workspace_startup((workspace_id,))
         return await self._group_result(workspace_id, "started", owner, [workspace_id])
 
     async def _unmount_managed_member(

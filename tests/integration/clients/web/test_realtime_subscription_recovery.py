@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -20,12 +21,13 @@ from tests.harness.python.web_workbench import (
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414 — 未提供预构建资产时复用正式构建。
 )
+from tests.support.e2e_control.harness import E2ETestControlHarness
 from tests.support.paths import chromium_temporary_environment
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import close_gateway_process, start_gateway_process
 
 BROWSER_MEMORY_LIMIT_KB = 4 * 1024 * 1024
-BROWSER_TIMEOUT_SECONDS = 130
+BROWSER_TIMEOUT_SECONDS = 170
 
 
 @pytest.fixture
@@ -78,13 +80,22 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
 
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     result_path = context.artifacts_dir / "realtime-subscription-recovery.json"
+    control = E2ETestControlHarness(context.artifacts_dir / "startup-control")
+    control.start()
+    request.addfinalizer(control.close)
+    (Path(integration_workspace_root_path) / "startup-readiness.txt").write_text("STARTUP_FILE_READY\n", encoding="utf-8")
+    (Path(integration_workspace_root_path) / "startup-write.txt").write_text("STARTUP_WRITE_ORIGINAL\n", encoding="utf-8")
+    cdp_port = integration_ports_for_file(Path(request.node.path)).port("chromium-cdp")
     gateway = start_gateway_process(
         workspace_root=Path(integration_workspace_root_path),
         default_backend_url=None,
         port=realtime_recovery_gateway_port,
         backyard_home=context.backyard_home_for_node(request.node.nodeid),
         artifacts_dir=context.artifacts_dir / "gateway",
+        asgi_app="tests.support.e2e_control.gateway_app:app",
         extra_env={
+            **control.environment,
+            "BACKYARD_E2E_WORKSPACE_STARTUP_PHASE": "1",
             "BACKYARD_WEB_ASSETS": str(realtime_recovery_assets),
             "LITELLM_LOCAL_MODEL_COST_MAP": "true",
         },
@@ -105,6 +116,7 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
             "resultPath": str(result_path),
             "artifacts": str(context.artifacts_dir),
             "chromium": chromium,
+            "cdpPort": cdp_port,
         }
         with chromium_temporary_environment(
             context.runtime_root_for_node(request.node.nodeid) / "chromium-tmp",
@@ -116,6 +128,7 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
                 env={
                     **os.environ,
                     **temporary,
+                    **control.environment,
                     "BACKYARD_REALTIME_RECOVERY_INPUT": json.dumps(fixture, ensure_ascii=False),
                     "PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH": chromium,
                 },
@@ -165,8 +178,8 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
     assert receipt["idle"]["logicalSubscriptions"] == []
 
     gateway_log = (context.artifacts_dir / "gateway/gateway.stderr.log").read_text(encoding="utf-8")
-    backend_health_probes = len(re.findall(
-        r"HTTP Request: GET http://127\.0\.0\.1:\d+/api/v1/health \"HTTP/1\.1 200 OK\"",
+    backend_health_probes = Counter(re.findall(
+        r"HTTP Request: GET http://127\.0\.0\.1:(\d+)/api/v1/health \"HTTP/1\.1 200 OK\"",
         gateway_log,
     ))
     source_observation = {
@@ -178,4 +191,6 @@ async def test_realtime_subscription_recovery_through_shared_websocket(
         json.dumps(source_observation, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    assert backend_health_probes == 1, source_observation
+    # 本场景显式替换 Backend，两个代次各做一次健康证明。两个客户端不增发探测。
+    assert sorted(backend_health_probes.values()) == [1, 1], source_observation
+    assert receipt["workspaceStartup"]["reconnected"]["socketIndex"] == 1

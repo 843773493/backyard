@@ -274,8 +274,8 @@ class RuntimeWakeupStorageMixin:
 
     def historical_input_settlement(
         self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
-    ) -> tuple[Literal["completed", "cancelled"], str] | None:
-        """读取已退役执行引导的结算事实，供原通信回执观察。"""
+    ) -> tuple[Literal["applied", "not_applied"], str] | None:
+        """读取原输入是否被采用。执行终态仍由原 execution 持有。"""
         with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
             row = connection.execute(
                 "SELECT status,revision FROM execution_steers "
@@ -285,9 +285,9 @@ class RuntimeWakeupStorageMixin:
         if row is None:
             return None
         status, revision = row
-        if status == "pending":
+        if status not in {"applied", "not_applied"}:
             raise RuntimeError(f"旧执行引导尚未结算，保留原件: {operation_id}")
-        return ("completed" if status == "applied" else "cancelled", str(revision))
+        return status, str(revision)
 
     def runtime_execution_outcome(
         self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,

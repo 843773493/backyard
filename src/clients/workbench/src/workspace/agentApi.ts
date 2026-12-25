@@ -3,6 +3,7 @@ import type { Session, SessionMainThread } from '../../../web/src/types/protocol
 import type { APIResponse, GatewayWorkspaceList, GatewayWorkspace } from '../../../web/src/types/backend.js';
 import { requestJson, unwrapApiDataOrNull, workspaceHeader } from '../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner, type WorkspaceRequestSelection } from '../../../web/src/api/workspaceIdentity.js';
+import { workspaceContext } from './workspaceContext.js';
 import { t } from '../../../shared/core/i18n/index.js';
 export { HttpRequestError as GatewayRequestError } from '../../../web/src/api/http.js';
 
@@ -28,7 +29,8 @@ class GatewayClient {
   }
 
   workspaces(checkHealth = false, signal?: AbortSignal): Promise<GatewayWorkspaceList> {
-    return this.request(`/api/gateway/workspaces?check_health=${checkHealth}`, { signal });
+    return checkHealth ? this.request("/api/gateway/workspaces?check_health=true", { signal })
+      : workspaceContext.readDirectory(signal);
   }
 
   async resolveWorkspace(owner: WorkspaceRouteOwner, signal?: AbortSignal): Promise<string> {

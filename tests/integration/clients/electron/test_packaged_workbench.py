@@ -97,6 +97,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
             extra_env=browser_temporary | replay.environment | {
                 "OPENCODE_ZEN_API_KEY": "integration-replay-key",
                 "BACKYARD_DEFAULT_BACKEND_PORT": str(ports.port(0)),
+                "BACKYARD_E2E_WORKSPACE_STARTUP_PHASE": "1",
             },
         )
         services.callback(close_gateway_process, gateway)
@@ -128,6 +129,7 @@ async def test_packaged_electron_chat_files_and_restart_cache(
             **browser_temporary,
             "BACKYARD_ELECTRON_EXECUTABLE": str(packaged_electron),
             "BACKYARD_ELECTRON_GATEWAY": base_url,
+            "BACKYARD_ELECTRON_TEST_TOKEN": LOCAL_TOKEN_HEADERS["X-Local-Token"],
             "BACKYARD_ELECTRON_OWNER": json.dumps(active_owner),
             "BACKYARD_ELECTRON_PROXY_PORT": str(ports.port(21)),
             "BACKYARD_ELECTRON_RUNTIME": str(runtime),
@@ -148,7 +150,8 @@ async def test_packaged_electron_chat_files_and_restart_cache(
                      "cacheBeforeSync", "cacheReadOnly", "liveAfterSync", "profileIsolation", "fileSaved",
                      "imageRevalidated", "imageCacheSurvivesRestart", "imageProfileIsolation",
                      "readonlyDiffShared", "readonlyDocumentsRestored", "readonlyProfileIsolation",
-                     "themeAndOverlay", "pluginPresetAndContrast", "auxiliaryTheme", "attachedTheme", "themeRestored", "attachedResourcesRestored"):
+                     "themeAndOverlay", "pluginPresetAndContrast", "auxiliaryTheme", "attachedTheme", "themeRestored",
+                     "attachedResourcesRestored", "startupReadiness", "startupUpdateEntry"):
             assert result["checks"][name] is True, name
         owner = result["owner"]
         assert owner["workspace_id"] == expected_workspace_id

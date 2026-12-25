@@ -164,6 +164,8 @@ async def communication_case(request: pytest.FixtureRequest) -> AsyncIterator[Co
     environment = {
         "BACKYARD_GATEWAY_URL": f"http://127.0.0.1:{ports.port(1)}",
     }
+    if getattr(request, "param", {}).get("real_wait_clock"):
+        environment["BACKYARD_TEST_REAL_COMMUNICATION_WAIT_CLOCK"] = "1"
     if barrier:
         environment["BACKYARD_TEST_COMMUNICATION_BARRIER_DIR"] = str(artifacts)
         environment["BACKYARD_TEST_COMMUNICATION_BARRIER_STAGE"] = "before_source" if barrier is True else barrier

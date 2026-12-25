@@ -349,6 +349,7 @@ async function completeNotificationJob(page, content) {
     if (["failed", "cancelled", "timed_out"].includes(job.status)) throw new Error(`通知执行失败：${JSON.stringify(job)}`);
     return ["completed", "succeeded"].includes(job.status);
   }, "后台任务完成", 60_000);
+  return accepted.job_id;
 }
 
 async function assertUnreadSearch(page) {
@@ -513,6 +514,58 @@ async function verifyUnreadReplies(pageB) {
   await unreadTabA.click();
   await expect(notificationBadge(pageA)).toHaveCount(0);
   await expect.poll(() => pageA.evaluate(() => globalThis.taskbarBadgeUpdates)).toEqual([1, 0]);
+}
+
+async function verifyUnreadAtStreamSettlement() {
+  const thread = pageA.locator(`section.backyard-thread[data-thread-id="${notificationThreadId}"]:visible`);
+  const badgeUpdates = () => pageA.evaluate(() => globalThis.taskbarBadgeUpdates);
+  const running = notificationRow(pageA).locator("..").locator(".session-status-icon.session-status-running");
+  const proofs = [];
+  for (const returnBeforeSettlement of [false, true]) {
+    const label = returnBeforeSettlement ? "切回原会话" : "停留在另一会话";
+    const partial = `${label}的流式正文。`;
+    const [callId] = await testControl({ action: "plan_chat", session_id: notificationSessionId,
+      thread_id: notificationThreadId, model: "e2e-stub-model", url: required("BACKYARD_BROWSER_MODEL_URL"),
+      responses: [{ response_id: `unread-settlement-${returnBeforeSettlement}`, deltas: [
+        { role: "assistant", content: partial }, { content: "正文继续输出。" },
+      ], finish_reason: "stop" }] });
+    const barrier = { operation_id: callId, phase: "model.response_frame/1", timeout: 25 };
+    await testControl({ action: "arm", ...barrier });
+    await pageA.bringToFront();
+    const before = await badgeUpdates();
+    const completion = completeNotificationJob(pageA, label);
+    void completion.catch(() => {});
+    try {
+      await testControl({ action: "acknowledged", ...barrier });
+      await expect(thread.getByText(partial, { exact: true })).toBeVisible();
+      await expect(running).toBeVisible();
+      await pageA.getByRole("tab", { name: owner.title, exact: true }).click();
+      await expect(pageA.locator(threadSelector).getByTestId("composer-input")).toBeVisible();
+      await expect(notificationBadge(pageA)).toHaveCount(0);
+      if (returnBeforeSettlement) {
+        // 运行状态也是标签页可访问名称的一部分，按对应会话行返回。
+        await notificationRow(pageA).dblclick();
+        await expect(thread.getByText(partial, { exact: true })).toBeVisible();
+      }
+    } finally {
+      await testControl({ action: "release", ...barrier });
+    }
+    const jobId = await completion;
+    await expect(running).toHaveCount(0);
+    if (returnBeforeSettlement) {
+      await expect(thread.getByText(`${partial}正文继续输出。`, { exact: true })).toBeVisible();
+      await expect(notificationBadge(pageA)).toHaveCount(0);
+      assert.deepEqual(await badgeUpdates(), before);
+    } else {
+      await expect(notificationBadge(pageA)).toBeVisible();
+      await expect.poll(badgeUpdates).toEqual([...before, 1]);
+      await pageA.getByRole("tab", { name: `${notificationTitle}, 有新回复`, exact: true }).click();
+      await expect(notificationBadge(pageA)).toHaveCount(0);
+      await expect.poll(badgeUpdates).toEqual([...before, 1, 0]);
+    }
+    proofs.push({ jobId, callId, returnBeforeSettlement, unreadOnSettlement: !returnBeforeSettlement });
+  }
+  unreadReadProof.streamSettlement = proofs;
 }
 
 async function verifySharedBodyObservation(pageB) {
@@ -692,6 +745,7 @@ async function verifyBrowserViews(contextA, contextB, threadA) {
   await expect(threadB.locator("#input")).toHaveValue(draftB);
 
   await verifyUnreadReplies(pageB);
+  await verifyUnreadAtStreamSettlement();
   const sharedBodyObservation = await verifySharedBodyObservation(pageB);
   assert.deepEqual(serverViewWrites, [], "展示态不应写回 Gateway 的用户视图档案");
   assert.deepEqual(pageErrors, [], "浏览器出现页面异常");

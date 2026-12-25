@@ -4,7 +4,8 @@ import { DisposableStore } from '../../upstream/src/vs/base/common/lifecycle.js'
 import type { DebugModel } from '../../upstream/src/vs/workbench/contrib/debug/common/debugModel.js';
 import type { IConfig, IDebugSession } from '../../upstream/src/vs/workbench/contrib/debug/common/debug.js';
 import { URI } from '../../upstream/src/vs/base/common/uri.js';
-import { getGatewayToken, onGatewayTokenInvalidated, type HttpFailureContext } from '../../../web/src/api/http.js';
+import { getGatewayToken, LIFECYCLE_REQUEST_TIMEOUT_MS, onGatewayTokenInvalidated, type HttpFailureContext } from '../../../web/src/api/http.js';
+import { waitForWorkspaceStartup } from '../workspace/workspaceContext.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
 import type { NodeDebugBindingSnapshotDTO } from '../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import type { ThreadOwner } from '../workspace/agentApi.js';
@@ -41,6 +42,7 @@ export function launchContext(config: IConfig): PluginDebugLaunch {
 export class PluginDebugAdapter extends AbstractDebugAdapter {
   private socket: WebSocket | undefined;
   private stopped = false;
+  private readonly lifetime = new AbortController();
   private releaseToken: (() => void) | undefined;
   private readonly context: PluginDebugLaunch;
 
@@ -73,6 +75,8 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
     const { owner, runId } = this.context;
     // 启动已提交而 UI 被关闭时保留真实 run，不重放也不自动停止。
     if (this.stopped) throw new Error(t('workbench.debug.viewClosed'));
+    await waitForWorkspaceStartup({ gateway_id: owner.gatewayId, workspace_id: owner.workspaceId,
+      gateway_connection_id: owner.gatewayConnectionId }, this.lifetime.signal, performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS);
     const token = await getGatewayToken(0);
     if (this.stopped) throw new Error(t('workbench.debug.viewClosed'));
     const url = new URL(`/api/v1/debug/node/runs/${encodeURIComponent(runId)}/dap`, location.href);
@@ -175,6 +179,7 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
 
   async stopSession(): Promise<void> {
     this.stopped = true;
+    this.lifetime.abort();
     this.releaseToken?.(); this.releaseToken = undefined;
     const socket = this.socket;
     if (!socket || socket.readyState === WebSocket.CLOSED) return;
@@ -190,7 +195,9 @@ export class PluginDebugAdapter extends AbstractDebugAdapter {
   }
 
   override dispose(): void {
-    this.stopped = true; this.releaseToken?.(); this.releaseToken = undefined;
+    this.stopped = true;
+    this.lifetime.abort();
+    this.releaseToken?.(); this.releaseToken = undefined;
     this.resources.dispose();
     this.breakpointProjection.clear();
     this.socket?.close(1000, '调试界面释放');

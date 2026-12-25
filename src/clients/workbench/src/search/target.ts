@@ -112,7 +112,7 @@ export async function loadSearchRoots(owners: readonly WorkspaceOwner[], signal:
       const target = requireGatewayWorkspaceRequestTarget(routes, owner);
       const route = searchRoute && searchRoute.gateway_id === owner.gatewayId && searchRoute.workspace_id === owner.workspaceId
         ? searchRoute : target;
-      if (route === target && target.status !== 'ready') throw new Error(t('quickAccess.search.workspaceUnavailable', target.name, target.status));
+      if (route === target && !target.starting && target.status !== 'ready') throw new Error(t('quickAccess.search.workspaceUnavailable', target.name, target.status));
       const roots = await gateway.request<WorkspaceFileRootsDTO>('/api/v1/workspace/files/roots', { signal }, route);
       return { ...owner, rootUri: roots.workspace_uri, label: target.name };
     })));

@@ -197,7 +197,7 @@ from app.services.infrastructure.rollout_context.storage.migrations.v41_sqlite_t
     # backyard.source:_THREAD_NOTICES_SOURCE
     upgrade_rollout_v41,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v85_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_to_v85_sqlite import (

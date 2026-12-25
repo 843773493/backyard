@@ -170,6 +170,7 @@ export function useSessionRunActions({
       pendingSubmissionId = `op_${crypto.randomUUID().replaceAll("-", "")}`,
       composerScope?: string,
       onFrozen?: () => void,
+      waitingClientId?: string,
     ) => {
       const activeSessionGatewayWorkspaceId = currentSessionGatewayWorkspaceId ??
         activeGatewayWorkspaceId ?? defaultGatewayWorkspaceId;
@@ -272,6 +273,7 @@ export function useSessionRunActions({
           requireThreadAction && (() => { requireThreadAction("submit"); }),
           composerScope,
           onFrozen,
+          waitingClientId,
         );
       } catch (error) {
         const message = errorMessage(error);

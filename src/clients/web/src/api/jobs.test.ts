@@ -5,7 +5,7 @@ import { apiSuccessResponse, installGatewayFetch, restoreGatewayTestEnvironment 
 
 afterEach(restoreGatewayTestEnvironment);
 
-test("无 Turn 的执行控制按完整 owner 读取，并精确提交原 execution 或空身份", async () => {
+test("暂停和打断按 Thread 提交，继续核对原执行", async () => {
   const owner = { gatewayId: "gateway-control", workspaceId: "00000000-0000-4000-8000-000000000039" };
   const workspace = gatewayWorkspaceKey(owner);
   const snapshot = { session_id: "session/控制", thread_id: "thread/控制", job_id: null,
@@ -25,9 +25,13 @@ test("无 Turn 的执行控制按完整 owner 读取，并精确提交原 execut
   });
   const current = await getThreadExecutionControl(0, workspace, snapshot.session_id, snapshot.thread_id);
   expect(current).toEqual(snapshot);
+  await controlThreadExecution(0, workspace, current, "pause");
+  await controlThreadExecution(0, workspace, current, "interrupt");
   await controlThreadExecution(0, workspace, current, "resume");
   await controlThreadExecution(0, workspace, { ...current, execution_id: null }, "resume");
   expect(bodies).toEqual([
+    { action: "pause", operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) },
+    { action: "interrupt", operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) },
     { action: "resume", expected_execution_id: "execution-original" },
     { action: "resume", expected_execution_id: null },
   ]);

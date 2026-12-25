@@ -181,7 +181,7 @@ class TaskContextDTO(TaskComponentDTO):
 class RuntimeSourceActionDTO(TaskComponentDTO):
     type_id: Literal["builtin.runtime_source"]
     target_uri: _TaskThreadURI
-    delivery_mode: Literal["context_only", "context_and_run"]
+    delivery_mode: Literal["queue", "start_or_steer_turn", "mailbox", "context_only"] = "queue"
 
 
 class HistoryMemoryActionDTO(TaskComponentDTO):
@@ -217,6 +217,9 @@ class PersistentTaskConfigurationDTO(BaseModel):
     def isolate_model_thread(self) -> PersistentTaskConfigurationDTO:
         if not self.context.content:
             raise ValueError("上下文动作需要非空提示内容")
+        if (isinstance(self.action, RuntimeSourceActionDTO) and self.action.delivery_mode == "mailbox"
+                and self.context.mode == "state"):
+            raise ValueError("邮箱只接收事件内容；持续状态请使用上下文发布")
         if isinstance(self.action, HistoryMemoryActionDTO) and (
             self.condition.model is None or self.condition.model.history is None
         ):
@@ -281,12 +284,14 @@ class TaskDecisionDTO(TaskDecisionSummaryDTO):
 
 
 class TaskDeliveryDTO(BaseModel):
-    state: Literal["saved", "accepted"]
+    state: Literal["saved", "accepted", "mailbox_received"]
     source_id: str
     item_id: str | None = None
     source_revision: str | None = None
     job_id: str | None = None
     execution_id: str | None = None
+    mailbox_message_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    input_operation_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TaskEvaluationDTO(BaseModel):
@@ -341,6 +346,16 @@ class TaskInputConsumptionDTO(BaseModel, frozen=True):
     request_hash: str
 
 
+class TaskInputReceiptDTO(BaseModel, frozen=True):
+    disposition: Literal["queued", "pending_steering", "opened", "applied", "withdrawn", "not_applied"]
+    message_id: str
+    execution_id: str | None = None
+    job_id: str | None = None
+    assembly_id: str | None = None
+    model_call_id: str | None = None
+    model_dispatch_state: str | None = None
+
+
 class PersistentTaskRunDetailDTO(BaseModel, frozen=True):
     run: PersistentTaskRunDTO
     configuration: PersistentTaskConfigurationDTO
@@ -350,6 +365,7 @@ class PersistentTaskRunDetailDTO(BaseModel, frozen=True):
     action_content: str | None = None
     execution_outcome: str | None = None
     consumption: TaskInputConsumptionDTO | None = None
+    input_receipt: TaskInputReceiptDTO | None = None
 
 
 class PersistentTaskCreateRequest(BaseModel):

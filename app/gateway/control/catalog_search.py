@@ -301,6 +301,8 @@ class GatewaySessionCatalogSearchService:
 
         async def sync(target: WorkspaceTarget, request_id: str) -> None:
             async with semaphore:
+                if self._registry.workspace_is_starting(target):
+                    return
                 await self._sync_workspace(
                     target,
                     request_id=request_id,

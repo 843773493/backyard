@@ -30,7 +30,7 @@ from tests.support.workbench.metadata import (
 )
 
 
-@pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
+@pytest.mark.parametrize("metadata_case", [{"gateway_app": "tests.support.e2e_control.gateway_app:app"}], indirect=True)
 async def test_packaged_electron_builtin_languages_and_renderer_reload(
     request: pytest.FixtureRequest,
     packaged_electron: Path,

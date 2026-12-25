@@ -179,10 +179,10 @@ describe("文件树右键菜单", () => {
       writeText: async () => {},
       read: async () => { throw new Error("无法读取当前剪贴板"); },
     } });
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL) => {
       requests.push(String(input));
       throw new Error("不得提交之前复制的文件");
-    }) as typeof fetch;
+    }, { preconnect: originalFetch.preconnect });
     try {
       await harness.api().copyEntryToClipboard(target);
       await act(async () => {

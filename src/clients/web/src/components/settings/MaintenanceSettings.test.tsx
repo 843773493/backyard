@@ -89,8 +89,8 @@ test('只执行原 owner 提供的动作，在同一个面板消费回执', asyn
   const preview = unit({ state: 'error', error: '只读预检失败' });
   const load = mock(async () => status([preview, retention], { pause_action: 'pause' }));
   const pending: GatewayMaintenanceUnit = { ...retention, can_retry: false, error: null, state: 'pending' };
-  const retry = mock(async () => pending);
-  const pause = mock(async () => ({
+  const retry = mock(async (_ownerId: string) => pending);
+  const pause = mock(async (_paused: boolean) => ({
     units: [{ ...pending, state: 'paused' as const }], paused: true, pause_action: 'resume' as const,
   }));
   act(() => { view = create(<MaintenanceSettings load={load} pause={pause} retry={retry} />); });

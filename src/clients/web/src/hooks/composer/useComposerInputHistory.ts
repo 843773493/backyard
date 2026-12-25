@@ -53,7 +53,7 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
         if (!alive || owner.revision !== revision) return;
         if (!owner.ready) {
           const restored = entries.find(item => item.id === selected);
-          if (restored) {
+          if (restored && restored.state !== "waiting_attachments") {
             owner.selected = restored.id;
             owner.baseline = restored.content;
             owner.position = [restored.content.length, restored.content.length];
@@ -161,7 +161,7 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
         }
       }
       if (!canApply()) return;
-      const items = owner.inputs.slice().reverse();
+      const items = owner.inputs.filter(item => item.state !== "waiting_attachments").reverse();
       const entry = choose ? await choose(owner.selected === null ? items
         : [{ id: "", content: t("composer.history.defaultDraft") }, ...items], controller.signal) : items[beforeId ? items.findIndex(item => item.id === beforeId) + 1 : 0];
       if (!entry || !canApply() || !choose && (!input.matches(":focus")
@@ -184,18 +184,19 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
       || (input.selectionStart !== 0 && input.selectionStart !== input.value.length)) return false;
     if (owner.selected === null) {
       if (key === "ArrowDown") return false;
-      const last = owner.inputs.at(-1);
+      const last = owner.inputs.findLast(item => item.state !== "waiting_attachments");
       if (last) select(last.id);
       else if (!event.repeat) void recall();
       return true;
     }
     if (owner.baseline !== input.value) return false;
-    const position = owner.inputs.findIndex(item => item.id === owner.selected);
+    const history = owner.inputs.filter(item => item.state !== "waiting_attachments");
+    const position = history.findIndex(item => item.id === owner.selected);
     if (key === "ArrowUp" && position === 0) {
       if (!owner.loadedHistory && !event.repeat) void recall(undefined, owner.selected);
       return true;
     }
-    select(owner.inputs[position + (key === "ArrowUp" ? -1 : 1)]?.id ?? null);
+    select(history[position + (key === "ArrowUp" ? -1 : 1)]?.id ?? null);
     return true;
   };
 
@@ -203,7 +204,9 @@ export function useComposerInputHistory({ port, workspaceId, sessionId, threadId
     if (!owner.live || owner.selected !== id) return Promise.reject(new Error(t("composer.draft.closed")));
     return changeEntries(entries => entries.map(entry => {
       if (entry.id !== id) return entry;
-      if (entry.state === "queued" || entry.state === "submitting") throw new Error(t("chat.pending.editUnavailable"));
+      if (entry.state === "queued" || entry.state === "submitting" || entry.state === "waiting_attachments") {
+        throw new Error(t("chat.pending.editUnavailable"));
+      }
       const content = entry.content ? `${entry.content}
 ${text}` : text;
       if (composerDraftExceedsLimit(content)) throw new Error(t("composer.draft.tooLong"));
@@ -217,11 +220,18 @@ ${text}` : text;
 
   return {
     selected: owner.inputs.find(entry => entry.id === owner.selected),
+    waitingAttachments: owner.inputs.filter(entry => entry.state === "waiting_attachments"),
     ready: owner.ready,
     navigate, saveCaret, edit, append, changeEntries,
     submissionForDraft: (revision: string) => revision
       ? owner.inputs.findLast(item => item.draftRevision === revision && item.state !== "editing") : undefined,
     leave: (id: string) => { if (owner.selected === id) select(null); },
+    takeWaitingInput: async (id: string, clientId: string) => {
+      const entries = await changeEntries(inputs => inputs.map(item => item.id === id && item.state === "waiting_attachments"
+        && item.waitingClientId === clientId
+        ? { ...item, state: "editing", operationId: undefined, draftRevision: undefined, waitingClientId: undefined } : item));
+      if (entries.some(item => item.id === id && item.state === "editing" && !item.operationId)) select(id);
+    },
     recallRecent: enabled && owner.ready ? recall : undefined,
     takeInOrder: (take: () => Promise<ComposerInputEntry>) => {
       const next = owner.withdrawals.then(async () => {

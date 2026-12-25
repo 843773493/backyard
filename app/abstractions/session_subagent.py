@@ -17,13 +17,14 @@ from __future__ import annotations
 
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
     from app.core.thread_creation import ThreadCreationResult, ThreadCreationService
     from app.schemas.internal_v2.session import SessionTaskContext
 
 GENERAL_PURPOSE_SUBAGENT = "general-purpose"
+DelegatedResultDeliveryMode = Literal["start_or_steer_turn", "queue"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,6 +89,7 @@ class SessionSubagentProtocol(Protocol):
         untrusted_instructions: str | None = None,
         seed_control: str | None = None,
         auto_report_result: bool = True,
+        result_delivery: DelegatedResultDeliveryMode = "start_or_steer_turn",
         context: SessionTaskContext | None = None,
         agent_id: str | None = None,
     ) -> SessionSubagentAccepted: ...

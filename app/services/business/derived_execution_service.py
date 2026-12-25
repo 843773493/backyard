@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
@@ -132,6 +132,7 @@ class DerivedExecutionService:
 
     async def observe_composer_prediction(
         self, session_id: str, thread_id: str, *, live: Callable[[], ComposerPredictionEvent | None],
+        claim: Callable[[ComposerPredictionEvent], Awaitable[bool]],
         request_key: str, draft: str,
     ) -> PredictionResult:
         source = live()
@@ -150,7 +151,7 @@ class DerivedExecutionService:
                     return "busy", None
                 del opportunity.attempts[expired]
             task = asyncio.create_task(
-                self._predict(opportunity, source, live, draft), name="composer-prediction-observation",
+                self._predict(opportunity, source, live, claim, draft), name="composer-prediction-observation",
             )
             attempt = opportunity.attempts[request_key] = _PredictionAttempt(task, draft)
         elif attempt.draft != draft:
@@ -225,13 +226,15 @@ class DerivedExecutionService:
 
     async def _predict(
         self, opportunity: _PredictionOpportunity, event: ComposerPredictionEvent,
-        live: Callable[[], ComposerPredictionEvent | None], draft: str,
+        live: Callable[[], ComposerPredictionEvent | None], claim: Callable[[ComposerPredictionEvent], Awaitable[bool]], draft: str,
     ) -> PredictionResult:
         session_id, thread_id = opportunity.session_id, opportunity.thread_id
         call_id = UUID(hex=create_uuid_hex(namespace=f"model_call/{session_id}/{thread_id}"))
         try:
             async with asyncio.timeout(5):
                 async def run() -> str | None:
+                    if not await claim(event):
+                        raise _PredictionStale
                     selection = await self._sessions.thread_selection(session_id, thread_id)
                     prefix = opportunity.prefix
                     if prefix is None:

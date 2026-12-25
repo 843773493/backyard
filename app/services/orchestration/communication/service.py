@@ -98,7 +98,6 @@ from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionRejected,
     InboxAdmissionTarget,
     InboxAdmissionWorker,
-    InboxExecutionBinding,
 )
 from app.services.orchestration.communication.observation_service import (
     CommunicationObservationService,
@@ -353,12 +352,14 @@ class SessionCommunicationService:
                 raise KeyError("无可披露的通信回执")
             result = {name: inbox[name] for name in ("communication_id", "state", "job_id", "execution_id", "turn_id", "terminal_outcome")}
             result["delivery"] = "mailbox" if delivery is not None and delivery.mailbox else "queue"
-            if delivery is not None and delivery.start_or_steer_turn:
-                result["delivery"] = "start_or_steer_turn"
+            if result["delivery"] != "mailbox":
                 receipt = self._saver.composer_queue_receipt(target.session_id, target.thread_id, inbox["admission_id"])
                 if receipt is not None:
-                    result.update(disposition=receipt.disposition, job_id=receipt.job_id,
+                    result.update(delivery="start_or_steer_turn" if receipt.delivery == "start_or_steer_turn" else "queue",
+                                  disposition=receipt.disposition, job_id=receipt.job_id,
                                   execution_id=receipt.execution_id, turn_id=receipt.turn_id)
+                    if receipt.disposition == "withdrawn":
+                        result.update(state="cancelled", terminal_outcome="withdrawn")
             return {**result, "message_kind": inbox["kind"]}
         limit = _THREAD_ACTIVITY_LIMIT
         activity = self._saver.execution_queue_activity(target.session_id, target.thread_id, limit=limit)
@@ -405,15 +406,18 @@ class SessionCommunicationService:
         source = GlobalThreadAddress(require_current_gateway_id("通信 source"), self._sessions.workspace_id, session_id, thread_id)
         target = exact_thread_address(source, target_thread_id=target_thread_id, target_thread_uri=target_thread_uri)
         authorize_new_send: Callable[[], None] | None = None
-        if team_id is None and not mailbox and source_execution is not None and payload.kind == "result" and (
+        if team_id is None and source_execution is not None and payload.kind == "result" and (
             source.gateway_id, source.workspace_id, source.session_id,
         ) == (target.gateway_id, target.workspace_id, target.session_id):
             if (source_execution.session_id, source_execution.thread_id) != (session_id, thread_id):
                 raise ValueError("通信来源与受信执行不一致")
             async with self._sessions.session_read_admission(session_id):
                 with closing(self._store(session_id, read_only=True)) as store:
-                    report = explicit_report_operation(store, source_execution, target)
-            if report is not None:
+                    report = explicit_report_operation(
+                        store, source_execution, target,
+                        delivery="mailbox" if mailbox else "start_or_steer_turn" if start_or_steer_turn else "queue",
+                    )
+            if report is not None and not mailbox:
                 send_operation_id, automatic_key = report
 
                 def authorize() -> None:
@@ -449,11 +453,8 @@ class SessionCommunicationService:
                     return outgoing.state not in {"failed", "cancelled"}
         if incoming.state in {"failed", "cancelled"} or incoming.terminal_outcome == "withdrawn":
             return False
-        if incoming.collaboration_json is not None and _DELIVERY.validate_json(incoming.collaboration_json).start_or_steer_turn:
-            receipt = self._saver.composer_queue_receipt(session_id, incoming.target_thread_id, incoming.admission_id)
-            if receipt is not None:
-                return receipt.disposition not in {"withdrawn", "not_applied"}
-        return True
+        receipt = self._saver.composer_queue_receipt(session_id, incoming.target_thread_id, incoming.admission_id)
+        return receipt is None or receipt.disposition not in {"withdrawn", "not_applied"}
 
     async def _send(
         self, *, source: GlobalThreadAddress, target: GlobalThreadAddress,
@@ -697,41 +698,56 @@ class SessionCommunicationService:
                     return {**receipt, "outcome": "withdrawn"}
                 if inbox.state not in {"target_accepted", "execution_bound"}:
                     return {**receipt, "outcome": "already_settled"}
-                input_withdrawn = False
-                if delivery is not None and delivery.start_or_steer_turn:
-                    original = await run_sync_shielded(self._saver.composer_queue_receipt,
-                                                       target.session_id, target.thread_id, inbox.admission_id)
-                    if original is not None:
-                        async with self._sessions.session_write_admission(target.session_id, thread_id=target.thread_id):
-                            self._authorize_team_withdrawal(store, request, team_scope)
-                            outcomes = await run_sync_shielded(self._saver.withdraw_composer_inputs, target.session_id,
-                                                               target.thread_id, (original.message_id,))
-                            if outcomes.get(original.message_id) != "withdrawn":
-                                return {**receipt, "outcome": "already_started"}
-                        input_withdrawn = True
-                        self._jobs.notify_execution_input_changed(target.session_id, target.thread_id)
-                else:
-                    wakeup = self._dispatcher.submitted(target.session_id, target.thread_id, idempotency_key=inbox.admission_id)
-                    if wakeup is not None:
-                        record = self._saver.execution_queue_record(target.session_id, target.thread_id, wakeup.job_id)
-                        authorize = (None if team_scope is None else
-                                     partial(self._authorize_team_withdrawal, store, request, team_scope))
-                        if not await self._jobs.withdraw_collaboration_job(record, authorize=authorize):
-                            return {**receipt, "outcome": "already_started"}
-                        input_withdrawn = True
-                lease = store.find_lease_by_operation("communication-target|" + communication_id)
-                if lease is None:
-                    raise RuntimeError("原撤回缺少通信 lease")
-                ledger = self._ledger(target.session_id, store)
-                async with ledger.settlement(lease):
-                    if not input_withdrawn:
+                original = await run_sync_shielded(self._saver.composer_queue_receipt,
+                                                   target.session_id, target.thread_id, inbox.admission_id)
+                if original is not None:
+                    async with self._sessions.session_write_admission(target.session_id, thread_id=target.thread_id):
                         self._authorize_team_withdrawal(store, request, team_scope)
-                    store.drain_communication_inboxes(communication_id=communication_id, reason="withdrawn")
-                    if store.assert_lease_current(lease).state in {"active", "settling"}:
-                        ledger.settle_lease(lease, outcome="cancelled")
-                self._local_report_delivery_changed(store, inbox)
+                        outcomes = await run_sync_shielded(self._saver.withdraw_composer_inputs, target.session_id,
+                                                           target.thread_id, (original.message_id,))
+                        if outcomes.outcomes.get(original.message_id) != "withdrawn":
+                            return {**receipt, "outcome": "already_started"}
+                elif inbox.state == "execution_bound":
+                    return {**receipt, "outcome": "already_started"}
+                await self._settle_input_withdrawal(
+                    store, inbox,
+                    authorize=(lambda: self._authorize_team_withdrawal(store, request, team_scope)) if original is None else None,
+                )
+        if original is not None:
+            await self._jobs.dispatch_composer_input(target.session_id, target.thread_id)
         await self.observations.notify()
         return {**receipt, "outcome": "withdrawn"}
+
+    async def settle_composer_withdrawals(
+        self, session_id: str, thread_id: str, communication_admissions: tuple[str, ...],
+    ) -> None:
+        """目标队列已提交原撤回，结清通信接收并唤醒等待原结果的发送者。"""
+        async with self._holder.lock_for(session_id, exclusive=False):
+            with closing(self._store(session_id)) as store:
+                for admission_id in communication_admissions:
+                    communication_id = store.communication_id_for_admission(admission_id)
+                    async with self._locks.lock_for(communication_id):
+                        inbox = store.get_communication_inbox(communication_id)
+                        if inbox.target_thread_id != thread_id:
+                            raise RuntimeError("原通信撤回与目标 Thread 不一致")
+                        if inbox.terminal_outcome != "withdrawn":
+                            await self._settle_input_withdrawal(store, inbox)
+        await self.observations.notify()
+
+    async def _settle_input_withdrawal(
+        self, store: SessionControlStore, inbox: CommunicationInboxRecord, *, authorize: Callable[[], None] | None = None,
+    ) -> None:
+        lease = store.find_lease_by_operation("communication-target|" + inbox.communication_id)
+        if lease is None:
+            raise RuntimeError("原撤回缺少通信 lease")
+        ledger = self._ledger(inbox.session_id, store)
+        async with ledger.settlement(lease):
+            if authorize is not None:
+                authorize()
+            store.drain_communication_inboxes(communication_id=inbox.communication_id, reason="withdrawn")
+            if store.assert_lease_current(lease).state in {"active", "settling"}:
+                ledger.settle_lease(lease, outcome="cancelled")
+        self._local_report_delivery_changed(store, inbox)
 
     def _authorize_team_withdrawal(
         self, store: SessionControlStore, request: TargetCommunicationWithdrawRequest, team_scope: TeamCommunicationScope | None,
@@ -742,7 +758,7 @@ class SessionCommunicationService:
                     store, request.source, request.target, team_scope, connection,
                 )
 
-    async def _bind(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt:
+    async def _bind(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
         inbox = target.inbox
         async with self._locks.lock_for(inbox.communication_id):
             with closing(self._store(inbox.session_id, read_only=True)) as store:
@@ -785,22 +801,26 @@ class SessionCommunicationService:
             raise InboxAdmissionRejected(rejection_reason) from error
 
     @contextmanager
-    def steering_adoption(
+    def input_adoption(
         self, session_id: str, thread_id: str,
-    ) -> Iterator[Callable[[str], bool | None]]:
+    ) -> Iterator[Callable[[str, bool], bool | None]]:
         """按冻结 inbox 身份核验；采用方在原团队发布锁内提交结果。"""
         with closing(self._store(session_id, read_only=True)) as store, store.read_transaction() as connection:
-            def eligible(communication_id: str) -> bool | None:
+            def eligible(communication_id: str, steer: bool) -> bool | None:
                 inbox = store.get_communication_receipt(communication_id)
                 if inbox["target_thread_id"] != thread_id:
-                    raise RuntimeError("引导的原通信与目标 Thread 不一致")
+                    raise RuntimeError("输入的原通信与目标 Thread 不一致")
                 raw = inbox["collaboration_json"]
                 delivery = None if raw is None else _DELIVERY.validate_json(raw)
-                if delivery is None or not delivery.start_or_steer_turn:
-                    raise RuntimeError("引导缺少原通信准入")
+                if delivery is not None and (delivery.mailbox or delivery.directed is not None):
+                    raise RuntimeError("Thread 输入必须引用普通排队或引导的原通信")
                 if inbox["state"] not in {"target_accepted", "execution_bound"}:
                     return False
-                if delivery.team is None:
+                if (steer and (delivery is None or not delivery.start_or_steer_turn)
+                        and inbox["source_gateway_id"] != inbox["target_gateway_id"]):
+                    # 远端普通发送未经过入口 Gateway 的引导授权。
+                    return False
+                if delivery is None or delivery.team is None:
                     return True
                 if self._team_availability is not None:
                     available = self._team_availability()
@@ -811,7 +831,7 @@ class SessionCommunicationService:
                 target = GlobalThreadAddress(inbox["target_gateway_id"], self._sessions.workspace_id, session_id, thread_id)
                 try:
                     self._require_team_operations().authorize_communication(
-                        store, source, target, delivery.team, connection, coordinator=True,
+                        store, source, target, delivery.team, connection, coordinator=steer,
                     )
                 except ClientStateConflictError:
                     return False
@@ -819,7 +839,7 @@ class SessionCommunicationService:
 
             yield eligible
 
-    async def _bind_input(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt:
+    async def _bind_input(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
         inbox = target.inbox
         source = GlobalThreadAddress(inbox.source_gateway_id, inbox.source_workspace_id, inbox.source_session_id, inbox.source_thread_id)
         destination = GlobalThreadAddress(inbox.target_gateway_id, inbox.target_workspace_id, inbox.session_id, inbox.target_thread_id)
@@ -847,31 +867,19 @@ class SessionCommunicationService:
         try:
             if inbox.queue_dispatch_policy != "after_execution" or delivery is not None and delivery.directed is not None:
                 raise RuntimeError(f"未结算的旧通信须使用原版本结算，保留原件: {inbox.communication_id}")
-            if delivery is not None and delivery.start_or_steer_turn:
-                return await self._dispatcher.submit_collaboration_input(
-                    inbox.session_id, inbox.target_thread_id, message, operation_id=inbox.admission_id,
-                    submission_hash=inbox.payload_hash, source_id=inbox.communication_id,
-                    authorize=None if team is None else partial(
-                        self._require_team_binding, source, destination, team, coordinator=True,
-                        rejection_reason="team-membership-changed",
-                    ),
-                )
-            accepted = await self._dispatcher.submit(
-                inbox.session_id, inbox.target_thread_id, message,
-                source_id=inbox.communication_id, idempotency_key=inbox.admission_id,
-                task_trigger="communication",
+            steer = delivery is not None and delivery.start_or_steer_turn
+            if not steer and self._dispatcher.submitted(inbox.session_id, inbox.target_thread_id, idempotency_key=inbox.admission_id) is not None:
+                raise RuntimeError(f"原通信已有旧执行准入，须由原版本结算: {inbox.communication_id}")
+            return await self._dispatcher.submit_source_input(
+                inbox.session_id, inbox.target_thread_id, message, operation_id=inbox.admission_id,
+                submission_hash=inbox.payload_hash, source_id=inbox.communication_id,
+                source="collaboration", message_id=f"rmsg_{inbox.communication_id}",
+                delivery="start_or_steer_turn" if steer else "after_execution",
                 authorize=None if team is None else partial(
-                    self._require_team_binding, source, destination, team, coordinator=False,
+                    self._require_team_binding, source, destination, team, coordinator=steer,
                     rejection_reason="team-membership-changed",
                 ),
             )
-            admission = self._saver.execution_admission_for_job(inbox.session_id, thread_id=inbox.target_thread_id, job_id=accepted.job_id)
-            own_terminal = self._saver.execution_terminal_result(admission)
-            if own_terminal is not None and own_terminal.failure is not None:
-                reason = own_terminal.failure.get("code")
-                if reason == "withdrawn":
-                    raise InboxAdmissionRejected(reason)
-            return InboxExecutionBinding(accepted.job_id, admission.execution_id, admission.turn_id)
         finally:
             reset_current_request_id(request_token)
             reset_current_gateway_id(gateway_token)

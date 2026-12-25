@@ -199,6 +199,7 @@ class RegistryCoreMixin:
         self._registry_revision = 0
         self._directory_epoch = uuid4().hex
         self._directory_sequence = 0
+        self._workspace_startup_counts: dict[str, int] = {}
         self._order_customized = False
         self._runtimes: dict[str, WorkspaceRuntime] = {}
         self._backend_owners: dict[str, ManagedBackendOwner] = {}

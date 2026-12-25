@@ -12,17 +12,23 @@ from fastapi import FastAPI, HTTPException
 from starlette.requests import Request
 from starlette.responses import StreamingResponse
 
-from app.gateway.auth import GatewayAuthContext
+from app.core.trace_middleware import TraceMiddleware
+from app.gateway.auth import GatewayAuthContext, verify_gateway_access
 from app.gateway.proxy_upstream import ProxyStreamingResponse, UpstreamResponseBody
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
 from app.gateway.server import workspace_proxy as workspace_proxy_module
+from app.gateway.server.session_catalog import router as session_catalog_router
 from app.gateway.server.workspace_proxy import (
     _http_client,
     _is_streaming_workspace_path,
     _proxy_workspace_request,
     _stream_invalidation,
     _stream_proxy_response,
+)
+from app.services.infrastructure.resource_platform.virtual_resources.session_context import (
+    session_resource_identity,
+    session_resource_uri,
 )
 from tests.support.gateway_managed_backends import ProcessProbe
 
@@ -156,35 +162,41 @@ async def test_navigation_actor_only_reaches_operation_routes(
     """真实 HTTPX header 构造不能把已认证身份变成非导航请求的幂等 scope。"""
 
     application = FastAPI()
+    application.add_middleware(TraceMiddleware)
+    application.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
+    application.state.gateway_id = GATEWAY_ID
+    application.include_router(session_catalog_router)
+    application.include_router(workspace_proxy_module.router)
     forwarded_headers: list[httpx.Headers] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
         forwarded_headers.append(request.headers)
         return httpx.Response(200, content=b"upstream")
 
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(handler)) as upstream,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://gateway") as client,
+    ):
         application.state.registry = registry
-        application.state.http_client = client
-        request = Request(
-            {
-                "type": "http",
-                "method": method,
-                "path": f"/api/v1/{path}",
-                "query_string": b"",
-                "headers": [
-                    (b"x-backyard-workspace-id", WORKSPACE_ID.encode()),
-                    (b"x-backyard-navigation-actor", b"user:forged"),
-                ],
-                "app": application,
+        application.state.http_client = upstream
+        payload = None
+        if path.startswith("context/"):
+            session_id = "ses_" + "a" * 32
+            payload = {
+                "resource_identity": str(session_resource_identity(WORKSPACE_ID, session_id)),
+                "uri": session_resource_uri(WORKSPACE_ID, session_id),
+                "scope": "workspace",
             }
-        )
-        request.state.request_id = "req_navigation_scope"
-        response = await _proxy_workspace_request(path, request, auth=GatewayAuthContext(kind="local"),
-            include_credentials=True, request_body=b"")
-        assert isinstance(response, StreamingResponse)
-        assert [chunk async for chunk in response.body_iterator] == [b"upstream"]
+            if path == "context/search":
+                payload["query"] = "example"
+        response = await client.request(method, f"/api/v1/{path}", json=payload, headers={
+            "X-Backyard-Workspace-Id": WORKSPACE_ID,
+            "X-Backyard-Navigation-Actor": "user:forged",
+            "X-Request-ID": "req_navigation_scope",
+        })
 
     assert response.status_code == 200
+    assert response.content == b"upstream"
     assert len(forwarded_headers) == 1
     assert forwarded_headers[0].get("X-Backyard-Navigation-Actor") == expected_actor
     assert forwarded_headers[0]["X-Request-ID"] == "req_navigation_scope"
@@ -536,7 +548,7 @@ async def test_message_stream_preserves_missing_response_without_proxy_retry(
 
 
 @pytest.mark.asyncio
-async def test_proxy_waits_for_workspace_publication_before_acquiring_route_references(
+async def test_proxy_reports_startup_without_acquiring_route_references(
     registry: GatewayWorkspaceRegistry, managed_backend_factory,
 ) -> None:
     application = FastAPI()
@@ -549,15 +561,8 @@ async def test_proxy_waits_for_workspace_publication_before_acquiring_route_refe
     )
     graph = managed_backend_factory((target,), backend_url=target.backend_url, process=ProcessProbe())
 
-    async def restore() -> None:
-        await asyncio.sleep(0.01)
-        assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
-        registry.upsert(target, activate=False)
-        graph.publish(registry)
-
-    application.state.managed_runtime_restore_tasks = {
-        WORKSPACE_ID: asyncio.create_task(restore())
-    }
+    registry.upsert(target, activate=False)
+    registry.begin_workspace_startup((WORKSPACE_ID,))
     request = Request(
         {
             "type": "http",
@@ -578,18 +583,25 @@ async def test_proxy_waits_for_workspace_publication_before_acquiring_route_refe
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         application.state.registry = registry
         application.state.http_client = client
-        responses = await asyncio.gather(*(
-            _proxy_workspace_request("workspace", request, auth=GatewayAuthContext(kind="local"),
-                                     include_credentials=True)
-            for _ in range(5)
-        ))
-        for response in responses:
-            assert isinstance(response, StreamingResponse)
-            assert response.status_code == 200
-            assert [chunk async for chunk in response.body_iterator] == [b"restored-workspace"]
+        with pytest.raises(HTTPException) as rejected:
+            await _proxy_workspace_request("workspace", request, auth=GatewayAuthContext(kind="local"),
+                                           include_credentials=True)
+        assert rejected.value.status_code == 503
+        assert rejected.value.detail["code"] == "workspace_starting"
+        assert rejected.value.detail["directory_cursor"] == registry.workspace_directory_cursor
+        assert forwarded == []
+        assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
+
+        graph.publish(registry)
+        registry.finish_workspace_startup((WORKSPACE_ID,))
+        response = await _proxy_workspace_request("workspace", request, auth=GatewayAuthContext(kind="local"),
+                                                  include_credentials=True)
+        assert isinstance(response, StreamingResponse)
+        assert response.status_code == 200
+        assert [chunk async for chunk in response.body_iterator] == [b"restored-workspace"]
 
     assert registry.has_runtime(WORKSPACE_ID) is True
-    assert forwarded == ["http://127.0.0.1:41003/api/v1/workspace"] * 5
+    assert forwarded == ["http://127.0.0.1:41003/api/v1/workspace"]
     assert registry.route_reference_counts(WORKSPACE_ID) == (0, 0)
 
 

@@ -16,6 +16,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -36,7 +37,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 
 
 def _model_configuration(target: str, judge: str) -> dict:
-    configuration = _configuration(target, "context_and_run")
+    configuration = _configuration(target, "queue")
     configuration["condition"] = {"version": "1", "type_id": "builtin.model", "script": None, "rule": None,
                                   "model": {"thread_uri": judge, "instruction": "根据本次输入判断是否继续。"}}
     return configuration
@@ -110,7 +111,7 @@ async def test_all_model_decisions_use_explicit_execution_and_only_proceed_runs_
         current = (await case.client.get(f"{ROOT}/{task['task_id']}")).json()["data"]
         assert current["lifecycle"] == (decision if decision in {"complete", "needs_attention"} else "active")
         if decision == "proceed":
-            await _job(case, actual["delivery"]["job_id"])
+            await _job(case, (await _run_input(case, actual))["job_id"])
             assert run["run_id"] in _wire_text(case.request(work_calls[0]))
         else:
             assert actual["delivery"] is None
@@ -339,7 +340,7 @@ async def test_model_acceptance_hard_restart_reuses_original_result_and_executio
     assert actual["evaluation"]["derived_task_id"] == derived_id
     assert await _derived_receipt(case, judge_id, judge_thread, derived_id) == completed
     assert actual["request_id"] == run["request_id"] and actual["definition_revision"] == run["definition_revision"]
-    await _job(case, actual["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, actual))["job_id"])
     assert run["run_id"] in _wire_text(case.request(work_call))
     await case.restart(hard=True)
     assert await _run(case, task, run) == actual

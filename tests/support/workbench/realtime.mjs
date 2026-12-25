@@ -20,7 +20,7 @@ export function observeRealtime(page, { subscribe = () => {}, headers = () => {}
       if (typeof payload !== 'string') throw new Error('业务实时通道不接受二进制帧');
       const frame = JSON.parse(payload), request = subscriptions.get(frame.subscription_id);
       if (!request) return;
-      if (frame.type === 'event' || frame.type === 'heartbeat') data(request, frame);
+      if (frame.type === 'event' || frame.type === 'heartbeat') data(request, frame, Buffer.byteLength(payload));
       if (frame.type === 'headers') headers(request, frame);
       if (frame.type === 'end' || frame.type === 'error') { active.delete(request); subscriptions.delete(frame.subscription_id); end(request, frame); }
     });

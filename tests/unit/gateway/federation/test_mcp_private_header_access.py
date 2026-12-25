@@ -161,16 +161,20 @@ async def test_private_header_routes_to_exact_workspace_and_returns_no_value(pri
     assert case.calls == [("POST", case.path)]
 
 
-async def test_private_header_rechecks_write_permission_after_runtime_wait(
-    private_header_access: PrivateHeaderAccess, monkeypatch: pytest.MonkeyPatch,
+async def test_private_header_rechecks_write_permission_on_new_request_after_startup(
+    private_header_access: PrivateHeaderAccess,
 ) -> None:
     case = private_header_access
     case.allow("configuration_read", "configuration_write")
-
-    async def wait(request: Request, target: WorkspaceTarget) -> None:
-        case.allow("configuration_read")
-
-    monkeypatch.setattr(workspace_proxy, "_wait_for_workspace_runtime", wait)
+    case.registry.begin_workspace_startup((case.workspace_id,))
+    try:
+        response = await case.client.post(case.path, json=case.request())
+        assert response.status_code == 503
+        assert response.json()["detail"]["code"] == "workspace_starting"
+        assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
+    finally:
+        case.registry.finish_workspace_startup((case.workspace_id,))
+    case.allow("configuration_read")
     response = await case.client.post(case.path, json=case.request())
     assert response.status_code == 403 and "configuration_write" in response.text
     assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)

@@ -170,6 +170,16 @@ class ReadsMixin:
             )
         return _communication_inbox_from_row(row)
 
+    def communication_id_for_admission(self, admission_id: str) -> str:
+        """按原 Thread 准入的唯一索引定位通信身份。"""
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT communication_id FROM communication_inbox WHERE admission_id=?", (admission_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"原准入缺少通信 inbox: admission_id={admission_id}")
+        return row[0]
+
     def pending_thread_communication_ids(self, thread_id: str) -> tuple[str, ...]:
         self._ensure_open()
         rows = self._connection.execute(

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { writeFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import { chromium } from "playwright";
 import { expect } from "playwright/test";
 import { TestRunContext } from "../../../harness/js/run-context.mjs";
 import { Perf } from "../../../harness/js/performance.mjs";
 import { observeRealtime } from "../../../support/workbench/realtime.mjs";
+import { testControl } from "../../../support/e2e_control/browser_client.mjs";
 
 const input = JSON.parse(process.env.BACKYARD_REALTIME_RECOVERY_INPUT ?? "null");
 if (!input?.baseUrl || !input?.resultPath || !input?.chromium) {
@@ -404,6 +407,7 @@ async function initialize(client) {
   const owner = { gatewayId: active.gateway_id, workspaceId: active.workspace_id };
   // Workbench 启动只需要 Gateway 登记，不保证读取本端 Workspace metadata；
   // 冷恢复响应取得 owner 后从同一真实页面补一条明确的 Backend 暖读。
+  await expect(page.getByRole('button', { name: /工作区：.*，ready/ })).toBeVisible({ timeout: 15_000 });
   const workspaceResponse = await api(page, "/api/v1/workspace", { owner });
   const workspace = {
     phase: "workspace-ready",
@@ -434,6 +438,128 @@ async function initialize(client) {
   return value;
 }
 
+async function verifyStartupWait(clientA, clientB, owner) {
+  const data = (await api(clientB.page, '/api/gateway/workspaces')).body.data;
+  const target = data.items.find(item => item.gateway_id === owner.gatewayId && item.workspace_id === owner.workspaceId);
+  const roots = (await api(clientB.page, '/api/v1/workspace/files/roots', { owner })).body.data;
+  const openFile = (client, name = 'startup-readiness.txt') => client.page.evaluate(({ owner, root, name }) => {
+    const { commands, URI } = globalThis.workbench;
+    const file = URI.from({ scheme: 'backyard-file', authority: owner.gatewayId,
+      path: `/${owner.workspaceId}/${encodeURIComponent(root)}/${name}` });
+    void commands.executeCommand('_workbench.open', file, [undefined, { pinned: true }]);
+  }, { owner, root: roots.workspace_uri, name });
+  const contentPath = '/api/v1/workspace/files/content';
+  const written = 'STARTUP_WRITE_ACCEPTED';
+  clientB.monitor.setPhase('startup-write');
+  await openFile(clientB, 'startup-write.txt');
+  await expect(clientB.page.locator('.monaco-editor .view-lines')).toContainText('STARTUP_WRITE_ORIGINAL');
+  const editor = clientB.page.locator('.monaco-editor:visible').getByRole('textbox');
+  await editor.press('ControlOrMeta+A');
+  await clientB.page.keyboard.insertText(written);
+  const writeReply = Promise.withResolvers();
+  void writeReply.promise.catch(() => {});
+  const deliverWriteReply = Promise.withResolvers();
+  await clientB.page.route(url => url.pathname === contentPath, async route => {
+    const request = route.request();
+    if (request.method() !== 'PUT' || request.postDataJSON()?.content !== written) return route.fallback();
+    try {
+      const response = await route.fetch({ maxRetries: 0 });
+      const body = await response.json();
+      assert.equal(response.status(), 200, JSON.stringify(body));
+      assert.equal(body.data.content, written);
+      assert.equal(response.headers()['x-request-id'], body.request_id);
+      writeReply.resolve(body.request_id);
+      await deliverWriteReply.promise;
+      await route.fulfill({ response });
+    } catch (error) {
+      writeReply.reject(error);
+      await route.abort().catch(() => {});
+    }
+  });
+  await editor.press('ControlOrMeta+S');
+  const writeRequestId = await writeReply.promise;
+  const filePath = url => url.pathname === '/api/v1/workspace/files/raw' && url.search.includes('startup-readiness.txt');
+  let forwardFirstRead;
+  const firstReadHeld = new Promise(resolve => { forwardFirstRead = resolve; });
+  let incoming;
+  await clientB.page.route(filePath, async route => {
+    incoming = route;
+    await firstReadHeld;
+    await route.continue();
+  }, { times: 1 });
+  clientB.monitor.setPhase('startup-wait');
+  await openFile(clientB);
+  await waitFor(() => incoming, '已就绪读进入真实传输边界');
+  const barrier = { phase: 'gateway.workspace.before_startup_proof', operation_id: owner.workspaceId };
+  await testControl({ action: 'arm', ...barrier });
+  const restart = api(clientB.page, `/api/gateway/workspaces/${owner.workspaceId}/runtime/restart-force`, {
+    method: 'POST', owner, body: { expected_backend_generation: target.backend_generation,
+      expected_workspace_ids: target.affected_workspace_ids },
+  });
+  void restart.catch(() => {});
+  const fileRequests = client => client.monitor.inPhase('startup-wait').filter(request =>
+    request.path.startsWith('/api/v1/workspace/files/raw') && request.path.includes('startup-readiness.txt'));
+  const files = clientB.page.locator('.browse-workspace-files');
+  const contrast = [];
+  let reconnected, releasedAt, rejection;
+  try {
+    await testControl({ action: 'acknowledged', ...barrier, timeout: 30 });
+    deliverWriteReply.resolve();
+    await Promise.all([clientA, clientB].map(async client => {
+      client.monitor.setPhase('startup-wait');
+      await expect(client.page.getByRole('button', { name: /工作区：.*正在启动后端/ })).toBeVisible();
+    }));
+    const firstResponse = clientB.page.waitForResponse(response => filePath(new URL(response.url())));
+    forwardFirstRead();
+    const rejected = await firstResponse;
+    assert.equal(rejected.status(), 503);
+    const body = await rejected.json();
+    assert.equal(body.detail.code, 'workspace_starting');
+    assert.equal(body.request_id, rejected.headers()['x-request-id']);
+    rejection = { requestId: body.request_id, detail: body.detail };
+    await openFile(clientA);
+    await clientA.context.close();
+    const directory = clientB.proxy.subscriptions.findLast(subscription => subscription.path === WORKSPACES_PATH);
+    await directory.route.close({ code: 1012, reason: 'test startup reconnect' });
+    reconnected = await waitFor(() => clientB.proxy.subscriptions.find(subscription =>
+      subscription.path === WORKSPACES_PATH && subscription.socketIndex > directory.socketIndex && subscription.snapshotAt !== null),
+    '启动期间的真实目录重连快照');
+    await command(clientB.page, 'workbench.view.explorer');
+    if (!await files.isVisible()) await clientB.page.getByRole('button', { name: '文件部分', exact: true }).click();
+    await expect(files.getByRole('status')).toHaveText('正在启动后端');
+    for (const [name, mode] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+      const choosing = command(clientB.page, 'workbench.action.selectTheme');
+      void choosing.catch(() => {});
+      await clientB.page.locator('.quick-input-widget input').fill(name);
+      await clientB.page.locator('.quick-input-list .monaco-list-row').filter({ hasText: name }).first().click();
+      await choosing;
+      await expect(clientB.page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^|\\s)${mode}(?:\\s|$)`));
+      for (const selector of ['[id="backyard.status.workspace"]', '.backyard-react-surface >> .files-workspace-status']) {
+        const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', clientB.page.url(),
+          '--cdp', `http://127.0.0.1:${input.cdpPort}`, '--selector', selector], { timeout: 25_000 });
+        contrast.push({ mode, selector, stdout, stderr });
+      }
+    }
+    assert.deepEqual(fileRequests(clientA), []);
+    assert.equal(fileRequests(clientB).length, 1);
+  } finally {
+    deliverWriteReply.resolve();
+    forwardFirstRead();
+    releasedAt = performance.now();
+    await testControl({ action: 'release', ...barrier });
+  }
+  const receipt = await restart;
+  await expect(clientB.page.locator('.monaco-editor .view-lines')).toContainText('STARTUP_FILE_READY');
+  await expect(files.getByText('startup-readiness.txt', { exact: true })).toBeVisible();
+  assert.deepEqual(fileRequests(clientA), []);
+  assert.equal(fileRequests(clientB).length, 2);
+  assert.equal(clientB.monitor.requests.filter(request => request.method === 'PUT' && request.path.startsWith(contentPath)).length, 1);
+  const writePath = `${contentPath}?scope=workspace&path=${encodeURIComponent(`${roots.workspace_uri}/startup-write.txt`)}`;
+  assert.equal((await api(clientB.page, writePath, { owner })).body.data.content, written);
+  return { restartRequestId: receipt.requestId, rejection, writeRequestId, reconnected: compactSubscription(reconnected), contrast,
+    fileRequests: fileRequests(clientB), millisecondsToContent: performance.now() - releasedAt };
+}
+
 function compactSubscription(record) {
   return {
     socketIndex: record.socketIndex,
@@ -458,7 +584,7 @@ try {
   browser = await chromium.launch({
     executablePath: input.chromium,
     headless: true,
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    args: ["--no-sandbox", "--disable-dev-shm-usage", `--remote-debugging-port=${input.cdpPort}`],
   });
   run.addCleanup("实时恢复 Chromium", () => browser.close());
   for (const label of ["A", "B"]) {
@@ -712,6 +838,8 @@ try {
     observed: client.proxy.observed,
   }]));
   result.idle = { startedAt: idleStartedAt, finishedAt: idleFinishedAt, businessHttpRequests: [], logicalSubscriptions: [] };
+  result.phase = "workspace-startup";
+  result.workspaceStartup = await verifyStartupWait(clientA, clientB, owner);
   result.phase = "complete";
   result.status = "passed";
   await run.writeResult("passed", {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import os
 import stat
 from heapq import nsmallest
@@ -45,11 +44,7 @@ from app.schemas.gateway.directory import (
 )
 from app.schemas.gateway.workspaces import GatewayManagedWorkspaceListDTO
 
-logger = logging.getLogger(__name__)
 _DIRECTORY_FULL_SORT_THRESHOLD = 1024
-# 工作区目录请求等待启动恢复的总预算：并发等待全部 pending 任务，不随工作区数量累加。
-# 前端目录请求上限是 150s（LIFECYCLE_REQUEST_TIMEOUT_MS），这里必须严格小于它。
-MANAGED_RUNTIME_RESTORE_WAIT_BUDGET_SECONDS = 120.0
 
 
 def require_installation_origin(request: Request) -> None:
@@ -70,32 +65,6 @@ def require_installation_origin(request: Request) -> None:
 
 def _gateway_root() -> Path:
     return get_gateway_root()
-
-
-async def _wait_for_managed_runtime_restore_tasks(restore_tasks: object) -> None:
-    """等待托管 Workspace 恢复任务完成，并保留明确的超时状态。"""
-    if not isinstance(restore_tasks, dict):
-        return
-    pending_tasks = {
-        task
-        for task in restore_tasks.values()
-        if isinstance(task, asyncio.Task) and not task.done()
-    }
-    logger.info(
-        "Gateway 等待托管 Workspace 恢复: task_count=%s, pending_count=%s",
-        len(restore_tasks),
-        len(pending_tasks),
-    )
-    if not pending_tasks:
-        return
-    try:
-        # 并发等待 + 单一总预算：N 个工作区同时恢复不会把请求拖成 N×120s。
-        async with asyncio.timeout(MANAGED_RUNTIME_RESTORE_WAIT_BUDGET_SECONDS):
-            await asyncio.gather(*(asyncio.shield(task) for task in pending_tasks))
-    except TimeoutError:
-        # 启动恢复超时不是隐藏错误；list_dtos 会返回 connection_error，
-        # 让调用方看到工作区仍未就绪以及具体的恢复状态。
-        return
 
 
 def resolve_management_directory(

@@ -1,3 +1,5 @@
+import { waitForWorkspaceStartup } from '../workspace/workspaceContext.js';
+import { LIFECYCLE_REQUEST_TIMEOUT_MS } from '../../../web/src/api/http.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { Button } from '../../upstream/src/vs/base/browser/ui/button/button.js';
 import { CancellationToken } from '../../upstream/src/vs/base/common/cancellation.js';
@@ -84,7 +86,8 @@ export class ScopedSearchEditor extends SearchEditor {
         // 只重解已登记路由；不启动、连接目标，也不使用现在的配置推测旧根。
         const workspaces = await Promise.all(scope.workspaces.map(async target => {
           const current = await gateway.resolveWorkspaceTarget(target, controller.signal);
-          if (current.status !== 'ready') throw new Error(t('quickAccess.editor.workspaceUnavailable', current.name, current.status));
+          if (current.starting) await waitForWorkspaceStartup(current, controller.signal, performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS);
+          else if (current.status !== 'ready') throw new Error(t('quickAccess.editor.workspaceUnavailable', current.name, current.status));
           return { ...target, label: current.name };
         }));
         if (generation !== this.scopeGeneration) return;

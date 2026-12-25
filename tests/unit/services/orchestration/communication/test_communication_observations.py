@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +27,7 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
 )
 from app.domain.communication_observation import RemoteObservationError
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.schemas.internal_v2.communication import CommunicationObservationRequest
 from app.schemas.internal_v2.session_context import (
     SessionContextItemDTO,
@@ -146,6 +148,18 @@ class _Saver:
     def __init__(self) -> None:
         self.rows: list[dict[str, str]] = []
         self.calls = 0
+        self.composer_receipt: ComposerQueueReceipt | None = None
+        self.historical_receipt: tuple[str, str] | None = None
+
+    def composer_queue_receipt(self, session_id, thread_id, operation_id):
+        assert (session_id, thread_id) == (TARGET_SESSION, TARGET_THREAD)
+        if self.composer_receipt is not None:
+            assert self.composer_receipt.operation_id == operation_id
+        return self.composer_receipt
+
+    def historical_input_settlement(self, session_id, thread_id, *, execution_id, operation_id):
+        assert (session_id, thread_id, execution_id) == (TARGET_SESSION, TARGET_THREAD, "execution_original")
+        return self.historical_receipt
 
     def cold_execution_observations(
         self, session_id, thread_id, *, job_ids=None, turn_id=None
@@ -596,6 +610,67 @@ async def test_pending_communication_observes_binding_notification(
         result["status"] == "completed"
         and result["observed"][0]["selector_kind"] == "communication"
     )
+
+
+async def test_steer_adoption_reports_running_until_its_execution_settles(harness: _Harness) -> None:
+    communication_id = "comm_" + "2" * 32
+    with closing(harness.store(TARGET_SESSION)) as store:
+        inbox, _ = store.create_or_get_communication_inbox(
+            session_id=TARGET_SESSION, communication_id=communication_id,
+            source_gateway_id=GATEWAY, source_workspace_id=WORKSPACE_ID,
+            source_session_id=SOURCE_SESSION, source_thread_id=SOURCE_THREAD,
+            target_gateway_id=GATEWAY, target_workspace_id=WORKSPACE_ID, target_thread_id=TARGET_THREAD,
+            kind="result", reply_to_communication_id=None, payload_hash="2" * 64, content="轮内回报",
+            queue_dispatch_policy="after_execution", request_id="req_unit",
+            collaboration_json=json.dumps({"start_or_steer_turn": True}),
+        )
+    pending = ComposerQueueReceipt(inbox.admission_id, "message-steer", 10, "2" * 64,
+                                   "start_or_steer_turn", "pending_steering", None, None, None, None, 1)
+    harness.saver.composer_receipt = pending
+    selector = WaitSelector("communication", communication_id)
+    changed = asyncio.create_task(harness.wait("cop_wait_adopted", selector=selector, until="state_change"))
+    await harness.frozen_wait()
+    harness.saver.composer_receipt = replace(pending, disposition="applied", job_id="job_original",
+                                            execution_id="execution_original", turn_id="turn_original",
+                                            assembly_id="assembly_original", revision=2)
+    harness.saver.rows = [_row()]
+    await harness.service.observations.notify()
+    adopted = await asyncio.wait_for(changed, 2)
+    assert adopted["observed"][0]["state"] == "running"
+    harness.saver.rows = [_row(state="completed"), _row(job="job_later", execution="execution_later")]
+    terminal = await harness.wait("cop_wait_terminal", selector=selector)
+    assert terminal["status"] == "completed"
+    assert terminal["observed"][0]["revision"].endswith("job_original:completed")
+
+
+@pytest.mark.parametrize(("disposition", "state"), [("applied", "running"), ("not_applied", "cancelled")])
+async def test_historical_adoption_uses_original_execution_outcome(
+    harness: _Harness, disposition: str, state: str,
+) -> None:
+    communication_id = "comm_" + "3" * 32
+    with closing(harness.store(TARGET_SESSION)) as store:
+        store.create_or_get_communication_inbox(
+            session_id=TARGET_SESSION, communication_id=communication_id,
+            source_gateway_id=GATEWAY, source_workspace_id=WORKSPACE_ID,
+            source_session_id=SOURCE_SESSION, source_thread_id=SOURCE_THREAD,
+            target_gateway_id=GATEWAY, target_workspace_id=WORKSPACE_ID, target_thread_id=TARGET_THREAD,
+            kind="result", reply_to_communication_id=None, payload_hash="3" * 64, content="旧引导",
+            queue_dispatch_policy="after_execution", request_id="req_unit",
+        )
+    changed = asyncio.create_task(harness.wait(selector=WaitSelector("communication", communication_id), until="state_change"))
+    await harness.frozen_wait()
+    with closing(harness.store(TARGET_SESSION)) as store:
+        claim = {"claim_owner": "unit-owner", "claim_generation": 1}
+        store.claim_communication_inbox_admission(communication_id, **claim)
+        store.mark_communication_inbox_execution_bound(
+            communication_id, job_id="job_original", execution_id="execution_original", turn_id="turn_original", **claim,
+        )
+    harness.saver.rows = [_row(), _row(job="job_later", execution="execution_later", state="completed")]
+    harness.saver.historical_receipt = (disposition, "5")
+    await harness.service.observations.notify()
+    receipt = await asyncio.wait_for(changed, 2)
+    assert receipt["observed"][0]["state"] == state
+    assert receipt["observed"][0]["revision"].startswith("5")
 
 
 async def test_turn_selector_observes_latest_attempt(harness: _Harness) -> None:

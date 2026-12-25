@@ -359,6 +359,68 @@ export function getGatewayToken(port: number, timeoutMs = DEFAULT_API_REQUEST_TI
   return pending;
 }
 
+type WorkspaceStartupWait = (
+  target: GatewayWorkspaceRequestTarget | undefined,
+  signal: AbortSignal | undefined,
+  deadline: number,
+  rejected?: { cursor: string; failure: HttpRequestError },
+) => Promise<void>;
+
+let workspaceStartupWait: WorkspaceStartupWait | undefined;
+
+export function installWorkspaceStartupWait(wait: WorkspaceStartupWait): () => void {
+  workspaceStartupWait = wait;
+  return () => { if (workspaceStartupWait === wait) workspaceStartupWait = undefined; };
+}
+
+/** 在普通传输期限之外等待。只允许对未转发的只读请求补发一次。 */
+export async function withWorkspaceStartup<T>(
+  port: number,
+  path: string,
+  method: string | undefined,
+  headers: HeadersInit | undefined,
+  signal: AbortSignal | null | undefined,
+  send: () => Promise<T>,
+): Promise<T> {
+  if (port !== 0 || !workspaceStartupWait ||
+    !(path.startsWith("/api/v1/") || path.startsWith("/api/gateway/files/download-binding"))) return send();
+  const route = new Headers(headers);
+  const gateway_id = route.get("X-Backyard-Target-Gateway-Id");
+  const workspace_id = route.get("X-Backyard-Workspace-Id") ?? /^\/api\/v1\/workspaces\/([^/?]+)/.exec(path)?.[1];
+  const gateway_connection_id = route.get("X-Backyard-Gateway-Connection-Id") ?? undefined;
+  // 只有完整路由或未指定身份的 Gateway 活动工作区能用目录核对。
+  if (Boolean(gateway_id) !== Boolean(workspace_id) || (gateway_connection_id && !gateway_id)) return send();
+  const target = gateway_id && workspace_id ? { gateway_id, workspace_id, gateway_connection_id } : undefined;
+  const deadline = performance.now() + LIFECYCLE_REQUEST_TIMEOUT_MS;
+  // 不通过活动工作区解释一个没有 Workspace 归属的 Gateway URI。
+  if (!target && path === "/api/v1/resources/navigation") return send();
+  await workspaceStartupWait(target, signal ?? undefined, deadline);
+  signal?.throwIfAborted();
+  try {
+    return await send();
+  } catch (error) {
+    const verb = method?.toUpperCase() ?? "GET";
+    const readOnlyNavigation = verb === "POST" && /^(?:\/api\/v1\/)(?:workspaces\/[^/]+\/)?resources\/navigation$/.test(path);
+    if (!target || (verb !== "GET" && verb !== "HEAD" && !readOnlyNavigation) || !isWorkspaceStartupRejection(error)) throw error;
+    const detail = error.detail;
+    if (target.gateway_id !== detail.gateway_id || target.workspace_id !== detail.workspace_id) throw error;
+    await workspaceStartupWait(target, signal ?? undefined, deadline, { cursor: detail.directory_cursor, failure: error });
+    signal?.throwIfAborted();
+    return send();
+  }
+}
+
+export function isWorkspaceStartupRejection(error: unknown): error is HttpRequestError & {
+  detail: { code: "workspace_starting"; gateway_id: string; workspace_id: string; directory_cursor: string };
+} {
+  if (!(error instanceof HttpRequestError) || error.status !== 503) return false;
+  const detail = error.detail;
+  return Boolean(detail && typeof detail === "object" && "code" in detail && detail.code === "workspace_starting"
+    && "gateway_id" in detail && typeof detail.gateway_id === "string"
+    && "workspace_id" in detail && typeof detail.workspace_id === "string"
+    && "directory_cursor" in detail && typeof detail.directory_cursor === "string");
+}
+
 /**
  * 带凭据请求的唯一实现：收口本地凭据获取与
  * 401 `invalid local token` 刷新重试、统一的 HttpRequestError。凭据与重试逻辑只
@@ -370,6 +432,17 @@ async function runGatewayRequest<T>(
   init: (RequestInit & { timeoutMs?: number }) | undefined,
   consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
   transport: (url: string, init: RequestInit) => Promise<Response> = fetch,
+): Promise<T> {
+  return withWorkspaceStartup(port, path, init?.method, init?.headers, init?.signal,
+    () => sendGatewayRequest(port, path, init, consume, transport));
+}
+
+async function sendGatewayRequest<T>(
+  port: number,
+  path: string,
+  init: (RequestInit & { timeoutMs?: number }) | undefined,
+  consume: (response: Response, signal: AbortSignal | undefined) => T | Promise<T>,
+  transport: (url: string, init: RequestInit) => Promise<Response>,
 ): Promise<T> {
   const {
     timeoutMs,

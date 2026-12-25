@@ -34,7 +34,7 @@ class RegistryDtosMixin:
             items = await self.list_dtos(check_health=check_health)
             if sequence == registry._directory_sequence:
                 return GatewayWorkspaceListDTO(active_workspace=active, items=items,
-                    directory_cursor=f"{registry._directory_epoch}:{sequence}")
+                    directory_cursor=registry.workspace_directory_cursor)
             # 投影跨过了真实提交，重读新目录。只在第一次尝试发起主动探测。
             check_health = False
 
@@ -105,11 +105,12 @@ class RegistryDtosMixin:
                     workspace_service_status = "unavailable"
                     workspace_service_error = "工作区有多个 Gateway 连接，请选择连接"
                 connection_error = target.connection_error
+                starting = registry.workspace_is_starting(target)
                 if backend_owner is not None and backend_owner.sealed_member == target.workspace_id:
                     status = "offline"
                     workspace_service_status = "unavailable"
                     workspace_service_error = "工作区正在卸载，尚未结算"
-                if backend_owner is not None and (not check_health or backend_owner.editing_member is not None):
+                if backend_owner is not None and not starting and (not check_health or backend_owner.editing_member is not None):
                     try:
                         backend_owner.assert_healthy()
                     except RuntimeError as error:
@@ -120,7 +121,13 @@ class RegistryDtosMixin:
                             label=f"Backend 运行检查失败: owner={backend_contract.owner_id}",
                         )
                         connection_error = connection_error or workspace_service_error
-                if client is not None and not needs_route and (
+                if starting:
+                    status = "offline"
+                    workspace_service_status = "unavailable"
+                    workspace_service_error = None
+                    connection_error = None
+                    runtime_service_urls.pop("workspace_api", None)
+                if client is not None and status == "ready" and not needs_route and (
                     backend_owner is None or (
                         backend_owner.editing_member is None and backend_owner.sealed_member != target.workspace_id
                     )
@@ -201,6 +208,7 @@ class RegistryDtosMixin:
                     backend_url=target.backend_url,
                     connection_kind=target.connection_kind,
                     status=status,
+                    starting=starting,
                     active=target.key == active_workspace,
                     managed=target.managed,
                     removable=target.removable and not target.system_default,
@@ -251,4 +259,6 @@ class RegistryDtosMixin:
                     checked_at=datetime.now(UTC).isoformat(),
                 )
 
+            if client is None:
+                return [await build_dto(target) for target in targets]
             return list(await asyncio.gather(*(build_dto(target) for target in targets)))

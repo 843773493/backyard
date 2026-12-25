@@ -62,9 +62,9 @@ function BrowseFiles({ browser, visible, decorateGit, activeFile, reveal, pick, 
     </TooltipButton>
     {gitError && <PanelFeedback message={gitError} retry={() => browser.retry(selectedKey)} />}
   </div>;
-  if (!target || !selectedKey || !requestKey || selectionError) return <div className="browse-workspace-files">{control}
+  if (!target || target.starting || !selectedKey || !requestKey || selectionError) return <div className="browse-workspace-files">{control}
     <div className="files-workspace-status" role={selectionError ? 'alert' : 'status'}>
-      {selectionError ?? t('workbench.files.loading')}
+      {selectionError ?? t(target?.starting ? 'gateway.workspace.startingWorkspace' : 'workbench.files.loading')}
     </div>
   </div>;
   return <div className="browse-workspace-files"><WorkspaceFileTreeWithFavorites key={JSON.stringify([requestKey, target.backend_generation])} active={visible} apiPort={0}

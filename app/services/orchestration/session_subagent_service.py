@@ -18,6 +18,7 @@ from backyard_plugin_sdk.request_context import get_current_request_id
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_subagent import (
     GENERAL_PURPOSE_SUBAGENT,
+    DelegatedResultDeliveryMode,
     OwnerThreadCreationFactoryProtocol,
     SessionSubagentAccepted,
     TaskContextForkProtocol,
@@ -132,6 +133,7 @@ class SessionSubagentService:
         untrusted_instructions: str | None = None,
         seed_control: str | None = None,
         auto_report_result: bool = True,
+        result_delivery: DelegatedResultDeliveryMode = "start_or_steer_turn",
         context: SessionTaskContext | None = None,
         agent_id: str | None = None,
     ) -> SessionSubagentAccepted:
@@ -186,6 +188,8 @@ class SessionSubagentService:
             explicit_request["seed_control"] = seed_control
         if not auto_report_result:
             explicit_request["auto_report_result"] = False
+        if result_delivery != "start_or_steer_turn":
+            explicit_request["result_delivery"] = result_delivery
         # preimage 闭集（session_metadata 四字段）：graph_binding /
         # capability_profile / task_seed（委派任务与来源）/ task_reference
         # （parent thread/parent session/delegation）。

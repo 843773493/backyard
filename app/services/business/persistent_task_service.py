@@ -16,6 +16,7 @@ from app.core.resource_uri import (
     thread_resource_uri,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.schemas.internal_v2.persistent_task import (
     HistoryMemoryActionDTO,
     PersistentTaskChangedDTO,
@@ -31,6 +32,7 @@ from app.schemas.internal_v2.persistent_task import (
     PersistentTaskRunListDTO,
     PersistentTaskUpdateRequest,
     TaskInputConsumptionDTO,
+    TaskInputReceiptDTO,
     TaskLifecycle,
     TaskThreadTargetDTO,
 )
@@ -267,6 +269,29 @@ class PersistentTaskService:
         try:
             async with self._sessions.session_read_admission(work_target.session_id):
                 await self._sessions.resolve_thread(work_target.session_id, work_target.thread_id)
+                if delivery.mailbox_message_id is not None:
+                    received = await run_sync_shielded(
+                        self.runtime.mailbox.message_under_session_admission,
+                        work_target.session_id, work_target.thread_id, delivery.mailbox_message_id,
+                    )
+                    if received is None or received.source_id != delivery.source_id:
+                        raise RuntimeError("任务邮箱回执缺少对应的原消息")
+                    return detail.model_copy(update={"action_content": received.content})
+                if delivery.input_operation_id is not None:
+                    digest = runtime_source_operation_digest(work_target.session_id, work_target.thread_id, run.run_id)
+                    if delivery.input_operation_id != f"task:{digest}":
+                        raise RuntimeError("任务投递回执与原 Run 输入身份不一致")
+                    receipt, content, consumption = await run_sync_shielded(
+                        self._history.task_input_delivery_detail, work_target.session_id, work_target.thread_id,
+                        operation_id=delivery.input_operation_id, source_id=delivery.source_id,
+                    )
+                    detail = detail.model_copy(update={
+                        "action_content": content, "execution_outcome": receipt.execution_outcome,
+                        "input_receipt": TaskInputReceiptDTO.model_validate(asdict(receipt)),
+                        "consumption": TaskInputConsumptionDTO(**asdict(consumption)) if consumption is not None else None,
+                    })
+                    if configuration.context.mode != "state":
+                        return detail
                 projection = await run_sync_shielded(
                     self._history.runtime_delivery_detail, work_target.session_id, work_target.thread_id,
                     operation_id=run.run_id, source_id=delivery.source_id, item_id=delivery.item_id,
@@ -276,9 +301,14 @@ class PersistentTaskService:
         except SessionArchiveConflictError as error:
             if error.code != "thread_deleted":
                 raise
-            accounting = self._store.usage_state(task_id).accounted_jobs.get(delivery.job_id or "")
+            accounting = next((
+                entry for entry in self._store.usage_state(task_id).accounted_jobs.values()
+                if entry.execution is not None and entry.execution.role == "work"
+                and entry.execution.run_id == run_id
+            ), None)
             return detail.model_copy(update={"execution_outcome": accounting.outcome if accounting else None})
         return detail.model_copy(update={
-            "action_content": projection.content, "execution_outcome": projection.execution_outcome,
-            "consumption": TaskInputConsumptionDTO(**asdict(projection.consumption)) if projection.consumption is not None else None,
+            "action_content": projection.content, "execution_outcome": detail.execution_outcome or projection.execution_outcome,
+            "consumption": (TaskInputConsumptionDTO(**asdict(projection.consumption))
+                            if projection.consumption is not None else detail.consumption),
         })

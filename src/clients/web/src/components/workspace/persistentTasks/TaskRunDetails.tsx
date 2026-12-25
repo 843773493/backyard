@@ -35,6 +35,7 @@ export default function TaskRunDetails({ apiPort, target, run, onOpenThread }: {
     catch (cause) { setNavigationError(errorMessage(cause)); }
   };
   const consumption = detail?.consumption;
+  const receipt = detail?.input_receipt;
   const evaluation = run.evaluation;
   return <section aria-label={t("tasks.history.aria", run.run_id)}>
     <div className="persistent-task-actions">
@@ -47,7 +48,10 @@ export default function TaskRunDetails({ apiPort, target, run, onOpenThread }: {
     {!detail && (error ? <ListFeedback kind="error" message={error} /> : <ListFeedback kind="loading" message={t("tasks.history.loadingDetail")} />)}
     {detail && <>
       <p>{t("tasks.history.triggered", time(run.scheduled_for ?? run.created_at), label(run.trigger_type), formatNumber(run.definition_revision))}</p>
-      <p>{t(consumption ? "tasks.history.consumed" : "tasks.history.notConsumed")}</p>
+      <p>{t(detail.run?.delivery?.mailbox_message_id ? "tasks.history.mailboxReceived"
+        : consumption ? "tasks.history.consumed" : "tasks.history.notConsumed")}</p>
+      {receipt && <p>{t("tasks.history.inputReceipt", label(receipt.disposition))}</p>}
+      {receipt?.model_dispatch_state && <p>{t("tasks.history.dispatch", label(receipt.model_dispatch_state))}</p>}
       {detail.execution_outcome && <p>{t("tasks.history.outcome", label(detail.execution_outcome))}</p>}
       <StructuredDataDetails label={t("tasks.history.content")} value={detail.action_content} />
       <StructuredDataDetails label={t("tasks.history.decision")} value={detail.run?.decision?.result} />
@@ -56,13 +60,13 @@ export default function TaskRunDetails({ apiPort, target, run, onOpenThread }: {
     </>}
     <PropertyList entries={[
       [t("tasks.history.source"), run.delivery?.source_id],
-      [t("tasks.history.execution"), run.delivery?.execution_id],
+      [t("tasks.history.execution"), receipt?.execution_id ?? run.delivery?.execution_id],
       [t("tasks.history.evaluationThread"), evaluation?.thread_uri ?? detail?.evaluation_target?.uri],
       [t("tasks.history.workThread"), detail?.work_target?.uri],
       [t("tasks.history.evaluationTask"), evaluation?.derived_task_id],
       [t("tasks.history.evaluationExecution"), evaluation?.execution_id],
-      [t("tasks.history.modelCall"), consumption?.model_call_id],
-      [t("tasks.history.assembly"), consumption?.assembly_id],
+      [t("tasks.history.modelCall"), receipt?.model_call_id ?? consumption?.model_call_id],
+      [t("tasks.history.assembly"), receipt?.assembly_id ?? consumption?.assembly_id],
       [t("tasks.history.hash"), consumption?.request_hash],
     ]} />
   </section>;

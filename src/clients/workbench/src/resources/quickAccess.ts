@@ -302,7 +302,7 @@ export class ResourceQuickAccess extends PickerQuickAccessProvider<SourcePick> {
       for (const owner of run.owners) {
         try {
           const target = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-          if (target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
+          if (!target.starting && target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
           ownerTargets.push([owner, target]);
         } catch (cause) { ownerTargets.push([owner, undefined, cause]); }
       }

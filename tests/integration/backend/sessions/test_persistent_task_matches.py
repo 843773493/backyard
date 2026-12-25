@@ -16,6 +16,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -49,7 +50,7 @@ async def test_condition_policies_distinguish_repeated_readiness_and_new_edges(
 ) -> None:
     case = source_case
     session_id, thread_id, target = await _target(case)
-    configuration = _script_configuration(target, PROGRAM, mode="context_and_run")
+    configuration = _script_configuration(target, PROGRAM, mode="queue")
     configuration["policies"]["match_mode"] = mode
     task = await _create(case, configuration)
     signal = case.workspace / "signal.txt"
@@ -78,8 +79,8 @@ async def test_condition_policies_distinguish_repeated_readiness_and_new_edges(
         assert actual["error"] is None and bool(actual["delivery"]) == deliver
         assert await _check(case, task, f"live-{index}") == actual
         if deliver:
-            deliveries.append(actual["delivery"]["item_id"])
-            await _job(case, actual["delivery"]["job_id"])
+            deliveries.append(actual["delivery"]["input_operation_id"])
+            await _job(case, (await _run_input(case, actual))["job_id"])
             assert f"observed:live-{index}" in _wire_text(case.request(calls[0])["messages"])
         assert case.call_count(session_id, thread_id) == sum(expected[:index + 1])
     assert len(set(deliveries)) == len(deliveries) == sum(expected)

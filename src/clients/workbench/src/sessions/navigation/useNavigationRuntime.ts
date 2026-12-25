@@ -1,10 +1,10 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, localDefaultWorkspaceKey, workspaceRequestKey, workspaceOwnerFromKey } from "../../../../web/src/api/workspaceIdentity.js";
-import { browserGatewayId, getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
+import { getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { getSession } from '../../../../web/src/api.js';
-import { listGatewayWorkspaces, watchGatewayWorkspaceDirectory } from '../../../../web/src/gatewayApi.js';
+import { awaitWithAbort } from '../../../../web/src/utils/abortable.js';
 import { INITIAL_APP_STATE } from '../../../../web/src/hooks/app/appStateSeed.js';
 import { cloneMaps } from '../../../../web/src/state/appStateMaps.js';
 import { olderGatewayWorkspaceDirectory, withFreshGatewayWorkspaceList } from '../../../../web/src/state/gatewayWorkspaceState.js';
@@ -23,7 +23,7 @@ import { refreshWorkspaceSessionList } from '../../../../web/src/hooks/sessionEv
 import { activeGatewayWorkspaceFields } from '../../../../web/src/hooks/gatewayWorkspace/activeGatewayWorkspaceFields.js';
 import { requireGatewayWorkspaceRequestTarget, type GatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { AppState } from '../../../../web/src/types/frontend.js';
-import type { GatewayWorkspaceList, Session, WebUiSettings } from '../../../../web/src/types/backend.js';
+import type { Session, WebUiSettings } from '../../../../web/src/types/backend.js';
 import { gateway } from '../../workspace/agentApi.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { updateBridge } from '../../host/code-oss/installedUpdateBridge.js';
@@ -102,7 +102,7 @@ export function useNavigationRuntime(
     });
     return () => subscription.dispose();
   }, [readState, reportError]);
-  const refreshSessions = useCallback(async () => {
+  const reloadSessions = useCallback(async (refreshDirectory: boolean) => {
     const request = ++gatewayListRequestRef.current;
     sessionRefreshRef.current?.abort();
     const controller = new AbortController();
@@ -111,41 +111,25 @@ export function useNavigationRuntime(
     const release = onGatewayTokenInvalidated(0, () => controller.abort());
     const isCurrent = () => !signal.aborted && request === gatewayListRequestRef.current;
     try {
-      const loaded = await runDirectoryTask(async () => {
-        if (!isCurrent()) return null;
-        let directory: GatewayWorkspaceList, browserViewScope: string;
-        try {
-          [directory, browserViewScope] = await Promise.all([
-            listGatewayWorkspaces(0, { signal }), browserGatewayId(0),
-          ]);
-        } catch (cause) {
-          if (!isCurrent()) return null;
-          workspaceContext.reportDirectoryFailure(cause);
-          throw cause;
-        }
-        if (!isCurrent()) return null;
-        const active = activeGatewayWorkspaceFields(directory);
-        const snapshot = workspaceContext.getSnapshot();
-        workspaceContext.publish({ ...snapshot, gatewayId: browserViewScope, workspaces: directory.items, directoryCursor: directory.directory_cursor,
-          activeId: active.activeGatewayWorkspaceId, loading: false, error: null });
-        setState(previous => ({
-          ...withFreshGatewayWorkspaceList(previous, directory), ...active, browserViewScope,
-          sessions: previous.sessionsByWorkspace.get(active.activeGatewayWorkspaceId ?? '') ?? [],
-          isBootstrapping: false, gatewayError: null,
-        }));
-        return { browserViewScope, workspaceKey: active.activeGatewayWorkspaceId,
-          workspace: directory.items.find(item => gatewayWorkspaceKey(item) === active.activeGatewayWorkspaceId) };
-      });
-      if (!loaded || !isCurrent()) return null;
+      if (refreshDirectory) await awaitWithAbort(workspaceContext.refreshDirectory(), signal);
+      const directory = await workspaceContext.readDirectory(signal);
+      const browserViewScope = workspaceContext.getSnapshot().gatewayId;
+      if (!isCurrent() || !browserViewScope) return null;
+      const selection = activeGatewayWorkspaceFields(directory);
+      const workspaceKey = selection.activeGatewayWorkspaceId;
+      const workspace = directory.items.find(item => gatewayWorkspaceKey(item) === workspaceKey);
+      setState(previous => ({
+        ...withFreshGatewayWorkspaceList(previous, directory), ...selection, browserViewScope,
+        sessions: previous.sessionsByWorkspace.get(workspaceKey ?? '') ?? [],
+        isBootstrapping: false, gatewayError: null,
+      }));
 
-      // 会话分页和浏览器展示偏好不是 Gateway 目录的一部分，不阻塞管理命令。
-      const { workspaceKey, workspace, browserViewScope } = loaded;
       const stillSelected = () => {
         const snapshot = workspaceContext.getSnapshot();
         return isCurrent() && snapshot.gatewayId === browserViewScope && snapshot.activeId === workspaceKey;
       };
       const [sessions] = await Promise.all([
-        workspaceKey && workspace?.status !== 'offline' ? gateway.sessions(workspaceKey, signal) : Promise.resolve([]),
+        workspaceKey && workspace?.status === 'ready' ? gateway.sessions(workspaceKey, signal) : Promise.resolve([]),
         getBrowserUiSettings(0).then(settings => {
           if (isCurrent() && workspaceContext.getSnapshot().gatewayId === browserViewScope) {
             setState(previous => ({ ...previous, uiSettings: settings, uiSettingsLoaded: true }));
@@ -169,37 +153,14 @@ export function useNavigationRuntime(
       if (sessionRefreshRef.current === controller) sessionRefreshRef.current = null;
     }
   }, []);
+  const refreshSessions = useCallback(() => reloadSessions(true), [reloadSessions]);
   useEffect(() => {
-    const load = () => void refreshSessions().catch(cause => reportError(t('navigation.initializationError', String(cause))));
+    const load = (force: boolean) => void reloadSessions(force).catch(cause => reportError(t('navigation.initializationError', String(cause))));
     // 冷启动失败时目录订阅还未建立。只重新读取目录，不重载窗口或重发写操作。
-    const release = updateBridge()?.observe((_, recovered) => { if (recovered) load(); });
-    load();
+    const release = updateBridge()?.observe((_, recovered) => { if (recovered) load(true); });
+    load(false);
     return () => { release?.(); invalidateWorkspaceRefreshes(); };
-  }, [refreshSessions, invalidateWorkspaceRefreshes, reportError]);
-  const gatewayReady = !state.isBootstrapping;
-  useEffect(() => {
-    if (!gatewayReady) return;
-    const subscription = new AbortController();
-    let pending: { directory: GatewayWorkspaceList; selection: number } | undefined;
-    void watchGatewayWorkspaceDirectory(0, directory => {
-      const queued = pending !== undefined;
-      pending = { directory, selection: workspaceContext.selectionVersion() };
-      if (queued) return;
-      void runDirectoryTask(async () => {
-        const update = pending;
-        pending = undefined;
-        if (!update || subscription.signal.aborted) return;
-        const current = workspaceContext.getSnapshot();
-        if (update.directory.directory_cursor && update.directory.directory_cursor === current.directoryCursor && !current.error) return;
-        if (olderGatewayWorkspaceDirectory(update.directory.directory_cursor, readState().gatewayWorkspaceDirectoryCursor)) return;
-        const stillListed = update.directory.items.some(item => gatewayWorkspaceKey(item) === current.activeId);
-        workspaceContext.applyDirectory(update.directory, stillListed ? undefined : update.selection);
-      }).catch(cause => { if (!subscription.signal.aborted) reportError(String(cause)); });
-    }, subscription.signal).catch(cause => {
-      if (!subscription.signal.aborted) reportError(String(cause));
-    });
-    return () => subscription.abort();
-  }, [gatewayReady, readState, reportError]);
+  }, [reloadSessions, invalidateWorkspaceRefreshes, reportError]);
   const refreshGatewayWorkspaceStatuses = useCallback(async () => { await refreshSessions(); }, [refreshSessions]);
   const orchestration = useWorkspaceRefreshOrchestration({
     apiPort: 0, gatewayWorkspaces: state.gatewayWorkspaces, setState, refreshSessions,

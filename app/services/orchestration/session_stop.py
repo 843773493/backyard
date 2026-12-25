@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, closing
 from typing import Literal, TypeVar
 
 from app.abstractions.job_service import JobServiceProtocol
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.phase_observer import observe_phase
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
@@ -19,8 +20,10 @@ from app.domain.session_stop import (
     SessionStopPolicy,
 )
 from app.schemas.internal_v2.execution_control import (
+    ThreadActivityControlRequest,
+    ThreadControlRequest,
     ThreadExecutionControlDTO,
-    ThreadExecutionControlRequest,
+    ThreadInterruptReceiptDTO,
 )
 from app.schemas.internal_v2.session import (
     SessionControlResultDTO,
@@ -69,27 +72,64 @@ class SessionStopService:
             return await self._jobs.thread_control_snapshot(session_id, thread_id)
 
     async def control_execution(
-        self, session_id: str, thread_id: str, payload: ThreadExecutionControlRequest,
+        self, session_id: str, thread_id: str, payload: ThreadControlRequest,
     ) -> ThreadExecutionControlDTO:
-        # 身份校验不唤醒 runtime，执行 CAS 由 Job 调度锁保护。
+        # 身份校验不唤醒 runtime；推进门与执行领取由 Job 调度锁保护。
         async with self._sessions.session_read_admission(session_id):
             await self._sessions.resolve_thread(session_id, thread_id)
         if payload.action in {"pause", "resume"}:
             async with self._jobs.thread_input_admission(session_id, thread_id):
                 result = await self._jobs.control_thread_advancement(
                     session_id, thread_id, action=payload.action,
-                    expected_execution_id=payload.expected_execution_id,
+                    expected_execution_id=None if isinstance(payload, ThreadActivityControlRequest) else payload.expected_execution_id,
+                    operation_id=payload.operation_id if isinstance(payload, ThreadActivityControlRequest) else None,
                     resume_execution=self._resume_execution,
                 )
             self._advancement_changed()
             return result
-        expected = (thread_id, payload.expected_execution_id)
-        if payload.action == "interrupt":
-            await self.interrupt(session_id, thread_id=thread_id, expected=expected)
-        else:
-            await self.stop(session_id, expected=expected, preserve_pending=True)
+        if isinstance(payload, ThreadActivityControlRequest):
+            receipt = await self._interrupt_current_thread(session_id, thread_id, payload.operation_id)
+            self._advancement_changed()
+            snapshot = await self.execution_control_snapshot(session_id, thread_id)
+            return snapshot.model_copy(update={"interrupt_receipt": receipt})
+        await self.stop(session_id, expected=(thread_id, payload.expected_execution_id), preserve_pending=True)
         self._advancement_changed()
         return await self.execution_control_snapshot(session_id, thread_id)
+
+    async def _interrupt_current_thread(
+        self, session_id: str, thread_id: str, operation_id: str,
+    ) -> ThreadInterruptReceiptDTO:
+        policy = self._policy("interrupt").model_copy(update={"scope": "thread", "collaboration": "keep"})
+        result: SessionInterruptResultDTO | None = None
+
+        async def run() -> ThreadInterruptReceiptDTO:
+            nonlocal result
+            async with self._sessions.session_write_admission(session_id):
+                self._sessions.assert_stop_scope_open(session_id, thread_id)
+            execution_id = await self._jobs.bind_thread_interrupt(session_id, thread_id, operation_id)
+            receipt = ThreadInterruptReceiptDTO(operation_id=operation_id, execution_id=execution_id)
+            if execution_id is None:
+                return receipt
+            try:
+                result = await self._interrupt.interrupt(
+                    session_id, thread_id=thread_id, execution_id=execution_id,
+                    interrupt_request_id=f"intr_{operation_id}",
+                )
+            except ClientStateConflictError:
+                current = self._jobs.interruptible_execution(session_id, thread_id)
+                if current is not None and current.execution_id == execution_id:
+                    raise
+                return receipt
+            if result.status in {"cancelling", "cancelled"}:
+                await self._settle_work(session_id, thread_id, policy)
+            return receipt
+
+        receipt = await self._run_control(session_id, thread_id, run)
+        if policy.pending_messages == "continue" and result is not None and result.status in {"cancelling", "cancelled"}:
+            await self._jobs.notify_execution_boundary(
+                session_id, "execution_interrupted", thread_id=thread_id, execution_id=result.execution_id,
+            )
+        return receipt
 
     async def _check_expected(self, session_id: str, expected: tuple[str, str | None] | None) -> None:
         if expected is not None:
@@ -99,7 +139,6 @@ class SessionStopService:
 
     async def interrupt(
         self, session_id: str, *, thread_id: str | None = None,
-        expected: tuple[str, str | None] | None = None,
         execution_id: str | None = None,
     ) -> SessionInterruptResultDTO:
         target = thread_id or await self._sessions.resolve_main_thread(session_id)
@@ -112,7 +151,6 @@ class SessionStopService:
         target_thread = target if policy.scope == "thread" else None
 
         async def run() -> SessionInterruptResultDTO:
-            await self._check_expected(session_id, expected)
             async with self._sessions.session_write_admission(session_id):
                 self._sessions.assert_stop_scope_open(session_id, target_thread)
             result = await self._interrupt.interrupt(

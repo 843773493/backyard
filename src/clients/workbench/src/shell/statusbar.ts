@@ -90,12 +90,13 @@ ${detail}`, command: 'backyard.debug.manage',
 
     if (workspace) {
       const owner = { gatewayId: workspace.gateway_id, workspaceId: workspace.workspace_id };
+      const status = workspace.starting ? t('gateway.workspace.startingWorkspace') : workspace.status;
       const entry = {
-        name: t('statusbar.workspace'), text: `$(folder) ${truncate(workspace.name, 28)}`,
-        ariaLabel: t('statusbar.workspaceLabel', workspace.name, workspace.status),
-        tooltip: t('statusbar.workspaceHint', workspace.name, workspace.status, workspace.workspace_id),
+        name: t('statusbar.workspace'), text: `${workspace.starting ? '$(loading~spin)' : '$(folder)'} ${truncate(workspace.name, 28)}`,
+        ariaLabel: t('statusbar.workspaceLabel', workspace.name, status),
+        tooltip: t('statusbar.workspaceHint', workspace.name, status, workspace.workspace_id),
         command: { id: 'backyard.workspace.details', title: t('statusbar.workspace'), arguments: [owner] },
-        kind: workspace.status === 'ready' ? 'standard' as const : 'warning' as const,
+        kind: workspace.starting || workspace.status === 'ready' ? 'standard' as const : 'warning' as const,
       };
       if (this.workspace.value) this.workspace.value.update(entry);
       else this.workspace.value = this.statusbar.addEntry(entry, 'backyard.status.workspace', StatusbarAlignment.LEFT, 100);

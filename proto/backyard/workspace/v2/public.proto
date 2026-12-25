@@ -918,6 +918,12 @@ message JobControlResponseDTO {
 message ThreadExecutionControlRequest {
   string action = 1;
   optional string expected_execution_id = 2;
+  optional string operation_id = 3;
+}
+
+message ThreadInterruptReceiptDTO {
+  string operation_id = 1;
+  optional string execution_id = 2;
 }
 
 message ThreadExecutionControlDTO {
@@ -932,6 +938,7 @@ message ThreadExecutionControlDTO {
   reserved "can_steer", "steer_unavailable_reason", "steer_revision", "pending_steers";
   optional string turn_id = 12;
   optional string composer_operation_id = 13;
+  optional ThreadInterruptReceiptDTO interrupt_receipt = 14;
 }
 
 message JobDTO {
@@ -1301,6 +1308,10 @@ message ComposerInputAccepted {
   optional string execution_id = 10;
   optional string turn_id = 11;
   optional string assembly_id = 12;
+  // 首次采用装配关联的原模型调用；封存后、调用登记前仍为空。
+  optional string model_call_id = 13;
+  optional string model_dispatch_state = 14;
+  optional string execution_outcome = 15;
 }
 
 message MessageSubmissionResultDTO {
@@ -1699,6 +1710,9 @@ message PendingRequestDTO {
   optional string operation_id = 26;
   bool pending_steering = 27;
   bool steering_not_applied = 28;
+  optional bool withdrawable = 29;
+  optional bool editable = 30;
+  optional bool steerable = 31;
 }
 
 message PendingRequestListDTO {
@@ -1709,6 +1723,8 @@ message PendingRequestListDTO {
   // 精确 thread 读取的范围；Session 聚合快照不设置。
   optional string thread_id = 5;
   optional int64 thread_revision = 6;
+  optional int64 request_count = 7;
+  optional int64 next_after_commit = 8;
 }
 
 message PendingRequestReorderRequest {
@@ -4546,6 +4562,7 @@ message TaskActionDTO {
   string version = 1;
   string type_id = 2;
   optional string target_uri = 3;
+  // 运行来源的投递方式。邮箱只接收事件内容。
   optional string delivery_mode = 4;
   reserved 5, 6;
   reserved "queue_dispatch_policy";
@@ -4605,6 +4622,9 @@ message TaskDeliveryDTO {
   optional string source_revision = 4;
   optional string job_id = 5;
   optional string execution_id = 6;
+  // 邮箱接收凭据，独立于 canonical Item 与执行。
+  optional string mailbox_message_id = 7;
+  optional string input_operation_id = 8;
 }
 
 message TaskEvaluationDTO {
@@ -4649,6 +4669,16 @@ message TaskInputConsumptionDTO {
   string request_hash = 4;
 }
 
+message TaskInputReceiptDTO {
+  string disposition = 1;
+  string message_id = 2;
+  optional string execution_id = 3;
+  optional string job_id = 4;
+  optional string assembly_id = 5;
+  optional string model_call_id = 6;
+  optional string model_dispatch_state = 7;
+}
+
 message PersistentTaskRunDetailDTO {
   PersistentTaskRunDTO run = 1;
   PersistentTaskConfigurationDTO configuration = 2;
@@ -4658,6 +4688,7 @@ message PersistentTaskRunDetailDTO {
   optional string action_content = 6;
   optional string execution_outcome = 7;
   optional TaskInputConsumptionDTO consumption = 8;
+  optional TaskInputReceiptDTO input_receipt = 9;
 }
 
 message PersistentTaskCreateRequest {

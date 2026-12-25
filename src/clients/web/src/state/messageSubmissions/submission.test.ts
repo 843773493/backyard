@@ -7,7 +7,7 @@ import type { ComposerInputAccepted, MessageRunRequest } from "../../types/backe
 import { installWindowWithTimers, restoreGlobalDescriptor } from "../../tests/testGlobals";
 import { openBrowserViewDatabase, readBrowserView, updateBrowserView } from "../browserViewStore";
 import { attachmentsFromMessage, composerAttachmentInput } from "../composerDrafts/attachments";
-import { readComposerDraft, readComposerInputs, updateComposerDraft, updateComposerInputs } from "../composerDrafts/storage";
+import { readComposerDraft, readComposerInputs, updateComposerDraft, updateComposerInputs, waitForComposerAttachments } from "../composerDrafts/storage";
 import { acceptMessageSubmission, freezeMessageSubmission, loadMessageSubmissions, messageSubmissionKey, rejectMessageSubmission,
   releaseMessageSubmission, resubmitRejectedMessage, type MessageSubmissionOwner } from "./storage";
 
@@ -104,6 +104,41 @@ test("冻结失败不发网络请求，原草稿保持", async () => {
   } finally { transaction.mockRestore(); }
 });
 
+test("等待附件沿原身份从草稿移交，另一窗口及过时的附件不能推进提交", async () => {
+  const scope = `waiting-attachment-${owner.threadId}`;
+  const client = "test-transfer-client";
+  const request = input();
+  request.run.delivery = "after_execution";
+  const attachment = { file_id: "transfer", slotId: "file", mediaKind: "file" as const,
+    uploadState: "paused" as const, transfer: { resultKey: "original" } };
+  await updateComposerDraft(scope, draft => ({ ...draft, revision: "intended", content: request.message.content, attachments: [attachment] }));
+  const entry = { id: "waiting", operationId: request.operation_id, content: request.message.content,
+    attachments: [attachment], skills: [], state: "editing" as const, waitingClientId: client };
+  await expect(waitForComposerAttachments(scope, { ...entry, draftRevision: "stale" })).rejects.toThrow("草稿已变化");
+  expect((await readComposerInputs(scope)).entries).toEqual([]);
+  await waitForComposerAttachments(scope, { ...entry, draftRevision: "intended" });
+  expect((await readComposerDraft(scope)).content).toBe("");
+  await writeComposerDraft(scope, "新草稿");
+  expect((await readComposerInputs(scope)).entries[0]).toMatchObject({
+    operationId: request.operation_id, state: "waiting_attachments", attachments: [attachment],
+  });
+  await expect(freezeMessageSubmission(owner, request, scope, client)).rejects.toThrow("仍在等待附件");
+  request.message.attachments = [{ file_id: "saved", directory_uri: "backyard://attachment/saved" }];
+  await updateComposerInputs(scope, entries => entries.map(item => ({ ...item,
+    attachments: [{ ...request.message.attachments![0]!, slotId: "file", mediaKind: "file" }] })));
+  await expect(freezeMessageSubmission(owner, request, scope, "another-window")).rejects.toThrow("仍在等待附件");
+  await expect(freezeMessageSubmission(owner, {
+    ...request, message: { ...request.message, attachments: [{ file_id: "wrong", directory_uri: "backyard://attachment/wrong" }] },
+  }, scope, client)).rejects.toThrow("仍在等待附件");
+  expect(await loadMessageSubmissions(owner)).toEqual([]);
+  const frozen = await freezeMessageSubmission(owner, request, scope, client);
+  expect((await readComposerInputs(scope)).entries[0]?.state).toBe("submitting");
+  expect((await readComposerDraft(scope)).content).toBe("新草稿");
+  expect(frozen.request).toEqual(request);
+  await expect(freezeMessageSubmission(owner, request, scope, client)).rejects.toThrow("消息操作身份已冻结");
+  expect(await loadMessageSubmissions(owner)).toEqual([frozen]);
+});
+
 test("响应丢失按原身份查询并交接，不产生第二个POST", async () => {
   const record = await freezeMessageSubmission(owner, input());
   const methods: string[] = [];
@@ -138,7 +173,7 @@ test.each(["after_execution_interrupt", "supplement"])(
     await reconcileMessageSubmissions(PORT, owner);
     const [reopened] = await loadMessageSubmissions(owner);
     await expect(submitFrozenMessage(PORT, reopened!)).rejects.toThrow("原提交的投递格式不可用");
-    expect(await loadMessageSubmissions(owner)).toEqual([old]);
+    expect(await readBrowserView<(typeof old)[]>(messageSubmissionKey(owner))).toEqual([old]);
     expect(methods).toEqual(["GET", "GET"]);
   },
 );
@@ -148,14 +183,14 @@ test.each([false, true])("旧普通发送先查询原操作，仅未知时用等
   const old = { owner, createdAt: new Date().toISOString(), state: "unconfirmed",
     request: { ...request, run: { ...run, queue_dispatch_policy: "after_execution" } } };
   await updateBrowserView(messageSubmissionKey(owner), () => [old]);
-  const accepted = { ...receipt(request.operation_id), delivery: "after_execution", disposition: "opened" };
+  const accepted: ComposerInputAccepted = { ...receipt(request.operation_id), delivery: "after_execution", disposition: "opened" };
   const methods: string[] = [];
   installSessionApiFetchMock(async ({ method, init }) => {
     methods.push(method);
     if (method === "GET") return alreadyReceived ? response({ session_id: owner.sessionId, thread_id: owner.threadId,
       operation_id: request.operation_id, status: "accepted", accepted }) : unknown(request.operation_id);
     expect(JSON.parse(String(init?.body))).toEqual({ ...request, run: { ...run, delivery: "after_execution" } });
-    expect(await loadMessageSubmissions(owner)).toEqual([old]);
+    expect(await readBrowserView<(typeof old)[]>(messageSubmissionKey(owner))).toEqual([old]);
     return response(accepted);
   });
   const [reopened] = await loadMessageSubmissions(owner);
@@ -171,7 +206,7 @@ test("编辑明确失败的旧冻结提交时保留原操作和附件", async ()
   await updateBrowserView(messageSubmissionKey(owner), () => [old]);
   const [reopened] = await loadMessageSubmissions(owner);
   await expect(resubmitRejectedMessage(reopened!, "后来编辑的内容")).rejects.toThrow("已保留原输入");
-  expect(await loadMessageSubmissions(owner)).toEqual([old]);
+  expect(await readBrowserView<(typeof old)[]>(messageSubmissionKey(owner))).toEqual([old]);
 });
 
 test("冻结时清空原草稿，重新打开按前端身份确认提交且保留新草稿", async () => {

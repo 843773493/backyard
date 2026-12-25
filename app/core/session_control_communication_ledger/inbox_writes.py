@@ -367,20 +367,20 @@ class InboxWritesMixin:
                 )
             return _communication_inbox_from_row(updated)
 
-    def record_communication_inbox_admission_failure(
+    def update_communication_inbox_admission_error(
         self,
         communication_id: str,
         *,
         claim_owner: str,
         claim_generation: int,
-        last_error: str,
+        last_error: str | None,
     ) -> CommunicationInboxRecord:
-        """记录明确错误并保留 target_accepted 可恢复事实（不推进 state）。"""
+        """由当前 claim 记录失败或在恢复成功后清除原错误。"""
         validate_claim_fields(claim_owner, claim_generation)
         # 调用方提交明确的失败阶段、异常类型与系统码；原始异常只留诊断日志。
         # 本列只校验非空，不截断失败事实。展示/传输继续按既有统一预算标注截断，
         # 不以截断任意异常正文代替编排 owner 的安全投影。
-        if not isinstance(last_error, str) or not last_error:
+        if last_error is not None and (not isinstance(last_error, str) or not last_error):
             raise ValueError(f"last_error 不能为空: {last_error!r}")
         with self._write_transaction() as connection:
             row = _fetch_inbox_row(connection, communication_id)

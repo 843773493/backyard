@@ -590,7 +590,8 @@ try {
       const oldStream = opened(transcriptFrames[0], original.job_id);
       const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
       const change = (action, execution) => api(pages[0], controlPath, { method: "POST", body: JSON.stringify({
-        action, expected_execution_id: execution,
+        action, ...(action === "pause" ? { operation_id: crypto.randomUUID().replaceAll("-", "") }
+          : { expected_execution_id: execution }),
       }) });
       await change("pause", oldStream.execution_id);
       await expect(attachment).toBeEnabled();
@@ -1298,7 +1299,7 @@ try {
     result.phase = "queue-sync";
     const controlPath = `/api/v1/jobs/control?session_id=${owner.sessionId}&thread_id=${owner.threadId}`;
     const control = (await api(pages[0], controlPath)).body.data;
-    await api(pages[0], controlPath, { method: "POST", body: JSON.stringify({ action: "pause", expected_execution_id: control.execution_id }) });
+    await api(pages[0], controlPath, { method: "POST", body: JSON.stringify({ action: "pause", operation_id: crypto.randomUUID().replaceAll("-", "") }) });
     const queue = pane => pane.locator('.chat-pending-composer-item[role="listitem"]');
     for (const message of ["排队消息 A", "排队消息 B", "排队消息 C"]) {
       await first.getByTestId("composer-input").fill(message);

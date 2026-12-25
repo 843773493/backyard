@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 from pathlib import Path
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import commentjson
 import httpx
@@ -139,7 +140,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
     def pause_and_queue(workspace_id, session_id, thread_id):
         root = f"/api/v1/workspaces/{workspace_id}/sessions/{session_id}"
         assert send("POST", f"/api/v1/workspaces/{workspace_id}/jobs/control?session_id={session_id}&thread_id={thread_id}",
-                    {"action": "pause", "expected_execution_id": None})["state"] == "paused"
+                    {"action": "pause", "operation_id": uuid4().hex})["state"] == "paused"
         accepted = send("POST", f"{root}/threads/{thread_id}/messages", {
             "operation_id": "original-user-queue-entry", "message": {"content": "重启前的普通输入"},
             "run": {"agent_id": "default", "delivery": "after_execution"},
@@ -199,7 +200,7 @@ def test_workspace_team_hot_toggle_and_recovery(workspace_plugin_case, shared_ba
             user_queue = pause_and_queue(workspace_id, session_id, child)
         else:
             user_queue = None
-            send("POST", thread_control, {"action": "pause", "expected_execution_id": None})
+            send("POST", thread_control, {"action": "pause", "operation_id": uuid4().hex})
         run_team_tool("assign_team_task", {"team_id": team_id, "assignee_thread_id": child, "title": "等待领取的审查",
                                          "description": "在重启后保留原派发身份。", "phase": "review"})
         task, = send("GET", board_path)["tasks"]

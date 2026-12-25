@@ -86,6 +86,7 @@ def lifespan_case(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _LifespanC
     registry = Mock(active_workspace=None, active_workspace_dto=None)
     registry.targets.return_value = ()
     registry.backend_owners.return_value = ()
+    registry.bootstrap_workspace.return_value = None
     registry.backend_topology_lock = asyncio.Lock()
     registry.close.side_effect = lambda **kwargs: drain("registry")
     config = GatewayConfig(
@@ -283,13 +284,13 @@ async def test_early_startup_and_scope_cleanup_failures_are_both_preserved(
 
 
 @pytest.mark.asyncio
-async def test_restore_task_is_drained_even_when_workspace_route_map_is_empty(
+async def test_restore_task_is_drained_without_any_managed_workspaces(
     lifespan_case: _LifespanCase,
 ) -> None:
     lifetime = gateway_lifespan.lifespan(lifespan_case.app)
     await lifetime.__aenter__()
     restore_task = lifespan_case.app.state.managed_runtime_restore_task
-    assert lifespan_case.app.state.managed_runtime_restore_tasks == {}
+    lifespan_case.registry.begin_workspace_startup.assert_called_once_with(set())
     assert isinstance(restore_task, asyncio.Task) and not restore_task.done()
 
     await lifetime.__aexit__(None, None, None)

@@ -21,6 +21,7 @@ from tests.support.processes.gateway import (
     LOCAL_TOKEN_HEADERS,
     close_gateway_process,
     start_gateway_process,
+    wait_for_gateway_json,
 )
 from tests.support.workspaces import (
     clear_test_provider_api_keys,
@@ -38,6 +39,7 @@ def metadata_web_assets(monkeypatch: pytest.MonkeyPatch, web_workbench_assets: P
 async def metadata_case(
     request: pytest.FixtureRequest,
 ) -> AsyncIterator[tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay]]:
+    options = getattr(request, "param", {})
     context = TestRunContext.from_test_file(Path(request.node.path)).prepare()
     ports = integration_ports_for_file(Path(request.node.path))
     gateway_port = ports.port(20)
@@ -57,7 +59,12 @@ async def metadata_case(
     )
     config = commentjson.loads(config_path.read_text())
     clear_test_provider_api_keys(config, endpoint=f"http://127.0.0.1:{provider_port}/v1")
-    config["settings"]["workspace"]["llm"]["model_plans"]["default"]["fallbacks"] = []
+    settings = config["settings"]["workspace"]
+    settings["llm"]["model_plans"]["default"]["fallbacks"] = []
+    if options.get("name_suggestions", False):
+        settings["agents"]["default"]["derived_tasks"] = {
+            "session_naming": {"suggestion": {"enabled": True, "model_plan_id": "default"}},
+        }
     config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
     with model_stream_replay(
         context.artifacts_dir, runtime_root=context.runtime_root_for_node(request.node.nodeid),
@@ -67,9 +74,15 @@ async def metadata_case(
             start_gateway_process, workspace_root=workspace, default_backend_url=None, port=gateway_port,
             backyard_home=context.backyard_home_for_node(request.node.nodeid), artifacts_dir=context.artifacts_dir / "gateway",
             extra_env=provider.environment,
-            asgi_app=getattr(request, "param", "app.gateway.main:app"),
+            asgi_app=options.get("gateway_app", "app.gateway.main:app"),
         )
         try:
+            await asyncio.to_thread(
+                wait_for_gateway_json, f"http://127.0.0.1:{gateway_port}/api/v1/workspace",
+                LOCAL_TOKEN_HEADERS["X-Local-Token"], gateway.process,
+                lambda response: isinstance(response.get("data"), dict) and bool(response["data"].get("workspace_id")),
+                timeout_seconds=45,
+            )
             async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=90) as client:
                 yield client, context, workspace, provider
         finally:

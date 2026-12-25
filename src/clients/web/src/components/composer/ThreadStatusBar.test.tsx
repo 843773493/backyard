@@ -22,6 +22,7 @@ function props(): ThreadStatusBarProps {
 }
 const menuSource = { ownerDocument: { defaultView: null }, getRootNode: () => ({}) };
 const queued = { ...conversation("queued"), jobId: null, pending: true, queueReorderable: true, queueOperationId: "original-queued",
+  queueWithdrawable: true, queueSteerable: true,
   queueSnapshotVersion: 41, queueThreadRevision: 7, source: "pending" as const };
 const tasks: ComposerTasks = { items: [{
   task_id: "goal", workspace_id: "workspace", revision: 1, definition_revision: 1,
@@ -750,7 +751,7 @@ test("队列菜单复用原 writer，绑定菜单展示时的撤回目标", asyn
     onSteer: async (...args: unknown[]) => { calls.push(args); } } };
   let renderer!: ReactTestRenderer;
   let menu: ChatItemMenuRequest | undefined;
-  const view = (conversations: typeof value.conversations, backendBlocked = false) => <ChatItemMenuContext.Provider value={value => { menu = value; }}>
+  const view = (conversations: ThreadStatusBarProps["conversations"], backendBlocked = false) => <ChatItemMenuContext.Provider value={value => { menu = value; }}>
     <ThreadStatusBar {...value} conversations={conversations} backendBlocked={backendBlocked} />
   </ChatItemMenuContext.Provider>;
   act(() => { renderer = create(view([queued])); });
@@ -762,7 +763,7 @@ test("队列菜单复用原 writer，绑定菜单展示时的撤回目标", asyn
   await act(async () => renderer.root.findAllByType("button").find(button =>
     button.props["aria-label"] === "撤回排队消息")!.props.onClick());
   expect(calls[1]).toEqual([queued.userMessage!.message_id]);
-  const second = { ...queued, conversationId: "queued_later", jobId: "job_2", queueOperationId: "op_later",
+  const second = { ...queued, conversationId: "queued_later", jobId: "job_2", queueOperationId: "op_later", queueSteerable: false,
     userMessage: { ...queued.userMessage!, message_id: "queued_later" } };
   act(() => renderer.update(view([queued, second])));
   const openQueueMenu = () => act(() => renderer.root.findByProps({ "data-status-section": "queue" }).props.onKeyDown({
@@ -781,13 +782,11 @@ test("队列菜单复用原 writer，绑定菜单展示时的撤回目标", asyn
     userMessage: { ...queued.userMessage!, message_id: "queued_new" } };
   act(() => renderer.update(view([queued, second, third])));
   await act(async () => previousScope.run());
-  expect(calls).toHaveLength(2);
-  expect(panel(renderer, "queue").findAllByProps({ role: "alert" })).toHaveLength(0);
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props.tooltip).toContain("队列中有新消息");
-  act(() => renderer.update(view([queued, second])));
-  openQueueMenu();
-  await act(async () => menu!.actions[0].run());
+  expect(calls).toHaveLength(3);
   expect(calls[2]).toEqual([queued.userMessage!.message_id, "queued_later"]);
+  expect(panel(renderer, "queue").findAllByProps({ role: "alert" })).toHaveLength(0);
+  act(() => renderer.update(view([third])));
+  expect(panel(renderer, "queue").findAllByProps({ role: "listitem" }).map(row => row.props["data-message-id"])).toEqual(["queued_new"]);
   const toggleQueue = renderer.root.findByProps({ "data-status-section": "queue" }).props.onClick;
   act(() => renderer.update(view([])));
   act(() => toggleQueue());

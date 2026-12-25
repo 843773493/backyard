@@ -636,64 +636,53 @@ async def _lifespan_owned(
         startup_ready.add_done_callback(lambda result: None if result.cancelled() else result.exception())
         app.state.http_startup_ready = startup_ready
 
-        async def restore_after_listener(*, selected: set[str] | None = None,
-                                         excluded: set[str] | None = None) -> None:
-            await listener_ready.wait()
-            await _restore_managed_local_runtimes(
-                registry=registry, default_workspace_id=default_workspace_id,
-                gateway_config=gateway_config, only_workspace_ids=selected,
-                exclude_workspace_ids=excluded,
-                preserve_existing_managed_runtimes=startup_handoff,
-            )
-
-        active_runtime_restore_task: asyncio.Future[object] | None = None
-        if (
-            active_workspace_target is not None
-            and active_workspace_target.connection_kind == "local"
+        active_ids = (
+            {active_workspace_target.workspace_id}
+            if active_workspace_target is not None and active_workspace_target.connection_kind == "local"
             and (active_workspace_target.desired_running or not active_workspace_target.managed)
-            and not registry.has_runtime(active_workspace_target.workspace_id)
-        ):
-            # Gateway 必须先完成自己的 lifespan，不能把一个慢启动的工作区后端
-            # 绑定到 uvicorn 的 Application startup。工作区代理会等待这个任务的
-            # 有界结果，因此首个 /api/v1 请求仍能在后端 ready 后进入，而 Gateway
-            # health、维护态和诊断接口不会被托管工作区阻塞。
-            active_runtime_restore_task = listener_scope.start_task(
-                lambda: restore_after_listener(selected={active_workspace_target.workspace_id}),
-                label="active-workspace-restore",
-            )
+            and not registry.has_runtime(active_workspace_target.key)
+            else set()
+        )
+        remaining_ids: set[str] = set()
+        for owner in registry.backend_owners():
+            members = set(owner.contract.workspace_ids)
+            if not all(registry.resolve(member).desired_running for member in members):
+                continue
+            if owner.process is not None and owner.process.is_alive() and owner.error is None:
+                continue
+            (active_ids if members & active_ids else remaining_ids).update(members)
+        bootstrap = registry.bootstrap_workspace()
+        if bootstrap is not None and not bootstrap.managed and not bootstrap.connection_error:
+            (active_ids if bootstrap.workspace_id in active_ids else remaining_ids).add(bootstrap.workspace_id)
+        registry.begin_workspace_startup(active_ids | remaining_ids)
+
+        async def restore_after_listener(*, selected: set[str] | None, pending: set[str]) -> None:
+            def settled(workspace_ids: set[str]) -> None:
+                finished = pending & workspace_ids
+                pending.difference_update(finished)
+                registry.finish_workspace_startup(finished)
+
+            try:
+                await listener_ready.wait()
+                await _restore_managed_local_runtimes(
+                    registry=registry, default_workspace_id=default_workspace_id,
+                    gateway_config=gateway_config, only_workspace_ids=selected,
+                    exclude_workspace_ids=active_ids if selected is None else None,
+                    preserve_existing_managed_runtimes=startup_handoff,
+                    on_settled=settled,
+                )
+            finally:
+                settled(set(pending))
+
+        active_runtime_restore_task = listener_scope.start_task(
+            lambda: restore_after_listener(selected=active_ids, pending=set(active_ids)),
+            label="active-workspace-restore",
+        ) if active_ids else None
         managed_runtime_restore_task = listener_scope.start_task(
-            lambda: restore_after_listener(excluded=(
-                {active_workspace_target.workspace_id}
-                if active_workspace_target is not None
-                else None
-            )),
+            lambda: restore_after_listener(selected=None, pending=set(remaining_ids)),
             label="managed-workspace-restore",
         )
-        managed_runtime_restore_tasks: dict[str, asyncio.Future[object]] = {}
-        if active_runtime_restore_task is not None and active_workspace_target is not None:
-            managed_runtime_restore_tasks[active_workspace_target.workspace_id] = (
-                active_runtime_restore_task
-            )
-        for target in registry.targets():
-            if (
-                target.workspace_id
-                != (
-                    active_workspace_target.workspace_id
-                    if active_workspace_target is not None
-                    else None
-                )
-                and target.connection_kind == "local"
-                and (target.desired_running or target.system_default)
-            ):
-                managed_runtime_restore_tasks[target.workspace_id] = (
-                    managed_runtime_restore_task
-                )
-        app.state.managed_runtime_restore_tasks = managed_runtime_restore_tasks
         app.state.managed_runtime_restore_task = managed_runtime_restore_task
-        logger.info(
-            "Gateway 托管 Workspace 恢复任务已登记: workspace_ids=%s",
-            sorted(managed_runtime_restore_tasks),
-        )
         pending = None
         pending_consumer_result: GatewayRuntimeConsumerApplyResult | None = None
         try:
@@ -859,7 +848,8 @@ async def _lifespan_owned(
                     listener_ready.set()
                     startup_phase = "runtime-restore"
                     async with asyncio.timeout(120):
-                        await asyncio.gather(*(asyncio.shield(task) for task in set(managed_runtime_restore_tasks.values())))
+                        await asyncio.gather(*(asyncio.shield(task) for task in
+                            (active_runtime_restore_task, managed_runtime_restore_task) if task is not None))
                     if shutdown_requested:
                         raise asyncio.CancelledError
                     # consumer apply 可能已产生外部提交，进入此阶段后只能等待原 owner 结算。

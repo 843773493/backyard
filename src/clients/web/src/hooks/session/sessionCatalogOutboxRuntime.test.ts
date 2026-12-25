@@ -20,6 +20,7 @@ import {
   catalogOutboxPartitionKey,
   createCatalogOutbox,
   markCatalogOutboxOperationPersisted,
+  type CatalogOutboxOperation,
   type CatalogOutboxPartition,
 } from "../../state/session/sessionCatalogOutbox";
 import type {
@@ -812,7 +813,8 @@ describe("navigation 事件的真实 runtime 消费", () => {
         async applyReceipts(_key, receipts) {
           if (receipts.length === 0) return [];
           if (!stored) throw new Error("回执到达前应已保存改名命令");
-          for (const receipt of receipts) stored.operation = applyCatalogOutboxOperationReceipt(stored.operation, receipt);
+          const operation = receipts.reduce<CatalogOutboxOperation>(applyCatalogOutboxOperationReceipt, stored.operation);
+          stored.operation = { ...operation, client_sequence: stored.client_sequence };
           return [stored];
         },
         delete: async () => {},
@@ -839,7 +841,7 @@ describe("navigation 事件的真实 runtime 消费", () => {
       await runtime.openWorkspace(WORKSPACE_TARGET);
       await notifications.send();
       expect(errors).toEqual([]);
-      expect(runtime.confirmedRevision(WORKSPACE_TARGET)).toBe(7);
+      expect(runtime.confirmedRevision?.(WORKSPACE_TARGET)).toBe(7);
       expect(snapshotReads).toBe(0);
       const { handle, operationId } = await runtime.submit(WORKSPACE_TARGET,
         { kind: "rename_node", targetNodeId: "cnode_1", name: "新名字" }, { baseCatalogRevision: 7, expectedRevision: 3 });

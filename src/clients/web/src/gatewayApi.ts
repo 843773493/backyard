@@ -363,8 +363,7 @@ export async function listGatewayWorkspaces(
     await requestJson<APIResponse<GatewayWorkspaceList>>(
       port,
       `/api/gateway/workspaces${query}`,
-      // Gateway 在返回目录前会等托管工作区恢复，即使本次不发起健康探测。
-      { timeoutMs: LIFECYCLE_REQUEST_TIMEOUT_MS, signal: options.signal },
+      { signal: options.signal },
     ),
   );
 }

@@ -26,6 +26,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -44,7 +45,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 
 
 def _event_configuration(source: str, target: str, *, execute: bool = False) -> dict:
-    configuration = _configuration(target, "context_and_run" if execute else "context_only")
+    configuration = _configuration(target, "queue" if execute else "context_only")
     configuration["trigger"].update(type_id="builtin.execution_end", source_uri=source)
     return configuration
 
@@ -136,7 +137,7 @@ async def test_user_and_internal_execution_ends_share_original_identity_and_do_n
     accepted = await _send(case, source_id, "第一份实际工作。")
     await _job(case, accepted["job_id"])
     first, = await _event_runs(case, task, 1)
-    await _job(case, first["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, first))["job_id"])
     payload = first["trigger_payload"]
     assert payload["job_id"] == accepted["job_id"] and payload["outcome"] == "completed"
     assert payload["source_uri"] == source_uri and first["trigger_type"] == "execution_end"
@@ -151,15 +152,16 @@ async def test_user_and_internal_execution_ends_share_original_identity_and_do_n
     assert summary["run_id"] == first["run_id"] and summary["phase"] == first["phase"]
     assert "trigger_payload" not in summary
 
-    internal = await _create(case, _configuration(source_uri, "context_and_run"), "internal-source")
+    internal = await _create(case, _configuration(source_uri, "queue"), "internal-source")
     await case.plan(source_id, [{"content": "内部工作完成。"}])
     await case.plan(target_id, [{"content": "内部工作结束后的动作。"}])
     internal_run = await _run(case, internal, await _check(case, internal))
-    await _job(case, internal_run["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, internal_run))["job_id"])
     first_again, second = await _event_runs(case, task, 2)
-    assert first_again == first and second["trigger_payload"]["job_id"] == internal_run["delivery"]["job_id"]
-    assert second["trigger_payload"]["execution_id"] == internal_run["delivery"]["execution_id"]
-    await _job(case, second["delivery"]["job_id"])
+    receipt = await _run_input(case, internal_run)
+    assert first_again == first and second["trigger_payload"]["job_id"] == receipt["job_id"]
+    assert second["trigger_payload"]["execution_id"] == receipt["execution_id"]
+    await _job(case, (await _run_input(case, second))["job_id"])
     assert case.call_count(source_id, source_thread) == 3 and case.call_count(target_id, target_thread) == 2
 
 
@@ -190,7 +192,7 @@ async def test_cancelled_execution_publishes_its_original_terminal_outcome(sourc
 async def test_thread_settles_while_a_check_only_run_is_still_waiting(source_case: RuntimeSourceCase) -> None:
     case = source_case
     session_id, thread_id, uri = await _target(case)
-    task = await _create(case, _configuration(uri, "context_and_run"))
+    task = await _create(case, _configuration(uri, "queue"))
     barrier = "thread-settles-before-dry-run"
     case.control.arm_match(barrier, "task.check.started_before_launch", {"task_id": task["task_id"]})
     run = await _check(case, task, check_only=True)

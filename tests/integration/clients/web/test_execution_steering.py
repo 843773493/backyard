@@ -36,16 +36,17 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
     monkeypatch.setenv("BACKYARD_WEB_ASSETS", str(assets))
 
 
-@pytest.mark.parametrize("metadata_case", ["tests.support.e2e_control.gateway_app:app"], indirect=True)
-@pytest.mark.parametrize("scenario", ["transcript", "steering", "goal-control"])
+@pytest.mark.parametrize("metadata_case", [{"gateway_app": "tests.support.e2e_control.gateway_app:app"}], indirect=True)
+@pytest.mark.parametrize("scenario", [
+    "transcript", "steering", "goal-control", "thread-pause", "thread-interrupt", "mixed-queue", "queue-pagination",
+    "waiting-attachments", "waiting-attachments-recovery", "task-mailbox", "task-model-edit", "queue-history-short", "queue-history-long",
+])
 async def test_two_clients_observe_thread_steering_and_reconnect(
     request: pytest.FixtureRequest,
     metadata_case: tuple[httpx.AsyncClient, TestRunContext, Path, ModelStreamReplay],
     scenario: str,
 ) -> None:
     client, context, workspace, provider = metadata_case
-    # 两个浏览器同时进入产品页前，先等本次隔离工作区的冷启动完成。
-    (await client.get("/api/v1/workspace")).raise_for_status()
     chromium = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert chromium, "Thread 引导验收需要 Chromium"
     config = commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text())
@@ -71,3 +72,5 @@ async def test_two_clients_observe_thread_steering_and_reconnect(
     assert result["phase"] == "complete" and result["pageErrors"] == []
     if scenario == "goal-control":
         assert result["goalExplicitControl"]["cleared"]["status"] == "applied"
+    if scenario in {"thread-pause", "thread-interrupt"}:
+        assert result["threadControl"]["selected_execution_id"] != result["threadControl"]["shown_execution_id"]

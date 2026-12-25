@@ -13,6 +13,7 @@ import {
 } from "../../pendingRequestsApi";
 import { cloneMaps } from "../../state/appStateMaps";
 import {
+  appendPendingQueuePage,
   writePendingSnapshot,
 } from "../../state/conversations";
 import type {
@@ -217,7 +218,27 @@ export function usePendingRequestActions({
     if (!controller.signal.aborted) replaceSnapshot(target.sessionId, target.cacheKey, snapshot, target.threadId);
   }, [apiPort, replaceSnapshot, requireTarget]);
 
+  const loadPendingQueuePage = useCallback(async (afterCommit: number, revision: number) => {
+    const target = requireTarget();
+    const { sessionId, threadId, workspaceId, cacheKey } = target;
+    const requested = { afterCommit, revision };
+    let page: PendingRequestList;
+    try {
+      page = await apiListThreadPendingRequests(apiPort, sessionId, workspaceId, undefined, threadId, requested);
+    } catch (error) {
+      if (!isDefinitiveHttpRejection(error) || error.status !== 409) throw error;
+      await refreshSnapshot(sessionId, workspaceId, cacheKey, threadId);
+      return;
+    }
+    setState(previous => {
+      const next = cloneMaps(previous);
+      appendPendingQueuePage(next.pendingConversations, cacheKey, page, requested);
+      return next;
+    });
+  }, [apiPort, refreshSnapshot, requireTarget, setState]);
+
   return {
+    loadPendingQueuePage,
     reorderPendingRequests,
     removePendingRequest,
     withdrawPendingRequests,

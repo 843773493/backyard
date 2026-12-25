@@ -221,7 +221,12 @@ async def test_browser_views_restore_locally_and_isolate_browser_contexts(
         assert live["subscriptions"] == [1, 1]
         assert live["cancellations"] == [1, 0]
         assert live["restored"] is True
-        assert set(recordings) == {*call_ids, live["toolCallId"], live["callId"]}
+        settlement = read_proof["streamSettlement"]
+        assert [(proof["returnBeforeSettlement"], proof["unreadOnSettlement"]) for proof in settlement] == [
+            (False, True), (True, False),
+        ]
+        assert all(proof["jobId"] for proof in settlement)
+        assert set(recordings) == {*call_ids, live["toolCallId"], live["callId"], *(proof["callId"] for proof in settlement)}
         for call_id, content in zip(call_ids, ("未打开会话的保密正文", "已打开但在后台的测试消息"), strict=True):
             recorded = json.loads(recordings[call_id].read_text())
             assert recorded["identity"] == {

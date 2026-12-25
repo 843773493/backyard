@@ -18,6 +18,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -35,7 +36,7 @@ from tests.integration.backend.sessions.test_runtime_source_pipeline import (
 
 
 def _rule_configuration(target: str, pointer: str, expected: object, *, external: bool = True) -> dict:
-    configuration = _configuration(target, mode="context_and_run")
+    configuration = _configuration(target, mode="queue")
     if external:
         configuration["trigger"]["type_id"] = "builtin.external"
     configuration["condition"] = {"type_id": "builtin.rule", "version": "1", "script": None,
@@ -71,7 +72,7 @@ async def test_rule_inputs_preserve_missing_null_boolean_and_structured_json_ide
             }
             assert actual["error"] is None and bool(actual["delivery"]) == matched
             if matched:
-                await _job(case, actual["delivery"]["job_id"])
+                await _job(case, (await _run_input(case, actual))["job_id"])
                 assert _input(case, calls[0], payload["marker"]) == [
                     {"trigger_input": payload}, {"condition_decision": actual["decision"]},
                 ]
@@ -105,7 +106,7 @@ async def test_rule_validation_and_paused_dry_run_do_not_consume_first_match(sou
     task = await _control(case, task, "resume")
     call, = await case.plan(session_id, [{"content": "正式规则检查通过。"}])
     actual = await _run(case, task, await _check(case, task, "live"))
-    await _job(case, actual["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, actual))["job_id"])
     assert case.request(call) and case.call_count(session_id, thread_id) == 1
 
 

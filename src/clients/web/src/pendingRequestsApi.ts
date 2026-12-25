@@ -14,12 +14,13 @@ export async function listThreadPendingRequests(
   workspaceId?: string | null,
   signal?: AbortSignal,
   threadId?: string,
+  page?: { afterCommit: number; revision: number },
 ): Promise<PendingRequestList> {
   const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/${threadId === undefined ? "main-thread/pending-requests" : `pending-requests?thread_id=${encodeURIComponent(threadId)}`}`;
   const snapshot = unwrapApiData(
     await requestJson<APIResponse<PendingRequestList>>(
       port,
-      path,
+      page ? `${path}&after_commit=${page.afterCommit}&expected_revision=${page.revision}` : path,
       { headers: workspaceHeader(workspaceId), signal },
     ),
   );

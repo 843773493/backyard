@@ -41,7 +41,7 @@ function openSources(workspace: boolean): SkillAction['run'] {
         lifecycle.check();
         if (!owner) return;
         const resolved = requireGatewayWorkspaceRequestTarget(current.workspaces, owner);
-        if (resolved.status !== 'ready') throw new Error(t('workbench.skills.workspaceUnavailable', resolved.name, resolved.status));
+        if (!resolved.starting && resolved.status !== 'ready') throw new Error(t('workbench.skills.workspaceUnavailable', resolved.name, resolved.status));
         target = { gateway_id: resolved.gateway_id, workspace_id: resolved.workspace_id,
           gateway_connection_id: explicit?.gateway_connection_id, name: resolved.name };
       } else {
@@ -80,7 +80,7 @@ async function chooseWorkspaceOwner(quick: IQuickInputService, lifecycle: Return
   lifecycle.check();
   if (!owner) return;
   const target = requireGatewayWorkspaceRequestTarget(current.workspaces, owner);
-  if (target.status !== 'ready') throw new Error(t('workbench.skills.workspaceUnavailable', target.name, target.status));
+  if (!target.starting && target.status !== 'ready') throw new Error(t('workbench.skills.workspaceUnavailable', target.name, target.status));
   return { gatewayId: target.gateway_id, workspaceId: target.workspace_id };
 }
 

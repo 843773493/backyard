@@ -80,6 +80,7 @@ class GatewayWorkspaceDTO(BaseModel):
     backend_url: str
     connection_kind: GatewayConnectionKind
     status: GatewayWorkspaceStatus
+    starting: bool = False
     active: bool = False
     managed: bool = False
     removable: bool = True

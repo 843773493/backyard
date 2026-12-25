@@ -339,7 +339,7 @@ function NavigationView({ onStale, editors, groups, notifications, storage, comm
       onBindChannel={async (workspaceKey, sessionId) => {
         const route = requireGatewayWorkspaceRequestTarget(state.gatewayWorkspaces, sessionActionOwner(workspaceKey));
         if (!state.browserViewScope) throw new Error(t('channels.identityChanged'));
-        if (route.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', route.status));
+        if (!route.starting && route.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', route.status));
         setChannelTarget({ gateway_id: route.gateway_id, workspace_id: route.workspace_id,
           session_id: sessionId, entryGatewayId: state.browserViewScope, sessionTitle: state.sessions.find(item => item.session_id === sessionId && item.workspace_id === route.workspace_id)?.title, workspaceName: route.name });
       }}

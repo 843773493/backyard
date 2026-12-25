@@ -20,12 +20,14 @@ import './shell/statusbar.js';
 import './shell/layout.js';
 import './panels/panelToolbar.js';
 import { hasInstalledUpdates } from './host/code-oss/installedUpdates.js';
-import { connectStartingLocalGateway } from '../../web/src/api/http.js';
+import { waitForWorkspaceStartup } from "./workspace/workspaceContext.js";
+import { connectStartingLocalGateway, installWorkspaceStartupWait } from '../../web/src/api/http.js';
 
 installReadonlyDocumentSerialization();
 
 export async function startWorkbench(): Promise<void> {
   if (hasInstalledUpdates()) connectStartingLocalGateway();
+  installWorkspaceStartupWait(waitForWorkspaceStartup);
   await import('./agent.contribution.js');
   const container = document.getElementById('workbench');
   if (!container) throw new Error('缺少 Workbench 容器');

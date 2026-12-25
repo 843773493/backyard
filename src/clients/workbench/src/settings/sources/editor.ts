@@ -101,7 +101,7 @@ Promise<{ location: TargetSettingsLocation; document: SourceDocument } | undefin
     if (!scope) return;
     if (scope.workspaceId) {
       const workspace = requireGatewayWorkspaceRequestTarget(workspaces, { gatewayId: frozen.gateway_id, workspaceId: scope.workspaceId });
-      if (!frozen.gateway_connection_id && workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
+      if (!frozen.gateway_connection_id && !workspace.starting && workspace.status !== 'ready') throw new Error(t('settings.editor.workspaceUnavailable', workspace.name, workspace.status));
     }
     const owner = new ConfigurationSourceOwner({ gateway_id: frozen.gateway_id, gateway_connection_id: frozen.gateway_connection_id, workspace_id: scope.workspaceId });
     let sourceKey = explicit?.source_key;

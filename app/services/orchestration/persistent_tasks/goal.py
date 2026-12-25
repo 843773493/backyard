@@ -43,10 +43,13 @@ class GoalWork:
     gateway_id: str | None = None
     recovering: bool = False
     owner_id: str | None = None
+    idle_thread_id: str | None = None
+    idle_trigger_id: str | None = None
 
     def continuation_thread(self, goal: SessionGoalStateDTO | None) -> tuple[str, str] | None:
         if (self.kind != "idle" or goal is None or goal.status != GoalStatus.active
-                or (self.job is not None and self.job.thread_id != goal.thread_id)):
+                or (self.job is not None and self.job.thread_id != goal.thread_id)
+                or (self.idle_thread_id is not None and self.idle_thread_id != goal.thread_id)):
             return None
         return self.session_id, goal.thread_id
 
@@ -244,14 +247,13 @@ async def process_goal_work(runtime: PersistentTaskRuntime, work: GoalWork) -> N
         if work.continuation_thread(goal) is None:
             return
         async with jobs.thread_input_admission(work.session_id, goal.thread_id):
-            queue = await run_sync_shielded(runtime._saver.execution_queue_snapshot, work.session_id, goal.thread_id)
-            if queue.records or queue.pause is not None:
+            if not await jobs.permits_idle_input(work.session_id, goal.thread_id):
                 return
             staged = goal.dispatch
             resume_dispatch = work.recovering and staged is not None and _can_recover_dispatch(staged, goal)
             identity = (
                 staged.trigger_id if resume_dispatch else work.job.job_id if work.job is not None
-                else recovered_job or f"idle:{goal.goal_id}:{goal.control_revision}"
+                else work.idle_trigger_id or recovered_job or f"idle:{goal.goal_id}:{goal.control_revision}"
             )
 
             async def dispatch(current: SessionGoalStateDTO) -> None:

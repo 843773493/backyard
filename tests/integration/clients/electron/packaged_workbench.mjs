@@ -33,6 +33,8 @@ const draft = 'ELECTRON_PACKAGED_UNSENT_DRAFT';
 const pageErrors = [], consoleErrors = [], proxyErrors = [], heldRequests = [], launches = [], receipts = [];
 const storageErrors = () => consoleErrors.filter(entry => /IndexedDB|database.*closed/i.test(entry.text));
 const checks = {};
+const startup = { requests: [] };
+let measureStartup = false;
 const appearance = {};
 const imageReads = [];
 const readonlyReads = [], readonlyDocuments = readonlyDocumentProbe(readonlyReads, checks);
@@ -52,6 +54,14 @@ proxy.on('error', (error, _request, response) => {
 const sockets = new Set();
 const server = createServer((request, response) => {
   const url = new URL(request.url, gateway);
+  if (measureStartup && (url.pathname === '/api/gateway/workspaces' || url.pathname.startsWith('/api/v1/'))) {
+    const entry = { path: url.pathname, method: request.method, at: performance.now() };
+    startup.requests.push(entry);
+    response.on('finish', () => {
+      entry.status = response.statusCode;
+      entry.requestId = response.getHeader('X-Request-ID');
+    });
+  }
   if (delay && request.method === 'GET' && owner
     && url.pathname === `/api/v1/sessions/${owner.session_id}/bootstrap`
     && url.searchParams.get('thread_id') === owner.thread_id
@@ -165,7 +175,7 @@ async function terminalColors(target, frame) {
   assert.notEqual(colors.selection, 'rgba(0, 0, 0, 0)');
   return colors;
 }
-async function launch(home) {
+async function launch(home, { awaitEditors = true } = {}) {
   const args = ['--no-sandbox', `--gateway=${proxyOrigin}`];
   const instance = await _electron.launch({ executablePath: executable, args, cwd,
     env: { ...process.env, BACKYARD_HOME: home, PATH: emptyPath }, timeout: 60_000 });
@@ -209,7 +219,7 @@ async function launch(home) {
   await page.waitForURL(url => url.protocol === 'http:' && url.hostname === '127.0.0.1'
     && url.pathname === '/' && url.search === '', { waitUntil: 'domcontentloaded' });
   launchRecord.url = page.url();
-  await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  if (awaitEditors) await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
   await expect(page.locator('#workbench .monaco-workbench')).toBeVisible();
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
   return page;
@@ -579,12 +589,80 @@ try {
   await probeImage(imageOwner, 'independent-profile', 200);
   checks.imageProfileIsolation = true;
   await closeNative();
+  const localToken = required('BACKYARD_ELECTRON_TEST_TOKEN');
+  const headers = { 'X-Local-Token': localToken, 'X-Backyard-Target-Gateway-Id': gatewayId,
+    'X-Backyard-Workspace-Id': workspaceId, 'Content-Type': 'application/json' };
+  const directory = await fetch(new URL('/api/gateway/workspaces', gateway), { headers }).then(response => response.json());
+  const target = directory.data.items.find(item => item.gateway_id === gatewayId && item.workspace_id === workspaceId);
+  const barrier = { phase: 'gateway.workspace.before_startup_proof', operation_id: workspaceId };
+  await testControl({ action: 'arm', ...barrier });
+  const restart = fetch(new URL(`/api/gateway/workspaces/${workspaceId}/runtime/restart-force`, gateway), {
+    method: 'POST', headers, body: JSON.stringify({ expected_backend_generation: target.backend_generation,
+      expected_workspace_ids: target.affected_workspace_ids }), signal: AbortSignal.timeout(100_000),
+  });
+  // 观察尚未完成的真实 Gateway 管理请求，失败也必须释放证明闸门。
+  void restart.catch(() => {});
+  let tasksRead;
+  try {
+    await testControl({ action: 'acknowledged', ...barrier, timeout: 30 });
+    measureStartup = true;
+    startup.start = performance.now();
+    await launch(profile, { awaitEditors: false });
+    await expect(page.getByRole('button', { name: /工作区：.*正在启动后端/ })).toBeVisible({ timeout: 15_000 });
+    assert.equal((await api(page, '/api/gateway/health')).data.status, 'ok');
+    assert.equal((await api(page, '/api/gateway/management/gateways')).data.items.length > 0, true);
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.installationUpdate.run'));
+    const update = page.getByRole('dialog', { name: '更新本机安装…' });
+    await expect(update).toContainText('此安装方式不支持在线更新');
+    await page.keyboard.press('Escape');
+    await expect(update).not.toBeVisible();
+    checks.startupUpdateEntry = true;
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.terminal.focus'));
+    await expect(page.getByTestId('terminal-panel')).toContainText('正在读取工作区终端');
+    const search = page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.findInFiles', {
+      query: 'NATIVE_READONLY_AGENT_SPEC', triggerSearch: true, useExcludeSettingsAndIgnoreFiles: false,
+    }));
+    void search.catch(() => {});
+    await expect(page.locator('.search-view')).toBeVisible();
+    tasksRead = page.waitForResponse(response => response.request().method() === 'GET'
+      && new URL(response.url()).pathname === '/api/v1/persistent-tasks');
+    void tasksRead.catch(() => {});
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.quickAccess.persistentTasks'));
+    await expect(page.locator('.quick-input-widget input')).toBeVisible();
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, startup.start + 15_500 - performance.now())));
+    assert.equal(startup.requests.filter(item => item.path === '/api/gateway/workspaces').length, 1);
+    assert.deepEqual(startup.requests.filter(item => item.path.startsWith('/api/v1/')), []);
+    await page.screenshot({ path: join(artifacts, 'native-awaiting-workspace.png') });
+  } finally {
+    startup.released = performance.now();
+    await testControl({ action: 'release', ...barrier });
+  }
+  const restarted = await restart;
+  assert.equal(restarted.status, 200, await restarted.text());
+  startup.restartRequestId = restarted.headers.get('X-Request-ID');
+  const tasksResponse = await tasksRead;
+  assert.ok(Array.isArray((await payload(tasksResponse)).items));
+  startup.tasksRequestId = tasksResponse.headers()['x-request-id'];
+  if (await page.locator('.quick-input-widget input').isVisible()) await page.keyboard.press('Escape');
+  await expect(page.locator('.search-view')).toContainText('AGENTS.md');
+  await expect(page.getByTestId('terminal-panel')).toContainText('当前工作区没有已保留的终端');
+  await page.waitForFunction(() => performance.getEntriesByName('code/didRestoreEditors', 'mark').length > 0);
+  thread = threadSurface(page);
+  await expect(thread.getByTestId('composer-input')).toBeVisible({ timeout: 15_000 });
+  const collapsedAnswer = thread.locator('.chat-markdown-show-full[aria-expanded="false"]');
+  if (await collapsedAnswer.count()) await collapsedAnswer.click();
+  await expect(thread.locator('.chat-stream-shell')).toContainText(answer);
+  await expect(page.locator('.monaco-diff-editor .editor.modified .lines-content > .view-lines[role="presentation"]'))
+    .toContainText('NATIVE_HISTORY_LINE_01');
+  startup.ready = performance.now();
+  await closeNative();
+  checks.startupReadiness = true;
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(storageErrors(), [], '正常关窗与重启不能出现持久存储写入错误');
   assert.deepEqual(proxyErrors, []);
   await writeFile(join(artifacts, 'native-result.json'), JSON.stringify({ classification: 'Integration',
     checks, owner, modelCallIds, jobId: accepted.job_id, file, preferences, launches, heldRequests,
-    receipts, imageReads, readonlyReads, appearance, pageErrors, consoleErrors, storageErrors: storageErrors(), proxyErrors }, null, 2));
+    receipts, imageReads, readonlyReads, appearance, startup, pageErrors, consoleErrors, storageErrors: storageErrors(), proxyErrors }, null, 2));
 } catch (error) {
   failure = error;
 } finally {
@@ -601,7 +679,7 @@ try {
   }
   if (failure) await writeFile(join(artifacts, 'native-diagnostics.json'), JSON.stringify({ error: String(failure),
     pageUrl: page?.url(), checks, owner, launches, heldRequests, receipts, pageErrors,
-    consoleErrors, imageReads, readonlyReads, appearance, storageErrors: storageErrors(), proxyErrors }, null, 2));
+    consoleErrors, imageReads, readonlyReads, appearance, startup, storageErrors: storageErrors(), proxyErrors }, null, 2));
   try { await scope.close(); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, '便携 Electron 原生回归失败');
 }

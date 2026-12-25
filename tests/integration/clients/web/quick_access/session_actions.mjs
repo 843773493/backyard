@@ -48,8 +48,53 @@ try {
   const owner = routes.active_workspace, workspace = await data('/api/v1/workspace');
   expect(owner.gateway_id).toBe(health.gateway_id); expect(workspace.workspace_id).toBe(owner.workspace_id);
   result.owner = owner;
+  const namingSession = process.env.BACKYARD_TEST_NAMING_SESSION;
+  if (namingSession) {
+    await checkpoint('model-suggestion');
+    const endpoint = `/api/v1/sessions/${namingSession}`;
+    const row = page.getByTestId(`catalog-node-${JSON.stringify([owner.gateway_id, owner.workspace_id])}-${namingSession}`);
+    await row.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '重命名', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: '重命名会话', exact: true });
+    const input = dialog.getByLabel('会话名称', { exact: true });
+    const generate = dialog.getByRole('button', { name: '生成会话名称', exact: true });
+    const save = dialog.getByRole('button', { name: '保存', exact: true });
+    const original = await data(endpoint, owner);
+    result.suggestionStatuses = [];
+    async function suggest() {
+      const response = page.waitForResponse(value => new URL(value.url()).pathname === `${endpoint}/name-suggestion`
+        && value.request().method() === 'POST');
+      await generate.click();
+      result.suggestionStatuses.push((await response).status());
+    }
+    await input.fill('这段草稿应当保留');
+    await suggest();
+    await expect(dialog).toContainText('40 显示列');
+    await expect(input).toHaveValue('这段草稿应当保留');
+    expect((await data(endpoint, owner)).title).toBe(original.title);
+    await suggest();
+    await expect(input).toHaveValue('模型建议标题');
+    const edited = '用户' + 'a'.repeat(36);
+    await input.fill(edited + 'a');
+    await expect(input).toHaveValue(edited + 'a');
+    await expect(save).toBeDisabled();
+    await input.fill(edited);
+    await save.click();
+    await expect(dialog).toBeHidden();
+    await expect(row).toContainText(edited);
+    result.savedName = (await data(endpoint, owner)).title;
+    expect(result.writes).toHaveLength(1);
+  } else {
+    await exerciseManualActions();
+  }
+  expect(result.forbiddenWrites).toEqual([]); expect(result.pageErrors).toEqual([]);
+  await checkpoint('complete');
+
+  async function exerciseManualActions() {
   const sessions = [];
   for (const title of ['Quick Session Alpha', 'Quick Session Beta']) sessions.push(await data('/api/v1/sessions', owner, { title }));
+  const existingLongTitle = '已保存的会话名称'.repeat(7);
+  const existingLong = await data('/api/v1/sessions', owner, { title: existingLongTitle });
   const command = (id, ...args) => page.evaluate(({ id, args }) => globalThis.workbench.commands.executeCommand(id, ...args), { id, args });
   const thread = await data(`/api/v1/sessions/${sessions[0].session_id}/main-thread`, owner);
   await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${sessions[0].session_id}/threads/${thread.thread_id}`);
@@ -73,6 +118,19 @@ try {
   };
   const phaseWrites = phase => result.writes.filter(item => item.phase === phase);
 
+  await checkpoint('existing-long-title');
+  const longRow = page.getByTestId(`catalog-node-${JSON.stringify([owner.gateway_id, owner.workspace_id])}-${existingLong.session_id}`);
+  const longLabel = longRow.locator('.session-resource-label');
+  await expect(longLabel).toHaveText(existingLongTitle);
+  expect(await longLabel.evaluate(element => ({
+    clips: element.scrollWidth > element.clientWidth, overflow: getComputedStyle(element).textOverflow,
+  }))).toEqual({ clips: true, overflow: 'ellipsis' });
+  await longLabel.hover();
+  await expect(page.getByRole('tooltip').filter({ hasText: existingLongTitle })).toBeVisible();
+  expect((await data(`/api/v1/sessions/${existingLong.session_id}`, owner)).title).toBe(existingLongTitle);
+  expect(phaseWrites(result.phase)).toEqual([]);
+  result.existingLongTitle = true;
+
   await checkpoint('unopened-rename');
   const candidate = await search('Quick Session Beta');
   await candidate.hover(); await candidate.getByRole('button', { name: '重命名会话', exact: true }).click();
@@ -95,18 +153,20 @@ try {
   expect(policy.data.enabled).toBe(false);
   await expect(suggestName).toHaveCount(0);
   await expect(nameDialog.getByLabel('会话名称', { exact: true })).toHaveValue('Quick Session Renamed');
-  const overLimit = '中'.repeat(15) + 'a'.repeat(11);
+  const finalTitle = 'Quick Session Final'.padEnd(40, 'a');
   const titleInput = nameDialog.getByLabel('会话名称', { exact: true });
-  await titleInput.fill(overLimit);
-  await expect(titleInput).toHaveValue(overLimit);
-  await expect(nameDialog).toContainText('40 显示列');
   const saveName = nameDialog.getByRole('button', { name: '保存', exact: true });
-  await expect(saveName).toBeDisabled();
-  await titleInput.fill(overLimit.slice(0, -1));
-  await expect(saveName).toBeEnabled();
+  for (const [limit, extra] of [['中'.repeat(20), '文'], ['中'.repeat(15) + 'a'.repeat(10), 'a'], [finalTitle, 'a']]) {
+    await titleInput.fill(limit + extra);
+    await expect(titleInput).toHaveValue(limit + extra);
+    await expect(nameDialog).toContainText('40 显示列');
+    await expect(saveName).toBeDisabled();
+    await titleInput.fill(limit);
+    await expect(saveName).toBeEnabled();
+  }
   expect(suggestionRequests()).toEqual([]);
   expect(phaseWrites(result.phase)).toEqual([]);
-  await rename('Quick Session Final');
+  await rename(finalTitle);
   expect(phaseWrites(result.phase)).toHaveLength(1); result.originalMenu = true;
 
   await checkpoint('selection-cancel');
@@ -127,9 +187,9 @@ try {
   await checkpoint('delete-cancel');
   let row = await search('Quick Session Final'); await row.hover(); await row.getByRole('button', { name: '永久删除会话', exact: true }).click();
   const confirmation = page.getByRole('dialog', { name: '永久删除会话', exact: true });
-  await expect(confirmation).toBeVisible(); await expect(confirmation).toContainText('Quick Session Final');
+  await expect(confirmation).toBeVisible(); await expect(confirmation).toContainText(finalTitle);
   await confirmation.getByRole('button', { name: '取消', exact: true }).click();
-  expect(phaseWrites(result.phase)).toEqual([]); expect((await session(1)).title).toBe('Quick Session Final'); result.deleteCancel = true;
+  expect(phaseWrites(result.phase)).toEqual([]); expect((await session(1)).title).toBe(finalTitle); result.deleteCancel = true;
 
   await checkpoint('delete');
   row = await search('Quick Session Final'); await row.hover(); await row.getByRole('button', { name: '永久删除会话', exact: true }).click();
@@ -137,8 +197,7 @@ try {
   await expect.poll(async () => (await api(`/api/v1/sessions/${sessions[1].session_id}`, owner)).status).toBe(404);
   expect(phaseWrites(result.phase)).toHaveLength(1); expect(phaseWrites(result.phase)[0].body.intents[0].kind).toBe('delete_session');
   expect((await session(0)).title).toBe('Quick Session Alpha'); result.deleted = true;
-  expect(result.forbiddenWrites).toEqual([]); expect(result.pageErrors).toEqual([]);
-  await checkpoint('complete');
+  }
 } catch (cause) { failure = cause; }
 finally {
   if (failure) {

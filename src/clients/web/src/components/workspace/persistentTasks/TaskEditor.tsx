@@ -35,7 +35,7 @@ function initialConfiguration(template: TaskTemplate): PersistentTaskConfigurati
     },
     condition: conditionConfiguration(template === "script" ? "builtin.script" : template === "model" ? "builtin.model" : "builtin.always"),
     context: { type_id: "builtin.literal", version: "1", content: "", mode: "event" },
-    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "context_and_run" },
+    action: { type_id: "builtin.runtime_source", version: "1", target_uri: "", delivery_mode: "queue" },
     policies: { completion: template === "script" ? "after_delivery" : "continuous", misfire: "skip", match_mode: "each_match" },
   };
 }
@@ -114,13 +114,18 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
       <fieldset className="persistent-task-editor-target" disabled={busy}><legend>{t("tasks.editor.contentAndTarget")}</legend>
         <label>{t("tasks.editor.content")}<textarea aria-label={t("tasks.editor.content")} required value={context.content} onChange={(event) => setDraft({ ...draft, context: { ...context, content: event.target.value } })} /></label>
         <label>{t("tasks.editor.workThread")}<input aria-label={t("tasks.editor.workThread")} required value={action.target_uri} onChange={(event) => setDraft({ ...draft, action: { ...action, target_uri: event.target.value } })} /></label>
-        <label>{t("tasks.editor.action")}<select aria-label={t("tasks.editor.action")} value={action.delivery_mode} onChange={(event) => setDraft({ ...draft, action: { ...action, delivery_mode: event.target.value } })}><option value="context_and_run">{t("tasks.editor.publishAndRun")}</option><option value="context_only">{t("tasks.editor.publishOnly")}</option></select></label>
+        <label>{t("tasks.editor.action")}<select aria-label={t("tasks.editor.action")} value={action.delivery_mode} onChange={(event) => setDraft({ ...draft, action: { ...action, delivery_mode: event.target.value } })}>
+          <option value="queue">{t("tasks.editor.queue")}</option>
+          <option value="start_or_steer_turn">{t("tasks.editor.startOrSteer")}</option>
+          <option value="mailbox" disabled={context.mode === "state"}>{t("tasks.editor.mailbox")}</option>
+          <option value="context_only">{t("tasks.editor.publishOnly")}</option>
+        </select></label>
         <label>{t("tasks.editor.completion")}<select aria-label={t("tasks.editor.completion")} value={policies.completion} onChange={(event) => setDraft({ ...draft, policies: { ...policies, completion: event.target.value } })}><option value="continuous">{t("tasks.editor.continuous")}</option><option value="after_delivery">{t("tasks.editor.afterDelivery")}</option></select></label>
       </fieldset>
       <details open={template === "custom" || undefined}><summary>{t("tasks.editor.advanced")}</summary><fieldset disabled={busy}>
         <label>{t("tasks.editor.matchMode")}<select aria-label={t("tasks.editor.matchMode")} value={policies.match_mode} onChange={(event) => setDraft({ ...draft, policies: { ...policies, match_mode: event.target.value } })}><option value="each_match">{t("tasks.editor.eachMatch")}</option><option value="first_match">{t("tasks.editor.firstMatch")}</option><option value="rising_edge">{t("tasks.editor.risingEdge")}</option></select></label>
         <label>{t("tasks.editor.misfire")}<select aria-label={t("tasks.editor.misfire")} value={policies.misfire} onChange={(event) => setDraft({ ...draft, policies: { ...policies, misfire: event.target.value } })}><option value="skip">{t("tasks.editor.skip")}</option><option value="run_latest">{t("tasks.editor.runLatest")}</option><option value="catch_up">{t("tasks.editor.catchUp")}</option></select></label>
-        <label>{t("tasks.editor.contentMode")}<select aria-label={t("tasks.editor.contentMode")} value={context.mode ?? "event"} onChange={(event) => setDraft({ ...draft, context: { ...context, mode: event.target.value } })}><option value="event">{t("tasks.editor.event")}</option><option value="state">{t("tasks.editor.sourceState")}</option></select></label>
+        <label>{t("tasks.editor.contentMode")}<select aria-label={t("tasks.editor.contentMode")} value={context.mode ?? "event"} onChange={(event) => setDraft({ ...draft, context: { ...context, mode: event.target.value } })}><option value="event">{t("tasks.editor.event")}</option><option value="state" disabled={action.delivery_mode === "mailbox"}>{t("tasks.editor.sourceState")}</option></select></label>
         {condition.script ? <>
           <label>{t("tasks.editor.memory")}<input aria-label={t("tasks.editor.memory")} required type="number" min={16} value={condition.script.memory_limit_mb} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, memory_limit_mb: Number(event.target.value) } } })} /></label>
           <label>{t("tasks.editor.outputLimit")}<input aria-label={t("tasks.editor.outputLimit")} required type="number" min={1} value={condition.script.output_limit_bytes} onChange={(event) => setDraft({ ...draft, condition: { ...condition, script: { ...condition.script!, output_limit_bytes: Number(event.target.value) } } })} /></label>

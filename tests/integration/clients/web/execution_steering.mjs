@@ -33,12 +33,39 @@ try {
     : { hasTouch: index === 1 && process.env.BACKYARD_STEERING_SCENARIO === 'steering' })));
   const pages = await Promise.all(contexts.map(context => context.newPage()));
   const controlEvents = [], goalEvents = [];
+  const pendingEvents = [];
   const pendingBusiness = new Set();
+  let peerSocket, connectPeer = Promise.resolve();
+  const queuePagination = process.env.BACKYARD_STEERING_SCENARIO === 'queue-pagination';
+  const historyTurns = { 'queue-history-short': 2, 'queue-history-long': 24 }[process.env.BACKYARD_STEERING_SCENARIO];
+  let dropQueueFrame, droppedQueueFrame, peerClosedForFrame;
+  if (queuePagination || historyTurns || process.env.BACKYARD_STEERING_SCENARIO === 'mixed-queue') {
+    await pages[1].routeWebSocket('**/api/gateway/realtime', async route => {
+      await connectPeer;
+      const server = route.connectToServer();
+      if (historyTurns) server.onMessage(payload => {
+        const frame = JSON.parse(payload);
+        if (dropQueueFrame && frame.type === 'event' && frame.event === 'pending'
+          && frame.data.thread_id === dropQueueFrame.thread && frame.data.requests[0]?.message_id === dropQueueFrame.first) {
+          dropQueueFrame = undefined;
+          droppedQueueFrame = { revision: frame.data.thread_revision, bytes: Buffer.byteLength(payload), at: performance.now() };
+          result.phase = 'queue-history-reconnect';
+          peerClosedForFrame = route.close({ code: 1012 });
+          return;
+        }
+        route.send(payload);
+      });
+      peerSocket = route;
+    });
+  }
   page = pages[0];
   function observeControl(target, index) {
-    const monitor = observeRealtime(target, { data(request, frame) {
+    const monitor = observeRealtime(target, { data(request, frame, bytes) {
       if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'control') {
-        controlEvents.push({ client: index, thread: frame.data.thread_id, state: frame.data.state });
+        controlEvents.push({ phase: result.phase, client: index, thread: frame.data.thread_id, state: frame.data.state, bytes });
+      }
+      if (new URL(request.url).pathname.endsWith('/jobs/control/events') && frame.type === 'event' && frame.event === 'pending') {
+        pendingEvents.push({ phase: result.phase, client: index, thread: frame.data.thread_id, revision: frame.data.thread_revision, bytes });
       }
       if (frame.type === 'event' && ['goal_updated', 'goal_cleared'].includes(frame.data?.type)) {
         goalEvents.push({ client: index, type: frame.data.type, sessionId: frame.data.session_id,
@@ -47,6 +74,7 @@ try {
     } });
     run.addCleanup(`steer-control-observer-${index}`, monitor.dispose);
   }
+  const openTimes = [];
   for (const [index, target] of pages.entries()) {
     observeControl(target, index);
     target.on('pageerror', error => result.pageErrors.push(String(error)));
@@ -105,7 +133,8 @@ try {
   const control = `/api/v1/jobs/control?session_id=${session.session_id}&thread_id=${thread}`;
   const queuedSnapshot = () => api(`${sessionRoot}/pending-requests?thread_id=${thread}`);
   const operationPath = receipt => `${threadRoot}/message-submissions/${receipt.operation_id}`;
-  const responseAt = path => response => response.request().method() === 'POST' && new URL(response.url()).pathname === path;
+  const responseAt = (path, method = 'POST') => response =>
+    response.request().method() === method && new URL(response.url()).pathname === path;
   const messageResponse = responseAt(`${threadRoot}/messages`);
   const phase = operation_id => ({ operation_id, phase: 'model.response_frame/1' });
   const hold = async operation_id => {
@@ -117,6 +146,25 @@ try {
   const uri = `backyard://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
   const section = target => target.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
   const composer = target => section(target).locator('[data-testid="composer-input"]');
+  let historyPending;
+  if (historyTurns) {
+    result.phase = 'queue-history-fixture';
+    const send = content => api(`${threadRoot}/messages`, { operation_id: crypto.randomUUID(),
+      message: { content }, run: { delivery: 'after_execution' } });
+    await planChatCalls(session.session_id, thread, Array.from({ length: historyTurns }, (_, i) => ({
+      label: `history-${i + 1}`, text: `历史回复 ${i + 1}。`,
+    })), 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    for (let index = 1; index <= historyTurns; index++) {
+      const accepted = await send(`历史问题 ${index}。`);
+      const jobPath = `/api/v1/jobs/${accepted.job_id}`;
+      expect(accepted.job_id).toBeTruthy();
+      await expect.poll(async () => (await api(jobPath)).status, { timeout: 15_000 }).toBe('completed');
+      await expect.poll(async () => (await api(control)).state).toBe('idle');
+    }
+    await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
+    historyPending = [await send('待发消息一。'), await send('待发消息二。')];
+    expect(historyPending.map(entry => entry.job_id)).toEqual([null, null]);
+  }
   const turnFor = (target, receipt) => section(target).locator(`.chat-turn[data-turn-id="${receipt.turn_id}"]`);
   const steerBubble = (target, receipt) => turnFor(target, receipt)
     .locator(`.chat-turn-activity .chat-user-bubble[data-chat-item-id="${receipt.item_id}"]`);
@@ -138,8 +186,12 @@ try {
     // 导航树可能先于原生编辑器恢复可用，恢复后再发起本场景的打开动作。
     await waitForRestoredEditors(target);
     const workspace = target.getByTestId(`workspace-node-${JSON.stringify([result.owner.gateway_id, result.owner.workspace_id])}`);
-    await workspace.locator('..').locator(`button[data-session-id="${session.session_id}"]`).dblclick({ timeout: 30_000 });
+    const entry = workspace.locator('..').locator(`button[data-session-id="${session.session_id}"]`);
+    await expect(entry).toBeVisible();
+    const opening = performance.now();
+    await entry.dblclick({ timeout: 30_000 });
     await expect(composer(target)).toBeEnabled({ timeout: 30_000 });
+    openTimes.push(performance.now() - opening);
     await expect.poll(() => controlEvents.some(item => item.client === index && item.thread === thread))
       .toBe(true);
   }
@@ -265,6 +317,679 @@ try {
     await steerBubble(page, supplementItem).scrollIntoViewIfNeeded();
     await expect(steerBubble(page, supplementItem)).toBeInViewport();
     await page.screenshot({ path: artifact('transcript-expanded-light-narrow.png') });
+  } else if (['thread-pause', 'thread-interrupt'].includes(process.env.BACKYARD_STEERING_SCENARIO)) {
+    const interrupt = process.env.BACKYARD_STEERING_SCENARIO === 'thread-interrupt';
+    result.phase = 'thread-control-across-executions';
+    const [firstCall, nextCall, laterCall] = await planChatCalls(session.session_id, thread, [
+      { label: 'pause-before-handoff', text: '第一轮完成。' },
+      { label: 'pause-after-handoff', text: '下一轮完成。' },
+      interrupt ? { label: 'execution-after-interrupt', text: '打断后的执行正常完成。' }
+        : { label: 'execution-after-pause', text: '继续后才运行排队消息。' },
+    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    await hold(firstCall);
+    await hold(nextCall);
+    await hold(laterCall);
+    const send = section(page).getByTestId('composer-send');
+    const submit = content => api(`${threadRoot}/messages`, {
+      operation_id: crypto.randomUUID().replaceAll('-', ''), message: { content },
+      run: { mode: 'single_agent', agent_id: 'default', delivery: 'after_execution' },
+    });
+    await submit('先运行正在查看的执行。');
+    await waitFrame(firstCall);
+    const shown = await api(control);
+    expect(shown.execution_id).toBeTruthy();
+    await expect(send).toHaveAttribute('aria-label', '暂停');
+    if (interrupt) {
+      await send.click({ button: 'right' });
+      const menu = page.getByRole('menu', { name: '执行控制', exact: true });
+      await menu.getByRole('menuitem', { name: '默认设置', exact: true }).hover();
+      await menu.getByRole('menuitemcheckbox').filter({ hasText: '主按钮：打断' }).click({ delay: 120 });
+      await expect(send).toHaveAttribute('aria-label', '打断');
+    }
+    const controlRoute = url => url.pathname === '/api/v1/jobs/control' && url.searchParams.get('thread_id') === thread;
+    const intercepted = Promise.withResolvers();
+    await page.route(controlRoute, pending => {
+      if (pending.request().method() !== 'POST') return pending.fallback();
+      intercepted.resolve(pending);
+    });
+    await send.click();
+    const route = await intercepted.promise;
+    const command = route.request().postDataJSON();
+    expect(command).toEqual({ action: interrupt ? 'interrupt' : 'pause', operation_id: expect.stringMatching(/^[0-9a-f]{32}$/) });
+    const queued = await submit('后继执行已经排队。');
+    expect(queued.disposition).toBe('queued');
+    await releaseFrame(firstCall);
+    await waitFrame(nextCall);
+    const next = await api(control);
+    expect(next.execution_id).toBeTruthy();
+    expect(next.execution_id).not.toEqual(shown.execution_id);
+    const response = page.waitForResponse(responseAt('/api/v1/jobs/control'));
+    await route.continue();
+    const http = await response;
+    const receipt = await http.json();
+    expect(http.status()).toBe(200);
+    expect(receipt.request_id).toEqual(http.headers()['x-request-id']);
+    await page.unroute(controlRoute);
+    if (interrupt) {
+      expect(receipt.data.interrupt_receipt).toEqual({ operation_id: command.operation_id, execution_id: next.execution_id });
+      const job = () => api(`/api/v1/jobs/${next.job_id}`);
+      await expect.poll(async () => (await job()).status).toBe('cancelled');
+      const idleCommand = { action: 'interrupt', operation_id: crypto.randomUUID().replaceAll('-', '') };
+      expect((await api(control, idleCommand)).interrupt_receipt.execution_id).toBeNull();
+      await submit('打断后的新执行。');
+      await waitFrame(laterCall);
+      const later = await api(control);
+      expect(later.execution_id).toBeTruthy();
+      expect(await api(control, command)).toMatchObject({ execution_id: later.execution_id, interrupt_receipt: receipt.data.interrupt_receipt });
+      expect(await api(control, idleCommand)).toMatchObject({ execution_id: later.execution_id, interrupt_receipt: { execution_id: null } });
+      await releaseFrame(laterCall);
+      await expect(section(pages[1])).toContainText('打断后的执行正常完成。');
+    } else {
+      expect(receipt.data).toMatchObject({ execution_id: next.execution_id, advancement_paused: true });
+      const remoteSend = section(pages[1]).getByTestId('composer-send');
+      await expect(remoteSend).toHaveAttribute('aria-label', '正在暂停，等待当前步骤结束');
+      const following = await submit('暂停后继续排队。');
+      expect(following.disposition).toBe('queued');
+      await releaseFrame(nextCall);
+      await expect(remoteSend).toHaveAttribute('aria-label', '继续', { timeout: 30_000 });
+      const paused = await api(control);
+      expect(paused).toMatchObject({ advancement_paused: true, state: 'paused' });
+      const receiptPath = `${threadRoot}/message-submissions/${following.operation_id}`;
+      expect((await api(receiptPath)).accepted).toMatchObject({ disposition: 'queued', execution_id: null });
+      for (const [name, scheme] of [['Dark Modern', 'vs-dark'], ['Light Modern', 'vs']]) {
+        await selectTheme(name, scheme);
+        await writeFile(artifact(`thread-pause-contrast-${scheme}.log`), execFileSync('bun', [
+          'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+          '--selector', '.backyard-react-surface >> .composer-actions',
+        ], { timeout: 25_000, encoding: 'utf8' }));
+      }
+      const beforeResume = await api(control);
+      await api(control, { action: 'resume', expected_execution_id: beforeResume.execution_id });
+      await waitFrame(laterCall);
+      expect(await api(control, command)).toMatchObject({ advancement_paused: false });
+      await releaseFrame(laterCall);
+      await expect(section(page)).toContainText('继续后才运行排队消息。');
+      await expect.poll(async () => (await api(control)).state).toBe('idle');
+      const idle = await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
+      expect(idle).toMatchObject({ execution_id: null, advancement_paused: true });
+    }
+    result.threadControl = { operation_id: command.operation_id, request_id: receipt.request_id,
+      shown_execution_id: shown.execution_id, selected_execution_id: next.execution_id };
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'task-mailbox') {
+    result.phase = 'task-mailbox';
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.persistentTasks.focus'));
+    const panel = page.locator('.native-workspace-persistent-tasks');
+    await panel.getByRole('button', { name: '新建任务' }).click();
+    await panel.getByRole('button', { name: '自定义', exact: true }).click();
+    const editor = panel.locator('.persistent-task-editor');
+    const action = editor.getByLabel('动作', { exact: true });
+    const contentMode = editor.getByLabel('内容模式');
+    await expect(action).toHaveValue('queue');
+    expect(await action.locator('option').evaluateAll(options => options.map(option => option.value)))
+      .toEqual(['queue', 'start_or_steer_turn', 'mailbox', 'context_only']);
+    await editor.getByRole('textbox', { name: '任务名称' }).fill('任务邮箱联调');
+    await editor.getByRole('textbox', { name: '提示内容' }).fill('这条事件只通过邮箱收件。');
+    await editor.getByRole('textbox', { name: '任务执行线程链接' }).fill(uri);
+    await expect(contentMode).toBeVisible();
+    await contentMode.selectOption('state');
+    await expect(action.locator('option[value=mailbox]')).toHaveAttribute('disabled', '');
+    await contentMode.selectOption('event');
+    await action.selectOption('mailbox');
+    await expect(contentMode.locator('option[value=state]')).toHaveAttribute('disabled', '');
+    await editor.getByLabel('结束策略').selectOption('after_delivery');
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.set('theme-contrast-probe', 'task-mailbox');
+      history.replaceState(history.state, '', url);
+    });
+    for (const [theme, name, scheme] of [['dark', 'Dark Modern', 'vs-dark'], ['light', 'Light Modern', 'vs']]) {
+      await selectTheme(name, scheme);
+      await writeFile(artifact(`task-mailbox-contrast-${theme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector',
+        '.backyard-react-surface >> .native-workspace-persistent-tasks .persistent-task-editor',
+      ], { timeout: 30_000, encoding: 'utf8' }));
+      await page.screenshot({ path: artifact(`task-mailbox-${theme}.png`) });
+    }
+    await page.setViewportSize({ width: 720, height: 900 });
+    await expect(action).toBeVisible();
+    await action.focus();
+    await expect(action).toBeFocused();
+    await page.screenshot({ path: artifact('task-mailbox-narrow.png') });
+    const taskRoot = '/api/v1/persistent-tasks';
+    const saved = page.waitForResponse(responseAt(taskRoot));
+    await editor.getByRole('button', { name: '保存任务' }).click();
+    const createdResponse = await saved;
+    expect(createdResponse.ok()).toBe(true);
+    const { data: task } = await createdResponse.json();
+    expect(task.configuration.action.delivery_mode).toBe('mailbox');
+    const checks = `${taskRoot}/${task.task_id}/checks`;
+    const checked = page.waitForResponse(responseAt(checks));
+    await page.getByRole('button', { name: '立即检查并按条件执行' }).click();
+    const runResponse = await checked;
+    expect(runResponse.ok()).toBe(true);
+    const { data: check } = await runResponse.json();
+    await expect(page.getByText('已交付到 Thread 邮箱', { exact: true })).toBeVisible();
+    const runPath = `${taskRoot}/${task.task_id}/runs/${check.run_id}`;
+    const opened = page.waitForResponse(responseAt(runPath, 'GET'));
+    await panel.getByRole('button', { name: '查看运行详情' }).click();
+    const runDetail = await opened;
+    expect(runDetail.ok()).toBe(true);
+    const { data: { run: receipt, input_receipt: inputReceipt } } = await runDetail.json();
+    expect(receipt.delivery).toMatchObject({ state: 'mailbox_received', mailbox_message_id: check.run_id, job_id: null });
+    expect(inputReceipt).toBeNull();
+    const detail = panel.getByRole('region', { name: `运行详情 ${check.run_id}` });
+    await expect(detail.getByText('已交付到 Thread 邮箱')).toBeVisible();
+    await expect(detail.getByText(/请求派发：|工作执行：/)).toHaveCount(0);
+    expect((await queuedSnapshot()).requests).toEqual([]);
+    expect((await api(control)).state).toBe('idle');
+    result.taskMailbox = { task_id: task.task_id, run_id: check.run_id, delivery: receipt.delivery };
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'task-model-edit') {
+    result.phase = 'task-model-edit';
+    const taskName = '由模型创建的定时任务';
+    const taskRoot = '/api/v1/persistent-tasks';
+    const configuration = {
+      name: taskName, trigger: { type_id: 'builtin.interval', version: '1', interval_seconds: 3600, timezone: 'UTC' },
+      condition: { type_id: 'builtin.always', version: '1' },
+      context: { type_id: 'builtin.literal', version: '1', content: '按时检查工作区。', mode: 'event' },
+      action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'queue' },
+      policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
+    };
+    const tool = (id, args) => ({ id, name: 'manage_task', arguments: { kind: 'persistent_task', ...args } });
+    const callOptions = ['big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions'];
+    const send = async content => {
+      const accepted = await api(`${threadRoot}/messages`, { operation_id: crypto.randomUUID(),
+        message: { content }, run: { delivery: 'after_execution' } });
+      expect(accepted.job_id).toBeTruthy();
+      await expect.poll(async () => (await api(`/api/v1/jobs/${accepted.job_id}`)).status, { timeout: 30_000 }).toBe('completed');
+    };
+    await planChatCalls(session.session_id, thread, [
+      { label: 'task-create', calls: [tool('create-model-task', { action: 'create', configuration })] },
+      { label: 'task-created', text: '定时任务已创建。' },
+    ], ...callOptions);
+    await send('创建一个每小时检查工作区的任务。');
+    await expect(section(page)).toContainText('定时任务已创建。');
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.persistentTasks.focus'));
+    const panel = page.locator('.native-workspace-persistent-tasks');
+    await panel.getByRole('button', { name: taskName, exact: true }).click();
+    const { items } = await api(taskRoot);
+    const original = items.find(item => item.configuration?.name === taskName);
+    expect(original.configuration.action.delivery_mode).toBe('queue');
+    const task = `${taskRoot}/${original.task_id}`;
+    await panel.getByRole('button', { name: '编辑任务' }).click();
+    const editor = panel.locator('.persistent-task-editor');
+    await expect(editor.getByLabel('触发方式')).toHaveValue('builtin.interval');
+    await expect(editor.getByLabel('间隔（秒）')).toHaveValue('3600');
+    await editor.getByLabel('启用附加条件').check();
+    await editor.getByLabel('程序', { exact: true }).fill('node');
+    await editor.getByLabel('动作', { exact: true }).selectOption('start_or_steer_turn');
+    const saved = page.waitForResponse(responseAt(task, 'PUT'));
+    await editor.getByRole('button', { name: '保存任务' }).click();
+    const response = await saved;
+    expect(response.ok()).toBe(true);
+    const updated = await api(task);
+    expect(updated.task_id).toBe(original.task_id);
+    expect(updated.configuration.trigger).toEqual(original.configuration.trigger);
+    expect(updated.next_run_at).toBe(original.next_run_at);
+    expect(updated.configuration.condition).toMatchObject({ type_id: 'builtin.script', script: { command: ['node'] } });
+    expect(updated.configuration.action.delivery_mode).toBe('start_or_steer_turn');
+    await panel.getByRole('button', { name: '编辑任务' }).click();
+    await expect(editor.getByLabel('动作', { exact: true })).toHaveValue('start_or_steer_turn');
+    await expect(editor.getByLabel('程序', { exact: true })).toHaveValue('node');
+    const advanced = editor.locator('details').filter({ hasText: '高级配置' });
+    if (await advanced.getAttribute('open') === null) await advanced.locator('summary').click();
+    await expect(editor.getByLabel('内存上限（MiB）')).toHaveValue(String(updated.configuration.condition.script.memory_limit_mb));
+    await editor.getByRole('button', { name: '取消编辑' }).click();
+    const [, read] = await planChatCalls(session.session_id, thread, [
+      { label: 'task-read', calls: [tool('read-model-task', { action: 'get', task_id: updated.task_id })] },
+      { label: 'task-confirmed', text: '已读取任务的最新设置。' },
+    ], ...callOptions);
+    await send('读取刚才的任务设置。');
+    await expect(section(page)).toContainText('已读取任务的最新设置。');
+    const toolResult = (await modelRequest(read)).messages.find(message => message.tool_call_id === 'read-model-task');
+    expect(toolResult?.content).toContain('start_or_steer_turn');
+    expect(toolResult?.content).toContain('builtin.script');
+    result.taskModelEdit = { task_id: updated.task_id, initialRevision: original.revision,
+      revision: updated.revision, requestId: response.headers()['x-request-id'], trigger: updated.configuration.trigger };
+  } else if (historyTurns) {
+    const queueRows = target => section(target).locator('.chat-pending-composer-item');
+    const ids = target => queueRows(target).evaluateAll(rows => rows.map(row => row.dataset.messageId));
+    const original = historyPending.map(entry => entry.message_id);
+    const reordered = [...original].reverse();
+    result.phase = 'queue-history-observe';
+    for (const target of pages) {
+      await section(target).locator('[data-status-section="queue"]').click();
+      await expect.poll(() => ids(target)).toEqual(original);
+      await expect(section(target)).toContainText(`历史回复 ${historyTurns}。`);
+    }
+    await expect.poll(() => pendingBusiness.size).toBe(0);
+    const disconnected = peerSocket;
+    dropQueueFrame = { thread, first: reordered[0] };
+    const orderResponse = page.waitForResponse(responseAt(`${threadRoot}/pending-requests/order`, 'PUT'));
+    await queueRows(page).nth(1).locator('.chat-pending-drag-handle').press('Alt+ArrowUp');
+    const order = await orderResponse;
+    expect(order.ok()).toBe(true);
+    const { data: ordered } = await order.json();
+    await expect.poll(() => ids(page)).toEqual(reordered);
+    await expect.poll(() => droppedQueueFrame?.revision).toBe(ordered.thread_revision);
+    await peerClosedForFrame;
+    await expect.poll(() => ids(pages[1])).toEqual(reordered);
+    const recoveryMs = performance.now() - droppedQueueFrame.at;
+    expect(peerSocket).not.toBe(disconnected);
+    const reads = result.httpRequests.filter(entry => entry.phase === result.phase && entry.client === 1);
+    expect(reads.filter(entry => entry.path.endsWith('/history'))).toEqual([]);
+    expect(reads.filter(entry => entry.path.endsWith('/pending-requests')).length).toBeLessThanOrEqual(1);
+    const frames = pendingEvents.filter(entry => entry.phase === result.phase && entry.client === 1 && entry.thread === thread);
+    expect(frames.some(frame => frame.revision === ordered.thread_revision)).toBe(true);
+    expect(Math.max(...frames.map(frame => frame.bytes))).toBeLessThanOrEqual(512 * 1024);
+    result.phase = 'queue-history-warm-open';
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+    await expect(composer(page)).toHaveCount(0);
+    const entry = page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`);
+    await expect(entry).toBeVisible();
+    // 可输入早于历史终态装载，活动提醒首读属于本次打开。
+    const warmActivity = page.waitForResponse(responseAt(`${threadRoot}/status-notices/activities`, 'GET'));
+    const opening = performance.now();
+    await entry.dblclick();
+    await expect(composer(page)).toBeEnabled({ timeout: 5_000 });
+    const warmMs = performance.now() - opening;
+    await expect(section(page)).toContainText(`历史回复 ${historyTurns}。`);
+    expect((await warmActivity).ok()).toBe(true);
+    await expect.poll(() => pendingBusiness.size).toBe(0);
+    const warmReads = result.httpRequests.filter(entry => entry.phase === result.phase);
+    result.queueHistory = { historyTurns, original, reordered, coldMs: openTimes, warmMs, recoveryMs, reads, frames,
+      warmReads, droppedQueueFrame, requestId: order.headers()['x-request-id'] };
+    expect(Math.max(...openTimes)).toBeLessThanOrEqual(3000);
+    expect(warmMs).toBeLessThanOrEqual(2000);
+    result.phase = 'queue-history-idle';
+    await new Promise(resolve => setTimeout(resolve, 2200));
+    expect(result.httpRequests.filter(request => request.phase === result.phase)).toEqual([]);
+  } else if (queuePagination) {
+    result.phase = 'queue-pagination';
+    await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
+    const acceptedIds = [];
+    for (let index = 0; index < 35; index++) {
+      const input = await api(`${threadRoot}/messages`, { operation_id: crypto.randomUUID(),
+        message: { content: `待发第 ${index + 1} 条` }, run: { delivery: 'after_execution' } });
+      expect(input.job_id).toBeNull();
+      acceptedIds.push(input.message_id);
+    }
+    const queueTrigger = target => section(target).locator('[data-status-section="queue"]');
+    const rows = target => section(target).locator('.chat-pending-composer-item');
+    const ids = target => rows(target).evaluateAll(items => items.map(item => item.dataset.messageId));
+    const loadMore = target => section(target).getByRole('button', { name: '加载更多排队消息', exact: true });
+    for (const target of pages) {
+      await expect(queueTrigger(target)).toHaveAttribute('aria-expanded', 'false');
+      await queueTrigger(target).click();
+      await expect.poll(() => ids(target)).toEqual(acceptedIds.slice(0, 32));
+      await loadMore(target).click();
+      await expect.poll(() => ids(target)).toEqual(acceptedIds);
+    }
+    result.phase = 'queue-pagination-reconnect';
+    let releasePeer;
+    connectPeer = new Promise(resolve => { releasePeer = resolve; });
+    run.addCleanup('release-paginated-queue-peer', () => releasePeer());
+    const disconnected = peerSocket;
+    await disconnected.close({ code: 1012 });
+    const reordered = page.waitForResponse(responseAt(`${threadRoot}/pending-requests/order`, 'PUT'));
+    await rows(page).nth(32).locator('.chat-pending-drag-handle').press('Alt+ArrowUp');
+    const response = await reordered;
+    expect(response.ok()).toBe(true);
+    const expected = [...acceptedIds];
+    [expected[31], expected[32]] = [expected[32], expected[31]];
+    const reconnectAt = performance.now();
+    releasePeer();
+    await expect.poll(() => ids(pages[1])).toEqual(expected.slice(0, 32));
+    const recoveryMs = performance.now() - reconnectAt;
+    expect(peerSocket).not.toBe(disconnected);
+    const recoveryReads = result.httpRequests.filter(entry =>
+      entry.phase === 'queue-pagination-reconnect' && entry.client === 1 && entry.method === 'GET');
+    expect(recoveryReads.filter(entry => entry.path.endsWith('/history'))).toEqual([]);
+    expect(recoveryReads.filter(entry => entry.path.endsWith('/pending-requests')).length).toBeLessThanOrEqual(1);
+    const recoveredFrames = controlEvents.filter(entry =>
+      entry.phase === 'queue-pagination-reconnect' && entry.client === 1 && entry.thread === thread);
+    expect(recoveredFrames.length).toBeGreaterThan(0);
+    expect(Math.max(...recoveredFrames.map(entry => entry.bytes))).toBeLessThanOrEqual(512 * 1024);
+    result.phase = 'queue-pagination-continued';
+    for (const target of pages) {
+      await expect.poll(() => ids(target)).toEqual(expected.slice(0, 32));
+      await loadMore(target).click();
+      await expect.poll(() => ids(target)).toEqual(expected);
+      await expect(loadMore(target)).toHaveCount(0);
+    }
+    result.queuePagination = { total: expected.length, before: acceptedIds, after: expected,
+      requestId: response.headers()['x-request-id'], recoveryMs, recoveryReads,
+      recoveryFrameBytes: recoveredFrames.map(entry => entry.bytes) };
+    for (const [theme, name, scheme] of [['dark', 'Dark Modern', 'vs-dark'], ['light', 'Light Modern', 'vs']]) {
+      await selectTheme(name, scheme);
+      await expect(rows(page)).toHaveCount(35);
+      await writeFile(artifact(`queue-pagination-contrast-${theme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+        '--selector', '.backyard-react-surface >> .chat-pending-composer-item',
+      ], { timeout: 30_000, encoding: 'utf8' }));
+    }
+    result.phase = 'queue-pagination-warm-open';
+    await page.evaluate(() => globalThis.workbench.commands.executeCommand('workbench.action.closeActiveEditor'));
+    await expect(composer(page)).toHaveCount(0);
+    const entry = page.locator(`.native-session-navigation button[data-session-id="${session.session_id}"]`);
+    await expect(entry).toBeVisible();
+    const reopening = performance.now();
+    await entry.dblclick();
+    await expect(composer(page)).toBeEnabled({ timeout: 5_000 });
+    const warmMs = performance.now() - reopening;
+    result.queuePagination.open = { coldMs: openTimes, warmMs };
+    expect(Math.max(...openTimes)).toBeLessThanOrEqual(3000);
+    expect(warmMs).toBeLessThanOrEqual(2000);
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'mixed-queue') {
+    result.phase = 'mixed-queue';
+    const [active, user] = await planChatCalls(session.session_id, thread, [
+      { label: 'held', text: '当前模型请求完成。' },
+      { label: 'user-next', text: '处理排队用户输入。' },
+    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    for (const call of [active, user]) await hold(call);
+    const submit = content => api(`${threadRoot}/messages`, {
+      operation_id: crypto.randomUUID(), message: { content }, run: { delivery: 'after_execution' },
+    });
+    const opened = await submit('暂时保留这一轮的执行槽');
+    await waitFrame(active);
+    const tasks = '/api/v1/persistent-tasks';
+    const taskText = '只在状态栏预览的排队任务';
+    const task = await api(tasks, {
+      enabled: true, idempotency_key: 'mixed-queue-task',
+      configuration: {
+        name: '混合队列任务', trigger: { type_id: 'builtin.manual', version: '1' },
+        condition: { type_id: 'builtin.always', version: '1' },
+        context: { type_id: 'builtin.literal', version: '1', content: taskText, mode: 'event' },
+        action: { type_id: 'builtin.runtime_source', version: '1', target_uri: uri, delivery_mode: 'queue' },
+        policies: { completion: 'continuous', misfire: 'skip', match_mode: 'each_match' },
+      },
+    });
+    await api(`${tasks}/${task.task_id}/checks`, {
+      expected_revision: task.revision, idempotency_key: 'mixed-queue-check', check_only: false,
+    });
+    const trigger = target => section(target).locator('[data-status-section="queue"]');
+    await expect.poll(async () => (await queuedSnapshot()).requests.map(item => item.task_trigger)).toEqual(['persistent_task']);
+    for (const target of pages) await expect(trigger(target)).toHaveCount(0);
+    const received = page.waitForResponse(messageResponse);
+    await composer(page).fill('状态栏中的用户队列消息');
+    await composer(page).press('Enter');
+    const firstUser = (await (await received).json()).data;
+    expect(firstUser.disposition).toBe('queued');
+    await expect(trigger(page)).toHaveAttribute('aria-expanded', 'true');
+    await expect(trigger(pages[1])).toHaveAttribute('aria-expanded', 'false');
+    await trigger(pages[1]).click();
+    const snapshot = await queuedSnapshot();
+    const source = snapshot.requests.find(item => item.task_trigger === 'persistent_task');
+    expect(snapshot.requests).toHaveLength(2);
+    expect(source).toMatchObject({ job_id: null, reorderable: true, withdrawable: true, editable: false, steerable: true });
+    expect(snapshot.requests.find(item => item.message_id === firstUser.message_id))
+      .toMatchObject({ withdrawable: true, editable: true, steerable: true });
+    expect((await api(control)).execution_id).toBe(opened.execution_id);
+    for (const target of pages) {
+      const rows = section(target).locator('.chat-pending-composer-item');
+      await expect(rows).toHaveCount(2);
+      expect(await rows.evaluateAll(items => items.map(item => item.dataset.messageId)))
+        .toEqual(snapshot.requests.map(item => item.message_id));
+      const internal = section(target).locator(`.chat-pending-composer-item[data-message-id="${source.message_id}"]`);
+      await expect(internal).toContainText(source.content || '持久任务触发');
+      await expect(internal.locator('.chat-pending-drag-handle')).toHaveCount(1);
+      await expect(section(target).locator('.chat-turn').filter({ hasText: taskText })).toHaveCount(0);
+    }
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.set('theme-contrast-probe', 'mixed-queue');
+      history.replaceState(history.state, '', url);
+    });
+    for (const [theme, name, scheme] of [['dark', 'Dark Modern', 'vs-dark'], ['light', 'Light Modern', 'vs']]) {
+      await selectTheme(name, scheme);
+      await expect(section(page).locator('.chat-pending-composer-item')).toHaveCount(2);
+      await writeFile(artifact(`mixed-queue-contrast-${theme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+        '--selector', '.backyard-react-surface >> .chat-pending-composer-item',
+      ], { timeout: 30_000, encoding: 'utf8' }));
+    }
+    await page.setViewportSize({ width: 650, height: 900 });
+    await expect(section(page).locator('.chat-pending-composer-item')).toHaveCount(2);
+    await page.screenshot({ path: artifact('mixed-queue-light-narrow.png') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const removed = await submit('打开菜单前的第二条用户消息');
+    const visibleQueueIds = target => section(target).locator('.chat-pending-composer-item')
+      .evaluateAll(items => items.map(item => item.dataset.messageId));
+    for (const target of pages)
+      await expect.poll(() => visibleQueueIds(target)).toEqual([firstUser.message_id, removed.message_id, source.message_id]);
+
+    result.phase = 'mixed-queue-reconnect';
+    let reconnect;
+    connectPeer = new Promise(resolve => { reconnect = resolve; });
+    run.addCleanup('release-mixed-queue-peer', () => reconnect());
+    const oldPeerSocket = peerSocket;
+    const startedAt = performance.now();
+    await oldPeerSocket.close({ code: 1012 });
+    const secondInput = section(page).locator(`.chat-pending-composer-item[data-message-id="${removed.message_id}"]`);
+    const reordered = page.waitForResponse(responseAt(`${threadRoot}/pending-requests/order`, 'PUT'));
+    await secondInput.locator('.chat-pending-drag-handle').press('Alt+ArrowUp');
+    const orderResponse = await reordered;
+    expect(orderResponse.ok()).toBe(true);
+    const reorderedSnapshot = (await orderResponse.json()).data;
+    const expectedOrder = [removed.message_id, firstUser.message_id, source.message_id];
+    expect(reorderedSnapshot.requests.map(item => item.message_id)).toEqual(expectedOrder);
+    await expect.poll(() => visibleQueueIds(page)).toEqual(expectedOrder);
+    const reconnectAt = performance.now();
+    reconnect();
+    await expect.poll(() => visibleQueueIds(pages[1])).toEqual(expectedOrder);
+    expect(peerSocket).not.toBe(oldPeerSocket);
+    const peerReads = result.httpRequests.filter(item =>
+      item.phase === 'mixed-queue-reconnect' && item.client === 1 && item.method === 'GET');
+    expect(peerReads.filter(item => item.path.endsWith('/history'))).toEqual([]);
+    expect(peerReads.filter(item => item.path.endsWith('/pending-requests')).length).toBeLessThanOrEqual(1);
+    result.mixedQueueRecovery = { order: expectedOrder, requestId: orderResponse.headers()['x-request-id'],
+      disconnectedMs: reconnectAt - startedAt, recoveryMs: performance.now() - reconnectAt, peerReads };
+
+    result.phase = 'mixed-queue-steer';
+    const steeringPath = `${threadRoot}/pending-requests/${removed.message_id}/steer`;
+    const steered = pages[1].waitForResponse(responseAt(steeringPath));
+    await section(pages[1]).locator(`.chat-pending-composer-item[data-message-id="${removed.message_id}"]`)
+      .getByRole('button', { name: '引导', exact: true }).click();
+    const steeringResponse = await steered;
+    expect(steeringResponse.ok()).toBe(true);
+    const steeringReceipt = (await steeringResponse.json()).data;
+    expect(steeringReceipt).toMatchObject({ message_id: removed.message_id, operation_id: removed.operation_id,
+      disposition: 'pending_steering', job_id: null });
+    for (const target of pages)
+      await expect(section(target).locator(`.chat-pending-composer-item[data-message-id="${removed.message_id}"]`)
+        .getByLabel('引导待采用')).toBeVisible();
+    result.mixedQueueSteering = { ...steeringReceipt, requestId: steeringResponse.headers()['x-request-id'] };
+
+    result.phase = 'mixed-queue-withdrawal';
+    await trigger(page).click({ button: 'right' });
+    const batch = page.getByRole('menuitem', { name: '撤回全部排队消息', exact: true });
+    await expect(batch).toBeVisible();
+    const arrival = '另一个窗口在菜单打开后发送的消息';
+    await composer(pages[1]).fill(arrival);
+    await composer(pages[1]).press('Enter');
+    await expect.poll(async () => (await queuedSnapshot()).requests.length).toBe(4);
+    await batch.click();
+    await expect.poll(async () => (await queuedSnapshot()).requests.map(item => item.content))
+      .toEqual([arrival]);
+    for (const messageId of expectedOrder)
+      await expect(section(pages[1]).locator(`.chat-pending-composer-item[data-message-id="${messageId}"]`)).toHaveCount(0);
+    await contexts[1].close();
+    await releaseFrame(active);
+    await waitFrame(user);
+    expect((await modelRequest(user)).messages.at(-1).content).toBe(arrival);
+    await releaseFrame(user);
+    await expect(trigger(page)).toHaveCount(0);
+    result.mixedQueue = snapshot.requests.map(({ message_id, task_trigger, position }) => ({ message_id, task_trigger, position }));
+    result.mixedQueueWithdrawal = { removed: [firstUser.message_id, removed.message_id, source.message_id], keptBody: arrival };
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'waiting-attachments') {
+    result.phase = 'waiting-attachments';
+    const [current, plain, attached] = await planChatCalls(session.session_id, thread, [
+      { label: 'current', text: '本轮已完成。' },
+      { label: 'plain', text: '先处理已被后端接收的普通消息。' },
+      { label: 'attached', text: '已收到这份附件。' },
+    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    await hold(current);
+    await hold(attached);
+    await api(`${threadRoot}/messages`, {
+      operation_id: crypto.randomUUID(), message: { content: '保留当前执行槽' }, run: { delivery: 'after_execution' },
+    });
+    await waitFrame(current);
+    let releaseUpload, reachedCompletion;
+    const completing = new Promise(resolve => { reachedCompletion = resolve; });
+    const finishUpload = new Promise(resolve => { releaseUpload = resolve; });
+    run.addCleanup('release-attachment-upload', () => releaseUpload());
+    await page.route(/\/workspace\/files\/transfers\/op_[^/]+\/complete$/, async route => {
+      reachedCompletion();
+      await finishUpload;
+      await route.abort();
+    }, { times: 1 });
+    const authoritativeText = '上传期间先入队的普通消息';
+    const attachmentText = '等待上传的本机消息';
+    await section(page).locator('input.composer-file-input').setInputFiles({
+      name: '等候上传.txt', mimeType: 'text/plain', buffer: Buffer.from('attachment-waiting-body'),
+    });
+    await completing;
+    await composer(page).fill(attachmentText);
+    await composer(page).press('Control+Enter');
+    await expect(composer(page)).toHaveValue(attachmentText);
+    expect((await queuedSnapshot()).requests).toEqual([]);
+    await composer(page).press('Enter');
+    const localRow = section(page).getByRole('listitem').filter({ hasText: attachmentText });
+    await expect(localRow).toBeVisible();
+    await expect(composer(page)).toHaveValue('');
+    const operationId = await localRow.getAttribute('data-operation-id');
+    expect(operationId).toMatch(/^op_/);
+    expect((await queuedSnapshot()).requests).toEqual([]);
+    await expect(section(pages[1]).getByText(attachmentText, { exact: true })).toHaveCount(0);
+
+    const plainResponse = page.waitForResponse(messageResponse);
+    await composer(page).fill(authoritativeText);
+    await composer(page).press('Enter');
+    expect((await (await plainResponse).json()).data.disposition).toBe('queued');
+    await expect(section(page).locator('.chat-pending-composer-item')).toHaveCount(2);
+    await expect(section(page).locator('.chat-pending-composer-item').first()).toContainText(authoritativeText);
+    const otherQueue = section(pages[1]).locator('[data-status-section="queue"]');
+    await expect(otherQueue).toHaveAttribute('aria-expanded', 'false');
+    await otherQueue.click();
+    await expect(section(pages[1]).locator('.chat-pending-composer-item')).toHaveCount(1);
+    for (const [theme, name, scheme] of [['dark', 'Dark Modern', 'vs-dark'], ['light', 'Light Modern', 'vs']]) {
+      await selectTheme(name, scheme);
+      await expect(localRow).toBeVisible();
+      await writeFile(artifact(`waiting-attachments-contrast-${theme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector',
+        '.backyard-react-surface >> .chat-pending-composer-item',
+      ], { timeout: 30_000, encoding: 'utf8' }));
+    }
+    await page.setViewportSize({ width: 650, height: 850 });
+    await page.screenshot({ path: artifact('waiting-attachments-light-narrow.png') });
+    const messageURL = new RegExp(`${threadRoot}/messages$`);
+    let submissionRequests = 0;
+    let finishSubmission;
+    const submission = new Promise(resolve => { finishSubmission = resolve; });
+    await page.route(messageURL, async route => {
+      const request = route.request().postDataJSON();
+      if (request.operation_id !== operationId) { await route.continue(); return; }
+      submissionRequests += 1;
+      const response = await route.fetch();
+      finishSubmission({ request, response: await response.json() });
+      await route.abort();
+    });
+    releaseUpload();
+    await localRow.getByRole('button', { name: '重新上传附件', exact: true }).click({ timeout: 20_000 });
+    const { request, response } = await submission;
+    expect(response.data.disposition).toBe('queued');
+    expect(request.message.attachments).toHaveLength(1);
+    expect(request.message.attachments[0].directory_uri).toMatch(/^backyard:/);
+    expect(request.message.attachments[0].data_url).toBeUndefined();
+    await expect(section(pages[1]).locator('.chat-pending-composer-item')).toHaveCount(2);
+    const snapshot = await queuedSnapshot();
+    expect(snapshot.requests.map(item => item.content)).toEqual([authoritativeText, attachmentText]);
+    await expect.poll(async () => (await api(operationPath({ operation_id: operationId }))).accepted.disposition).toBe('queued');
+    await expect(section(page).locator(`.chat-pending-composer-item[data-message-id="${response.data.message_id}"]`)).toHaveCount(1);
+    expect(submissionRequests).toBe(1);
+    await page.unroute(messageURL);
+    await releaseFrame(current);
+    await waitFrame(attached);
+    expect((await modelRequest(plain)).messages.at(-1).content).toContain(authoritativeText);
+    await releaseFrame(attached);
+    result.waitingAttachments = { operationId, submissionRequests, retriedUpload: true, lostBrowserResponse: true, attachment: request.message.attachments[0],
+      order: snapshot.requests.map(item => item.message_id) };
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'waiting-attachments-recovery') {
+    result.phase = 'waiting-attachments-recovery';
+    let reachedCompletion, abortUpload;
+    const completing = new Promise(resolve => { reachedCompletion = resolve; });
+    const finish = new Promise(resolve => { abortUpload = resolve; });
+    run.addCleanup('abort-waiting-attachment-upload', () => abortUpload());
+    await page.route(/\/workspace\/files\/transfers\/op_[^/]+\/complete$/, async route => {
+      reachedCompletion();
+      await finish;
+      await route.abort();
+    }, { times: 1 });
+    const text = '刷新后保留的附件等待消息';
+    const rowFor = operationId => section(page).locator(`.composer-submission-row[data-operation-id="${operationId}"]`);
+    await section(page).locator('input.composer-file-input').setInputFiles({
+      name: '刷新时缺少.txt', mimeType: 'text/plain', buffer: Buffer.from('local-attachment-source'),
+    });
+    await completing;
+    await composer(page).fill(text);
+    await composer(page).press('Enter');
+    const first = section(page).locator('.composer-submission-row').filter({ hasText: text });
+    await expect(first).toBeVisible();
+    const original = await first.getAttribute('data-operation-id');
+    abortUpload();
+    await expect(first.getByRole('button', { name: '重新上传附件', exact: true })).toBeVisible();
+    // 只注入本机源文件已丢失。等待身份、回执、草稿和服务端传输保持真实。
+    await page.evaluate(operationId => new Promise((resolve, reject) => {
+      const open = indexedDB.open('backyard-browser-views');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const transaction = db.transaction('views', 'readwrite');
+        let changed = false;
+        const scan = transaction.objectStore('views').openCursor();
+        scan.onsuccess = () => {
+          const cursor = scan.result;
+          if (!cursor) return;
+          const entry = typeof cursor.key === 'string' && cursor.key.startsWith('composer-inputs:')
+            && cursor.value.entries.find(item => item.operationId === operationId);
+          if (entry) {
+            delete entry.attachments[0].transfer.source;
+            cursor.update(cursor.value);
+            changed = true;
+          } else cursor.continue();
+        };
+        transaction.onabort = () => { db.close(); reject(transaction.error); };
+        transaction.oncomplete = () => {
+          db.close();
+          if (changed) resolve();
+          else reject(new Error('原附件等待项不存在'));
+        };
+      };
+    }), original);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await waitForRestoredEditors(page);
+    await page.locator(`button[data-session-id="${session.session_id}"]`).dblclick({ timeout: 30_000 });
+    await expect(composer(page)).toBeEnabled({ timeout: 30_000 });
+    const details = section(page).locator('[data-status-section="queue"]');
+    await expect(details).toBeVisible();
+    if (await details.getAttribute('aria-expanded') === 'false') await details.click();
+    const restored = rowFor(original);
+    await expect(restored).toContainText('取回消息后重新选择缺失的文件');
+    await expect(restored.getByRole('button', { name: '重新上传附件', exact: true })).toHaveCount(0);
+    await restored.getByRole('button', { name: '编辑消息', exact: true }).click();
+    await expect(composer(page)).toHaveValue(text);
+    await expect(restored).toHaveCount(0);
+    await composer(page).press('Enter');
+    const waitingAgain = section(page).locator('.composer-submission-row').filter({ hasText: text });
+    await expect(waitingAgain).toBeVisible();
+    const withdrawn = await waitingAgain.getAttribute('data-operation-id');
+    expect(withdrawn).not.toBe(original);
+    await waitingAgain.getByRole('button', { name: '撤回排队消息', exact: true }).click();
+    await expect(waitingAgain).toHaveCount(0);
+    expect((await queuedSnapshot()).requests).toEqual([]);
+    for (const operation_id of [original, withdrawn]) {
+      expect(await api(operationPath({ operation_id }))).toMatchObject({ status: 'unknown', accepted: null });
+    }
+    result.waitingAttachmentsRecovery = { original, withdrawn, reloadedMissingFile: true };
   } else if (goalControl) {
     await (async () => {
       result.phase = 'composer-defaults';
@@ -478,7 +1203,7 @@ try {
         expect(accepted).toEqual({ ...settledSteer, revision: accepted.revision });
       });
       result.phase = 'composer-resume';
-      expect((await api(control, { action: 'pause', expected_execution_id: null })).state).toBe('paused');
+      expect((await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll("-", "") })).state).toBe('paused');
       await composer(page).fill('继续执行时保留草稿');
       await expect(send).toHaveAttribute('aria-label', '继续');
       expect(await primaryBox()).toEqual(idleBox);
@@ -709,7 +1434,7 @@ try {
   await expect(childPane.getByTestId('composer-input')).toBeEditable();
   await expect.poll(() => controlEvents.some(item => item.client === 2 && item.thread === child.thread_id && item.state === 'idle')).toBe(true);
   const start = controlEvents.length;
-  expect((await api(control, { action: 'pause', expected_execution_id: null })).state).toBe('paused');
+  expect((await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll("-", "") })).state).toBe('paused');
   await expect.poll(() => controlEvents.slice(start).some(item => item.client === 1 && item.thread === thread && item.state === 'paused')).toBe(true);
   await childContext.close();
   expect((await api(control, { action: 'resume', expected_execution_id: null })).state).toBe('idle');

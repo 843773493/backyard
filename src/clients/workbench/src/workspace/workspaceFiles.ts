@@ -378,7 +378,7 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
 
   private async access<T>(resource: URI, action: (workspaceKey: string) => Promise<T>, signal?: AbortSignal): Promise<T> {
     const source = workspaceFileSource(resource);
-    if (openRoutes.get(resource)?.entry && !workspaceContext.getSnapshot().gatewayId) await workspaceContext.ensureGatewayReady();
+    if (!workspaceContext.getSnapshot().gatewayId) await workspaceContext.ensureGatewayReady();
     // 真实请求由 Gateway 按完整 owner 解析和授权，不在每次 I/O 前重复枚举登记表。
     const workspaceKey = workspaceFileRequestKey(source, resource);
     signal?.throwIfAborted();
@@ -573,6 +573,18 @@ class WorkspaceFiles implements IFileSystemProviderWithFileReadWriteCapability, 
     }
   }
   watch(resource: URI): IDisposable {
+    if (workspaceContext.getSnapshot().gatewayId) return this.watchReady(resource);
+    // 编辑器恢复可能在识别入口之前注册监听，沿其原 disposable 取消迟到的订阅。
+    let disposed = false;
+    let watch: IDisposable | undefined;
+    void workspaceContext.ensureGatewayReady().then(() => {
+      if (!disposed) watch = this.watchReady(resource);
+    }).catch(error => {
+      if (!disposed) this.watchErrors.fire(`文件监听失败：${error instanceof Error ? error.message : String(error)}`);
+    });
+    return toDisposable(() => { disposed = true; watch?.dispose(); });
+  }
+  private watchReady(resource: URI): IDisposable {
     const source = workspaceFileSource(resource);
     const requestKey = workspaceFileRequestKey(source, resource);
     const key = JSON.stringify([this.key(workspaceFileUri(source, source.path, source.root)), requestKey]);

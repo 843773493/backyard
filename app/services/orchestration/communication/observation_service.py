@@ -601,6 +601,7 @@ class CommunicationObservationService:
                                           for communication_id in store.pending_thread_communication_ids(target.thread_id))
             observed = []
             for identity in identities:
+                adoption_revision = None
                 if identity["kind"] == "communication":
                     try:
                         inbox = store.get_communication_receipt(identity["id"])
@@ -623,24 +624,30 @@ class CommunicationObservationService:
                         observed.append(WaitObservation("communication", communication_id, state, inbox["updated_at"]))
                         continue
                     job_id, execution_id = inbox["job_id"], inbox["execution_id"]
-                    if delivery.get("start_or_steer_turn"):
-                        receipt = service._saver.composer_queue_receipt(target.session_id, target.thread_id, inbox["admission_id"])
-                        if receipt is not None:
-                            if receipt.disposition != "opened":
-                                state = {"queued": "pending", "pending_steering": "pending", "applied": "completed",
-                                         "withdrawn": "cancelled", "not_applied": "cancelled"}[receipt.disposition]
-                                observed.append(WaitObservation("communication", communication_id, state, str(receipt.revision)))
-                                continue
-                            job_id, execution_id = receipt.job_id, receipt.execution_id
-                    elif execution_id is not None and (delivery.get("directed") or {}).get("mode") == "steer":
-                        # 已结算的旧引导按原输入事实观察，不跟随后续 execution 的终态。
+                    receipt = (None if delivery.get("mailbox") else
+                               service._saver.composer_queue_receipt(target.session_id, target.thread_id, inbox["admission_id"]))
+                    if receipt is not None:
+                        if receipt.disposition not in {"opened", "applied"}:
+                            state = {"queued": "pending", "pending_steering": "pending",
+                                     "withdrawn": "cancelled", "not_applied": "cancelled"}[receipt.disposition]
+                            revision = f"{receipt.received_commit_id}:{receipt.disposition}"
+                            observed.append(WaitObservation("communication", communication_id, state, revision))
+                            continue
+                        if receipt.job_id is None or receipt.execution_id is None:
+                            raise RuntimeError(f"已领取的通信缺少实际执行绑定: {communication_id}")
+                        job_id, execution_id = receipt.job_id, receipt.execution_id
+                        adoption_revision = f"{receipt.received_commit_id}:{receipt.disposition}:{receipt.assembly_id}"
+                    elif execution_id is not None and not delivery.get("mailbox"):
+                        # 按冻结身份查原采用事实。旧请求的动作值不是采用或完成的证据。
                         settlement = service._saver.historical_input_settlement(
                             target.session_id, target.thread_id, execution_id=execution_id,
                             operation_id=inbox["admission_id"],
                         )
                         if settlement is not None:
-                            observed.append(WaitObservation("communication", communication_id, *settlement))
-                            continue
+                            disposition, adoption_revision = settlement
+                            if disposition == "not_applied":
+                                observed.append(WaitObservation("communication", communication_id, "cancelled", adoption_revision))
+                                continue
                     if job_id is None:
                         observed.append(WaitObservation("communication", communication_id, "pending", inbox["state"]))
                         continue
@@ -650,7 +657,8 @@ class CommunicationObservationService:
                 if len(rows) != 1 or rows[0]["execution_id"] != execution_id:
                     raise RuntimeError(f"冻结 wait identity 没有唯一 execution: {job_id}")
                 row = rows[0]
-                observed.append(WaitObservation(cast(WaitSelectorKind, identity["kind"]), identity["id"], cast(WaitState, row["state"]), row["revision"]))
+                revision = row["revision"] if adoption_revision is None else f"{adoption_revision}:{row['revision']}"
+                observed.append(WaitObservation(cast(WaitSelectorKind, identity["kind"]), identity["id"], cast(WaitState, row["state"]), revision))
         return observed, identities
 
 

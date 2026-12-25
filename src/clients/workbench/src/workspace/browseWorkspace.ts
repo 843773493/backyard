@@ -105,7 +105,8 @@ class WorkspaceBrowser extends Disposable {
     if (!gatewayId) throw new Error(t('workbench.managementTarget.gatewayNotReady'));
     const label = workspaceLabels(workspaces);
     const options = workspaces.flatMap<WorkspaceChoice>(target => {
-      const row = { target, label: label(target), detail: target.status !== 'ready' ? target.status : undefined };
+      const row = { target, label: label(target), detail: target.starting ? t('gateway.workspace.startingWorkspace')
+        : target.status !== 'ready' ? target.status : undefined };
       const selected = gatewayWorkspaceKey(target) === this.snapshot.selectedKey;
       return target.remote_gateways.length ? target.remote_gateways.map(connection => ({
         ...row, connectionId: connection.gateway_connection_id, description: connection.name,
@@ -308,18 +309,20 @@ class WorkspaceBrowser extends Disposable {
     }
     if (!this.selected) {
       const ready = context.workspaces.filter(item => item.status === 'ready');
-      const preferred = ready.find(item => gatewayWorkspaceKey(item) === context.activeId)
+      const preferred = context.workspaces.find(item => (item.starting || item.status === 'ready')
+        && gatewayWorkspaceKey(item) === context.activeId)
         ?? ready.find(item => item.gateway_id === entry && item.system_default) ?? ready[0];
       if (preferred) this.selected = gatewayWorkspaceKey(preferred);
     }
     const target = context.workspaces.find(item => gatewayWorkspaceKey(item) === this.selected);
     const targetLabel = target && workspaceLabels(context.workspaces)(target);
     const requestKey = target && workspaceRequestKey({ ...gatewayWorkspaceOwner(target), gatewayConnectionId: this.gatewayConnectionId });
-    const error = context.error ?? (!context.loading && (!target || !this.gatewayConnectionId && target.status !== 'ready')
+    const error = context.error ?? (!context.loading && (!target || !this.gatewayConnectionId && !target.starting && target.status !== 'ready')
       ? target ? t('workbench.git.workspaceUnavailable', target.status) : t('workbench.files.workspaceMissing') : undefined);
     if (this.selected === this.snapshot.selectedKey && requestKey === this.snapshot.requestKey && target?.gateway_id === this.snapshot.target?.gateway_id
       && target?.backend_generation === this.snapshot.target?.backend_generation
-      && target?.status === this.snapshot.target?.status && error === this.snapshot.selectionError) {
+      && target?.status === this.snapshot.target?.status && target?.starting === this.snapshot.target?.starting
+      && error === this.snapshot.selectionError) {
       if (targetLabel !== this.snapshot.targetLabel) this.publish({ ...this.snapshot, target, targetLabel });
       return;
     }
@@ -352,7 +355,7 @@ class WorkspaceBrowser extends Disposable {
     this.readStatus = undefined;
     const { target, selectedKey, requestKey } = this.snapshot;
     this.publish({ ...this.snapshot, status: undefined, gitError: undefined });
-    if (!this.observers || !target || !selectedKey || !requestKey || this.snapshot.selectionError) return;
+    if (!this.observers || !target || target.starting || !selectedKey || !requestKey || this.snapshot.selectionError) return;
     const controller = this.monitoring = new AbortController();
     let generation = 0, inFlight: Promise<void> | undefined;
     let connected = false;

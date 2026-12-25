@@ -13,6 +13,7 @@ import type { ComposerAttachment } from "../../state/composerDrafts/attachments"
 
 export function useAttachmentUpload({
   apiPort, sessionId, threadId, workspaceId, attachments, setAttachments, inputId, setError, reportDiagnostic, requireWrite,
+  waitingAttachments, updateWaitingAttachments,
 }: {
   apiPort: number;
   sessionId?: string | null;
@@ -21,6 +22,8 @@ export function useAttachmentUpload({
   attachments: ComposerAttachment[];
   inputId?: string;
   setAttachments: Dispatch<SetStateAction<ComposerAttachment[]>>;
+  waitingAttachments?: ComposerAttachment[];
+  updateWaitingAttachments?: (fileId: string, update: (item: ComposerAttachment) => ComposerAttachment) => void;
   setError: (error: string) => void;
   reportDiagnostic: (error: string) => void;
   requireWrite?: () => void;
@@ -33,9 +36,10 @@ export function useAttachmentUpload({
     observed: new Map<string, number>(),
   }), [apiPort, sessionId, threadId, workspaceId]);
   const [, renderProgress] = useReducer((version: number) => version + 1, 0);
-  const currentAttachments = useRef(attachments);
-  currentAttachments.current = attachments;
-  const observing = attachments.some(attachment => attachment.transfer !== undefined);
+  const current = useRef({ attachments, waitingAttachments, setAttachments, updateWaitingAttachments });
+  current.current = { attachments, waitingAttachments, setAttachments, updateWaitingAttachments };
+  const transfers = [...attachments, ...waitingAttachments ?? []].filter(item => item.transfer);
+  const observedFileIds = JSON.stringify(transfers.map(item => item.file_id).sort());
 
   useEffect(() => {
     scope.active = true;
@@ -47,8 +51,15 @@ export function useAttachmentUpload({
   }, [scope]);
 
   function setUploadState(fileId: string, uploadState: ComposerAttachment["uploadState"]) {
-    setAttachments(current => current.map(item => item.file_id === fileId && item.uploadState !== uploadState
-      ? { ...item, uploadState } : item));
+    updateFile(fileId, item => item.uploadState === uploadState ? item : { ...item, uploadState });
+  }
+
+  function updateFile(fileId: string, update: (item: ComposerAttachment) => ComposerAttachment) {
+    const editor = current.current;
+    if (editor.attachments.some(item => item.file_id === fileId)) {
+      editor.setAttachments(items => items.map(item => item.file_id === fileId ? update(item) : item));
+    }
+    if (editor.waitingAttachments?.some(item => item.file_id === fileId)) editor.updateWaitingAttachments?.(fileId, update);
   }
 
   function applyReceipt(attachment: ComposerAttachment, receipt: AttachmentTransferReceipt) {
@@ -59,8 +70,7 @@ export function useAttachmentUpload({
     if (receipt.state === "committed" && receipt.result) {
       scope.progress.delete(attachment.file_id);
       const result = receipt.result;
-      setAttachments(current => current.map(item => item.file_id === attachment.file_id
-        ? { ...result, slotId: item.slotId, mediaKind: item.mediaKind } : item));
+      updateFile(attachment.file_id, item => ({ ...result, slotId: item.slotId, mediaKind: item.mediaKind }));
     } else {
       const state = {
         receiving: "uploading", processing: "processing", paused: "paused",
@@ -72,13 +82,14 @@ export function useAttachmentUpload({
   }
 
   useEffect(() => {
-    if (!observing || !workspaceId) return;
+    if (observedFileIds === "[]" || !workspaceId) return;
     const controller = new AbortController();
     const checked = new Set<string>();
     return (() => {
       const update = (items: readonly FileTransferView[], snapshot: boolean, changedId?: string) => {
         if (snapshot) checked.clear();
-        for (const attachment of currentAttachments.current) {
+        const editor = current.current;
+        for (const attachment of [...editor.attachments, ...editor.waitingAttachments ?? []]) {
           const transfer = attachment.transfer;
           if (!transfer || scope.removed.has(attachment.file_id) || changedId && changedId !== attachment.file_id) continue;
           const view = items.find(item => item.receipt.operation_id === attachment.file_id);
@@ -122,7 +133,7 @@ export function useAttachmentUpload({
       } });
       return () => { controller.abort(); release(); };
     })();
-  }, [apiPort, workspaceId, scope, observing, inputId]);
+  }, [apiPort, workspaceId, scope, observedFileIds, inputId]);
 
   function upload(attachment: ComposerAttachment, source: Blob | string, resume: boolean) {
     const transfer = attachment.transfer;
@@ -243,18 +254,19 @@ export function useAttachmentUpload({
       setAttachments([]);
       setError("");
     },
+    releaseAttachment,
     retry: (slotId: string) => {
-      const attachment = attachments.find(item => item.slotId === slotId);
+      const attachment = [...attachments, ...waitingAttachments ?? []].find(item => item.slotId === slotId);
       const source = attachment?.transfer?.source ?? attachment?.data_url;
       if (!scope.active || !attachment || !source || !checkWrite()) return;
       if (attachment.transfer && attachment.uploadState === "paused") {
         upload(attachment, source, true);
       } else {
-        const next = { ...attachment, file_id: newFileOperationId(),
+        const next: ComposerAttachment = { ...attachment, file_id: newFileOperationId(), uploadState: "uploading",
           transfer: { resultKey: newFileOperationId(), source: attachment.transfer?.source } };
         releaseAttachment(attachment);
         setError("");
-        setAttachments(current => current.map(item => item.slotId === slotId ? next : item));
+        updateFile(attachment.file_id, () => next);
         upload(next, source, false);
       }
     },

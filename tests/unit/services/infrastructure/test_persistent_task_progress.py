@@ -29,7 +29,7 @@ def progress_case(empty_workspace_scope):
         "name": "通用预算", "trigger": {"version": "1", "type_id": "builtin.manual"},
         "condition": {"version": "1", "type_id": "builtin.always"},
         "context": {"version": "1", "type_id": "builtin.literal", "content": "继续工作"},
-        "action": {"version": "1", "type_id": "builtin.runtime_source", "delivery_mode": "context_and_run",
+        "action": {"version": "1", "type_id": "builtin.runtime_source", "delivery_mode": "queue",
                    "target_uri": thread_resource_uri(workspace_id, session_id, thread_id)},
     })
     reference = TaskExecutionReferenceDTO(session_id=session_id, thread_id=thread_id,

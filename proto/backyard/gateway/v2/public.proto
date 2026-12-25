@@ -889,6 +889,7 @@ message GatewayWorkspaceDTO {
   GatewaySearchWorkspaceOwnerDTO parent_workspace = 22;
   repeated GatewayRemoteConnectionSummaryDTO remote_gateways = 23;
   optional string backend_id = 24;
+  optional bool starting = 25;
 }
 
 message GatewayWorkspaceListDTO {

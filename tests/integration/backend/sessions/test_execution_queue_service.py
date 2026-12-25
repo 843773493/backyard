@@ -246,7 +246,7 @@ async def test_rollout_upgrade_retains_the_settlement_of_a_retired_input(queue_c
         db.execute("UPDATE execution_steers SET status='not_applied',reason='legacy-stop',revision=5")
     assert migrate_session_history(workspace, rollout_storage=True)["state"] == "completed"
     assert jsonl.read_bytes() == canonical
-    assert case.saver.historical_input_settlement(*scope, execution_id=execution_id, operation_id=operation_id) == ("cancelled", "5")
+    assert case.saver.historical_input_settlement(*scope, execution_id=execution_id, operation_id=operation_id) == ("not_applied", "5")
     assert case.saver.historical_input_settlement(*scope, execution_id=create_prefixed_id("exec"), operation_id=operation_id) is None
 
 
@@ -302,8 +302,8 @@ async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(qu
     )
     selected = (message, waiting_message)
     expected = {message: "claimed", waiting_message: "withdrawn"}
-    assert await case.store.withdraw_composer_inputs(*scope, selected) == expected
-    assert await case.store.withdraw_composer_inputs(*scope, selected) == expected
+    assert (await case.store.withdraw_composer_inputs(*scope, selected)).outcomes == expected
+    assert (await case.store.withdraw_composer_inputs(*scope, selected)).outcomes == expected
     assert cold.composer_queue_receipt(*scope, waiting_operation).disposition == "withdrawn"
     assert cold.composer_queue_receipt(*scope, operation).disposition == "opened"
     assert owner.execution_queue_record(*scope, later.cursor.admission.job_id).phase == "queued"
@@ -367,7 +367,7 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
 
             invalid = freeze("contested")
             assert bodies_read == [first.received_commit_id, removed.received_commit_id]
-            assert store.withdraw_composer_inputs(*scope, (removed.message_id,)) == {removed.message_id: "withdrawn"}
+            assert store.withdraw_composer_inputs(*scope, (removed.message_id,)).outcomes == {removed.message_id: "withdrawn"}
             with pytest.raises(ProviderSealInputChanged, match="前缀") as changed:
                 case.saver.seal_context_for_provider(invalid)
             assert store.composer_queue_receipt(*scope, first.operation_id).disposition == "pending_steering"
@@ -380,7 +380,7 @@ async def test_composer_seal_checks_frozen_prefix_not_queue_revision(
             sealed = case.saver.seal_context_for_provider(valid, expected_draft_revision=changed.value.expected_draft_revision)["snapshot"]
             cold = RolloutCheckpointSaver(sessions_dir=case.workspace.sessions_root)
             applied = cold.composer_queue_receipt(*scope, first.operation_id)
-            assert store.withdraw_composer_inputs(*scope, (first.message_id, removed.message_id, "absent")) == {
+            assert store.withdraw_composer_inputs(*scope, (first.message_id, removed.message_id, "absent")).outcomes == {
                 first.message_id: "claimed", removed.message_id: "withdrawn",
             }
             assert (applied.disposition, applied.assembly_id, applied.turn_id, applied.job_id) == (
@@ -574,11 +574,12 @@ async def test_global_queue_scan_skips_deleting_owner_but_explicit_drain_can_rea
         await asyncio.wait_for(deletion, 3)
 
 
-async def test_summaries_never_read_body(queue_case: QueueCase):
+async def test_summaries_never_read_body(queue_case: QueueCase, monkeypatch: pytest.MonkeyPatch):
     case = queue_case
     records = [case.accept(f"输入 {index}") for index in range(10)]
-    def reject(_reference):
-        raise AssertionError("摘要不应读取 canonical 正文")
+    def reject(*_args, **_kwargs):
+        raise AssertionError("摘要不应读取 canonical 正文或装配完整队列输入")
+    monkeypatch.setattr(case.saver._storage.executions, "_execution_queue_record", reject)
     cold = ExecutionQueueService(sessions_dir=case.workspace.sessions_root, owner=case.saver, input_reader=reject)
     summary = await cold.load_summaries(case.session, thread_id=case.thread, limit=2)
     assert summary.request_count == 10 and summary.truncated

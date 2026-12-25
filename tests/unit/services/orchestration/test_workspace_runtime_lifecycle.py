@@ -151,8 +151,9 @@ class EmptyExecutionQueueService:
     async def unpaused_composer_inputs(self):
         return ()
 
-    async def composer_head(self, _session_id: str, _thread_id: str):
-        return None
+    async def head(self, session_id: str, thread_id: str):
+        return next((record for record in self._records
+                     if (record.cursor.admission.session_id, record.cursor.admission.thread_id) == (session_id, thread_id)), None)
 
     async def claim(self, record, *, completed_execution_id=None):
         async def close():

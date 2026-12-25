@@ -58,6 +58,7 @@ from app.services.business.derived_execution_service import DerivedExecutionServ
 from app.services.business.session_service import SessionService
 from app.services.business.session_turn_history import SessionTurnHistoryService
 from app.services.infrastructure.message_stream_store import (
+    ComposerPredictionEvent,
     MessageStreamCursorAheadError,
     MessageStreamCursorGoneError,
     MessageStreamError,
@@ -97,12 +98,15 @@ async def observe_composer_prediction(
         source = streams.composer_prediction_event(session_id, thread_id, body.event_id)
         return source if source is not None and jobs.can_start_thread_derivation(session_id, thread_id) else None
 
+    async def claim(source: ComposerPredictionEvent) -> bool:
+        return await jobs.claim_idle_thread_derivation(session_id, thread_id, lambda: live() == source)
+
     response.headers["Cache-Control"] = "no-store"
     try:
         async with cancel_on_client_disconnect(request):
             await observe_phase(request_id, "composer_prediction.before_observe")
             status, suggestion = await derived.observe_composer_prediction(
-                session_id, thread_id, live=live, request_key=body.request_key, draft=body.draft,
+                session_id, thread_id, live=live, claim=claim, request_key=body.request_key, draft=body.draft,
             )
     finally:
         await observe_phase(request_id, "composer_prediction.request_closed")

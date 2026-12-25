@@ -278,6 +278,9 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
             self._write_context_assembly_manifest(
                 connection, snapshot, checkpoint_ns=checkpoint_ns,
             )
+            self._context.executions.record_first_root_adoption(
+                connection, snapshot, checkpoint_ns=checkpoint_ns,
+            )
             registration = bind_sealed_registration(connection, seal, snapshot_blob=snapshot_blob)
             if activation_binding is not None:
                 # activation 行与 assembly 行必须原子提交：任何一侧失败都在

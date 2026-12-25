@@ -10,6 +10,9 @@ const labels: Record<string, string> = {
   manual: t("tasks.trigger.manual"), interval: t("tasks.trigger.interval"), cron: "Cron", external: t("tasks.trigger.external"), execution_end: t("tasks.trigger.executionEnd"),
   completed: t("tasks.state.complete"), completed_empty: t("tasks.state.completedEmpty"), cancelled: t("tasks.state.cancelled"), interrupted: t("tasks.state.interrupted"),
   unknown: t("tasks.state.unknown"),
+  queued: t("tasks.state.queued"), pending_steering: t("tasks.state.pendingSteering"), opened: t("tasks.state.opened"),
+  applied: t("tasks.state.applied"), withdrawn: t("tasks.state.withdrawn"), not_applied: t("tasks.state.notApplied"),
+  dispatched: t("tasks.state.dispatched"), not_dispatched: t("tasks.state.notDispatched"),
 };
 
 export const taskLabel = (value: string) => labels[value] ?? value;

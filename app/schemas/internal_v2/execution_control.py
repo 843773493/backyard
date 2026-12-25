@@ -2,14 +2,29 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ThreadActivityControlRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["pause", "interrupt"]
+    operation_id: str = Field(pattern=r"^[0-9a-f]{32}$")
 
 
 class ThreadExecutionControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["pause", "resume", "interrupt", "stop"]
+    action: Literal["resume", "stop"]
     expected_execution_id: str | None
+
+
+ThreadControlRequest = ThreadActivityControlRequest | ThreadExecutionControlRequest
+
+
+class ThreadInterruptReceiptDTO(BaseModel):
+    operation_id: str
+    execution_id: str | None
 
 
 class ThreadExecutionControlDTO(BaseModel):
@@ -22,3 +37,4 @@ class ThreadExecutionControlDTO(BaseModel):
     state: Literal["idle", "running", "pausing", "paused"]
     advancement_paused: bool
     can_resume: bool
+    interrupt_receipt: ThreadInterruptReceiptDTO | None = None

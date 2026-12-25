@@ -130,9 +130,9 @@ def job_service_factory():
             handle.close = AsyncMock()
             return handle
 
-        async def snapshot(session_id, thread_id, *, selected=None):
+        async def snapshot(session_id, thread_id, *, after_commit=None, expected_revision=None):
             loaded = await load(session_id)
-            records_to_project = [record for record in (loaded.records if selected is None else selected.records)
+            records_to_project = [record for record in loaded.records
                                   if (thread_id is None or record.cursor.admission.thread_id == thread_id) and record.phase == "queued"]
             return PendingRequestListDTO(session_id=session_id, thread_id=thread_id,
                 requests=[await project(record, position=position, snapshot_version=loaded.snapshot_version)
@@ -151,7 +151,9 @@ def job_service_factory():
                 return replace(pause, outcome=outcome)
             return pause
 
-        async def pause(session_id, thread_id, *, execution_id):
+        async def pause(session_id, thread_id, *, execution_id, operation_id=None):
+            if operation_id is not None and (session_id, thread_id) in pauses:
+                return pauses[(session_id, thread_id)]
             value = ExecutionQueuePause(session_id, thread_id, f"pause-{session_id}/{thread_id}", execution_id, "unknown" if execution_id else None)
             pauses[(session_id, thread_id)] = value
             return value
@@ -171,7 +173,11 @@ def job_service_factory():
         store.snapshot = AsyncMock(side_effect=snapshot)
         store.record = AsyncMock(side_effect=lambda _session, _thread, identity: records[identity])
         store.records = AsyncMock(return_value=())
-        store.composer_head = AsyncMock(return_value=None)
+        async def head(session_id, thread_id):
+            loaded = await load(session_id)
+            return next((record for record in loaded.records if record.cursor.admission.thread_id == thread_id), None)
+
+        store.head = AsyncMock(side_effect=head)
         store.unpaused_composer_inputs = AsyncMock(return_value=())
         store.snapshot_version = AsyncMock(side_effect=lambda _session, *, thread_id=None: revision)
         store.claim = AsyncMock(side_effect=claim)

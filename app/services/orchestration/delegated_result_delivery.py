@@ -7,16 +7,18 @@ import json
 import logging
 from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
     set_current_request_id,
 )
 
+from app.abstractions.state_conflict import ClientStateConflictError
 from app.core.execution_identity import reset_current_gateway_id, set_current_gateway_id
 from app.core.failures import bounded_failure_text
 from app.core.job_event_bus import EventType
+from app.core.phase_observer import observe_phase
 from app.core.session_control_store import SessionControlStore
 from app.core.session_control_store.access import SessionControlOpener
 from app.domain.itemized.execution_admission import ExecutionAdmission
@@ -51,6 +53,7 @@ def _automatic_report_identity(admission_idempotency_key: str) -> str:
 
 def explicit_report_operation(
     store: SessionControlStore, execution: ExecutionAdmission, target: GlobalThreadAddress,
+    *, delivery: Literal["start_or_steer_turn", "queue", "mailbox"],
 ) -> tuple[str, str] | None:
     """只有生成该委派结果的原执行能占用最终回报身份。"""
     intent = store.find_initial_execution_intent_by_job_id(execution.job_id)
@@ -66,6 +69,8 @@ def explicit_report_operation(
     if seed.get("auto_report_result", True) and (
         target.session_id, target.thread_id, target.gateway_id,
     ) == (reference["parent_session_id"], reference["parent_thread_id"], seed["gateway_id"]):
+        if frozen_thread_seed(record).result_delivery == "queue" and delivery != "queue":
+            raise ClientStateConflictError("原委派已指定排队回报，最终结果须使用 queue 投递")
         return (
             _explicit_report_identity(intent.admission_idempotency_key),
             _automatic_report_identity(intent.admission_idempotency_key),
@@ -93,7 +98,7 @@ def delegated_report_obligation(
         receipt = call.communication_receipt
         return (
             receipt is not None
-            and receipt.delivery in {"steer", "queue"}
+            and receipt.delivery in {"start_or_steer_turn", "queue"}
             and receipt.kind in {"question", "result"}
             and (receipt.target.session_id, receipt.target.thread_id) == (parent_session, parent_thread)
             and (receipt.target.gateway_id, receipt.target.workspace_id)
@@ -221,11 +226,16 @@ class DelegatedResultDelivery:
             gateway_token = set_current_gateway_id(frozen.gateway_id)
             request_token = set_current_request_id(frozen.request_id)
             try:
+                await observe_phase(idempotency_key, "delegation.report.before_submit", details={
+                    "session_id": session_id, "thread_id": parent_thread_id, "child_execution_id": intent.execution_binding_id,
+                })
                 await self._dispatcher.submit_background_result(
                     session_id, parent_thread_id, message,
                     source_id=source_id, idempotency_key=idempotency_key,
-                    batch=f"delegation:{parent_execution.execution_id}",
+                    batch=(idempotency_key if frozen.result_delivery == "queue"
+                           else f"delegation:{parent_execution.execution_id}"),
                     source_execution_id=parent_execution.execution_id,
+                    delivery=frozen.result_delivery,
                 )
             finally:
                 reset_current_request_id(request_token)

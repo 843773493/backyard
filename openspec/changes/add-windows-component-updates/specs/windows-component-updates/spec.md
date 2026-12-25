@@ -109,7 +109,7 @@ Windows 安装版 SHALL 在受信工作台的一级分类「软件更新」提�
 - **THEN** Launcher MUST 从 Pages 的 `updates/channels/windows-x64/` 获取对应的 `stable.json` 或 `insiders.json`。验签后，普通版按签名版本定位 `843773493/backyard` 的 `v<版本>` 发行附件，Insiders 定位 `843773493/backyard-updates` 的 `v<版本>-insiders` 预发行附件
 - **AND** Launcher MUST 使用同一安装、公钥和最高已接受序号，下载范围继续由本机已有的组件决定
 - **AND** 桌面更新器访问 GitHub 及其附件重定向时 SHALL 使用进程的 HTTPS 代理及绕过配置
-- **AND** 识别旧目录布局的 Windows Insiders 在过渡版本支持期内 SHALL 从原路径发现并安装固定的过渡版本，升级后继续使用已保存的地址
+- **AND** 较早的 Windows Insiders 在过渡版本支持期内 SHALL 能经 Pages 的 `channels/insiders.json` 或 `channels/windows-x64/insiders.json` 发现同一个签名过渡版本，安装后继续使用已保存的地址
 - **AND** 使用 GitHub Latest 的既有普通版 SHALL 能从原发行附件升级到使用固定地址的版本
 
 #### Scenario: 更新操作尚未结算

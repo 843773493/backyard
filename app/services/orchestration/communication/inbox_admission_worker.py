@@ -2,21 +2,19 @@
 
 对应 design.md §600：acceptance 提交事件与 backend startup 时，从持久
 状态索引（communication_inbox.state='target_accepted'）恢复未绑定
-inbox，按 admission_id/wakeup key 幂等 admit。本 worker：
+inbox，按 admission_id 幂等提交给原 Thread 队列。本 worker：
 
 - 只消费 SessionControlStore 的状态索引（不扫目录、不读 thread.json、
   不依赖内存 future）；
 - claim 由 store 单事务闸门保证（相同 claim 幂等重入，不同 claim 冲突
   fail closed，同 owner 更高 generation 接管）；
-- binder 是可注入 typed port；binder 成功返回的 job/turn binding 经
-  mark_communication_inbox_execution_bound CAS 提交（已 bound 且相同
-  identity 幂等）；
+- binder 返回已持久接受的 Thread 输入。worker 核对原身份并结清收件
+  lease，执行和采用仍由 Thread owner 裁决；
 - binder 异常或 identity 非法经 record failure 记录后保持
   target_accepted 可恢复，本轮结束显式抛 InboxAdmissionError，绝不
   静默吞掉。
 
-生产 binder 经 RuntimeSourceDispatcher 的唯一 source/wakeup/admission 链路建立 binding；
-本模块只领取与 CAS，不提供默认 binder。
+生产 binder 经 RuntimeSourceDispatcher 提交原输入。
 """
 
 from __future__ import annotations
@@ -52,37 +50,23 @@ __all__ = [
     "InboxAdmissionRejected",
     "InboxAdmissionTarget",
     "InboxAdmissionWorker",
-    "InboxExecutionBinding",
 ]
 
 
 @dataclass(frozen=True, slots=True)
 class InboxAdmissionTarget:
-    """binder 输入：冻结 inbox 投影（含确定性 admission_id/wakeup_key）。
-
-    binder 不得读取磁盘或闭包补身份；真实 binder 以 admission_id +
-    payload_hash create-or-get Job 后返回实际绑定 identity。
-    """
+    """binder 输入：带原 admission_id 和 payload_hash 的冻结 inbox。"""
 
     inbox: CommunicationInboxRecord
 
 
-@dataclass(frozen=True, slots=True)
-class InboxExecutionBinding:
-    """binder 成功返回：实际建立的 job/turn 绑定。"""
-
-    job_id: str
-    execution_id: str
-    turn_id: str | None
-
-
 class InboxAdmissionBinder(Protocol):
-    """可注入 binder 协议：为一个冻结 inbox 建立 execution binding。
+    """为冻结 inbox 提交一条持久 Thread 输入。
 
     失败直接抛异常；worker 负责记录 last_error 并显式暴露。
     """
 
-    async def __call__(self, target: InboxAdmissionTarget) -> InboxExecutionBinding | ComposerQueueReceipt: ...
+    async def __call__(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,7 +144,7 @@ class InboxAdmissionWorker:
         """单轮消费全部 target_accepted inbox；失败在轮末显式抛出。
 
         逐条流程：claim（冲突按并发契约分类跳过）→ binder →
-        mark_execution_bound CAS。binder 异常 / identity 非法先写
+        原 lease 结算。binder 异常 / identity 非法先写
         last_error（inbox 保持 target_accepted 可恢复），全部处理完后
         抛 InboxAdmissionError 汇总显式暴露。
         """
@@ -229,27 +213,21 @@ class InboxAdmissionWorker:
                 "session_id": inbox.session_id, "thread_id": inbox.target_thread_id,
             })
             binding = await binder(InboxAdmissionTarget(inbox=inbox))
-            if not isinstance(binding, (InboxExecutionBinding, ComposerQueueReceipt)):
+            if not isinstance(binding, ComposerQueueReceipt):
                 raise TypeError(f"binder 返回类型非法: {type(binding).__name__}")
-            if isinstance(binding, InboxExecutionBinding):
-                await observe_phase(communication_id, "communication.inbox.job_created")
+            await observe_phase(communication_id, "communication.inbox.before_ack")
             async with self._lease_settlement(self._session_id, self._store, lease):
                 current = self._store.get_communication_inbox(communication_id)
                 if current.terminal_outcome == "withdrawn":
                     return InboxAdmissionAttempt(communication_id, "cancelled", bound_inbox=current)
-                if isinstance(binding, ComposerQueueReceipt):
-                    if binding.operation_id != current.admission_id or binding.submission_hash != current.payload_hash:
-                        raise RuntimeError("Thread 输入回执与原 inbox 身份不一致")
-                    # lease 只确认目标输入已持久接收。实际采用仍查询 Thread owner。
-                    bound = current
-                else:
-                    bound = self._store.mark_communication_inbox_execution_bound(
-                        communication_id,
-                        job_id=binding.job_id,
-                        execution_id=binding.execution_id,
-                        turn_id=binding.turn_id,
-                        claim_owner=self._claim_owner,
-                        claim_generation=claim_generation,
+                if binding.operation_id != current.admission_id or binding.submission_hash != current.payload_hash:
+                    raise RuntimeError("Thread 输入回执与原 inbox 身份不一致")
+                if (current.admission_claim_owner, current.admission_claim_generation) != (self._claim_owner, claim_generation):
+                    raise RuntimeError("收件已由其他代次接管")
+                bound = current
+                if current.last_error is not None:
+                    bound = self._store.update_communication_inbox_admission_error(
+                        communication_id, claim_owner=self._claim_owner, claim_generation=claim_generation, last_error=None,
                     )
                 current_lease = self._store.assert_lease_current(lease)
                 if current_lease.state == "settling":
@@ -277,7 +255,7 @@ class InboxAdmissionWorker:
             raise
         except Exception as error:
             if isinstance(error, RuntimeError) and (withdrawn := self._withdrawn_attempt(communication_id)) is not None:
-                # Job 已准入、inbox 回执未写期间，原发送者可以先赢得撤回；原 lease 被结清不是 worker 故障。
+                # 输入受理与回执结算之间，原发送者可以先赢得撤回。
                 return withdrawn
             message = (
                 f"inbox admission 失败: session_id={self._session_id}, communication_id={communication_id}, "
@@ -320,7 +298,7 @@ class InboxAdmissionWorker:
         """记录 last_error 并保持 target_accepted 可恢复；返回失败 attempt。"""
         try:
             async with self._lease_settlement(self._session_id, self._store, lease):
-                self._store.record_communication_inbox_admission_failure(
+                self._store.update_communication_inbox_admission_error(
                     communication_id,
                     claim_owner=self._claim_owner,
                     claim_generation=claim_generation,

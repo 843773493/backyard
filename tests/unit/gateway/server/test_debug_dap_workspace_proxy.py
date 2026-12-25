@@ -29,6 +29,7 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
         workspace_id=WORKSPACE_ID,
         key=(GATEWAY_ID, WORKSPACE_ID),
         connection_kind="remote_gateway" if connection_id else "local",
+        managed=False,
     )
     lease = SimpleNamespace(invalidated=asyncio.Event(), gateway_id=GATEWAY_ID,
                             workspace_id=WORKSPACE_ID, remote=SimpleNamespace(base_url="http://127.0.0.1:49153")
@@ -41,6 +42,10 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
 
     class Registry:
         gateway_id = GATEWAY_ID
+
+        def workspace_is_starting(self, resolved):
+            assert resolved is target
+            return False
 
         def resolve_request_target(self, workspace_id: str, gateway_id: str):
             if (workspace_id, gateway_id) != (WORKSPACE_ID, GATEWAY_ID):
@@ -105,7 +110,6 @@ def dap_workspace_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.Fixture
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_proxy.router)
     app.state.registry = registry
-    app.state.managed_runtime_restore_tasks = {}
     return app, connect_options, forwarded, forwarded_event, released, target
 
 

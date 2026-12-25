@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from functools import partial
@@ -1260,6 +1260,12 @@ def _build_app_container(
             )
         if record.input.background:
             return await run_sync_shielded(pending_task_dispatch_reason, job, store=persistent_task_store)
+        if record.task_trigger == "persistent_task" and (run_id := job.message_metadata.get("task_run_id")) is not None:
+            task_id = job.message_metadata.get("task_id")
+            if not isinstance(run_id, str) or not isinstance(task_id, str):
+                raise RuntimeError("任务派发缺少原 Run 身份")
+            if not await run_sync_shielded(persistent_task_store.can_adopt_input, task_id, run_id):
+                return "持久任务已变化或停止，取消尚未采用的输入"
         return None
 
     def dispatch_waiting_reason(record: ExecutionQueueRecord | ComposerPendingRecord) -> str | None:
@@ -1345,7 +1351,7 @@ def _build_app_container(
         events=TaskObservation(job_event_bus.event_channel_service, workspace_id), clock=clock_ports.wall,
         workspace_root=resolved_workspace_root, saver=checkpointer, job_events=job_event_bus,
         goals=goal_service, jobs=job_service, messages=message_service, trace=trace_event_store,
-        history_transport=workspace_session_context_transport, memory=agent_memory_service,
+        history_transport=workspace_session_context_transport, memory=agent_memory_service, mailbox=background_mailbox,
     )
     def publish_thread_settled(session_id: str, thread_id: str, job_id: str, turn_id: str | None) -> None:
         if message_stream_store.publish_thread_settled(session_id, thread_id, job_id, turn_id):
@@ -1387,7 +1393,8 @@ def _build_app_container(
         wait_clock=clock_ports.wait, deadline_timer=clock_ports.deadline_timer,
     )
     dependency_provider.set_session_communication_service(session_communication_service)
-    checkpointer.bind_collaboration_adoption(session_communication_service.steering_adoption)
+    checkpointer.bind_collaboration_adoption(session_communication_service.input_adoption)
+    job_service.bind_communication_withdrawal(session_communication_service.settle_composer_withdrawals)
     terminal_completion_notification_service = TerminalCompletionNotificationService(
         terminal_client=terminal_resource_owner,
         result_dispatcher=runtime_source_dispatcher,
@@ -1417,8 +1424,13 @@ def _build_app_container(
     )
     dependency_provider.set_session_subagent_service(session_subagent_service)
     def background_result_is_current(
-        session_id: str, thread_id: str, kind: str, source_id: str, agent_id: str,
+        session_id: str, thread_id: str, kind: str, source_id: str, agent_id: str, annotations: Mapping[str, object],
     ) -> bool | None:
+        if kind in {"persistent_task", "runtime_state_changed"} and "task_run_id" in annotations:
+            task_id, run_id = annotations.get("task_id"), annotations["task_run_id"]
+            if not isinstance(task_id, str) or not isinstance(run_id, str):
+                raise RuntimeError("待发任务输入缺少原任务或 Run 身份")
+            return persistent_task_store.can_adopt_input(task_id, run_id)
         if kind == "mcp_connection_completed":
             return mcp_connection_wait_handler.result_is_current(
                 background_work_store, session_id, thread_id, source_id, agent_id,
@@ -1435,9 +1447,12 @@ def _build_app_container(
             return plugin.fanout.result_is_current(session_id, thread_id, source_id)
         return True
 
-    checkpointer.bind_background_result_guard(
-        background_result_is_current, publication_lock=config_service.publication_lock,
-    )
+    @contextmanager
+    def background_input_publication():
+        with config_service.publication_lock, persistent_task_store.input_publication_lock:
+            yield
+
+    checkpointer.bind_background_result_guard(background_result_is_current, publication=background_input_publication)
 
     agent_service = AgentService(config_service=config_service)
     artifact_service = ArtifactService()

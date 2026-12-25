@@ -39,7 +39,7 @@ Job业务
 # 规范
 
 - 同一 `(session_id, thread_id)` 最多只能有一个 active Job；同 Session 的不同 thread 可以并行，parent 等待 child 不得占用 child 的执行槽。
-- 等待项统一按用户消息、内部完成通知、持续任务后台请求排序；同类按原队列位置，拖拽只调整用户子序列，不抢占活动执行。显式继续丢失的原执行仍先于保留输入。后台请求启动前经注入的任务 owner 核对控制状态；失效时复用取消收尾，不能绕过队列另起执行。
+- 来源优先级决定新项默认插入位置；领取和展示使用 rollout 保存的普通顺序。显式重排只移动当前版本具备调序资格的项，不抢占活动执行。显式继续丢失的原执行仍先于保留输入。后台请求启动前经注入的任务 owner 核对控制状态；失效时复用取消收尾，不能绕过队列另起执行。
 - 终端完成通知是独立的已接受执行；前序 Job 失败或超时只交还执行槽，不按消息类型批量丢弃通知。显式停止、删除和来源 owner 的控制仍沿各自入口执行。
 - 队列、active 槽、幂等准入和恢复保持精确 thread 归属；会话查询、删除和排空仍聚合该 Session 的全部 thread。
 - 队列版本由 rollout SQLite owner 发布；Session 聚合版本只用于既有聚合查询，重排必须使用精确 Thread 的 revision CAS。`JobPendingQueue` 只维护镜像；`QueueEntry` 只承载单条消息状态，位置理由只在对应 thread 队首变动时更新。
@@ -49,7 +49,7 @@ Job业务
 - 所有队列状态变更必须在调度锁内完成。
 - 原队列确认未直接派发后继时，Job owner 等待任务 worker 给出接力决定，并核对同一结束 Job 和活动槽后沿原 Thread 实时流发布调度收敛。Job 终态无需等待接力决定。
 - 用户暂停沿 `control_service.py` 的精确 Thread 门关闭后续推进，活动执行共享同一个 `ExecutionPause`；进程内继续原任务。暂停意图由 rollout execution queue owner 持久化，重启先恢复门；原执行丢失时，显式继续经原 runtime source 准入创建 internal execution，并先于保留的排队输入推进，不盲重放旧工具。控制快照的 execution_id 取原 durable queue admission，不能从用户 Turn identity 推造。停止须先结算执行；keep 策略仅保留用户排队输入并保持暂停，内部待执行任务一并取消；continue 策略保留队列并释放暂停门，discard 或删除也释放门。运行时关闭保留暂停 Thread 的排队输入，将被迫结束的活动执行结算为 execution_lost。
-- bootstrap 的待处理摘要由外层 Session 读准入保护，只读摘要不再通过新消息 preparation 检查 active；已准入历史允许在 catalog deleting 后、原 guard 释放前完成。
+- bootstrap 的精确 Thread Job 摘要由外层 Session 读准入保护，rollout 在同一只读快照查询版本、数量和有限引用；已准入历史允许在 catalog deleting 后、原 guard 释放前完成。
 - 恢复始终刷新 SQLite 权威队列的内存投影，不能用已装载标志忽略新 acceptance；刷新不得替换原 active Job、claim 或 task。取队首、落盘及创建任务按精确 thread 串行；硬错误重试沿用原活动槽和 Job，不能重放已启动 sibling。
 - 没有运行任务体的取消共用收尾：canonical 取消成功后才发布内存终态、事件并唤醒原 thread 的 FIFO；落盘硬错误保留 cancelling 和原活动槽，允许原 Job 重试。
 - 关闭在撤销新准入后，通过原准备计数排空消息上传、线程提交和Job登记，再取得取消快照；Session删除共用同一等待主体。等待不持调度锁、不取消原调用，尚未排空时保留原存储及生命周期owner。

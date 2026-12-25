@@ -8,7 +8,6 @@ import { IEditorService } from '../../upstream/src/vs/workbench/services/editor/
 import { INotificationService } from '../../upstream/src/vs/platform/notification/common/notification.js';
 import { EditorResourceAccessor, SideBySideEditor } from '../../upstream/src/vs/workbench/common/editor.js';
 import { onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
-import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
 import { listPersistentTasks, type PersistentTaskDTO, type PersistentTaskConfigurationDTO } from '../../../web/src/api/persistentTasks.js';
 import { gatewayWorkspaceOwner, requireGatewayWorkspaceRequestTarget, type WorkspaceRouteOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { availableTaskActions, taskActionLabels, taskActionMessageKeys, requestTaskMutation, settleTaskOperation, type PersistentTaskAction, type PersistentTaskActionSource } from '../../../web/src/hooks/persistentTasks/taskActions.js';
@@ -65,10 +64,10 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
     }
     let target = explicit?.source?.target;
     if (!target) {
-      const routes = await listGatewayWorkspaces(0, { checkHealth: false });
+      const routes = await workspaceContext.readDirectory(controller.signal);
       assertAccess();
       const workspace = requireGatewayWorkspaceRequestTarget(routes.items, owner);
-      if (!workspace.gateway_connection_id && workspace.status !== 'ready') throw new Error(t('workbench.persistentTasks.workspaceUnavailable', workspace.status));
+      if (!workspace.gateway_connection_id && !workspace.starting && workspace.status !== 'ready') throw new Error(t('workbench.persistentTasks.workspaceUnavailable', workspace.status));
       target = workspace;
     }
     let task = explicit?.task;

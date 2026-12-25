@@ -30,6 +30,7 @@ from app.domain.itemized.execution_queue import (
     ComposerAdmissionDelivery,
     ComposerPendingRecord,
     ComposerQueueInput,
+    ComposerQueuePage,
     ComposerQueueReceipt,
     DispatchPrerequisite,
     ExecutionCompletionPage,
@@ -38,7 +39,8 @@ from app.domain.itemized.execution_queue import (
     ExecutionQueuePause,
     ExecutionQueueRecord,
     ExecutionQueueSnapshot,
-    QueueWithdrawalOutcome,
+    QueueWithdrawal,
+    QueueWithdrawalScope,
     TurnExecutionState,
 )
 from app.domain.itemized.hashing import sha256_jcs
@@ -64,8 +66,10 @@ from app.domain.itemized.runtime_wakeup import (
 from app.domain.model_plan import ExecutionModelPlanBinding
 from app.prompting import internal_message_factory
 from app.prompting.validation import validate_internal_message
+from app.schemas.internal_v2.pending_request import PendingRequestSummaryListDTO
 from app.services.infrastructure.rollout_context.checkpoint.codec.metadata import (
     message_annotations,
+    project_annotations,
 )
 from app.services.infrastructure.rollout_context.checkpoint.message_codec import (
     runtime_notice_payload,
@@ -96,9 +100,8 @@ from app.services.mapping.itemized.thread_seed import (
 )
 
 if TYPE_CHECKING:
-    from threading import RLock
-
     from app.services.infrastructure.rollout_context.execution.composer_queue import (
+        BackgroundInputGuard,
         CollaborationAdoption,
     )
     from app.services.infrastructure.rollout_context.store import RolloutContextStore
@@ -109,10 +112,10 @@ class RuntimeExecutionOwnerMixin:
         self._storage.executions.collaboration_adoption = adoption
 
     def bind_background_result_guard(
-        self, guard: Callable[[str, str, str, str, str], bool | None], *, publication_lock: RLock,
+        self, guard: BackgroundInputGuard, *, publication: Callable[[], AbstractContextManager[None]],
     ) -> None:
         self._storage.executions.background_result_guard = guard
-        self._storage.executions.background_result_publication_lock = publication_lock
+        self._storage.executions.background_input_publication = publication
 
     def enqueue_background_result(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
@@ -121,14 +124,16 @@ class RuntimeExecutionOwnerMixin:
         gateway_id: str | None, request_id: str | None,
         required_catalog_member: tuple[str, str] | None = None,
         required_source_revision: tuple[str, str, int] | None = None,
+        delivery: Literal["start_or_steer_turn", "queue"] = "start_or_steer_turn",
     ) -> ComposerQueueReceipt:
         created_at = utc_now_text()
         notice = runtime_notice_payload(message.content, message.metadata)
         body = message.content if notice is None else notice.to_dict()
         return self._storage.executions.enqueue_composer_input(
             session_id, thread_id, operation_id=operation_id, message_id=message_id,
-            submission_hash=submission_hash, delivery="after_execution", result_batch=batch, start_or_steer_turn=True,
-            result_boundary_execution_id=source_execution_id,
+            submission_hash=submission_hash, delivery="after_execution", result_batch=batch,
+            start_or_steer_turn=delivery == "start_or_steer_turn",
+            result_boundary_execution_id=source_execution_id if delivery == "start_or_steer_turn" else None,
             frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, created_at,
                 payload={"trigger": "follow_up", "source_id": source_id, "input": body},
@@ -138,18 +143,20 @@ class RuntimeExecutionOwnerMixin:
             ),
         )
 
-    def enqueue_collaboration_input(
+    def enqueue_source_input(
         self, session_id: str, thread_id: str, *, operation_id: str, message_id: str,
         message: PreparedInternalMessage, submission_hash: str, source_id: str,
         agent_id: str, model_plan_id: str, gateway_id: str | None, request_id: str | None,
+        delivery: ComposerAdmissionDelivery, source: Literal["collaboration", "persistent_task"],
     ) -> ComposerQueueReceipt:
         notice = runtime_notice_payload(message.content, message.metadata)
         return self._storage.executions.enqueue_composer_input(
             session_id, thread_id, operation_id=operation_id, message_id=message_id,
-            submission_hash=submission_hash, delivery="after_execution", start_or_steer_turn=True, collaboration=True,
+            submission_hash=submission_hash, delivery="after_execution",
+            start_or_steer_turn=delivery == "start_or_steer_turn", source=source,
             frozen=ComposerQueueInput(
                 agent_id, model_plan_id, gateway_id, request_id, utc_now_text(),
-                payload={"trigger": "communication", "source_id": source_id,
+                payload={"trigger": "communication" if source == "collaboration" else source, "source_id": source_id,
                          "input": message.content if notice is None else notice.to_dict()},
                 payload_kind="structured_content", extensions=message_annotations(message.metadata),
             ),
@@ -172,8 +179,33 @@ class RuntimeExecutionOwnerMixin:
     def composer_queue_receipt(self, session_id: str, thread_id: str, operation_id: str) -> ComposerQueueReceipt | None:
         return self._storage.executions.composer_queue_receipt(session_id, thread_id, operation_id)
 
-    def composer_queue_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | None:
-        return self._storage.executions.composer_queue_head(session_id, thread_id)
+    def task_execution_owner(self, session_id: str, thread_id: str, job_id: str) -> tuple[str, str, int] | None:
+        """只从实际开轮的任务根读取独占用量归属，轮内输入不拥有整个执行。"""
+        with self._storage.storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            row = snapshot.connection.execute(
+                "SELECT t.root_input_item_id,q.composer_operation_id FROM execution_queue q "
+                "JOIN executions e USING(execution_id) JOIN turn_records t USING(turn_id) "
+                "WHERE q.checkpoint_ns='' AND q.job_id=? AND q.composer_source='persistent_task'",
+                (job_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            item = self._storage.storage._read_canonical_item_from_catalog(
+                snapshot.connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=row[0],
+            )
+        metadata = project_annotations(item)
+        task_id, run_id, revision = metadata["task_id"], metadata["task_run_id"], metadata["task_revision"]
+        if not isinstance(task_id, str) or not isinstance(run_id, str) or type(revision) is not int:
+            raise RuntimeError("持久任务开轮缺少冻结的用量归属")
+        if row[1] != f"task:{runtime_source_operation_digest(session_id, thread_id, run_id)}":
+            raise RuntimeError("持久任务开轮与原 Run 身份不一致")
+        return task_id, run_id, revision
+
+    def execution_queue_head(self, session_id: str, thread_id: str) -> ComposerPendingRecord | ExecutionQueueRecord | None:
+        return self._storage.executions.execution_queue_head(session_id, thread_id)
+
+    def editable_composer_input(self, session_id: str, thread_id: str, message_id: str) -> ComposerQueueInput | None:
+        return self._storage.executions.editable_composer_input(session_id, thread_id, message_id)
 
     def steer_queued_input(
         self, session_id: str, thread_id: str, *, message_id: str, operation_id: str, expected_revision: int,
@@ -183,10 +215,10 @@ class RuntimeExecutionOwnerMixin:
         )
 
     def withdraw_composer_inputs(
-        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False, user_only: bool = False,
-    ) -> dict[str, QueueWithdrawalOutcome]:
+        self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False, scope: QueueWithdrawalScope = "owner",
+    ) -> QueueWithdrawal:
         return self._storage.executions.withdraw_composer_inputs(
-            session_id, thread_id, message_ids, for_edit=for_edit, user_only=user_only,
+            session_id, thread_id, message_ids, for_edit=for_edit, scope=scope,
         )
 
     def claim_composer_root(
@@ -202,8 +234,18 @@ class RuntimeExecutionOwnerMixin:
     def execution_queue_pause(self, session_id: str, thread_id: str) -> ExecutionQueuePause | None:
         return self._storage.executions.execution_queue_pause(session_id, thread_id)
 
-    def pause_execution_queue(self, session_id: str, thread_id: str, *, execution_id: str | None) -> ExecutionQueuePause:
-        return self._storage.executions.pause_execution_queue(session_id, thread_id, execution_id=execution_id)
+    def bind_thread_interrupt(self, session_id: str, thread_id: str, *,
+                              operation_id: str, execution_id: str | None) -> str | None:
+        return self._storage.executions.bind_thread_interrupt(
+            session_id, thread_id, operation_id=operation_id, execution_id=execution_id,
+        )
+
+    def pause_execution_queue(
+        self, session_id: str, thread_id: str, *, execution_id: str | None, operation_id: str | None = None,
+    ) -> ExecutionQueuePause | None:
+        return self._storage.executions.pause_execution_queue(
+            session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+        )
 
     def resume_execution_queue(self, session_id: str, thread_id: str, *, pause_id: str, continuation_job_id: str | None = None) -> None:
         self._storage.executions.resume_execution_queue(session_id, thread_id, pause_id=pause_id, continuation_job_id=continuation_job_id)
@@ -263,6 +305,42 @@ class RuntimeExecutionOwnerMixin:
         content = payload if isinstance(payload, str) else RuntimeNoticePayload.from_dict(payload).prompt
         return RuntimeDeliveryDetail(content, consumption, outcome)
 
+    def task_input_delivery_detail(
+        self, session_id: str, thread_id: str, *, operation_id: str, source_id: str,
+    ) -> tuple[ComposerQueueReceipt, str | None, RuntimeInputConsumption | None]:
+        """按 Run 的输入引用读取队列、冻结正文和首次采用事实。"""
+        storage = self._storage.storage
+        with storage.open_read_snapshot(session_id, thread_id) as snapshot:
+            queue = self._storage.executions
+            receipt = queue._composer_receipt(snapshot.connection, operation_id)
+            if receipt is None:
+                raise RuntimeError("任务 Run 引用的原输入回执不存在")
+            if receipt.disposition == "withdrawn":
+                return receipt, None, None
+            item_id = f"item-{receipt.message_id}"
+            if receipt.disposition in {"queued", "pending_steering", "not_applied"}:
+                frozen = queue._composer_input(snapshot.connection, receipt.received_commit_id)
+                payload = task_input_notice(frozen.payload)
+                owner = frozen.payload["source_id"]
+            else:
+                item = storage._read_canonical_item_from_catalog(
+                    snapshot.connection, session_id=session_id, thread_id=thread_id, checkpoint_ns="", item_id=item_id,
+                )
+                if item.semantic_kind == SemanticKind.TASK_INPUT:
+                    payload = task_input_notice(item.payload)
+                    owner = item.payload["source_id"]
+                else:
+                    payload = item.payload
+                    owner = item.producer_ref["producer_id"]
+            if owner != source_id:
+                raise RuntimeError("任务 Run 与原输入来源不一致")
+            consumption = None if receipt.assembly_id is None else self._storage.assemblies.runtime_input_consumption(
+                session_id, thread_id, item_id=item_id, source_id=source_id,
+                model_call_id=receipt.model_call_id, snapshot=snapshot,
+            )
+            text = payload if isinstance(payload, str) else RuntimeNoticePayload.from_dict(payload).prompt
+            return receipt, text, consumption
+
     def accepted_user_input(self, session_id: str, *, thread_id: str, job_id: str) -> CanonicalItemRecord:
         _admission, item = self._storage.executions.accepted_user_input(session_id, thread_id=thread_id, job_id=job_id)
         return item
@@ -301,8 +379,19 @@ class RuntimeExecutionOwnerMixin:
             session_id, thread_id, validate_inputs=validate_inputs, include_composer_payloads=include_composer_payloads,
         )
 
+    def execution_queue_blocks_idle(self, session_id: str, thread_id: str) -> bool:
+        return self._storage.executions.execution_queue_blocks_idle(session_id, thread_id)
+
     def execution_queue_activity(self, session_id: str, thread_id: str, *, limit: int) -> dict[str, object]:
         return self._storage.executions.execution_queue_activity(session_id, thread_id, limit=limit)
+
+    def composer_queue_page(
+        self, session_id: str, thread_id: str, *, limit: int, after_commit: int | None = None,
+        expected_revision: int | None = None,
+    ) -> ComposerQueuePage:
+        return self._storage.executions.composer_queue_page(
+            session_id, thread_id, limit=limit, after_commit=after_commit, expected_revision=expected_revision,
+        )
 
     def execution_queue_source_page(
         self, session_id: str, thread_id: str, source_owner: str, *, after: int, limit: int,
@@ -313,6 +402,9 @@ class RuntimeExecutionOwnerMixin:
 
     def execution_queue_phase(self, session_id: str, thread_id: str, job_id: str) -> str:
         return self._storage.executions.execution_queue_phase(session_id, thread_id, job_id)
+
+    def execution_queue_job_summary(self, session_id: str, thread_id: str, *, limit: int) -> PendingRequestSummaryListDTO:
+        return self._storage.executions.execution_queue_job_summary(session_id, thread_id, limit=limit)
 
     def execution_queue_revision(self, session_id: str, thread_id: str) -> int:
         return self._storage.executions.execution_queue_revision(session_id, thread_id)
@@ -774,7 +866,7 @@ class RuntimeExecutionOwnerMixin:
 
     def historical_input_settlement(
         self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
-    ) -> tuple[Literal["completed", "cancelled"], str] | None:
+    ) -> tuple[Literal["applied", "not_applied"], str] | None:
         return self._storage.executions.historical_input_settlement(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
         )

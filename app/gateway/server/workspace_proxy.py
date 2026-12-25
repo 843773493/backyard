@@ -65,6 +65,7 @@ from app.gateway.proxy_upstream import (
     send_upstream_request,
 )
 from app.gateway.registry import (
+    GatewayWorkspaceRegistry,
     WorkspaceRouteLease,
     WorkspaceSelector,
     WorkspaceTarget,
@@ -72,6 +73,7 @@ from app.gateway.registry import (
 from app.gateway.registry.owners import workspace_owner
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.routes._shared import get_registry
+from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
 from app.gateway.server.developer_tools_proxy_policy import (
     workspace_browser_capabilities,
 )
@@ -129,7 +131,6 @@ PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
     "cookie",
     *RECEIVER_HEADERS,
 }
-WORKSPACE_RUNTIME_READY_WAIT_SECONDS = 120.0
 DOWNLOAD_PATH = "workspace/files/download"
 BROWSER_CAPTURE_DOWNLOAD = "resources/browser-captures/download"
 
@@ -328,56 +329,17 @@ async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
     return _stream_error_frame(503, "原工作区路由已退役")
 
 
-async def _wait_for_workspace_runtime(
-    request: HTTPConnection,
-    target: WorkspaceTarget,
-) -> None:
-    """等待启动恢复任务的有界结果，再解析本地工作区路由。"""
-    application = request.scope.get("app")
-    if application is None:
-        return
-    restore_tasks = getattr(
-        getattr(application, "state", None),
-        "managed_runtime_restore_tasks",
-        {},
-    )
-    if not isinstance(restore_tasks, dict):
-        return
-    restore_task = restore_tasks.get(target.workspace_id)
-    if not isinstance(restore_task, asyncio.Task) or restore_task.done():
-        if isinstance(restore_task, asyncio.Task) and restore_task.done():
-            error = restore_task.exception()
-            if error is not None:
-                raise HTTPException(
-                    status_code=503,
-                    detail=(
-                        "工作区后端启动失败: "
-                        f"workspace_id={target.workspace_id}: {error}"
-                    ),
-                ) from error
-        return
-    try:
-        await asyncio.wait_for(
-            asyncio.shield(restore_task),
-            timeout=WORKSPACE_RUNTIME_READY_WAIT_SECONDS,
-        )
-    except TimeoutError as error:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "工作区后端在有限等待时间内未就绪，请稍后重试: "
-                f"workspace_id={target.workspace_id}, "
-                f"timeout_seconds={WORKSPACE_RUNTIME_READY_WAIT_SECONDS:g}"
-            ),
-        ) from error
-    except Exception as error:
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "工作区后端启动失败: "
-                f"workspace_id={target.workspace_id}: {error}"
-            ),
-        ) from error
+def _require_workspace_startup_settled(registry: GatewayWorkspaceRegistry, target: WorkspaceTarget) -> None:
+    if registry.workspace_is_starting(target):
+        raise HTTPException(503, detail={
+            "code": "workspace_starting",
+            "gateway_id": target.gateway_id,
+            "workspace_id": target.workspace_id,
+            "directory_cursor": registry.workspace_directory_cursor,
+            "message": f"工作区正在启动: workspace_id={target.workspace_id}",
+        })
+    if target.connection_kind == "local" and target.managed and target.connection_error and not registry.has_runtime(target.key):
+        raise HTTPException(503, detail=target.connection_error)
 
 
 async def _proxy_workspace_request(
@@ -530,6 +492,7 @@ async def _proxy_workspace_request(
             and (segments[4], request.method) in {("archival", "PUT"), ("deletion", "PUT"), ("deletion", "GET")})
         else None
     )
+    _require_workspace_startup_settled(registry, target)
     if read_projection is not None and connection_id is None:
         lease = acquire_route_reference()
         try:
@@ -540,10 +503,6 @@ async def _proxy_workspace_request(
                 return projection
         finally:
             registry.release_route_reference(lease, streaming=False)
-    # 恢复发布需要原路由引用排空；等待就绪时不能先占用待发布路由。
-    if target.connection_kind == "local":
-        await _wait_for_workspace_runtime(request, target)
-        target = registry.resolve(target.key)
     # 路由引用从获取到释放必须构成配对作用域：header 构造、重试解析
     # 中任何一步抛错，以及客户端在等待响应头时断连触发的取消，都必须归还这一份
     # 引用。整个处理流程包在一个 try 里，由 finally 兜底释放；同步闭包无需 shield
@@ -588,11 +547,13 @@ async def _proxy_workspace_request(
                     target.key,
                     "workspace_api",
                 )
+            except ManagedBackendUnavailableError as error:
+                raise HTTPException(503, detail=str(error)) from error
             except LookupError as error:
                 raise HTTPException(
                     status_code=503,
                     detail=(
-                        "工作区后端正在启动或尚未连接，请稍后重试: "
+                        "工作区后端尚未连接: "
                         f"workspace_id={target.workspace_id}"
                     ),
                 ) from error
@@ -1071,9 +1032,7 @@ async def proxy_node_debug_dap(
             or auth.kind == "federation"
         ):
             raise HTTPException(400, "明确 Gateway 连接只允许本机请求选择已关联的远端工作区")
-        if target.connection_kind == "local":
-            await _wait_for_workspace_runtime(websocket, target)
-            target = registry.resolve_request_target(workspace_id, requested_gateway_id)
+        _require_workspace_startup_settled(registry, target)
         route_lease = registry.acquire_route_reference(
             target.key, streaming=True, gateway_connection_id=connection_id,
         )
@@ -1145,11 +1104,12 @@ async def proxy_node_debug_dap(
         await websocket.send_denial_response(JSONResponse(
             status_code=403, content={"detail": str(error), "request_id": get_request_id(websocket)},
         ))
-    except HTTPException as error:
+    except (HTTPException, ManagedBackendUnavailableError) as error:
         if websocket.application_state == WebSocketState.CONNECTING:
             await websocket.send_denial_response(JSONResponse(
-                status_code=error.status_code,
-                content={"detail": error.detail, "request_id": get_request_id(websocket)},
+                status_code=error.status_code if isinstance(error, HTTPException) else 503,
+                content={"detail": error.detail if isinstance(error, HTTPException) else str(error),
+                         "request_id": get_request_id(websocket)},
             ))
         else:
             await close_channel(websocket, code=1008, reason="debug_access_revoked")

@@ -24,6 +24,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -57,12 +58,12 @@ async def _usage(case, task_id: str, tokens: int) -> dict:
 async def test_unlimited_tool_loop_usage_and_execution_identity_survive_restart(restart_source_case: RestartRuntimeSourceCase):
     case = restart_source_case
     session_id, thread_id, target = await _target(case)
-    task = await _create(case, _configuration(target, "context_and_run"))
+    task = await _create(case, _configuration(target, "queue"))
     assert task["configuration"]["token_budget"] is None
     await case.plan(session_id, [_tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_usage_goal"), {"content": "已完成本次任务"}], usage=USAGE)
     run = await _check(case, task, "first-run")
     accepted = await _run(case, task, run)
-    await _job(case, accepted["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, accepted))["job_id"])
     metered = await _usage(case, task["task_id"], 20)
     assert metered["revision"] == task["revision"] and metered["lifecycle"] == "active"
     assert metered["sync_version"] > task["sync_version"]
@@ -74,10 +75,10 @@ async def test_unlimited_tool_loop_usage_and_execution_identity_survive_restart(
     # 产品会对空回复进行一次重试；两次真实调用都必须入账。
     await case.plan(session_id, [{"content": ""}, {"content": "空回复重试后完成"}], usage=USAGE)
     second = await _run(case, task, await _check(case, task, "second-run"))
-    await _job(case, second["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, second))["job_id"])
     final = await _usage(case, task["task_id"], 40)
     assert final["lifecycle"] == "active" and final["revision"] == task["revision"]
-    assert second["delivery"]["job_id"] != accepted["delivery"]["job_id"]
+    assert (await _run_input(case, second))["job_id"] != (await _run_input(case, accepted))["job_id"]
     assert case.call_count(session_id, thread_id) == 4
     case.write_actual("task-usage-restart", {"before": metered, "restored": restored, "final": final})
 
@@ -107,7 +108,7 @@ async def test_model_check_spends_task_budget_and_suppresses_work(source_case: R
 async def test_cancelled_execution_keeps_usage_from_the_completed_tool_call(source_case: RuntimeSourceCase):
     case = source_case
     session_id, thread_id, target = await _target(case)
-    task = await _create(case, _configuration(target, "context_and_run"))
+    task = await _create(case, _configuration(target, "queue"))
     calls = await case.plan(session_id, [
         _tool_reply("manage_task", {"kind": "goal", "action": "get"}, "call_cancel_usage"), {"content": "中断后不应接受的回复"},
     ], usage=USAGE)
@@ -119,7 +120,7 @@ async def test_cancelled_execution_keeps_usage_from_the_completed_tool_call(sour
         assert response.status_code == 200, response.text
     finally:
         case.control.release(calls[1], "model.response_ready")
-    await _job(case, run["delivery"]["job_id"], "cancelled")
+    await _job(case, (await _run_input(case, run))["job_id"], "cancelled")
     state = await _usage(case, task["task_id"], 10)
     assert state["lifecycle"] == "active" and case.call_count(session_id, thread_id) == 2
 
@@ -141,7 +142,7 @@ async def test_thread_delete_settles_accepted_action_and_retries_original_accoun
         )
     child = creation.child_thread_id
     path = sessions.path_resolver.resolve_thread_node(session_id, child)
-    task = await _create(case, _configuration(thread_resource_uri(sessions.workspace_id, session_id, child), "context_and_run"))
+    task = await _create(case, _configuration(thread_resource_uri(sessions.workspace_id, session_id, child), "queue"))
     unrelated = await _create(case, _configuration(sibling_target), "unrelated")
     await case.plan(session_id, [{"content": "已完成原任务"}], thread_id=child, usage=USAGE)
     barrier_id = "task-before-delete"
@@ -181,8 +182,7 @@ async def test_thread_delete_settles_accepted_action_and_retries_original_accoun
         blocked = await receipt(failed=True)
         assert "原任务执行用量暂不可读" in blocked["error_detail"] and path.is_dir()
         delivered = await _run(case, task, run)
-        assert delivered["delivery"]["job_id"] == identity["job_id"]
-        assert delivered["delivery"]["execution_id"] == identity["execution_id"]
+        assert delivered["delivery"]["input_operation_id"] == identity["input_operation_id"]
         assert (await _run(case, unrelated, await _check(case, unrelated)))["delivery"]["state"] == "saved"
 
         monkeypatch.setattr(case.container.checkpointer, "execution_progress", original)
@@ -207,6 +207,55 @@ async def test_thread_delete_settles_accepted_action_and_retries_original_accoun
     assert case.call_count(session_id, child) == 1
     state = (await case.client.get(ROOT)).raise_for_status().json()["data"]
     assert state["runtime"]["state"] == "running"
+
+
+async def test_thread_delete_settles_mailbox_receipt_before_reclaim(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session_id, _, _ = await _target(case)
+    sessions = case.container.session_service
+    with case.container.thread_initial_execution_service._factory.for_owner_session(session_id) as owner:
+        creation = await owner.create(
+            idempotency_key="task-mailbox-target-for-deletion", session_id=session_id, thread_id=None, delegation_id=None,
+            initial_state="idle", session_metadata={
+                "graph_binding": asdict(DEEP_AGENT_GRAPH_BINDING),
+                "capability_profile": dict(DEEP_AGENT_CAPABILITY_PROFILE),
+                "task_seed": None, "task_reference": None,
+            }, artifact_manifest={},
+        )
+    child = creation.child_thread_id
+    path = sessions.path_resolver.resolve_thread_node(session_id, child)
+    task = await _create(case, _configuration(thread_resource_uri(sessions.workspace_id, session_id, child), "mailbox"))
+    barrier_id = "mailbox-task-before-delete"
+    case.control.arm_match(barrier_id, "task.action.accepted_before_record", {"task_id": task["task_id"]})
+    try:
+        run = await _check(case, task)
+        barrier = await asyncio.to_thread(case.control.acknowledged_match, barrier_id)
+        assert barrier["details"]["delivery_state"] == "mailbox_received"
+        assert barrier["details"]["job_id"] is None
+        selection = await sessions.thread_selection(session_id, child)
+        operation = create_prefixed_id("op")
+        route = f"/api/v1/sessions/{session_id}/threads/{child}/deletion"
+        headers = {"X-Backyard-Gateway-Id": "gateway_789f146c159aa74461af8dacca7341ca",
+                   "X-Backyard-Navigation-Actor": "user:test-user"}
+        request = {"operation_id": operation, "expected_session_node_revision": selection.session_node_revision,
+                   "expected_thread_catalog_revision": selection.thread_catalog_revision}
+        (await case.client.put(route, headers=headers, json=request)).raise_for_status()
+        async with asyncio.timeout(10):
+            while True:
+                response = await case.client.get(route, headers=headers, params={"operation_id": operation})
+                deletion = response.raise_for_status().json()["data"]
+                assert deletion["error_code"] is None, deletion
+                if deletion["state"] == "completed":
+                    break
+                await asyncio.sleep(.05)
+        assert not path.exists()
+        delivered = await _run(case, task, run)
+        assert delivered["delivery"]["mailbox_message_id"] == run["run_id"]
+        assert delivered["delivery"]["state"] == "mailbox_received"
+        assert case.call_count(session_id, child) == 0
+        case.write_actual("task-mailbox-deletion-receipt", {"deletion": deletion, "run": delivered})
+    finally:
+        _release_match(case, barrier_id)
 
 
 async def test_invalid_model_decision_still_accounts_the_completed_call(source_case: RuntimeSourceCase):

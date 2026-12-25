@@ -49,7 +49,7 @@ from app.services.infrastructure.rollout_context.storage.checkpoint_lineage impo
 from app.services.infrastructure.rollout_context.storage.checkpoint_state_values import (
     require_checkpoint_state_values,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v85_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.primitives import (

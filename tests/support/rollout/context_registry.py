@@ -673,12 +673,13 @@ def restore_v42_plan_storage(connection: sqlite3.Connection) -> None:
 
 
 def _remove_thread_steering_schema(connection: sqlite3.Connection) -> None:
-    for index in ("execution_queue_dispatch_head", "execution_queue_steering_order",
+    connection.execute("DROP INDEX IF EXISTS executions_unsettled_owner")
+    for index in ("execution_queue_dispatch_head", "execution_queue_ordinary_position", "execution_queue_steering_order",
                   "execution_queue_pending_steering", "execution_queue_stopped_steering"):
         connection.execute(f"DROP INDEX IF EXISTS {index}")
     current_columns = {row[1] for row in connection.execute("PRAGMA table_xinfo(execution_queue)")}
-    for column in ("dispatch_steering_order", "dispatch_steering", "dispatch_class", "dispatch_phase", "admitted_user",
-                   "steering_stopped_by", "steering_is_collaboration", "steering_commit_id"):
+    for column in ("composer_root_assembly_id", "dispatch_steering_order", "dispatch_steering", "dispatch_class", "dispatch_phase", "admitted_user",
+                   "steering_stopped_by", "composer_source", "steering_is_collaboration", "steering_commit_id"):
         if column in current_columns:
             connection.execute(f"ALTER TABLE execution_queue DROP COLUMN {column}")
 

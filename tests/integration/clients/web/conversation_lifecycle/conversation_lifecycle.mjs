@@ -3971,7 +3971,7 @@ async function runLifecycleAdmissionDeletion(surfaces) {
       facts.team.push({ boundary, revision, sent, observed, lease, leaseAfter, ledgerAfter, fanouts, terminal });
     }
 
-    for (const boundary of ["target.accepted", "inbox.claimed", "inbox.job_created", "deletion_first"]) {
+    for (const boundary of ["target.accepted", "inbox.claimed", "inbox.before_ack", "deletion_first"]) {
       const source = await createProductSession(surfaces.b, `I send ${boundary}`);
       const target = await createProductSession(surfaces.c, `I target ${boundary}`);
       const node = await sessionCatalogNode(target);
@@ -9289,7 +9289,7 @@ async function runCommunicationRecovery(surfaces) {
     const operationId = softwareOperation("send", source, calls[0], label);
     const communicationId = `comm_${createHash("sha256").update(`communication\0${operationId}`).digest("hex").slice(0, 32)}`;
     const barrier = boundary === "source_receipt" ? { operation_id: operationId, phase: "communication.source.receipt_received" }
-      : { operation_id: communicationId, phase: "communication.inbox.job_created" };
+      : { operation_id: communicationId, phase: "communication.inbox.before_ack" };
     await testControl({ action: "arm", ...barrier });
     await openOwner(source);
     const sent = await sendOwnerPrompt(source, `请向 ${target.sessionId} 发送恢复检查。`);
@@ -9315,10 +9315,11 @@ async function runCommunicationRecovery(surfaces) {
     let inbox;
     await waitUntil(async () => {
       inbox = await readControl(target, "SELECT * FROM communication_inbox WHERE communication_id=?", [communicationId]);
-      return inbox.length === 1 && inbox[0].state === "execution_bound";
-    }, `${boundary} inbox 唯一 binding`, 120_000);
-    assert.equal(inbox[0].turn_id, null, "ambient send 不创建用户 Turn");
-    const targetExecutions = await readRollout(target, "SELECT execution_id,job_id FROM executions ORDER BY execution_id");
+      const lease = await readControl(target, "SELECT state FROM session_operation_leases WHERE operation_identity=?", [`communication-target|${communicationId}`]);
+      return inbox.length === 1 && lease[0]?.state === "completed";
+    }, `${boundary} inbox 原收件 lease 结算`, 120_000);
+    assert.equal(inbox[0].job_id, null, "收件只保留原输入身份");
+    const targetExecutions = await readRollout(target, "SELECT e.execution_id,e.job_id FROM executions e JOIN execution_queue q USING(execution_id) WHERE q.composer_operation_id=?", [inbox[0].admission_id]);
     assert.deepEqual(targetExecutions, targetExecutionsBefore, "target restart 不得创建第二份 Job/execution");
     assert.equal(targetExecutions.length, 1);
     await waitForJobStatus(target, targetExecutions[0].job_id);
@@ -9328,8 +9329,8 @@ async function runCommunicationRecovery(surfaces) {
     assert.deepEqual(await graphBinding(target), targetBinding);
     await openOwner(target);
     const targetHistory = await verifyOwnerTurns(target);
-    assert.equal(targetHistory.turns.length, 0);
-    assert.equal(targetHistory.internal.length, 1);
+    assert.equal(targetHistory.turns.length, 1);
+    assert.equal(targetHistory.internal.length, 0);
     const notices = await readRollout(target, "SELECT item_id FROM item_catalog WHERE semantic_kind='runtime_notice' ORDER BY item_sequence");
     assert.equal(notices.length, 1, "communication 只能注入一份 ambient item");
     facts[boundary] = { operationId, communicationId, before, killed, restarted, sourceResult, inboxBefore, inbox, outbox, targetExecutions, targetHistory, notices };
@@ -10053,7 +10054,12 @@ async function runWeeklyReport(surfaces) {
   assert.equal(outbox[0].target_gateway_id, surfaces.c.gatewayId);
   assert.equal(outbox[0].target_thread_id, implementation.threadId);
   assert.equal(inbox[0].source_gateway_id, surfaces.b.gatewayId);
-  assert.equal(inbox[0].state, "execution_bound");
+  assert.equal(inbox[0].state, "target_accepted");
+  assert.equal(inbox[0].job_id, null);
+  const adopted = await readRollout(implementation, "SELECT composer_result,composer_root_assembly_id FROM execution_queue WHERE composer_operation_id=?", [inbox[0].admission_id]);
+  assert.equal(adopted.length, 1);
+  assert.equal(adopted[0].composer_result, "opened");
+  assert.ok(adopted[0].composer_root_assembly_id);
   const history = await loadThreadHistory(weekly);
   const toolResults = history.items[0].response_items.filter((part) => part.kind === "tool_result");
   assert.equal(toolResults.length, 6);
@@ -10065,8 +10071,8 @@ async function runWeeklyReport(surfaces) {
   const system = requests.map((entry) => entry.request.messages.filter((message) => message.role === "system"));
   for (const prefix of system) assert.deepEqual(prefix, system[0], "send/wait/read 不能漂移 stable prefix bytes");
   const targetHistory = await loadThreadHistory(implementation);
-  assert.equal(targetHistory.items.length, 1, "ambient communication 不能伪造用户 Turn");
-  assert.ok(targetHistory.internal_executions.length >= 1);
+  assert.equal(targetHistory.items.length, 2, "通信输入进入自己的 Turn");
+  assert.equal(targetHistory.items.at(-1).user_messages.length, 0, "通信不能伪造用户输入");
   const frozenRead = await runReadRecovery(surfaces, { source: weekly, target: implementation });
   return { git: git.sessionId, analysis: analysis.sessionId, implementation: implementation.sessionId, weekly: weekly.sessionId, inputs, report, outbox, inbox, targetHistory, frozenRead };
 }

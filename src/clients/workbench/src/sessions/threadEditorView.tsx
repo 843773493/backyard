@@ -1,3 +1,5 @@
+import { workspaceContext } from '../workspace/workspaceContext.js';
+import { awaitWithAbort } from '../../../web/src/utils/abortable.js';
 import { workspaceRequestKey, workspaceRequestTargetFromKey } from "../../../web/src/api/workspaceIdentity.js";
 import { createWorkspaceBrowser } from '../../../web/src/api/workspaceResources.js';
 import { ForkOriginActions } from "../../../web/src/components/chat/ForkOriginActions.js";
@@ -399,7 +401,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
           mcpAuthorizationPending: !mcpAuthorization?.confirmed,
           threadOwner: { port: 0, workspaceKey: requestKey, sessionId: owner.sessionId, threadId: owner.threadId },
           active, queueActions: { onWithdraw: actions.withdrawPendingRequests,
-            onSteer: actions.steerPendingInput, onReorder: actions.reorderPendingRequests } }} />
+            onSteer: actions.steerPendingInput, onReorder: actions.reorderPendingRequests, onLoadMore: actions.loadPendingQueuePage } }} />
     </div>{resourcesVisible && !maximizingBrowser ? <button type="button" className="layout-sash" aria-label={t('thread.host.resizeResources')}
       role="separator" aria-orientation="vertical" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(splitRatio * 100)}
       title={t('thread.host.resizeResourcesHint')} onDoubleClick={() => updateSplitRatio(showingBrowser ? 0.73 : 0.42)}
@@ -477,9 +479,10 @@ export function ThreadEditorView({ input, initialDisclosures, initialProcessAnch
     const initialize = async () => {
       await Promise.all([
         // 目录点击的权威 Session 只用于首次初始化；URI、恢复和重试仍真实读取。
-        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, requestKey),
-        // 首次复用所属 Pane 刚校验的真实目录；显式重试仍重读登记。
-        attempt === 0 ? initialWorkspaces : gateway.workspaces(false, controller.signal).then(result => result.items), getBrowserUiSettings(0), browserGatewayId(0),
+        attempt === 0 && initialSession ? initialSession : getSession(0, owner.sessionId, requestKey, { signal: controller.signal }),
+        // 首次复用所属 Pane 已校验的目录；显式重试沿共享入口刷新。
+        attempt === 0 ? initialWorkspaces : awaitWithAbort(workspaceContext.refreshDirectory(), controller.signal)
+          .then(() => gateway.workspaces(false, controller.signal)).then(result => result.items), getBrowserUiSettings(0), browserGatewayId(0),
       ]).then(async ([session, workspaces, settings, browserViewScope]) => {
         if (session.session_id !== owner.sessionId || session.workspace_id !== owner.workspaceId) throw new Error(t('thread.host.initializeOwnerMismatch'));
         const history = await cacheLoad;

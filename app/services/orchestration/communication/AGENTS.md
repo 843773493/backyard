@@ -1,6 +1,6 @@
 # 目录用途
 
-存放跨 Session 与同 Session 团队通信的目标侧编排。唯一 InboxAdmissionWorker 按持久状态索引恢复未绑定 inbox。引导以原 admission 身份提交给目标 Thread，在实际开轮或同轮采用后对账执行归属。普通发送通过原唤醒 owner 创建执行。跨 Session 经 Gateway，团队内直接进入所属 Backend。
+存放跨 Session 与同 Session 团队通信的目标侧编排。唯一 InboxAdmissionWorker 按持久状态索引恢复未结算的收件。普通发送与引导以原 admission 身份提交给目标 Thread，由原队列在领取和实际采用时提供执行归属。跨 Session 经 Gateway，团队内直接进入所属 Backend。
 
 ## 按职责查找
 
@@ -18,8 +18,8 @@ communication/
 
 # 可修改内容
 
-- 唯一 InboxAdmissionWorker 的异步消费、启动/关闭、claim 恢复与 binding CAS。
-- binder 通过目标 Thread owner 委托引导受理，通过 RuntimeSourceDispatcher 委托普通发送及其原唤醒。
+- 唯一 InboxAdmissionWorker 的异步消费、启动/关闭、claim 恢复和收件 lease 结算。
+- binder 通过 RuntimeSourceDispatcher 将普通发送和引导提交给同一个 Thread 输入 owner。
 - 冷读 binding lookup 与 durable observation 的编排；acceptance 事件和 backend startup 驱动同一 worker。
 - observation/page 的冻结、同调用重试、ordinal 冲突、期限清理以及生产删除 drain/隔离原记录恢复接线；持久读写仍委托原 store owner，删除定位仍委托原 catalog journal。
 
@@ -32,7 +32,7 @@ communication/
 
 # 规范
 
-- 短 claim → 释放 Session gate → 委托 binding → 幂等 CAS；不得锁内重入准入 owner，也不得同时持有 source 与 target 两个 Session gate。
-- claim 由 store 单事务闸门保证；跨库阶段按原 admission/preimage/wakeup identity 恢复，不声称分布式原子事务。失败经 record failure 保留 target_accepted 可恢复事实并显式上报。
-- binder 输入只携带冻结 inbox 投影（含 admission_id/wakeup_key），不读磁盘或闭包补身份。
+- 短 claim → 释放 Session gate → 提交 Thread 输入 → 以原回执结算收件 lease。不得锁内重入准入 owner，也不得同时持有 source 与 target 两个 Session gate。
+- claim 由 store 单事务闸门保证。跨库阶段按原 admission 和 payload hash 恢复。失败保留 target_accepted 可恢复事实并显式上报。
+- binder 输入只携带冻结 inbox 投影，其中 admission_id 和 payload_hash 是 Thread 幂等对账的依据。
 - 首次观察、重试、删除终结和期限清理使用同一冻结身份；过期明确返回原错误闭集，cursor 认证失败的 API/工具结果不披露内部解析细节。恢复不派生新观察或打开目标 runtime。

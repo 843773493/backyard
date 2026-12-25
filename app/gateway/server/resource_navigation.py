@@ -26,6 +26,7 @@ from app.gateway.registry.routes import WorkspaceQueryRouteInvalidated
 from app.gateway.routes._shared import get_registry
 from app.gateway.server.workspace_proxy import (
     _proxy_workspace_request,
+    _require_workspace_startup_settled,
 )
 from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
@@ -136,6 +137,7 @@ async def _navigate_target(
                 raise ResourceUriResolveError("scope_mismatch", "导航 URI 与固定 Workspace 路由不一致")
             if workspace_target.connection_kind != "remote_gateway":
                 if native_directory:
+                    _require_workspace_startup_settled(registry, workspace_target)
                     return await _navigate_native_directory(
                         payload, request, auth=auth, workspace_id=workspace_id, deadline=deadline,
                     )

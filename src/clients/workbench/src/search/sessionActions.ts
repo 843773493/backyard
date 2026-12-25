@@ -62,7 +62,7 @@ async function runSessionAction(accessor: ServicesAccessor, action: SessionActio
     assertAccess();
     const registered = await gateway.resolveWorkspaceTarget(target.owner);
     assertAccess();
-    if (!target.owner.gatewayConnectionId && registered.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', registered.status));
+    if (!target.owner.gatewayConnectionId && !registered.starting && registered.status !== 'ready') throw new Error(t('workbench.sessionAction.workspaceUnavailable', registered.status));
     const workspaceKey = workspaceRequestKey(registered);
     const invocation = { sessionId: target.sessionId, workspaceKey, assertAccess };
     let request: SessionActionInvocation;

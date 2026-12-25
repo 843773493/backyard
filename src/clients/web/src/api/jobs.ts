@@ -7,6 +7,7 @@ import type {
   ThreadExecutionControlDTO,
 } from "../types/backend";
 import { requestJson, unwrapApiData, workspaceHeader } from "./http";
+import { browserUuid } from "../utils/browserUuid";
 import type { PendingRequestList } from '../types/backend';
 import { consumeRealtimeSubscription } from './stream/realtime';
 import { defineRealtimeEvent, type RealtimeFrame } from "../../../../shared/realtime.js";
@@ -109,7 +110,9 @@ export async function controlThreadExecution(
 ): Promise<ThreadExecutionControlDTO> {
   return requestThreadExecutionControl(port, workspaceId, snapshot.session_id, snapshot.thread_id, {
     method: "POST", signal,
-    body: JSON.stringify({ action, expected_execution_id: snapshot.execution_id }),
+    body: JSON.stringify(action === "pause" || action === "interrupt"
+      ? { action, operation_id: browserUuid().replaceAll("-", "") }
+      : { action, expected_execution_id: snapshot.execution_id }),
   });
 }
 

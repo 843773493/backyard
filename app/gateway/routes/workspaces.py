@@ -11,7 +11,6 @@ from fastapi import (
     APIRouter,
     Depends,
     Query,
-    Request,
 )
 from fastapi.responses import StreamingResponse
 
@@ -19,10 +18,7 @@ from app.core.path_utils import get_gateway_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import verify_gateway_token
 from app.gateway.registry import GatewayWorkspaceRegistry
-from app.gateway.routes._shared import (
-    _wait_for_managed_runtime_restore_tasks,
-    get_registry,
-)
+from app.gateway.routes._shared import get_registry
 from app.protocol.event_stream import (
     EVENT_HEARTBEAT_INTERVAL_SECONDS,
     EVENT_NO_CACHE_HEADERS,
@@ -106,28 +102,13 @@ async def watch_management_gateways(
         close_source_on_exit=True), media_type="application/x-ndjson", headers=EVENT_NO_CACHE_HEADERS)
 
 
-async def _wait_for_managed_runtime_restores(request: Request) -> None:
-    """让工作区列表在启动恢复完成后反映真实的运行时状态。"""
-    restore_tasks = getattr(
-        getattr(request.app, "state", None),
-        "managed_runtime_restore_tasks",
-        {},
-    )
-    await _wait_for_managed_runtime_restore_tasks(restore_tasks)
-
-
 @router.get("/api/gateway/workspaces", response_model=APIResponse[GatewayWorkspaceListDTO])
 async def list_workspaces(
-    request: Request,
-    _: str = Depends(verify_gateway_token),
-    check_health: bool = Query(
-        default=True,
-        description="是否探测所有工作区及其附属服务的健康状态",
-    ),
-    request_id: str = Depends(get_request_id),
-    registry: GatewayWorkspaceRegistry = Depends(get_registry),
-):
-    await _wait_for_managed_runtime_restores(request)
+    _: Annotated[str, Depends(verify_gateway_token)],
+    request_id: Annotated[str, Depends(get_request_id)],
+    registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
+    check_health: Annotated[bool, Query(description="是否探测具有已发布路由的工作区健康状态")] = False,
+) -> APIResponse[GatewayWorkspaceListDTO]:
     return APIResponse(
         data=await registry.workspace_directory(check_health=check_health),
         request_id=request_id,
@@ -139,11 +120,9 @@ async def list_workspaces(
     {"snapshot": GatewayWorkspaceListDTO},
 ))
 async def watch_workspaces(
-    request: Request,
     _: Annotated[str, Depends(verify_gateway_token)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
 ):
-    await _wait_for_managed_runtime_restores(request)
 
     async def snapshots():
         changed = asyncio.Event()

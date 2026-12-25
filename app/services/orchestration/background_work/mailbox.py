@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -51,6 +51,7 @@ class BackgroundMailbox:
         self, session_id: str, thread_id: str, content: str, *,
         message_id: str, kind: BackgroundMessageKind | str = BackgroundMessageKind.normal,
         source_id: str | None = None, payload: dict[str, JsonValue] | None = None,
+        authorize: Callable[[], None] | None = None,
     ) -> BackgroundMessageDTO:
         if not message_id or not content:
             raise ValueError("message_id 和 content 必须显式提供")
@@ -65,10 +66,19 @@ class BackgroundMailbox:
             with self._store.control(session_id) as control:
                 return control.emit_background_message(message)
         async with self._store.admission(session_id):
+            if authorize is not None:
+                await run_sync_shielded(authorize)
             message = await run_sync_shielded(emit)
         for waiter in self._waiters.get((session_id, thread_id), ()):
             waiter.set()
         return message
+
+    def message_under_session_admission(
+        self, session_id: str, thread_id: str, message_id: str,
+    ) -> BackgroundMessageDTO | None:
+        """按精确身份核对原收件，调用方已持会话读取或删除结算准入。"""
+        with self._store.control(session_id, read_only=True) as control:
+            return control.background_message(thread_id, message_id)
 
     async def list_messages(
         self, session_id: str, thread_id: str, *,

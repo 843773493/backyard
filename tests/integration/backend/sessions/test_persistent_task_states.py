@@ -18,6 +18,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _post,
     _release_match,
     _run,
+    _run_input,
     _sql,
     _target,
 )
@@ -45,6 +46,36 @@ async def _notify(case, task: dict, key: str, status: str) -> dict:
         "idempotency_key": key, "payload": {"status": status},
     })
     return await _run(case, task, run)
+
+
+@pytest.mark.asyncio
+async def test_state_run_recovers_publication_before_input_acceptance(
+    restart_source_case: RestartRuntimeSourceCase,
+) -> None:
+    case = restart_source_case
+    session, thread, target = await _target(case)
+    configuration = _configuration(target, "queue")
+    configuration["context"]["mode"] = "state"
+    task = await _create(case, configuration)
+    case.control.arm_match("state-before-input", "task.state.published_before_input", {"task_id": task["task_id"]})
+    call, = await case.plan(session, [{"content": "处理原状态一次。"}])
+    run = await _check(case, task)
+    barrier = await asyncio.to_thread(case.control.acknowledged_match, "state-before-input")
+    assert case.call_count(session, thread) == 0
+    assert _sql(case.workspace, session, thread, "SELECT COUNT(*) FROM execution_queue") == [(0,)]
+    assert _sql(case.workspace, session, thread,
+        "SELECT item_id FROM item_catalog WHERE item_id GLOB 'item-rstate_*'") == [(barrier["details"]["item_id"],)]
+    await case.restart(hard=True, while_stopped=lambda: _release_match(case, "state-before-input"))
+    recovered = await _run(case, task, run)
+    receipt = await _run_input(case, recovered)
+    await _job(case, receipt["job_id"])
+    assert recovered["delivery"]["item_id"] == barrier["details"]["item_id"]
+    assert _wire_text(case.request(call)["messages"]).count("task-original-private") == 1
+    assert _sql(case.workspace, session, thread, "SELECT COUNT(*) FROM item_catalog WHERE item_id GLOB 'item-rstate_*'") == [(1,)]
+    assert _sql(case.workspace, session, thread, "SELECT COUNT(*) FROM execution_queue") == [(1,)]
+    assert _sql(case.workspace, session, thread, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
+    assert await _check(case, task) == recovered and case.call_count(session, thread) == 1
+    case.write_actual("state-before-input-recovery", {"barrier": barrier, "receipt": receipt, "request": case.request(call)})
 
 
 def _applied(case: RuntimeSourceCase, session_id: str, thread_id: str, task: dict) -> list[str]:
@@ -107,7 +138,7 @@ async def test_state_coalesces_unchanged_input_and_accepts_a_b_a_without_fake_tu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["context_only", "context_and_run"])
+@pytest.mark.parametrize("mode", ["context_only", "queue"])
 async def test_state_publication_and_wakeup_survive_accepted_before_record_hard_restart(
     restart_source_case: RestartRuntimeSourceCase, mode: str,
 ) -> None:
@@ -116,7 +147,7 @@ async def test_state_publication_and_wakeup_survive_accepted_before_record_hard_
     configuration = _configuration(target, mode)
     configuration["context"]["mode"] = "state"
     task = await _create(case, configuration)
-    if mode == "context_and_run":
+    if mode == "queue":
         call, = await case.plan(session_id, [{"content": "按发布状态执行。"}])
     case.control.arm_match("state-before-record", "task.action.accepted_before_record", {"task_id": task["task_id"]})
     run = await _check(case, task)
@@ -125,7 +156,7 @@ async def test_state_publication_and_wakeup_survive_accepted_before_record_hard_
     changed = deepcopy(paused["configuration"])
     changed["context"]["content"] = "state-current-definition-must-not-replace-frozen-input"
     await _post_update(case, task, paused["revision"], changed)
-    if mode == "context_and_run":
+    if mode == "queue":
         await _job(case, barrier["details"]["job_id"])
     await case.restart(hard=True, while_stopped=lambda: _release_match(case, "state-before-record"))
     actual = await _run(case, task, run)
@@ -137,7 +168,7 @@ async def test_state_publication_and_wakeup_survive_accepted_before_record_hard_
     text = _wire_text(case.request(call)["messages"])
     assert text.count("task-original-private") == 1 and changed["context"]["content"] not in text
     assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM item_catalog WHERE item_id GLOB 'item-rstate_*'") == [(1,)]
-    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(int(mode == "context_and_run"),)]
+    assert _sql(case.workspace, session_id, thread_id, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
     await case.restart(hard=False)
     second, = await case.plan(session_id, [{"content": "重启后的状态不重复注入。"}])
     accepted = await _send(case, session_id, "再次读取状态。")

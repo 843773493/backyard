@@ -1,3 +1,4 @@
+import { onGatewayTokenInvalidated } from "../../api/http";
 import { getGatewayHealth } from "../../gatewayApi";
 import { browserViewKey, readBrowserView, updateBrowserView } from "../../state/browserViewStore";
 import { createDefaultWebUiSettings, normalizeWebUiSettings } from "../../state/uiSettings/preferences";
@@ -13,7 +14,15 @@ export function browserGatewayId(port: number): Promise<string> {
       return health.gateway_id;
     });
     gatewayIds.set(port, pending);
-    void pending.catch(() => gatewayIds.delete(port));
+    const identity = pending;
+    const release = onGatewayTokenInvalidated(port, () => {
+      release();
+      if (gatewayIds.get(port) === identity) gatewayIds.delete(port);
+    });
+    void pending.catch(() => {
+      release();
+      if (gatewayIds.get(port) === identity) gatewayIds.delete(port);
+    });
   }
   return pending;
 }

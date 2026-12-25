@@ -4032,6 +4032,11 @@ export declare type ThreadExecutionControlRequest = Message<"backyard.workspace.
    * @generated from field: optional string expected_execution_id = 2;
    */
   expectedExecutionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string operation_id = 3;
+   */
+  operationId?: string | undefined;
 };
 
 /**
@@ -4039,6 +4044,27 @@ export declare type ThreadExecutionControlRequest = Message<"backyard.workspace.
  * Use `create(ThreadExecutionControlRequestSchema)` to create a new message.
  */
 export declare const ThreadExecutionControlRequestSchema: GenMessage<ThreadExecutionControlRequest>;
+
+/**
+ * @generated from message backyard.workspace.v2.ThreadInterruptReceiptDTO
+ */
+export declare type ThreadInterruptReceiptDTO = Message<"backyard.workspace.v2.ThreadInterruptReceiptDTO"> & {
+  /**
+   * @generated from field: string operation_id = 1;
+   */
+  operationId: string;
+
+  /**
+   * @generated from field: optional string execution_id = 2;
+   */
+  executionId?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ThreadInterruptReceiptDTO.
+ * Use `create(ThreadInterruptReceiptDTOSchema)` to create a new message.
+ */
+export declare const ThreadInterruptReceiptDTOSchema: GenMessage<ThreadInterruptReceiptDTO>;
 
 /**
  * @generated from message backyard.workspace.v2.ThreadExecutionControlDTO
@@ -4088,6 +4114,11 @@ export declare type ThreadExecutionControlDTO = Message<"backyard.workspace.v2.T
    * @generated from field: optional string composer_operation_id = 13;
    */
   composerOperationId?: string | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.ThreadInterruptReceiptDTO interrupt_receipt = 14;
+   */
+  interruptReceipt?: ThreadInterruptReceiptDTO | undefined;
 };
 
 /**
@@ -5687,6 +5718,23 @@ export declare type ComposerInputAccepted = Message<"backyard.workspace.v2.Compo
    * @generated from field: optional string assembly_id = 12;
    */
   assemblyId?: string | undefined;
+
+  /**
+   * 首次采用装配关联的原模型调用；封存后、调用登记前仍为空。
+   *
+   * @generated from field: optional string model_call_id = 13;
+   */
+  modelCallId?: string | undefined;
+
+  /**
+   * @generated from field: optional string model_dispatch_state = 14;
+   */
+  modelDispatchState?: string | undefined;
+
+  /**
+   * @generated from field: optional string execution_outcome = 15;
+   */
+  executionOutcome?: string | undefined;
 };
 
 /**
@@ -7489,6 +7537,21 @@ export declare type PendingRequestDTO = Message<"backyard.workspace.v2.PendingRe
    * @generated from field: bool steering_not_applied = 28;
    */
   steeringNotApplied: boolean;
+
+  /**
+   * @generated from field: optional bool withdrawable = 29;
+   */
+  withdrawable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool editable = 30;
+   */
+  editable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool steerable = 31;
+   */
+  steerable?: boolean | undefined;
 };
 
 /**
@@ -7532,6 +7595,16 @@ export declare type PendingRequestListDTO = Message<"backyard.workspace.v2.Pendi
    * @generated from field: optional int64 thread_revision = 6;
    */
   threadRevision?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 request_count = 7;
+   */
+  requestCount?: bigint | undefined;
+
+  /**
+   * @generated from field: optional int64 next_after_commit = 8;
+   */
+  nextAfterCommit?: bigint | undefined;
 };
 
 /**
@@ -19558,6 +19631,8 @@ export declare type TaskActionDTO = Message<"backyard.workspace.v2.TaskActionDTO
   targetUri?: string | undefined;
 
   /**
+   * 运行来源的投递方式。邮箱只接收事件内容。
+   *
    * @generated from field: optional string delivery_mode = 4;
    */
   deliveryMode?: string | undefined;
@@ -19815,6 +19890,18 @@ export declare type TaskDeliveryDTO = Message<"backyard.workspace.v2.TaskDeliver
    * @generated from field: optional string execution_id = 6;
    */
   executionId?: string | undefined;
+
+  /**
+   * 邮箱接收凭据，独立于 canonical Item 与执行。
+   *
+   * @generated from field: optional string mailbox_message_id = 7;
+   */
+  mailboxMessageId?: string | undefined;
+
+  /**
+   * @generated from field: optional string input_operation_id = 8;
+   */
+  inputOperationId?: string | undefined;
 };
 
 /**
@@ -20013,6 +20100,52 @@ export declare type TaskInputConsumptionDTO = Message<"backyard.workspace.v2.Tas
 export declare const TaskInputConsumptionDTOSchema: GenMessage<TaskInputConsumptionDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.TaskInputReceiptDTO
+ */
+export declare type TaskInputReceiptDTO = Message<"backyard.workspace.v2.TaskInputReceiptDTO"> & {
+  /**
+   * @generated from field: string disposition = 1;
+   */
+  disposition: string;
+
+  /**
+   * @generated from field: string message_id = 2;
+   */
+  messageId: string;
+
+  /**
+   * @generated from field: optional string execution_id = 3;
+   */
+  executionId?: string | undefined;
+
+  /**
+   * @generated from field: optional string job_id = 4;
+   */
+  jobId?: string | undefined;
+
+  /**
+   * @generated from field: optional string assembly_id = 5;
+   */
+  assemblyId?: string | undefined;
+
+  /**
+   * @generated from field: optional string model_call_id = 6;
+   */
+  modelCallId?: string | undefined;
+
+  /**
+   * @generated from field: optional string model_dispatch_state = 7;
+   */
+  modelDispatchState?: string | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.TaskInputReceiptDTO.
+ * Use `create(TaskInputReceiptDTOSchema)` to create a new message.
+ */
+export declare const TaskInputReceiptDTOSchema: GenMessage<TaskInputReceiptDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.PersistentTaskRunDetailDTO
  */
 export declare type PersistentTaskRunDetailDTO = Message<"backyard.workspace.v2.PersistentTaskRunDetailDTO"> & {
@@ -20055,6 +20188,11 @@ export declare type PersistentTaskRunDetailDTO = Message<"backyard.workspace.v2.
    * @generated from field: optional backyard.workspace.v2.TaskInputConsumptionDTO consumption = 8;
    */
   consumption?: TaskInputConsumptionDTO | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.TaskInputReceiptDTO input_receipt = 9;
+   */
+  inputReceipt?: TaskInputReceiptDTO | undefined;
 };
 
 /**

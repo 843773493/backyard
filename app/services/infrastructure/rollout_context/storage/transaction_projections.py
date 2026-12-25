@@ -161,6 +161,8 @@ class RolloutTransactionProjectionMixin:
         payload: Mapping[str, object],
         transaction_id: str,
         timestamp: str,
+        *,
+        control_id: str | None = None,
     ) -> int:
         strict_text(timestamp, field="control_events.created_at")
         strict_text(kind, field="control_events.control_kind")
@@ -177,7 +179,7 @@ class RolloutTransactionProjectionMixin:
             "view_id,checkpoint_id,payload_json,transaction_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 RolloutTransactionProjectionMixin.next_control_sequence(connection),
-                create_uuid_hex(),
+                create_uuid_hex() if control_id is None else strict_text(control_id, field="control_events.control_id"),
                 kind,
                 entity_type,
                 entity_id,

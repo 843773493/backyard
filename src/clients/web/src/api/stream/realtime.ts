@@ -6,6 +6,8 @@ import {
   readHttpErrorDetail,
   HttpRequestError,
   isTransientNetworkError,
+  isWorkspaceStartupRejection,
+  withWorkspaceStartup,
   onGatewayTokenInvalidated,
   RAW_RESPONSE_HEADER_TIMEOUT_MS,
 } from "../http";
@@ -53,27 +55,25 @@ export async function consumeRealtimeSubscription(
         const controller = new AbortController();
         const abort = () => controller.abort(options.signal?.reason);
         options.signal?.addEventListener("abort", abort, { once: true });
-        const tokenPromise = getGatewayToken(port);
+        let tokenPromise: Promise<string> | undefined;
         try {
-          response = await openRealtimeSubscription(
-            url.href,
-            tokenPromise,
-            subscription,
-            controller.signal,
-            RAW_RESPONSE_HEADER_TIMEOUT_MS,
-          );
-          if (!response.ok) {
-            const body = await readHttpErrorDetail(new Response(response.errorBody, { status: response.status, headers: response.headers }), controller.signal);
-            throw new HttpRequestError(
-              response.status,
-              "Realtime rejected",
-              body.detail,
-              subscription.path,
-              response.headers.get("X-Request-ID"),
-              response.headers.get("X-Backyard-Error-Context"),
-              { body: body.diagnostic },
-            );
-          }
+          response = await withWorkspaceStartup(port, subscription.path, subscription.method,
+            subscription.headers, controller.signal, async () => {
+              const opened = await openRealtimeSubscription(
+                url.href, tokenPromise = getGatewayToken(port), subscription, controller.signal, RAW_RESPONSE_HEADER_TIMEOUT_MS,
+              );
+              if (opened.ok) return opened;
+              const body = await readHttpErrorDetail(new Response(opened.errorBody, { status: opened.status, headers: opened.headers }), controller.signal);
+              throw new HttpRequestError(
+                opened.status,
+                "Realtime rejected",
+                body.detail,
+                subscription.path,
+                opened.headers.get("X-Request-ID"),
+                opened.headers.get("X-Backyard-Error-Context"),
+                { body: body.diagnostic },
+              );
+            });
           options.onConnected?.(response.headers);
           markEstablished();
           consumed = true;
@@ -112,7 +112,7 @@ export async function consumeRealtimeSubscription(
           );
           if (error instanceof RealtimeDisconnectedError) options.onDisconnected?.(error);
           if (
-            !refreshedCredential &&
+            !refreshedCredential && tokenPromise &&
             error instanceof HttpRequestError &&
             error.status === 401 &&
             error.message.includes("invalid local token")
@@ -136,6 +136,7 @@ export async function consumeRealtimeSubscription(
 }
 
 function classifyRealtimeError(error: unknown, path?: string): unknown {
+  if (isWorkspaceStartupRejection(error)) return error;
   if (error instanceof RealtimeDisconnectedError) {
     if (error.path !== undefined || path === undefined) return error;
     return new RealtimeDisconnectedError(error.message, {

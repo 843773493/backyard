@@ -7,6 +7,8 @@ import {
   getApiBaseUrl,
   getGatewayToken,
   HttpRequestError,
+  installWorkspaceStartupWait,
+  withWorkspaceStartup,
   invalidateGatewayToken,
   onGatewayTokenInvalidated,
   normalizePageResult,
@@ -870,4 +872,49 @@ describe("默认请求超时", () => {
 
     expect(captured).toBe(60_000);
   });
+});
+
+test("工作区首读只对未转发的明确启动状态补发一次", async () => {
+  const target = { gateway_id: "gateway", workspace_id: "workspace" };
+  const headers = { "X-Backyard-Target-Gateway-Id": target.gateway_id, "X-Backyard-Workspace-Id": target.workspace_id };
+  const path = "/api/v1/workspace";
+  const startupRejection = new HttpRequestError(503, "Service Unavailable", {
+    code: "workspace_starting", ...target, directory_cursor: "gateway:3",
+  }, path, "startup-rejection");
+  const ready = Promise.withResolvers<void>();
+  const observations: Array<{ target: string | undefined; cursor: string | undefined; deadline: number }> = [];
+  const dispose = installWorkspaceStartupWait(async (selection, _signal, deadline, rejected) => {
+    observations.push({ target: selection?.workspace_id, cursor: rejected?.cursor, deadline });
+    if (rejected) await ready.promise;
+  });
+  try {
+    let requests = 0;
+    const read = withWorkspaceStartup(0, path, "GET", headers, undefined, async () => {
+      if (++requests === 1) throw startupRejection;
+      return "ready";
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(requests).toBe(1);
+    expect(observations.map(entry => [entry.target, entry.cursor])).toEqual([
+      [target.workspace_id, undefined], [target.workspace_id, "gateway:3"],
+    ]);
+    expect(observations[1].deadline).toBe(observations[0].deadline);
+    ready.resolve();
+    await expect(read).resolves.toBe("ready");
+    expect(requests).toBe(2);
+
+    const unavailable = new HttpRequestError(503, "Service Unavailable", "unavailable", path, "upstream-error");
+    for (const [method, error] of [["POST", startupRejection], ["GET", unavailable]] as const) {
+      let calls = 0;
+      await expect(withWorkspaceStartup(0, path, method, headers, undefined, async () => {
+        calls += 1;
+        throw error;
+      })).rejects.toBe(error);
+      expect(calls).toBe(1);
+    }
+    const counted = observations.length;
+    await expect(withWorkspaceStartup(0, "/api/gateway/diagnostics", "GET", headers, undefined, async () => "ok")).resolves.toBe("ok");
+    expect(observations.length).toBe(counted);
+  } finally { ready.resolve(); dispose(); }
 });

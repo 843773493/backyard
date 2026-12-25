@@ -11,6 +11,10 @@ import PendingAttachmentBadge from "./PendingAttachmentBadge";
 const QUEUE_DRAG_TYPE = "application/x-backyard-pending-message";
 type QueueEditAction = { run: (message: Message, operationId?: string) => Promise<void>; unavailable?: string };
 
+function pendingMessageId(row: ConversationView): string {
+  return row.userMessage?.message_id ?? row.conversationId;
+}
+
 const PendingQueueItem = React.memo(function PendingQueueItem({
   conversation,
   onRemove,
@@ -27,6 +31,9 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   onSteer?: (messageId: string, expectedThreadRevision: number) => Promise<void>;
 }): React.ReactNode {
   const userMessage = conversation.userMessage;
+  const preview = userMessage ?? conversation.queueSourcePreview;
+  const messageId = pendingMessageId(conversation);
+  const sourceLabel = conversation.taskTrigger ? t(`chat.turn.source.${conversation.taskTrigger}`) : undefined;
   const [menu, setMenu] = React.useState<"more" | null>(null);
   const [actionRunning, setActionRunning] = React.useState(false);
   const [error, setError] = React.useState(false);
@@ -37,11 +44,12 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   React.useEffect(() => {
     setMenu(null);
     setError(false);
-  }, [userMessage?.content, userMessage?.message_id]);
+  }, [preview?.content, messageId]);
 
-  if (!userMessage) {
+  if (!preview) {
     return null;
   }
+  const content = preview.content || sourceLabel || "";
   const queued = t(conversation.steeringNotApplied ? "composer.steer.notApplied"
     : conversation.pendingSteering ? "composer.steer.pending" : "chat.pending.queued");
   const revision = conversation.queueThreadRevision;
@@ -56,7 +64,7 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       await action();
     } catch (actionError) {
       setError(true);
-      report(`message_id=${userMessage.message_id}: ${errorMessage(actionError)}`);
+      report(`message_id=${messageId}: ${errorMessage(actionError)}`);
     } finally {
       setActionRunning(false);
     }
@@ -66,11 +74,11 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
     <div
       className="chat-pending-composer-item"
       role="listitem"
-      data-message-id={userMessage.message_id}
+      data-message-id={messageId}
       data-turn-id={conversation.turnId}
       data-operation-id={conversation.queueOperationId}
       aria-label={t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "",
-        userMessage.content || t("chat.pending.attachment"))}
+        content || t("chat.pending.attachment"))}
       onKeyDown={event => {
         if (!menu || event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -95,15 +103,15 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           tooltipPlacement="right"
           aria-label={t("chat.pending.reorder")}
           onDragStart={event => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move";
-            event.dataTransfer.setData(QUEUE_DRAG_TYPE, userMessage.message_id); reorder.start(); }}
+            event.dataTransfer.setData(QUEUE_DRAG_TYPE, messageId); reorder.start(); }}
           onDragEnd={reorder.end} onKeyDown={event => {
             if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
               event.preventDefault(); event.stopPropagation(); reorder.move(event.key === "ArrowUp" ? -1 : 1);
             }
           }}><span className="codicon codicon-gripper" aria-hidden="true" /></TooltipButton> : null}
-        <PendingAttachmentBadge attachments={userMessage.attachments} />
-        <TooltipText className="chat-pending-composer-item-content" tooltip={userMessage.content || undefined}>
-          {userMessage.content}
+        <PendingAttachmentBadge attachments={preview.attachments} />
+        <TooltipText className="chat-pending-composer-item-content" tooltip={content || undefined}>
+          {content}
         </TooltipText>
         {error ? <TooltipText className="chat-pending-error needs-attention" role="alert" aria-label={t("composer.operationFailed")} tooltip={t("composer.operationFailed")}>
           <span className="codicon codicon-warning" aria-hidden="true" />
@@ -114,14 +122,13 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           <span className="codicon codicon-warning" aria-hidden="true" />
         </TooltipText>)}
         <TooltipText className="chat-pending-state" aria-label={queued}
-          tooltip={[queued, conversation.waitingReason].filter(Boolean).join("\n")}>
+          tooltip={[sourceLabel, queued, conversation.waitingReason].filter(Boolean).join("\n")}>
           <span className="codicon codicon-list-ordered" aria-hidden="true" /><span className="chat-pending-state-label">{queued}</span>
         </TooltipText>
-        {onSteer && conversation.queueReorderable && conversation.queueOperationId && !conversation.jobId &&
-          revision !== undefined ? <TooltipButton
+        {onSteer && conversation.queueSteerable && revision !== undefined ? <TooltipButton
           type="button" className="chat-pending-direction-button" disabled={actionRunning}
           aria-label={t("composer.steer.action")} tooltip={t("composer.steer.hint")} tooltipPlacement="top-end"
-          onClick={() => void runAction(() => onSteer(userMessage.message_id, revision))}>
+          onClick={() => void runAction(() => onSteer(messageId, revision))}>
           <span className="codicon codicon-send chat-pending-policy-icon" aria-hidden="true" />
           <span className="chat-pending-compact-label">{t("composer.steer.action")}</span>
         </TooltipButton> : null}
@@ -133,11 +140,11 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
         </TooltipButton> : null}
         {onRemove ? <TooltipButton type="button" className="composer-submission-action"
           aria-label={t("chat.pending.withdraw")} tooltip={t("chat.pending.withdraw")}
-          disabled={actionRunning} onClick={() => void runAction(() => onRemove(userMessage.message_id))}>
+          disabled={actionRunning} onClick={() => void runAction(() => onRemove(messageId))}>
           <span className="codicon codicon-trash" aria-hidden="true" />
         </TooltipButton> : null}
       </div>
-      {editAction ? <AnchoredOverlay open={menu === "more"} anchorRef={moreAnchor} placement="top-end" manageFocus onClose={closeMenu}>
+      {editAction && userMessage ? <AnchoredOverlay open={menu === "more"} anchorRef={moreAnchor} placement="top-end" manageFocus onClose={closeMenu}>
         <div className="composer-view-menu chat-pending-direction-menu chat-pending-more-menu" role="menu" aria-label={moreLabel}>
           <TooltipButton type="button" role="menuitem" aria-disabled={Boolean(editAction.unavailable)}
             aria-description={editAction.unavailable} tooltip={editAction.unavailable ?? t("chat.pending.editHint")}
@@ -164,15 +171,15 @@ function PendingQueueRows({ queued, onRemove, onSteer, onReorder, editAction, fe
   const [optimistic, setOptimistic] = React.useState<{ ids: string[]; revision: number }>();
   const dragging = React.useRef<string>();
   const revision = queued[0]?.queueThreadRevision;
-  const movable = queued.filter(item => item.queueReorderable);
-  const ids = movable.map(item => item.userMessage!.message_id);
+  const movable = new Map(queued.filter(item => item.queueReorderable).map(item => [pendingMessageId(item), item]));
+  const ids = [...movable.keys()];
   const applicable = optimistic && revision === optimistic.revision && ids.length === optimistic.ids.length
-    && ids.every(id => optimistic.ids.includes(id));
+    && optimistic.ids.every(id => movable.has(id));
   let slot = 0;
   const ordered = applicable ? queued.map(item => {
     if (!item.queueReorderable) return item;
     const messageId = optimistic.ids[slot++];
-    return movable.find(value => value.userMessage!.message_id === messageId)!;
+    return movable.get(messageId)!;
   }) : queued;
   const reorder = (from: string, to: number) => {
     if (!onReorder || revision === undefined || applicable || to < 0 || to >= ids.length) return;
@@ -192,16 +199,15 @@ function PendingQueueRows({ queued, onRemove, onSteer, onReorder, editAction, fe
     conversation={conversation}
     reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
       disabled: Boolean(applicable) || revision === undefined,
-      start: () => { dragging.current = conversation.userMessage!.message_id; },
+      start: () => { dragging.current = pendingMessageId(conversation); },
       end: () => { dragging.current = undefined; },
-      drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(conversation.userMessage!.message_id)); dragging.current = undefined; },
-      move: direction => reorder(conversation.userMessage!.message_id, ids.indexOf(conversation.userMessage!.message_id) + direction),
+      drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(pendingMessageId(conversation))); dragging.current = undefined; },
+      move: direction => reorder(pendingMessageId(conversation), ids.indexOf(pendingMessageId(conversation)) + direction),
     } : undefined}
-    onRemove={conversation.jobId || !conversation.taskTrigger ? onRemove : undefined}
+    onRemove={conversation.queueWithdrawable ? onRemove : undefined}
     onSteer={onSteer}
-    editAction={conversation.jobId || !conversation.queueOperationId || (conversation.queueReorderable === false && !conversation.steeringNotApplied)
-      ? undefined : editAction}
-    operationFeedback={feedbackByMessage?.get(conversation.userMessage!.message_id)}
+    editAction={conversation.userMessage && conversation.queueEditable ? editAction : undefined}
+    operationFeedback={feedbackByMessage?.get(pendingMessageId(conversation))}
   />);
 }
 

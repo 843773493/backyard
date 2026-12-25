@@ -94,7 +94,8 @@ export function mountWelcomePage(container: HTMLElement, startup: HTMLElement, s
     } else {
       workspaceName.textContent = t(state.loading && !state.error ? 'welcome.loadingWorkspace' : 'welcome.noWorkspace');
     }
-    const status = state.error ?? (offline ? t('gateway.runtime.offlineOrError') : '');
+    const status = state.error ?? (workspace?.starting ? t('gateway.workspace.startingWorkspace')
+      : offline ? t('gateway.runtime.offlineOrError') : '');
     workspaceStatus.textContent = status;
     workspaceStatus.hidden = !status;
     switchWorkspace.hidden = !workspace;

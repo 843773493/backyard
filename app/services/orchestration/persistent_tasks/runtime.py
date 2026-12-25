@@ -44,6 +44,8 @@ from app.domain.background_work import (
     PersistentTaskEvaluationOwner,
 )
 from app.domain.itemized.derived_execution import BoundedDerivedText
+from app.domain.itemized.hashing import sha256_jcs
+from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
 from app.domain.persistent_task_storage import TASK_APPLICATION_TYPE
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.event import Event
@@ -86,6 +88,7 @@ from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
 from app.services.infrastructure.session_trace.store import TraceEventStore
+from app.services.orchestration.background_work.mailbox import BackgroundMailbox
 from app.services.orchestration.persistent_tasks.conditions import (
     TaskCheckError,
     condition_input,
@@ -120,7 +123,7 @@ class PersistentTaskRuntime:
                  clock: Callable[[], datetime], workspace_root: Path, saver: RolloutCheckpointSaver,
                  job_events: JobEventBusProtocol, goals: SessionGoalService, jobs: JobServiceProtocol,
                  messages: MessageService, trace: TraceEventStore, history_transport: GatewaySessionContextClient,
-                 memory: AgentMemoryService,
+                 memory: AgentMemoryService, mailbox: BackgroundMailbox,
                  concurrency: int = 4) -> None:
         if concurrency < 1:
             raise ValueError("持久任务并发数必须为正")
@@ -138,6 +141,7 @@ class PersistentTaskRuntime:
         self.store = store
         self.locks = KeyLockPool()
         self._dispatcher = dispatcher
+        self.mailbox = mailbox
         self._sessions = sessions
         self.events = events
         self.store.observations = events
@@ -161,9 +165,11 @@ class PersistentTaskRuntime:
         self._recovering: set[str] = set()
         self._failure: BaseException | None = None
 
-    def wake_continuation_check(self) -> bool:
+    def wake_continuation_check(self, session_id: str, thread_id: str, trigger_id: str) -> bool:
         if self._worker is None or self._worker.done():
             return False
+        self._queue_goal(GoalWork(session_id, idle_thread_id=thread_id, idle_trigger_id=trigger_id,
+                                  request_id=get_current_request_id(), gateway_id=get_current_gateway_id()))
         self._wake.set()
         return True
 
@@ -171,7 +177,7 @@ class PersistentTaskRuntime:
         if task.lifecycle != "active":
             return None
         action = task.configuration.action
-        if isinstance(action, RuntimeSourceActionDTO) and action.delivery_mode == "context_and_run":
+        if isinstance(action, RuntimeSourceActionDTO) and action.delivery_mode in {"queue", "start_or_steer_turn"}:
             resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
             if thread_id is not None and resource.scope_id == self.store.workspace_id:
                 return session_id, thread_id
@@ -259,6 +265,11 @@ class PersistentTaskRuntime:
                 assert goal is not None
                 bind_execution(self, owner, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
                                job_id=event.job_id, control_revision=goal.control_revision)
+            task_owner = self._saver.task_execution_owner(event.payload.session_id, event.payload.thread_id, event.job_id)
+            if task_owner is not None:
+                task_id, run_id, revision = task_owner
+                bind_execution(self, task_id, session_id=event.payload.session_id, thread_id=event.payload.thread_id,
+                               job_id=event.job_id, control_revision=revision, run_id=run_id)
         elif event.type in {EventType.AGENT_END, EventType.JOB_FAILED, EventType.JOB_CANCELLED, EventType.JOB_COMPLETED}:
             # 冻结原执行身份；后续持久查询和调度由 worker 完成。
             self._job_observations.append((
@@ -283,8 +294,6 @@ class PersistentTaskRuntime:
                 self._queue_goal(GoalWork(job.session_id, kinds[event_type], job=job, owner_id=goal_owner,
                                           request_id=request_id, gateway_id=gateway_id))
             if event_type != EventType.AGENT_END:
-                self._queue_goal(GoalWork(job.session_id, job=job, owner_id=goal_owner,
-                                          request_id=request_id, gateway_id=gateway_id))
                 completed.add((job.session_id, job.thread_id))
             self._waiting_actions.clear()
         return completed
@@ -366,8 +375,13 @@ class PersistentTaskRuntime:
         return targets
 
     def _configuration_paused(self, configuration: PersistentTaskConfigurationDTO) -> bool:
-        return any(self.jobs.advancement_paused(*target)
-                   for target in self.configuration_threads(configuration, include_sources=False))
+        # 发布和接收仍可进行。模型判断要实际使用判断 Thread 的派生槽。
+        model = configuration.condition.model
+        if model is None:
+            return False
+        resource, session_id, thread_id = parse_session_thread_uri(model.thread_uri)
+        return (thread_id is not None and resource.scope_id == self.store.workspace_id
+                and self.jobs.advancement_paused(session_id, thread_id))
 
     async def pause_for_stop(self, session_id: str, thread_id: str | None) -> None:
         for task in self.store.list_persistent_tasks():
@@ -692,22 +706,31 @@ class PersistentTaskRuntime:
                 reset_current_request_id(token)
             return TaskDeliveryDTO(state="saved", source_id=source_id, source_revision=revision) if revision else None
         assert message is not None
-        if action.delivery_mode == "context_and_run":
-            wakeup = self._dispatcher.submitted(session_id, thread_id, idempotency_key=run.run_id)
-            if wakeup is None:
+        if action.delivery_mode == "mailbox":
+            received = await run_sync_shielded(
+                self.mailbox.message_under_session_admission, session_id, thread_id, run.run_id,
+            )
+            if received is None:
                 return None
-            if wakeup.source_id != source_id:
-                raise RuntimeError(f"任务投递回执来源不一致: run_id={run.run_id}")
+            if received.source_id != source_id or received.content != message.content:
+                raise RuntimeError(f"任务邮箱回执与冻结动作不一致: run_id={run.run_id}")
+            return TaskDeliveryDTO(state="mailbox_received", source_id=source_id,
+                                   mailbox_message_id=received.message_id)
+        if action.delivery_mode in {"queue", "start_or_steer_turn"}:
+            digest = runtime_source_operation_digest(session_id, thread_id, run.run_id)
+            operation_id = f"task:{digest}"
+            input_receipt = self._saver.composer_queue_receipt(session_id, thread_id, operation_id)
+            if input_receipt is None:
+                return None
             if configuration.context.mode != "state":
-                return TaskDeliveryDTO(state="accepted", source_id=source_id, item_id=wakeup.source_item_id,
-                                       job_id=wakeup.job_id, execution_id=wakeup.execution_id)
+                return TaskDeliveryDTO(state="accepted", source_id=source_id, input_operation_id=operation_id)
             receipt = self._dispatcher.context_published(
                 session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id, context_mode="state",
             )
             if receipt is None:
-                raise RuntimeError("状态执行接受后缺少同事务的 canonical 状态发布")
+                raise RuntimeError("状态执行接受后缺少原状态发布")
             return TaskDeliveryDTO(state="accepted", source_id=source_id, item_id=receipt.item_id,
-                                   source_revision=receipt.revision, job_id=wakeup.job_id, execution_id=wakeup.execution_id)
+                                   source_revision=receipt.revision, input_operation_id=operation_id)
         receipt = self._dispatcher.context_published(
             session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
             context_mode=configuration.context.mode,
@@ -732,17 +755,14 @@ class PersistentTaskRuntime:
         await observe_phase(run.run_id, "task.run.loaded", details={"task_id": run.task_id})
         configuration = self.store.configuration(run)
         # 旧 revision 必须继续由原判断/投递 owner 抑制或对账，不能因旧目标暂停而反复重排。
-        if (self.store.get_persistent_task(run.task_id).revision == run.task_revision
-                and self._configuration_paused(configuration)):
-            return
         if run.phase in {"pending", "checking"}:
+            if (self.store.get_persistent_task(run.task_id).revision == run.task_revision
+                    and self._configuration_paused(configuration)):
+                return
             checked = await self._check(run, configuration)
             if checked is None:
                 return
             run = checked
-        if (self.store.get_persistent_task(run.task_id).revision == run.task_revision
-                and self._configuration_paused(configuration)):
-            return
         action = configuration.action
         resource, session_id, thread_id = parse_session_thread_uri(action.target_uri)
         if thread_id is None:
@@ -832,18 +852,46 @@ class PersistentTaskRuntime:
                         )
                         delivery = TaskDeliveryDTO(state="saved", source_id=source_id, item_id=receipt.item_id,
                                                    source_revision=receipt.revision)
+                    elif action.delivery_mode == "mailbox":
+                        assert message is not None
+                        received = await self.mailbox.emit(
+                            session_id, thread_id, message.content, message_id=run.run_id, source_id=source_id,
+                            authorize=lambda: self._sessions.assert_new_work(session_id, thread_id),
+                        )
+                        delivery = TaskDeliveryDTO(state="mailbox_received", source_id=source_id,
+                                                   mailbox_message_id=received.message_id)
                     else:
                         assert message is not None
-                        await self._dispatcher.submit(
-                            session_id, thread_id, message, source_id=source_id, idempotency_key=run.run_id,
-                            context_mode=context_mode, background=True, task_trigger=TASK_APPLICATION_TYPE,
-                            state_dispatch_metadata={
-                                "task_id": run.task_id, "task_revision": run.task_revision, "task_check_only": run.check_only,
-                            },
+                        metadata = {**message.metadata, "task_run_id": run.run_id}
+                        queued = PreparedInternalMessage(message.content, metadata)
+                        if context_mode == "state":
+                            publication = await self._dispatcher.publish_context(
+                                session_id, thread_id, message, source_id=source_id,
+                                idempotency_key=run.run_id, context_mode="state",
+                            )
+                            await observe_phase(run.run_id, "task.state.published_before_input", details={
+                                "task_id": run.task_id, "item_id": publication.item_id,
+                            })
+                            queued = internal_message_factory.build(
+                                kind="runtime_state_changed",
+                                control="按本任务来源的状态处理请求，状态正文由上下文来源提供。",
+                                sections=(PromptSection("control_context", {
+                                    "source_id": source_id, "content_revision": publication.revision,
+                                }),),
+                                metadata={"source": "persistent_task", "task_id": run.task_id,
+                                          "task_revision": run.task_revision, "task_run_id": run.run_id},
+                            )
+                        digest = runtime_source_operation_digest(session_id, thread_id, run.run_id)
+                        await self._dispatcher.submit_source_input(
+                            session_id, thread_id, queued, source="persistent_task", source_id=source_id,
+                            operation_id=f"task:{digest}", message_id=f"rmsg_{digest}",
+                            submission_hash=sha256_jcs({"content": queued.content, "metadata": queued.metadata,
+                                                        "delivery": action.delivery_mode}),
+                            delivery="after_execution" if action.delivery_mode == "queue" else "start_or_steer_turn",
                         )
                         delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
                         if delivery is None:
-                            raise RuntimeError("持久任务执行接受后缺少 durable wakeup")
+                            raise RuntimeError("持久任务输入接受后缺少原回执")
                 except SessionArchiveConflictError as error:
                     if error.code != "thread_deleted":
                         raise
@@ -858,6 +906,7 @@ class PersistentTaskRuntime:
                 except (NotFoundError, PermissionError, TaskCheckError, ValueError) as error:
                     stage = (
                         "history-memory-publication" if isinstance(action, HistoryMemoryActionDTO)
+                        else "mailbox-admission" if action.delivery_mode == "mailbox"
                         else "context-admission" if action.delivery_mode == "context_only" else "execution-admission"
                     )
                     self.store.advance(run, phase="failed", now=self.clock(),
@@ -884,9 +933,15 @@ class PersistentTaskRuntime:
                 finally:
                     reset_current_gateway_id(gateway_token)
                     reset_current_request_id(request_token)
+        input_receipt = None
+        if delivery.input_operation_id is not None:
+            await self.jobs.dispatch_composer_input(session_id, thread_id)
+            input_receipt = self._saver.composer_queue_receipt(session_id, thread_id, delivery.input_operation_id)
         await observe_phase(run.run_id, "task.action.accepted_before_record", details={
             "task_id": run.task_id, "delivery_state": delivery.state, "item_id": delivery.item_id,
-            "job_id": delivery.job_id, "execution_id": delivery.execution_id,
+            "input_operation_id": delivery.input_operation_id,
+            "job_id": input_receipt.job_id if input_receipt is not None else None,
+            "execution_id": input_receipt.execution_id if input_receipt is not None else None,
         })
         async with self.locks.lock_for(run.task_id):
             if self.store.run(run.task_id, run.run_id).phase != "delivering":

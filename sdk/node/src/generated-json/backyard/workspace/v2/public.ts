@@ -953,6 +953,12 @@ export interface JobControlResponseDTO {
 export interface ThreadExecutionControlRequest {
   action: string;
   expected_execution_id?: string | undefined;
+  operation_id?: string | undefined;
+}
+
+export interface ThreadInterruptReceiptDTO {
+  operation_id: string;
+  execution_id?: string | undefined;
 }
 
 export interface ThreadExecutionControlDTO {
@@ -965,6 +971,7 @@ export interface ThreadExecutionControlDTO {
   can_resume: boolean;
   turn_id?: string | undefined;
   composer_operation_id?: string | undefined;
+  interrupt_receipt?: ThreadInterruptReceiptDTO | undefined;
 }
 
 export interface JobDTO {
@@ -1335,7 +1342,13 @@ export interface ComposerInputAccepted {
   job_id?: string | undefined;
   execution_id?: string | undefined;
   turn_id?: string | undefined;
-  assembly_id?: string | undefined;
+  assembly_id?:
+    | string
+    | undefined;
+  /** 首次采用装配关联的原模型调用；封存后、调用登记前仍为空。 */
+  model_call_id?: string | undefined;
+  model_dispatch_state?: string | undefined;
+  execution_outcome?: string | undefined;
 }
 
 export interface MessageSubmissionResultDTO {
@@ -1724,6 +1737,9 @@ export interface PendingRequestDTO {
   operation_id?: string | undefined;
   pending_steering: boolean;
   steering_not_applied: boolean;
+  withdrawable?: boolean | undefined;
+  editable?: boolean | undefined;
+  steerable?: boolean | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -1736,6 +1752,8 @@ export interface PendingRequestListDTO {
   /** 精确 thread 读取的范围；Session 聚合快照不设置。 */
   thread_id?: string | undefined;
   thread_revision?: number | undefined;
+  request_count?: number | undefined;
+  next_after_commit?: number | undefined;
 }
 
 export interface PendingRequestReorderRequest {
@@ -4605,7 +4623,10 @@ export interface TaskContextDTO {
 export interface TaskActionDTO {
   version: string;
   type_id: string;
-  target_uri?: string | undefined;
+  target_uri?:
+    | string
+    | undefined;
+  /** 运行来源的投递方式。邮箱只接收事件内容。 */
   delivery_mode?: string | undefined;
   memory_audience?: string | undefined;
   memory_target?: TaskHistoryTargetDTO | undefined;
@@ -4666,7 +4687,12 @@ export interface TaskDeliveryDTO {
   item_id?: string | undefined;
   source_revision?: string | undefined;
   job_id?: string | undefined;
-  execution_id?: string | undefined;
+  execution_id?:
+    | string
+    | undefined;
+  /** 邮箱接收凭据，独立于 canonical Item 与执行。 */
+  mailbox_message_id?: string | undefined;
+  input_operation_id?: string | undefined;
 }
 
 export interface TaskEvaluationDTO {
@@ -4710,6 +4736,16 @@ export interface TaskInputConsumptionDTO {
   request_hash: string;
 }
 
+export interface TaskInputReceiptDTO {
+  disposition: string;
+  message_id: string;
+  execution_id?: string | undefined;
+  job_id?: string | undefined;
+  assembly_id?: string | undefined;
+  model_call_id?: string | undefined;
+  model_dispatch_state?: string | undefined;
+}
+
 export interface PersistentTaskRunDetailDTO {
   run: PersistentTaskRunDTO | undefined;
   configuration: PersistentTaskConfigurationDTO | undefined;
@@ -4719,6 +4755,7 @@ export interface PersistentTaskRunDetailDTO {
   action_content?: string | undefined;
   execution_outcome?: string | undefined;
   consumption?: TaskInputConsumptionDTO | undefined;
+  input_receipt?: TaskInputReceiptDTO | undefined;
 }
 
 export interface PersistentTaskCreateRequest {
@@ -11398,7 +11435,7 @@ export const JobControlResponseDTO: MessageFns<JobControlResponseDTO> = {
 };
 
 function createBaseThreadExecutionControlRequest(): ThreadExecutionControlRequest {
-  return { action: "", expected_execution_id: undefined };
+  return { action: "", expected_execution_id: undefined, operation_id: undefined };
 }
 
 export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlRequest> = {
@@ -11408,6 +11445,7 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
       expected_execution_id: isSet(object.expected_execution_id)
         ? globalThis.String(object.expected_execution_id)
         : undefined,
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : undefined,
     };
   },
 
@@ -11418,6 +11456,9 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
     }
     if (message.expected_execution_id !== undefined) {
       obj.expected_execution_id = message.expected_execution_id;
+    }
+    if (message.operation_id !== undefined) {
+      obj.operation_id = message.operation_id;
     }
     return obj;
   },
@@ -11431,6 +11472,41 @@ export const ThreadExecutionControlRequest: MessageFns<ThreadExecutionControlReq
     const message = createBaseThreadExecutionControlRequest();
     message.action = object.action ?? "";
     message.expected_execution_id = object.expected_execution_id ?? undefined;
+    message.operation_id = object.operation_id ?? undefined;
+    return message;
+  },
+};
+
+function createBaseThreadInterruptReceiptDTO(): ThreadInterruptReceiptDTO {
+  return { operation_id: "", execution_id: undefined };
+}
+
+export const ThreadInterruptReceiptDTO: MessageFns<ThreadInterruptReceiptDTO> = {
+  fromJSON(object: any): ThreadInterruptReceiptDTO {
+    return {
+      operation_id: isSet(object.operation_id) ? globalThis.String(object.operation_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+    };
+  },
+
+  toJSON(message: ThreadInterruptReceiptDTO): unknown {
+    const obj: any = {};
+    if (message.operation_id !== "") {
+      obj.operation_id = message.operation_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ThreadInterruptReceiptDTO>, I>>(base?: I): ThreadInterruptReceiptDTO {
+    return ThreadInterruptReceiptDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ThreadInterruptReceiptDTO>, I>>(object: I): ThreadInterruptReceiptDTO {
+    const message = createBaseThreadInterruptReceiptDTO();
+    message.operation_id = object.operation_id ?? "";
+    message.execution_id = object.execution_id ?? undefined;
     return message;
   },
 };
@@ -11446,6 +11522,7 @@ function createBaseThreadExecutionControlDTO(): ThreadExecutionControlDTO {
     can_resume: false,
     turn_id: undefined,
     composer_operation_id: undefined,
+    interrupt_receipt: undefined,
   };
 }
 
@@ -11462,6 +11539,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
       composer_operation_id: isSet(object.composer_operation_id)
         ? globalThis.String(object.composer_operation_id)
+        : undefined,
+      interrupt_receipt: isSet(object.interrupt_receipt)
+        ? ThreadInterruptReceiptDTO.fromJSON(object.interrupt_receipt)
         : undefined,
     };
   },
@@ -11495,6 +11575,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     if (message.composer_operation_id !== undefined) {
       obj.composer_operation_id = message.composer_operation_id;
     }
+    if (message.interrupt_receipt !== undefined) {
+      obj.interrupt_receipt = ThreadInterruptReceiptDTO.toJSON(message.interrupt_receipt);
+    }
     return obj;
   },
 
@@ -11512,6 +11595,9 @@ export const ThreadExecutionControlDTO: MessageFns<ThreadExecutionControlDTO> = 
     message.can_resume = object.can_resume ?? false;
     message.turn_id = object.turn_id ?? undefined;
     message.composer_operation_id = object.composer_operation_id ?? undefined;
+    message.interrupt_receipt = (object.interrupt_receipt !== undefined && object.interrupt_receipt !== null)
+      ? ThreadInterruptReceiptDTO.fromPartial(object.interrupt_receipt)
+      : undefined;
     return message;
   },
 };
@@ -13750,6 +13836,9 @@ function createBaseComposerInputAccepted(): ComposerInputAccepted {
     execution_id: undefined,
     turn_id: undefined,
     assembly_id: undefined,
+    model_call_id: undefined,
+    model_dispatch_state: undefined,
+    execution_outcome: undefined,
   };
 }
 
@@ -13768,6 +13857,11 @@ export const ComposerInputAccepted: MessageFns<ComposerInputAccepted> = {
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
       turn_id: isSet(object.turn_id) ? globalThis.String(object.turn_id) : undefined,
       assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      model_dispatch_state: isSet(object.model_dispatch_state)
+        ? globalThis.String(object.model_dispatch_state)
+        : undefined,
+      execution_outcome: isSet(object.execution_outcome) ? globalThis.String(object.execution_outcome) : undefined,
     };
   },
 
@@ -13809,6 +13903,15 @@ export const ComposerInputAccepted: MessageFns<ComposerInputAccepted> = {
     if (message.assembly_id !== undefined) {
       obj.assembly_id = message.assembly_id;
     }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.model_dispatch_state !== undefined) {
+      obj.model_dispatch_state = message.model_dispatch_state;
+    }
+    if (message.execution_outcome !== undefined) {
+      obj.execution_outcome = message.execution_outcome;
+    }
     return obj;
   },
 
@@ -13829,6 +13932,9 @@ export const ComposerInputAccepted: MessageFns<ComposerInputAccepted> = {
     message.execution_id = object.execution_id ?? undefined;
     message.turn_id = object.turn_id ?? undefined;
     message.assembly_id = object.assembly_id ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.model_dispatch_state = object.model_dispatch_state ?? undefined;
+    message.execution_outcome = object.execution_outcome ?? undefined;
     return message;
   },
 };
@@ -16326,6 +16432,9 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     operation_id: undefined,
     pending_steering: false,
     steering_not_applied: false,
+    withdrawable: undefined,
+    editable: undefined,
+    steerable: undefined,
   };
 }
 
@@ -16366,6 +16475,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       steering_not_applied: isSet(object.steering_not_applied)
         ? globalThis.Boolean(object.steering_not_applied)
         : false,
+      withdrawable: isSet(object.withdrawable) ? globalThis.Boolean(object.withdrawable) : undefined,
+      editable: isSet(object.editable) ? globalThis.Boolean(object.editable) : undefined,
+      steerable: isSet(object.steerable) ? globalThis.Boolean(object.steerable) : undefined,
     };
   },
 
@@ -16455,6 +16567,15 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.steering_not_applied !== false) {
       obj.steering_not_applied = message.steering_not_applied;
     }
+    if (message.withdrawable !== undefined) {
+      obj.withdrawable = message.withdrawable;
+    }
+    if (message.editable !== undefined) {
+      obj.editable = message.editable;
+    }
+    if (message.steerable !== undefined) {
+      obj.steerable = message.steerable;
+    }
     return obj;
   },
 
@@ -16491,6 +16612,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.operation_id = object.operation_id ?? undefined;
     message.pending_steering = object.pending_steering ?? false;
     message.steering_not_applied = object.steering_not_applied ?? false;
+    message.withdrawable = object.withdrawable ?? undefined;
+    message.editable = object.editable ?? undefined;
+    message.steerable = object.steerable ?? undefined;
     return message;
   },
 };
@@ -16503,6 +16627,8 @@ function createBasePendingRequestListDTO(): PendingRequestListDTO {
     snapshot_version: undefined,
     thread_id: undefined,
     thread_revision: undefined,
+    request_count: undefined,
+    next_after_commit: undefined,
   };
 }
 
@@ -16517,6 +16643,8 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
       snapshot_version: isSet(object.snapshot_version) ? globalThis.Number(object.snapshot_version) : undefined,
       thread_id: isSet(object.thread_id) ? globalThis.String(object.thread_id) : undefined,
       thread_revision: isSet(object.thread_revision) ? globalThis.Number(object.thread_revision) : undefined,
+      request_count: isSet(object.request_count) ? globalThis.Number(object.request_count) : undefined,
+      next_after_commit: isSet(object.next_after_commit) ? globalThis.Number(object.next_after_commit) : undefined,
     };
   },
 
@@ -16540,6 +16668,12 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     if (message.thread_revision !== undefined) {
       obj.thread_revision = Math.round(message.thread_revision);
     }
+    if (message.request_count !== undefined) {
+      obj.request_count = Math.round(message.request_count);
+    }
+    if (message.next_after_commit !== undefined) {
+      obj.next_after_commit = Math.round(message.next_after_commit);
+    }
     return obj;
   },
 
@@ -16554,6 +16688,8 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     message.snapshot_version = object.snapshot_version ?? undefined;
     message.thread_id = object.thread_id ?? undefined;
     message.thread_revision = object.thread_revision ?? undefined;
+    message.request_count = object.request_count ?? undefined;
+    message.next_after_commit = object.next_after_commit ?? undefined;
     return message;
   },
 };
@@ -34644,6 +34780,8 @@ function createBaseTaskDeliveryDTO(): TaskDeliveryDTO {
     source_revision: undefined,
     job_id: undefined,
     execution_id: undefined,
+    mailbox_message_id: undefined,
+    input_operation_id: undefined,
   };
 }
 
@@ -34656,6 +34794,8 @@ export const TaskDeliveryDTO: MessageFns<TaskDeliveryDTO> = {
       source_revision: isSet(object.source_revision) ? globalThis.String(object.source_revision) : undefined,
       job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
       execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      mailbox_message_id: isSet(object.mailbox_message_id) ? globalThis.String(object.mailbox_message_id) : undefined,
+      input_operation_id: isSet(object.input_operation_id) ? globalThis.String(object.input_operation_id) : undefined,
     };
   },
 
@@ -34679,6 +34819,12 @@ export const TaskDeliveryDTO: MessageFns<TaskDeliveryDTO> = {
     if (message.execution_id !== undefined) {
       obj.execution_id = message.execution_id;
     }
+    if (message.mailbox_message_id !== undefined) {
+      obj.mailbox_message_id = message.mailbox_message_id;
+    }
+    if (message.input_operation_id !== undefined) {
+      obj.input_operation_id = message.input_operation_id;
+    }
     return obj;
   },
 
@@ -34693,6 +34839,8 @@ export const TaskDeliveryDTO: MessageFns<TaskDeliveryDTO> = {
     message.source_revision = object.source_revision ?? undefined;
     message.job_id = object.job_id ?? undefined;
     message.execution_id = object.execution_id ?? undefined;
+    message.mailbox_message_id = object.mailbox_message_id ?? undefined;
+    message.input_operation_id = object.input_operation_id ?? undefined;
     return message;
   },
 };
@@ -34968,6 +35116,75 @@ export const TaskInputConsumptionDTO: MessageFns<TaskInputConsumptionDTO> = {
   },
 };
 
+function createBaseTaskInputReceiptDTO(): TaskInputReceiptDTO {
+  return {
+    disposition: "",
+    message_id: "",
+    execution_id: undefined,
+    job_id: undefined,
+    assembly_id: undefined,
+    model_call_id: undefined,
+    model_dispatch_state: undefined,
+  };
+}
+
+export const TaskInputReceiptDTO: MessageFns<TaskInputReceiptDTO> = {
+  fromJSON(object: any): TaskInputReceiptDTO {
+    return {
+      disposition: isSet(object.disposition) ? globalThis.String(object.disposition) : "",
+      message_id: isSet(object.message_id) ? globalThis.String(object.message_id) : "",
+      execution_id: isSet(object.execution_id) ? globalThis.String(object.execution_id) : undefined,
+      job_id: isSet(object.job_id) ? globalThis.String(object.job_id) : undefined,
+      assembly_id: isSet(object.assembly_id) ? globalThis.String(object.assembly_id) : undefined,
+      model_call_id: isSet(object.model_call_id) ? globalThis.String(object.model_call_id) : undefined,
+      model_dispatch_state: isSet(object.model_dispatch_state)
+        ? globalThis.String(object.model_dispatch_state)
+        : undefined,
+    };
+  },
+
+  toJSON(message: TaskInputReceiptDTO): unknown {
+    const obj: any = {};
+    if (message.disposition !== "") {
+      obj.disposition = message.disposition;
+    }
+    if (message.message_id !== "") {
+      obj.message_id = message.message_id;
+    }
+    if (message.execution_id !== undefined) {
+      obj.execution_id = message.execution_id;
+    }
+    if (message.job_id !== undefined) {
+      obj.job_id = message.job_id;
+    }
+    if (message.assembly_id !== undefined) {
+      obj.assembly_id = message.assembly_id;
+    }
+    if (message.model_call_id !== undefined) {
+      obj.model_call_id = message.model_call_id;
+    }
+    if (message.model_dispatch_state !== undefined) {
+      obj.model_dispatch_state = message.model_dispatch_state;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<TaskInputReceiptDTO>, I>>(base?: I): TaskInputReceiptDTO {
+    return TaskInputReceiptDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<TaskInputReceiptDTO>, I>>(object: I): TaskInputReceiptDTO {
+    const message = createBaseTaskInputReceiptDTO();
+    message.disposition = object.disposition ?? "";
+    message.message_id = object.message_id ?? "";
+    message.execution_id = object.execution_id ?? undefined;
+    message.job_id = object.job_id ?? undefined;
+    message.assembly_id = object.assembly_id ?? undefined;
+    message.model_call_id = object.model_call_id ?? undefined;
+    message.model_dispatch_state = object.model_dispatch_state ?? undefined;
+    return message;
+  },
+};
+
 function createBasePersistentTaskRunDetailDTO(): PersistentTaskRunDetailDTO {
   return {
     run: undefined,
@@ -34978,6 +35195,7 @@ function createBasePersistentTaskRunDetailDTO(): PersistentTaskRunDetailDTO {
     action_content: undefined,
     execution_outcome: undefined,
     consumption: undefined,
+    input_receipt: undefined,
   };
 }
 
@@ -34996,6 +35214,7 @@ export const PersistentTaskRunDetailDTO: MessageFns<PersistentTaskRunDetailDTO> 
       action_content: isSet(object.action_content) ? globalThis.String(object.action_content) : undefined,
       execution_outcome: isSet(object.execution_outcome) ? globalThis.String(object.execution_outcome) : undefined,
       consumption: isSet(object.consumption) ? TaskInputConsumptionDTO.fromJSON(object.consumption) : undefined,
+      input_receipt: isSet(object.input_receipt) ? TaskInputReceiptDTO.fromJSON(object.input_receipt) : undefined,
     };
   },
 
@@ -35025,6 +35244,9 @@ export const PersistentTaskRunDetailDTO: MessageFns<PersistentTaskRunDetailDTO> 
     if (message.consumption !== undefined) {
       obj.consumption = TaskInputConsumptionDTO.toJSON(message.consumption);
     }
+    if (message.input_receipt !== undefined) {
+      obj.input_receipt = TaskInputReceiptDTO.toJSON(message.input_receipt);
+    }
     return obj;
   },
 
@@ -35050,6 +35272,9 @@ export const PersistentTaskRunDetailDTO: MessageFns<PersistentTaskRunDetailDTO> 
     message.execution_outcome = object.execution_outcome ?? undefined;
     message.consumption = (object.consumption !== undefined && object.consumption !== null)
       ? TaskInputConsumptionDTO.fromPartial(object.consumption)
+      : undefined;
+    message.input_receipt = (object.input_receipt !== undefined && object.input_receipt !== null)
+      ? TaskInputReceiptDTO.fromPartial(object.input_receipt)
       : undefined;
     return message;
   },

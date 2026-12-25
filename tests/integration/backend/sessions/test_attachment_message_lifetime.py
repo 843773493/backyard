@@ -43,7 +43,10 @@ from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
 )
-from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_queue import (
+    ComposerPendingRecord,
+    ExecutionQueueInput,
+)
 from app.domain.itemized.hashing import canonical_json_bytes, content_hash, sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
 from app.domain.itemized.records import RuntimeNoticePayload
@@ -295,8 +298,9 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
         yield
 
     async def dispatch_composer_input(session_id, thread_id):
-        head = saver.composer_queue_head(session_id, thread_id)
+        head = saver.execution_queue_head(session_id, thread_id)
         if head is not None:
+            assert isinstance(head, ComposerPendingRecord)
             saver.claim_composer_root(session_id, thread_id, operation_id=head.operation_id,
                                       claim_owner="attachment-test", completed_execution_id=None)
             started_jobs.append(head.message_id)

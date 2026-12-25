@@ -47,6 +47,30 @@ def create_job_service(session_lifecycle_guard, *, job_service_factory) -> JobSe
     )
 
 
+async def test_thread_pause_waits_for_inflight_input_admission(job_service_factory, session_lifecycle_guard) -> None:
+    service = create_job_service(session_lifecycle_guard, job_service_factory=job_service_factory)
+    session_id = "session_pause_admission"
+    thread_id = job_fixture_thread_id(session_id)
+    entering = asyncio.Event()
+
+    async def pause() -> None:
+        entering.set()
+        result = await service.control_thread_advancement(
+            session_id, thread_id, action="pause", operation_id="c" * 32,
+        )
+        assert result.advancement_paused
+
+    async with (
+        asyncio.timeout(3), asyncio.TaskGroup() as tasks,
+        service.thread_input_admission(session_id, thread_id),
+    ):
+        request = tasks.create_task(pause())
+        await entering.wait()
+        assert not request.done()
+        assert not service.advancement_paused(session_id, thread_id)
+    assert service.advancement_paused(session_id, thread_id)
+
+
 class DummyTask:
     def __init__(self, done: bool = False):
         self._done = done
@@ -68,11 +92,9 @@ async def test_execution_observation_shares_one_projection_per_affected_thread(
     main, sibling = job_fixture_thread_id(session), job_fixture_thread_id("observation_sibling")
     pending = AsyncMock(wraps=service._pending_requests.list)
     monkeypatch.setattr(service._pending_requests, "list", pending)
-    read_receipt = AsyncMock(side_effect=AssertionError("空闲 Thread 不应读取补充输入回执"))
-
     async with AsyncExitStack() as stack, asyncio.timeout(3):
         observers = [await stack.enter_async_context(aclosing(service.stream_thread_control(
-            session, thread, admit=nullcontext, read_receipt=read_receipt,
+            session, thread, admit=nullcontext,
         ))) for thread in (main, main, sibling)]
         left, right, _ = observers
         initial = await asyncio.gather(*(anext(source) for source in observers))
@@ -92,7 +114,6 @@ async def test_execution_observation_shares_one_projection_per_affected_thread(
         await service.control_thread_advancement(session, main, action="resume", expected_execution_id=None)
         assert (await anext(right)).state == "idle"
         assert pending.await_args_list == [call(session, thread_id=main)]
-        read_receipt.assert_not_awaited()
     assert not service._control_service._observations
 
 
@@ -200,14 +221,11 @@ async def test_pause_resume_preserves_current_job_and_execution(
     original_task, original_execution = job.task, job.execution_task
     execution_id = job.queue_record.cursor.admission.execution_id
     try:
-        with pytest.raises(ValueError, match="执行已变化"):
-            await service.control_thread_advancement(
-                session_id, thread_id, action="pause", expected_execution_id="stale-execution",
-            )
-        assert not job.execution_pause.requested
-        result = await service.control(job.job_id, JobControlRequest(action=ControlAction.pause))
-        assert result.status == job.status == JobStatus.running
-        assert result.control_state == "pausing"
+        result = await service.control_thread_advancement(
+            session_id, thread_id, action="pause", operation_id="a" * 32,
+        )
+        assert job.status == JobStatus.running
+        assert result.state == "pausing" and result.execution_id == execution_id
         assert not original_task.done() and not original_execution.done()
         boundary_executor.finish_first.set()
         await boundary_executor.first_finished.wait()

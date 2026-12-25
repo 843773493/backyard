@@ -149,12 +149,16 @@ export function useWorkspaceResources(apiPort: number, workspaceId: WorkspaceReq
     if (!enabled || !workspaceId) return;
     const controller = new AbortController();
     scope.observer = controller;
+    setLoading(true);
     const observe = async () => {
       try {
         await observeWorkspaceResources(apiPort, workspaceId, ids => void refresh(false, ids), controller.signal, kind);
         if (!controller.signal.aborted) throw new Error("资源观察流已结束");
       } catch (cause) {
-        if (!controller.signal.aborted && scopeRef.current === scope) setReadError(errorMessage(cause));
+        if (!controller.signal.aborted && scopeRef.current === scope) {
+          setReadError(errorMessage(cause));
+          setLoading(false);
+        }
       }
     };
     void observe();

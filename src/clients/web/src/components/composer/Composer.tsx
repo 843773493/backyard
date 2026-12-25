@@ -1,6 +1,7 @@
 import { t } from "../../../../shared/core/i18n/index.js";
 import React, { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { DEFAULT_BACKEND_PORT } from "../../api";
+import { fileTransferClientId } from "../../api/workspaceFileTransfers";
 import type { ChatTurnHandlers } from "../chat/turn/types";
 import { MessageSubmissionRejectedError, MessageSubmissionUnknownError, queryMessageSubmission } from "../../api/session/sessionMessages";
 import { useAttachmentUpload } from "../../hooks/composer/useAttachmentUpload";
@@ -14,7 +15,7 @@ import { useExecutionControls } from "../../hooks/composer/useExecutionControls"
 import {
   composerDraftScopeKey,
   composerDraftExceedsLimit,
-  EMPTY_COMPOSER_DRAFT, upsertComposerInput,
+  EMPTY_COMPOSER_DRAFT, upsertComposerInput, waitForComposerAttachments,
   type ComposerInputEntry,
 } from "../../state/composerDrafts/storage";
 import { VIEW_OPTIONS } from "../../state/contentViews";
@@ -36,7 +37,8 @@ import { messageSkills, type ComposerSkill } from "../../api/composerReferences"
 import { ComposerSkillChips, composerReferenceAt, useComposerReferences } from "./ComposerReferences";
 import ComposerViewControl from "./ComposerViewControl";
 import SessionNameDialog from "../overlays/SessionNameDialog";
-import { TooltipText } from "../overlays/TooltipButton";
+import TooltipButton, { TooltipText } from "../overlays/TooltipButton";
+import PendingAttachmentBadge from "../chat/pending/PendingAttachmentBadge";
 import { useWarmConfirm } from "../shell/WarmConfirmProvider";
 import {
   GOAL_STATUS_LABELS,
@@ -151,7 +153,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const acceptedDraftRevision = confirmedDraft ? draft.value.revision : undefined;
   const visibleDraft = acceptedDraftRevision ? EMPTY_COMPOSER_DRAFT : draft.value;
   const pendingDraft = draftSubmission?.state === "submitting";
-  const selectionLocked = entry?.state === "queued" || entry?.state === "submitting"
+  const selectionLocked = entry?.state === "queued" || entry?.state === "submitting" || entry?.state === "waiting_attachments"
     || Boolean(entrySubmission);
   const input = entry?.content ?? visibleDraft.content;
   const attachments = entry?.attachments ?? visibleDraft.attachments;
@@ -191,10 +193,20 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     setComposerFeedback(message ? { scope: currentThreadScopeKey,
       notice: { id: `composer:${++feedbackSequence.current}`, kind, message } } : undefined);
   }, [currentThreadScopeKey]);
+  const attachmentClientId = inputHistory.waitingAttachments.length ? fileTransferClientId() : undefined;
+  const waitingInputs = inputHistory.waitingAttachments.filter(item => item.waitingClientId === attachmentClientId);
   const attachmentUpload = useAttachmentUpload({
     apiPort: state.apiPort ?? DEFAULT_BACKEND_PORT,
     sessionId: currentSessionId, workspaceId: currentWorkspaceId, threadId: selectedThreadId,
-    attachments, setAttachments, inputId: entry?.id, setError: setComposerError, reportDiagnostic, requireWrite: threadWrite?.require,
+    attachments, setAttachments, inputId: JSON.stringify([entry?.id, ...waitingInputs.map(item => item.id)]),
+    waitingAttachments: waitingInputs.flatMap(item => item.attachments),
+    updateWaitingAttachments: (fileId, update) => {
+      void inputHistory.changeEntries(entries => entries.map(item => item.state === "waiting_attachments"
+        && item.waitingClientId === attachmentClientId && item.attachments.some(file => file.file_id === fileId)
+        ? { ...item, attachments: item.attachments.map(file => file.file_id === fileId ? update(file) : file) } : item))
+        .catch(() => {});
+    },
+    setError: setComposerError, reportDiagnostic, requireWrite: threadWrite?.require,
   });
   const attachFiles = (files: File[]) => {
     setComposerNotice("");
@@ -551,6 +563,38 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   }, [matchingSlashCommands]);
 
   const { changeEntries } = inputHistory;
+  const waitingInput = waitingInputs.find(item => item.attachments.every(file =>
+    !file.uploadState && !file.transfer && file.directory_uri));
+  const waitingSend = useRef<string>();
+  const [waitingSending, setWaitingSending] = useState(false);
+  const [waitingFailure, setWaitingFailure] = useState<{ operationId: string; message: string }>();
+  useEffect(() => {
+    const operationId = waitingInput?.operationId;
+    if (!draft.ready || !inputHistory.ready || !draftScopeKey || !waitingInput?.waitingClientId || !operationId
+      || backendBlocked || submitBlocked || selection.blocked || readOnly || accessDenied || historyReadBlocked
+      || status?.active === false || waitingSend.current || waitingFailure?.operationId === operationId) return;
+    waitingSend.current = operationId;
+    setWaitingSending(true);
+    void sendMessage(waitingInput.content, waitingInput.attachments.map(composerAttachmentInput), "after_execution",
+      waitingInput.skills.map(skill => skill.id), operationId, draftScopeKey, undefined, waitingInput.waitingClientId).catch(error => {
+      if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) return;
+      if (currentScopeKeyRef.current === currentThreadScopeKey) setWaitingFailure({ operationId, message: errorMessage(error) });
+    }).finally(() => {
+      if (waitingSend.current === operationId) waitingSend.current = undefined;
+      setWaitingSending(false);
+    });
+  }, [draft.ready, inputHistory.ready, draftScopeKey, waitingInput, waitingFailure, backendBlocked, submitBlocked,
+    selection.blocked, readOnly, accessDenied, historyReadBlocked, status?.active, currentThreadScopeKey, sendMessage, waitingSending]);
+
+  const withdrawWaitingInput = async (id: string) => {
+    let removed: ComposerInputEntry | undefined;
+    await changeEntries(entries => {
+      removed = entries.find(item => item.id === id && item.state === "waiting_attachments"
+        && item.waitingClientId === attachmentClientId);
+      return removed ? entries.filter(item => item.id !== id) : entries;
+    });
+    removed?.attachments.forEach(attachmentUpload.releaseAttachment);
+  };
   const queuedOperation = entry?.state === "queued" ? entry.operationId : undefined;
   useEffect(() => {
     if (!queuedOperation || !currentWorkspaceId || !currentSessionId || !selectedThreadId || accessDenied
@@ -587,7 +631,11 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (delivery === "start_or_steer_turn" ? Boolean(slashInput) : submitSlashInput()) return;
     if (submitBlocked || selection.blocksSubmit()) return;
     if (!draft.ready || !inputHistory.ready) { setComposerError(t("composer.draft.restoring")); return; }
-    if (attachmentUpload.blocksSubmit()) { setComposerError(t("composer.attachments.waitForUpload")); return; }
+    const waiting = attachmentUpload.blocksSubmit();
+    if (waiting && (delivery === "start_or_steer_turn" || !draftScopeKey || !selectedThreadId)) {
+      setComposerError(t("composer.attachments.waitForUpload"));
+      return;
+    }
 
     const content = input.trim();
     if (!content && attachments.length === 0) return;
@@ -598,7 +646,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     prediction.close();
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
     const execution = executionControls.snapshot;
-    if (delivery !== "start_or_steer_turn" && execution?.state === "idle" && !execution.advancement_paused
+    if (!waiting && delivery !== "start_or_steer_turn" && execution?.state === "idle" && !execution.advancement_paused
       && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
       && !queuedThreadMessages(observedConversations ?? []).length) {
       setDeferredSubmissionId(operationId);
@@ -616,6 +664,12 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     setSendFailure(undefined);
 
     void draft.flush().then(async () => {
+      if (waiting && draftScopeKey) {
+        await waitForComposerAttachments(draftScopeKey, { ...submitted, waitingClientId: fileTransferClientId() });
+        if (entry) inputHistory.leave(entry.id);
+        else if (revision) draft.forgetFrozen(revision);
+        return;
+      }
       await changeEntries(entries => upsertComposerInput(entries, submitted));
       return sendMessage(content, attachments.map(composerAttachmentInput), delivery, skills.map(skill => skill.id),
         operationId, draftScopeKey ?? undefined, () => {
@@ -751,6 +805,45 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               queueEditAction={!statusBlocked && withdrawQueuedMessage
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
               revealQueueOperationId={!viewOnly && queueReveal?.scope === currentThreadScopeKey ? queueReveal.operationId : undefined}
+              waitingUploads={viewOnly ? undefined : {
+                operationIds: waitingInputs.flatMap(item => item.operationId ? [item.operationId] : []),
+                rows: waitingInputs.map(item => {
+                  const failed = waitingFailure?.operationId === item.operationId ? waitingFailure : undefined;
+                  const waiting = item.attachments.filter(file => file.uploadState || file.transfer);
+                  const blocked = waiting.filter(file => file.uploadState === "paused" || file.uploadState === "failed");
+                  const retryable = blocked.filter(file => file.transfer?.source || file.data_url);
+                  const hint = failed?.message ?? (blocked.length > retryable.length
+                    ? t("composer.attachments.chooseAgain") : t("composer.attachments.waitForUpload"));
+                  const details = [hint, ...waiting.map(file => file.name ?? t("composer.attachments.attachment"))].join("\n");
+                  return <div key={item.id} className="chat-pending-composer-item chat-pending-composer-item-row composer-submission-row"
+                    role="listitem" data-operation-id={item.operationId}>
+                    <PendingAttachmentBadge attachments={item.attachments} />
+                    <TooltipText className="composer-submission-message" tooltip={item.content}>{item.content}</TooltipText>
+                    <TooltipText className="chat-pending-state" tooltip={details}>
+                      <span className="codicon codicon-clock" aria-hidden="true" />
+                      <span className="chat-pending-state-label">{blocked.length || failed ? hint : t("composer.attachments.waiting")}</span>
+                    </TooltipText>
+                    {retryable.length > 0 || failed ? <TooltipButton type="button" className="composer-submission-action"
+                      disabled={statusBlocked} aria-label={t("composer.attachments.retry")} tooltip={t("composer.attachments.retry")}
+                      onClick={() => { retryable.forEach(file => attachmentUpload.retry(file.slotId)); setWaitingFailure(undefined); }}>
+                      <span className="codicon codicon-refresh" aria-hidden="true" />
+                    </TooltipButton> : null}
+                    <TooltipButton type="button" className="composer-submission-action"
+                      aria-label={t("chat.pending.edit")} tooltip={t("chat.pending.edit")}
+                      onClick={() => {
+                        if (attachmentClientId) void inputHistory.takeWaitingInput(item.id, attachmentClientId)
+                          .catch(error => setComposerError(errorMessage(error)));
+                      }}>
+                      <span className="codicon codicon-edit" aria-hidden="true" />
+                    </TooltipButton>
+                    <TooltipButton type="button" className="composer-submission-action"
+                      aria-label={t("chat.pending.withdraw")} tooltip={t("chat.pending.withdraw")}
+                      onClick={() => void withdrawWaitingInput(item.id).catch(error => setComposerError(errorMessage(error)))}>
+                      <span className="codicon codicon-close" aria-hidden="true" />
+                    </TooltipButton>
+                  </div>;
+                }),
+              }}
               active={status?.active ?? true} activeJobId={state.currentActiveJobId}
               syncError={accessDenied ? null : state.sessionExecutionSyncError} submission={viewOnly ? undefined : submission}
               onFocusComposer={() => textareaRef.current?.focus({ preventScroll: true })}
@@ -838,7 +931,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             hasContent={hasContent}
             backendBlocked={backendBlocked}
             blockedReason={threadWrite?.submitReason ?? threadWrite?.reason}
-            sendBlocked={selectionLocked || !entry && pendingDraft || (!slashInput && (!draft.ready || submitBlocked || selection.blocked || attachmentUpload.blocksSubmit()))}
+            sendBlocked={selectionLocked || !entry && pendingDraft || (!slashInput && (!draft.ready || submitBlocked || selection.blocked))}
             slashSubmitLabel={slashInput ? t(slashInput.command && !slashInput.command.disabled
               ? "composer.slash.execute" : "composer.slash.submit") : undefined}
             hasActiveJob={hasActiveJob}

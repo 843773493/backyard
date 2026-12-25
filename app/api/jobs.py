@@ -4,7 +4,7 @@ from contextlib import aclosing
 from typing import Annotated
 
 from backyard_plugin_sdk.http import get_request_id
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import ValidationError
 
@@ -31,8 +31,8 @@ from app.schemas.canonical_params import CanonicalSessionId, CanonicalThreadId
 from app.schemas.internal_v2.artifact import ArtifactDTO
 from app.schemas.internal_v2.common import APIResponse, ControlAction
 from app.schemas.internal_v2.execution_control import (
+    ThreadControlRequest,
     ThreadExecutionControlDTO,
-    ThreadExecutionControlRequest,
 )
 from app.schemas.internal_v2.job import (
     JobControlRequest,
@@ -148,7 +148,7 @@ async def get_execution_control(
 @router.post("/control", response_model=APIResponse[ThreadExecutionControlDTO], summary="控制线程执行与推进")
 async def control_execution(
     session_id: CanonicalSessionId, thread_id: CanonicalThreadId,
-    payload: ThreadExecutionControlRequest,
+    payload: Annotated[ThreadControlRequest, Body(discriminator="action")],
     _: Annotated[str, Depends(verify_local_token)],
     request_id: Annotated[str, Depends(get_request_id)],
     controls: Annotated[SessionStopService, Depends(get_session_stop_service)],

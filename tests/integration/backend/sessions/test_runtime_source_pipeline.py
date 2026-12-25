@@ -69,7 +69,10 @@ from app.domain.itemized.hashing import (
     sha256_jcs,
 )
 from app.domain.itemized.mutation_intents import MutationIntentOwner
-from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.domain.itemized.runtime_wakeup import (
+    RuntimeExecutionWakeup,
+    runtime_source_operation_digest,
+)
 from app.domain.session_catalog import SharedForkSegment
 from app.gateway.credentials import load_or_create_gateway_id
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
@@ -455,6 +458,8 @@ async def source_case(
         agent["derived_tasks"] = {"session_naming": naming}
         if "naming_input_scope" in options:
             naming["input_scope"] = options["naming_input_scope"]
+        if "naming_instruction" in options:
+            naming["instruction"] = options["naming_instruction"]
         config["profiles"]["provider.primary"]["settings"]["model_options"]["api_mode"]["model_info"]["supports_vision"] = True
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     if options.get("composer_predictions"):
@@ -494,6 +499,7 @@ async def source_case(
     monkeypatch.setenv("BACKYARD_HOME", str(backyard_home))
     monkeypatch.setenv("BACKYARD_BACKEND_GENERATION", f"test_backend_{uuid4().hex}")
     monkeypatch.setenv("BACKYARD_RUNTIME_CONTROL_TOKEN", get_gateway_local_token())
+    monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     monkeypatch.delenv("BACKYARD_GATEWAY_ROOT", raising=False)
     gateway_id = None
     gateway_skill_source_owner = None
@@ -888,7 +894,7 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
         if control_action == "interrupt":
             # 停止会排空正在提交的工具；先观察真实取消状态，再释放本测试的提交屏障。
             stopping = asyncio.create_task(case.client.post("/api/v1/jobs/control", params=params,
-                json={"action": control_action, "expected_execution_id": execution_id}))
+                json={"action": control_action, "operation_id": uuid4().hex}))
             async with asyncio.timeout(20):
                 while True:
                     job = await case.client.get(f"/api/v1/jobs/{accepted['job_id']}")
@@ -899,7 +905,7 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
             assert rejected.status_code == 409, rejected.text
         elif control_action == "pause":
             stopped = await case.client.post("/api/v1/jobs/control", params=params,
-                json={"action": control_action, "expected_execution_id": execution_id})
+                json={"action": control_action, "operation_id": uuid4().hex})
             assert stopped.status_code == 200, stopped.text
         if control_action != "interrupt":
             pending = await case.client.get(receipt_path)
@@ -1006,7 +1012,8 @@ async def _archive_session(case: RuntimeSourceCase, session: str, kind: str) -> 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True}], indirect=True)
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True, "automatic_naming": True,
+    "naming_instruction": "允许输出超过 40 列的长标题。"}], indirect=True)
 async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: RuntimeSourceCase) -> None:
     case = source_case
     created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
@@ -1034,13 +1041,196 @@ async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: Ru
     assert (await case.client.get(f"{by_call}/{suggestion}")).status_code == 200
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
     assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
-    await case.plan(session, [{"content": "中" * 15 + "a" * 11}])
+    over_limit = "中" * 15 + "a" * 11
+    long_suggestion, = await case.plan(session, [{"content": over_limit}])
     rejected = await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
         "operation_id": f"op_{uuid4().hex}", "expected_revision": policy["revision"],
     })
     assert rejected.status_code == 409, rejected.text
     assert "40 显示列" in rejected.text
+    assert "允许输出超过 40 列的长标题。" in _wire_text(case.request(long_suggestion)["messages"])
+    case.client.headers[NAVIGATION_ACTOR_HEADER] = "user:naming-width-regression"
+    rename = await submit_navigation_operation(case.client, "rename_node", target_node_id=session, name=over_limit)
+    assert rename["state"] == "rejected", rename
+    assert "40 显示列" in json.dumps(rename, ensure_ascii=False), rename
     assert catalog.operations.node_revision(session) == policy["revision"]
+    assert (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]["title"] == named["title"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("release", ["dispatch", "withdraw"])
+async def test_goal_does_not_claim_ahead_of_cooling_user_input(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch, release: str,
+) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    jobs = case.container.job_service
+
+    async def cooling(_input):
+        return 60.0
+
+    with monkeypatch.context() as cooldown:
+        cooldown.setattr(jobs, "_model_retry_delay", cooling)
+        user_input = await _send(case, session, "先处理已接收的普通消息。")
+        assert user_input["disposition"] == "queued" and user_input["job_id"] is None
+        waiting = await case.client.get(f"/api/v1/sessions/{session}/pending-requests", params={"thread_id": thread})
+        entries = waiting.raise_for_status().json()["data"]["requests"]
+        assert [(entry["message_id"], entry["job_id"], entry["waiting_reason"]) for entry in entries] == [
+            (user_input["message_id"], None, "等待模型恢复"),
+        ]
+        result = await case.client.put(f"/api/v1/sessions/{session}/goal", json=await goal_control_payload(case.client, session, {
+            "objective": "等普通消息结算后再推进。",
+        }))
+        goal = result.raise_for_status().json()["data"]["goal"]
+        assert goal["status"] == "active"
+        assert case.sql(session, thread, "SELECT job_id FROM execution_queue WHERE phase='queued'") == [(None,)]
+        assert case.sql(session, thread, "SELECT count(*) FROM runtime_execution_wakeups") == [(0,)]
+        assert case.call_count(session, thread) == 0
+        assert not await jobs.claim_idle_thread_derivation(session, thread, lambda: True)
+
+    calls = await case.plan(session, [
+        *([{"content": "已处理普通消息。"}] if release == "dispatch" else []),
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "call_goal_after_cooldown"),
+        {"content": "目标已完成。"},
+    ])
+    if release == "dispatch":
+        await jobs.dispatch_composer_input(session, thread)
+        await _composer_job(case, user_input)
+    else:
+        message_id = user_input["message_id"]
+        withdrawn = (await case.client.post(
+            f"/api/v1/sessions/{session}/threads/{thread}/pending-requests/withdraw", json={"message_ids": [message_id]},
+        )).raise_for_status().json()["data"]
+        assert withdrawn["outcomes"] == {message_id: "withdrawn"}
+    async with asyncio.timeout(25):
+        while (await case.client.get(f"/api/v1/sessions/{session}/goal")).json()["data"]["goal"]["status"] != "complete":
+            await asyncio.sleep(0.05)
+    await _wait_until(lambda: case.call_count(session, thread) == len(calls))
+    goal_job, = case.sql(session, thread, "SELECT job_id FROM runtime_execution_wakeups")
+    await _job(case, goal_job[0])
+    assert [event["operation_id"] for event in case.control.events if event["phase"] == "model.response_ready"] == list(calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+@pytest.mark.parametrize("pause_first", [True, False])
+async def test_goal_claim_and_thread_pause_follow_commit_order(source_case: RuntimeSourceCase, pause_first: bool) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    target = {"session_id": session, "thread_id": thread}
+    goal_call, final_call, *user_calls = await case.plan(session, [
+        _tool_reply("manage_task", {"kind": "goal", "action": "complete"}, "commit-order-goal"),
+        {"content": "目标完成。"},
+        *([] if pause_first else [{"content": "已处理后来排队的普通消息。"}]),
+    ])
+    barrier = (goal_call, "model.response_ready")
+    case.control.arm(*barrier)
+
+    async def control(action: str, execution_id: str | None) -> dict:
+        return (await case.client.post("/api/v1/jobs/control", params=target, json={
+            "action": action, **({"operation_id": uuid4().hex} if action == "pause"
+                                 else {"expected_execution_id": execution_id}),
+        })).raise_for_status().json()["data"]
+
+    goal_path = f"/api/v1/sessions/{session}/goal"
+    user_input = None
+    try:
+        if pause_first:
+            assert (await control("pause", None))["advancement_paused"]
+        goal = (await case.client.put(goal_path, json=await goal_control_payload(case.client, session, {
+            "objective": "按 Thread 的暂停和领取顺序执行。",
+        }))).raise_for_status().json()["data"]["goal"]
+        assert goal["status"] == "active"
+        if pause_first:
+            assert case.sql(session, thread, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(0,)]
+            assert case.sql(session, thread, "SELECT COUNT(*) FROM execution_queue") == [(0,)]
+            assert case.call_count(session, thread) == 0
+            assert not (await control("resume", None))["advancement_paused"]
+        await asyncio.to_thread(case.control.acknowledged, *barrier, 30)
+        if not pause_first:
+            current = (await case.client.get("/api/v1/jobs/control", params=target)).raise_for_status().json()["data"]
+            execution_id = current["execution_id"]
+            assert execution_id and (await control("pause", execution_id))["advancement_paused"]
+            user_input = await _send(case, session, "Goal 已领取，普通消息等待下一轮。")
+            assert user_input["disposition"] == "queued" and user_input["job_id"] is None
+            assert case.sql(session, thread, "SELECT COUNT(*) FROM runtime_execution_wakeups") == [(1,)]
+            assert not (await control("resume", execution_id))["advancement_paused"]
+    finally:
+        case.control.release(*barrier)
+    await _wait_until(lambda: case.call_count(session, thread) == 2 + len(user_calls))
+    if user_input is not None:
+        await _composer_job(case, user_input)
+    (goal_job_id,), = case.sql(session, thread, "SELECT job_id FROM runtime_execution_wakeups")
+    await _job(case, goal_job_id)
+    assert (await case.client.get(goal_path)).raise_for_status().json()["data"]["goal"]["status"] == "complete"
+    assert [event["operation_id"] for event in case.control.events if event["phase"] == "model.response_ready"] == [
+        goal_call, final_call, *user_calls,
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_late_execution_callbacks_keep_original_owner(
+    source_case: RuntimeSourceCase, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = source_case
+    created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
+    session, thread = created["session_id"], created["thread_id"]
+    tool_a, finish_a, tool_b, finish_b = await case.plan(session, [
+        _tool_reply("read_file", {"path": "README.md"}, "late-owner-a"),
+        {"content": "第一轮已经结算。"},
+        _tool_reply("read_file", {"path": "README.md"}, "late-owner-b"),
+        {"content": "第二轮用自己的工具结果完成。"},
+    ])
+    saver = case.container.checkpointer
+    commit = saver.commit_tool_result
+    delivered = {}
+
+    def record_completion(**kwargs):
+        item = commit(**kwargs)
+        if kwargs["completion"].model_call_id == tool_a:
+            delivered.update(kwargs)
+        return item
+
+    monkeypatch.setattr(saver, "commit_tool_result", record_completion)
+    first = await _send(case, session, "第一轮调用工具。")
+    await _composer_job(case, first)
+    assert delivered["job_id"] == first["job_id"]
+    phase = "model.response_ready"
+    case.control.arm(tool_b, phase)
+    try:
+        second = await _send(case, session, "第二轮调用工具。")
+        await asyncio.to_thread(case.control.acknowledged, tool_b, phase, 30)
+        assert second["execution_id"] != first["execution_id"]
+        original = saver.execution_admission_for_job(session, thread_id=thread, job_id=first["job_id"])
+        before = case.sql(session, thread, "SELECT item_id,execution_id FROM item_catalog WHERE semantic_kind='tool_result'")
+        result = await asyncio.to_thread(commit, **delivered)
+        assert (result.item_id, original.execution_id) in before
+        assert case.sql(session, thread, "SELECT item_id,execution_id FROM item_catalog WHERE semantic_kind='tool_result'") == before
+        with pytest.raises(RuntimeError, match="ModelCall 不属于原 execution"):
+            await asyncio.to_thread(commit, **{**delivered, "job_id": second["job_id"]})
+
+        source_id = "late-execution-a-only"
+        await asyncio.to_thread(
+            saver.register_execution_source, original, source_id=source_id, message_id=source_id,
+            message=internal_message_factory.build(
+                kind="execution_resume", control=source_id,
+                sections=(PromptSection("control_context", {"previous_execution_id": original.execution_id}),),
+            ),
+        )
+        assert case.sql(session, thread, "SELECT execution_id FROM item_catalog WHERE item_id=?",
+                        (f"item-{source_id}",)) == [(first["execution_id"],)]
+    finally:
+        case.control.release(tool_b, phase)
+    await _composer_job(case, second)
+    assert source_id not in _wire_text(case.request(finish_b)["messages"])
+    previous_pairs = [item for item in case.request(finish_a)["messages"] if item["role"] == "tool"]
+    current_pairs = [item for item in case.request(finish_b)["messages"] if item["role"] == "tool"]
+    assert current_pairs[:-1] == previous_pairs
+    assert current_pairs[-1]["tool_call_id"].endswith("late-owner-b")
 
 
 @pytest.mark.asyncio
@@ -2995,7 +3185,7 @@ async def test_team_result_notification_uses_one_frozen_task_body(
         params = {"session_id": session_id, "thread_id": coordinator}
         if rejoin_before_claim:
             (await case.client.post("/api/v1/jobs/control", params=params,
-                json={"action": "pause", "expected_execution_id": None})).raise_for_status()
+                json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status()
         reported_call, _ = await case.plan(session_id, [
             _team_tool_reply("update_team_task", {
                 "team_id": team_id, "task_id": task_id, "status": status, "summary": summary,
@@ -3183,7 +3373,7 @@ async def test_member_uses_ordinary_thread_input_and_steer_while_paused(
         conflict = await case.client.post(steer_path, json={**steer, "message": {"content": "同身份不能改写正文"}})
         assert conflict.status_code == 409, conflict.text
         (await case.client.post("/api/v1/jobs/control", params=params,
-                               json={"action": "pause", "expected_execution_id": execution_id})).raise_for_status()
+                               json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status()
         text = "暂停期间直接发给成员 Thread 的用户输入"
         queued = (await case.client.post(f"{thread_path}/messages", json=with_message_run_operation_id({
             "message": {"content": text},
@@ -3304,7 +3494,7 @@ async def test_disabled_team_work_releases_thread_for_ordinary_input(
         ((team_id, _),) = owner.control_store.collaboration_boards()
     params = {"session_id": session, "thread_id": child}
     pause = await case.client.post("/api/v1/jobs/control", params=params,
-                                   json={"action": "pause", "expected_execution_id": None})
+                                   json={"action": "pause", "operation_id": uuid4().hex})
     pause.raise_for_status()
     async def assign():
         return await team.assign_task(
@@ -4125,6 +4315,51 @@ async def test_actual_task_enforces_configured_report_on_child_seed(source_case:
     assert case.sql(session_id, parent_thread,
         "SELECT composer_result FROM execution_queue WHERE result_batch IS NOT NULL",
     ) == [("opened",)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_case", [{"managed_gateway": True}], indirect=True)
+async def test_task_fixed_queue_does_not_join_its_parent_turn(source_case: RuntimeSourceCase) -> None:
+    case = source_case
+    session = await create_session(case.client, "固定排队回报")
+    parent = await case.container.session_service.resolve_main_thread(session)
+    child = "thr_" + case.control.next_uuid("thr")
+    _, child_tail = await case.plan(session, [
+        _tool_reply("send_message_to_thread", {
+            "target_thread_id": parent, "kind": "result", "content": "不应引导进入父轮",
+            "delivery": "start_or_steer_turn",
+        }, "wrong-result-delivery"),
+        {"content": "固定排队正文"},
+    ], thread_id=child)
+    first, parent_tail, queued_call = await case.plan(session, [
+        _tool_reply("task", {"description": "固定排队回报", "result_delivery": "queue"}, "fixed-result-delivery"),
+        {"content": "原父轮正常结束。"},
+        {"content": "收到下一轮的结果。"},
+    ])
+    barrier = (first + ":tool-call:fixed-result-delivery", "test.tool_result.committed")
+    case.control.arm(*barrier)
+    try:
+        accepted = await _send(case, session, "结果安排在下一轮。")
+        await asyncio.to_thread(case.control.acknowledged, *barrier, 45)
+        await _wait_until(lambda: any(event["phase"] == "background_result.committed" for event in case.control.events))
+        assert "原委派已指定排队回报" in _wire_text(case.request(child_tail)["messages"])
+        assert case.call_count(session, child) == 2
+        assert case.call_count(session, parent) == 1
+        assert case.sql(session, parent, "SELECT phase,job_id,steering_commit_id,result_boundary_execution_id "
+                        "FROM execution_queue WHERE result_batch IS NOT NULL") == [("queued", None, None, None)]
+    finally:
+        case.control.release(*barrier)
+    await _composer_job(case, accepted)
+    await _wait_until(lambda: any(event["operation_id"] == queued_call and event["phase"] == "model.response_ready"
+                                  for event in case.control.events))
+    assert "固定排队正文" not in _wire_text(case.request(parent_tail)["messages"])
+    assert _wire_text(case.request(queued_call)["messages"]).count("固定排队正文") == 1
+    (result_job, result_outcome), = case.sql(
+        session, parent, "SELECT job_id,composer_result FROM execution_queue WHERE result_batch IS NOT NULL",
+    )
+    assert result_outcome == "opened" and result_job != accepted["job_id"]
+    await _job(case, result_job)
+    assert case.sql(session, parent, "SELECT COUNT(*) FROM turn_records") == [(2,)]
 
 
 @pytest.mark.asyncio
@@ -5876,8 +6111,13 @@ async def test_initial_binding_durable_admission_crash_before_bound_recovers_sam
     ]})
 
 @pytest.mark.asyncio
-async def test_committed_delegated_result_recovers_before_initial_dispatch(
-    restart_source_case: RestartRuntimeSourceCase,
+@pytest.mark.parametrize(("result_delivery", "report_phase"), [
+    ("start_or_steer_turn", "background_result.committed"),
+    ("queue", "background_result.committed"),
+    ("queue", "delegation.report.before_submit"),
+], ids=["steer-receipt-committed", "queue-receipt-committed", "queue-child-terminal-only"])
+async def test_delegated_result_recovers_across_report_acceptance(
+    restart_source_case: RestartRuntimeSourceCase, result_delivery: str, report_phase: str,
 ) -> None:
     case = restart_source_case
     session_id = await create_session(case.client, "后台结果已经落盘，尚未安排接续")
@@ -5886,13 +6126,13 @@ async def test_committed_delegated_result_recovers_before_initial_dispatch(
     child_thread = "thr_" + case.control.next_uuid("thr")
     child_call, = await case.plan(session_id, [{"content": "queued-child-result-recovered"}], thread_id=child_thread)
     _, _, follow_up = await case.plan(session_id, [
-        _tool_reply("task", {"description": "生成结果后返回。"}, "delegate-before-restart"),
+        _tool_reply("task", {"description": "生成结果后返回。", "result_delivery": result_delivery}, "delegate-before-restart"),
         {"content": "原执行结束。"},
         {"content": "已处理恢复的结果。"},
     ])
     control_address = json.loads(case.control.environment["BACKYARD_E2E_TEST_CONTROL"])
     case.control.arm(child_call, "model.response_ready")
-    case.control.arm_match("hold-committed-result", "background_result.committed", {
+    case.control.arm_match("hold-committed-result", report_phase, {
         "session_id": session_id, "thread_id": parent_thread,
     })
 
@@ -5903,21 +6143,49 @@ async def test_committed_delegated_result_recovers_before_initial_dispatch(
         accepted = await _send(case, session_id, "运行一个普通委派")
         await asyncio.to_thread(case.control.acknowledged, child_call, "model.response_ready", 45)
         await _job(case, accepted["job_id"])
+        control_url = "/api/v1/jobs/control"
+        target = {"session_id": session_id, "thread_id": parent_thread}
+        if result_delivery == "queue":
+            paused = (await case.client.post(control_url, params=target, json={
+                "action": "pause", "operation_id": uuid4().hex,
+            })).raise_for_status().json()["data"]
+            assert paused["advancement_paused"] and paused["execution_id"] is None
         case.control.release(child_call, "model.response_ready")
         await asyncio.to_thread(case.control.acknowledged_match, "hold-committed-result")
         resolver = get_session_path_resolver(case.workspace / ".bkyd/sessions")
         session_node = resolver.resolve_session_node(session_id)
         before = case.snapshot(session_node)
-        original_result, = before["parent"]["background_results"]
-        assert original_result[1] is None and original_result[-2:] == (None, None)
+        report_key = f"subagent-result:{before['intent']['admission_idempotency_key']}"
+        operation_id = f"result:{runtime_source_operation_digest(session_id, parent_thread, report_key)}"
+        ready_report = before["parent"]["background_results"]
+        if report_phase == "background_result.committed":
+            original_result, = ready_report
+            assert original_result[1] is None and original_result[-2:] == (None, None)
+        else:
+            assert ready_report == []
+            assert [execution[3] for execution in before["child"]["executions"]] == ["completed"]
+            original_result = None
         assert len(before["parent"]["executions"]) == 1
 
         await case.restart(hard=True, while_stopped=release_result)
+        if result_delivery == "queue":
+            recovered = (await case.client.get(control_url, params=target)).raise_for_status().json()["data"]
+            assert recovered["advancement_paused"] and recovered["execution_id"] is None
+            pending_result, = case.snapshot(session_node)["parent"]["background_results"]
+            assert pending_result[1] is None and pending_result[-2:] == (None, None)
+            if original_result is not None:
+                assert pending_result == original_result
+            assert case.call_count(session_id, parent_thread) == 2
+            resumed = (await case.client.post(control_url, params=target, json={
+                "action": "resume", "expected_execution_id": None,
+            })).raise_for_status().json()["data"]
+            assert not resumed["advancement_paused"]
         await _wait_until(lambda: case.snapshot(session_node)["parent"]["background_results"][0][-1] is not None)
         opened, = case.snapshot(session_node)["parent"]["background_results"]
         await _job(case, opened[-1])
-        assert opened[1] == "opened"
-        assert (opened[0], *opened[2:5]) == (original_result[0], *original_result[2:5])
+        assert opened[:2] == (operation_id, "opened")
+        if original_result is not None:
+            assert (opened[0], *opened[2:5]) == (original_result[0], *original_result[2:5])
         assert _wire_text(case.request(follow_up)["messages"]).count("queued-child-result-recovered") == 1
         await case.restart(hard=False)
         after = case.snapshot(session_node)

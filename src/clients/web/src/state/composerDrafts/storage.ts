@@ -90,9 +90,10 @@ export interface ComposerInputEntry {
   content: string;
   attachments: ComposerAttachment[];
   skills: ComposerSkill[];
-  state: "recent" | "editing" | "submitting" | "queued";
+  state: "recent" | "editing" | "waiting_attachments" | "submitting" | "queued";
   createdAt?: string;
   operationId?: string;
+  waitingClientId?: string;
   messageId?: string;
   draftRevision?: string;
   previousMessageIds?: string[];
@@ -128,10 +129,40 @@ export function composerInputsKey(scope: string): string {
   return `composer-inputs:${scope}`;
 }
 
-export function freezeComposerInput(list: ComposerInputList | undefined, rawDraft: unknown, operationId: string) {
-  const entry = list?.entries.find(item => item.operationId === operationId && item.state === "editing");
+export async function waitForComposerAttachments(scope: string, entry: ComposerInputEntry): Promise<void> {
+  await updateBrowserViews([composerInputsKey(scope), composerDraftKey(scope)], ([rawList, rawDraft]) => {
+    const list = rawList as ComposerInputList | undefined;
+    const draft = parseComposerDraft(rawDraft);
+    if (entry.draftRevision !== undefined && draft.revision !== entry.draftRevision) {
+      throw new Error("准备附件时草稿已变化，请重新发送");
+    }
+    const selected = list?.entries.find(item => item.id === entry.id);
+    if (entry.draftRevision === undefined && (!selected || list?.selected !== entry.id
+        || selected.state !== "editing" && selected.state !== "recent")) {
+      throw new Error("准备附件时编辑输入已变化，请重新发送");
+    }
+    return [{
+      version: 1,
+      entries: upsertComposerInput(list?.entries ?? [], { ...entry, state: "waiting_attachments" }),
+      selected: list?.selected === entry.id ? null : list?.selected ?? null,
+    } satisfies ComposerInputList, entry.draftRevision === undefined ? rawDraft : undefined];
+  });
+}
+
+export function freezeComposerInput(list: ComposerInputList | undefined, rawDraft: unknown, request: MessageRunRequest,
+  waitingClientId?: string) {
+  const expected = waitingClientId ? "waiting_attachments" : "editing";
+  const entry = list?.entries.find(item => item.operationId === request.operation_id && item.state === expected);
+  const files = request.message.attachments ?? [];
+  if (waitingClientId && (!entry || entry.waitingClientId !== waitingClientId
+    || entry.content !== request.message.content || entry.attachments.length !== files.length
+    || entry.attachments.some((item, index) => item.uploadState || item.transfer || !item.directory_uri
+      || item.file_id !== files[index]?.file_id || item.directory_uri !== files[index]?.directory_uri))) {
+    throw new Error("原输入已取回、撤回或仍在等待附件");
+  }
   if (!list || !entry) return [list, rawDraft] as const;
-  const frozen = changeComposerSubmissionState(list, operationId, "submitting")!;
+  const frozen = { ...list, entries: list.entries.map(item => item === entry
+    ? { ...item, state: "submitting" as const } : item) };
   return [
     list.selected === entry.id ? { ...frozen, selected: null } : frozen,
     entry.draftRevision && parseComposerDraft(rawDraft).revision === entry.draftRevision ? undefined : rawDraft,

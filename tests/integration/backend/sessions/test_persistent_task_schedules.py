@@ -22,6 +22,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -83,7 +84,7 @@ async def test_each_interval_uses_the_same_execution_chain_and_preserves_cursor_
     case = source_case
     clock, advance = task_clock
     session_id, thread_id, target = await _target(case)
-    configuration = _configuration(target, "context_and_run")
+    configuration = _configuration(target, "queue")
     configuration["trigger"] = {"type_id": "builtin.interval", "version": "1", "interval_seconds": 60}
     configuration["policies"]["misfire"] = "catch_up"
     for trigger in (
@@ -105,7 +106,7 @@ async def test_each_interval_uses_the_same_execution_chain_and_preserves_cursor_
         actual = next(run for run in runs if datetime.fromisoformat(run["scheduled_for"]) == clock[0])
         assert actual["trigger_type"] == "interval" and not actual["check_only"]
         assert actual["decision"]["decision"] == "proceed"
-        await _job(case, actual["delivery"]["job_id"])
+        await _job(case, (await _run_input(case, actual))["job_id"])
         native = case.request(calls[index])["input"]
         selected = case.sql(session_id, thread_id,
             "SELECT item.turn_id,item.wire_role FROM context_assemblies assembly "
@@ -138,7 +139,7 @@ async def test_enabling_and_disabling_a_condition_preserves_the_task_schedule_an
     case = source_case
     clock, advance = task_clock
     session_id, thread_id, target = await _target(case)
-    configuration = _configuration(target, "context_and_run")
+    configuration = _configuration(target, "queue")
     configuration["trigger"] = {"type_id": "builtin.interval", "version": "1", "interval_seconds": 60}
     task = await _create(case, configuration)
     task_id, anchor = task["task_id"], clock[0]
@@ -149,7 +150,7 @@ async def test_enabling_and_disabling_a_condition_preserves_the_task_schedule_an
         initial = await _history(case, task, count)
         latest = initial[-1]
         assert latest["decision"] == {"decision": "proceed", "reason": "无附加条件，始终通过", "result": {}}
-        await _job(case, latest["delivery"]["job_id"])
+        await _job(case, (await _run_input(case, latest))["job_id"])
         assert case.call_count(session_id, thread_id) == count
     assert not (case.workspace / "checks.jsonl").exists()
 
@@ -186,7 +187,7 @@ print(json.dumps({'decision':'proceed' if ready else 'wait','reason':'scheduled-
     matched = await _history(case, task, 4)
     assert matched[:3] == waiting
     assert matched[-1]["decision"]["result"] == {"ready": True, "scheduled_for": clock[0].isoformat()}
-    await _job(case, matched[-1]["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, matched[-1]))["job_id"])
     assert case.call_count(session_id, thread_id) == 3
     actual_inputs = _inputs(case.workspace)
     assert [entry["input"]["trigger"]["scheduled_for"] for entry in actual_inputs] == [
@@ -206,7 +207,7 @@ print(json.dumps({'decision':'proceed' if ready else 'wait','reason':'scheduled-
     assert datetime.fromisoformat(task["next_run_at"]) == anchor + timedelta(seconds=300)
     advance(60)
     final = await _history(case, task, 5)
-    await _job(case, final[-1]["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, final[-1]))["job_id"])
     assert final[:4] == matched
     assert [row["definition_revision"] for row in final] == [1, 1, 2, 2, 3]
     assert [datetime.fromisoformat(row["scheduled_for"]) for row in final] == [

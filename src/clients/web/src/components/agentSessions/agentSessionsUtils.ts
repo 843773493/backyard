@@ -85,6 +85,10 @@ export function workspaceStatusPresentation(
       title: t('navigation.workspace.noLongerRegistered'),
     };
   }
+  if (workspace.starting) {
+    const label = t('gateway.workspace.startingWorkspace');
+    return { label, title: label };
+  }
   if (workspace.status !== 'offline') return null;
   if (workspace.runtime_action === 'reconnect_remote_gateway') {
     const summary = t('navigation.workspace.remoteDisconnected', remoteGatewayName(workspace));

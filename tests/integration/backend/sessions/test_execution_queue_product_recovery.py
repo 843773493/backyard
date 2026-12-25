@@ -6,6 +6,7 @@ import asyncio
 import json
 import sqlite3
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -123,6 +124,8 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         assert [row["phase"] for row in at_crash["queue"]] == ["terminal", phase, "queued"]
         assert [row["claim_generation"] for row in at_crash["queue"]] == [1, 1, 0]
         assert [row["model_call_id"] for row in at_crash["calls"]] == [head_call]
+        assert [event for event in control.events
+                if event["phase"] == "model.request_received" and event["operation_id"] == middle_call] == []
         assert not (case.replay.artifacts / (middle_call + ".json")).exists()
         assert not (case.replay.artifacts / (tail_call + ".json")).exists()
         case.record("queue-before-crash", {"receipts": receipts, "state": at_crash, "ack": crash})
@@ -196,6 +199,7 @@ async def test_real_agent_recovers_original_fifo_after_queue_process_loss(
         # 第二次冷启动不得重新准入或重放任何已完成的模型调用。
         await case.hard_restart()
         assert _state(database) == finished
+        assert [event["operation_id"] for event in control.events if event["phase"] == "model.request_received"] == calls
         history = await case.client.post(f"/api/v1/sessions/{session}/history", json={"direction": "head", "turns": 3})
         assert history.status_code == 200, history.text
         visible = history.json()["data"]["items"]
@@ -230,15 +234,17 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
         first = await _send(case, session, "先暂停再打断")
         await asyncio.to_thread(control.acknowledged, first_call, "model.response_ready", 60)
         query = {"session_id": session, "thread_id": first["thread_id"]}
-        snapshot = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         paused = await case.client.post("/api/v1/jobs/control", params=query,
-            json={"action": "pause", "expected_execution_id": snapshot["execution_id"]})
+            json={"action": "pause", "operation_id": uuid4().hex})
         assert paused.status_code == 200, paused.text
         queued = await _send(case, session, "按默认打断策略继续处理")
-        interrupted = await case.client.post("/api/v1/jobs/control", params=query,
-            json={"action": "interrupt", "expected_execution_id": snapshot["execution_id"]})
+        command = {"action": "interrupt", "operation_id": uuid4().hex}
+        interrupted = await case.client.post("/api/v1/jobs/control", params=query, json=command)
         assert interrupted.status_code == 200, interrupted.text
         assert not interrupted.json()["data"]["advancement_paused"]
+        assert interrupted.json()["data"]["interrupt_receipt"] == {
+            "operation_id": command["operation_id"], "execution_id": first["execution_id"],
+        }
         await _completed(case.client, (await wait_for_opened_message(case.client, queued))["job_id"])
         with sqlite3.connect(case.main_thread_node(session) / "rollout/index.sqlite") as connection:
             assert connection.execute("SELECT COUNT(*) FROM execution_queue_pause").fetchone() == (0,)
@@ -299,7 +305,7 @@ async def test_stopped_steering_recovers_original_input_and_attachment(
         pending, = (await case.client.get(queue_path)).raise_for_status().json()["data"]["requests"]
         assert pending["pending_steering"] and pending["attachments"]
         stopped = await case.client.post("/api/v1/jobs/control", params=query,
-            json={"action": "interrupt", "expected_execution_id": execution})
+            json={"action": "interrupt", "operation_id": uuid4().hex})
         assert stopped.status_code == 200, stopped.text
         async with asyncio.timeout(15):
             while (settled := await current_receipt())["disposition"] != "not_applied":
@@ -342,8 +348,8 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         query = {"session_id": session, "thread_id": first["thread_id"]}
         response = await case.client.get("/api/v1/jobs/control", params=query)
         original = response.json()["data"]["execution_id"]
-        paused = await case.client.post("/api/v1/jobs/control", params=query,
-                                       json={"action": "pause", "expected_execution_id": original})
+        pause_command = {"action": "pause", "operation_id": uuid4().hex}
+        paused = await case.client.post("/api/v1/jobs/control", params=query, json=pause_command)
         assert paused.status_code == 200, paused.text
         queued = await _send(case, session, "之后处理的输入")
         stream_url = f"/api/v1/sessions/{session}/turns/{first['turn_id']}/message-stream/snapshot"
@@ -383,6 +389,8 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         assert resumed.status_code == 200, resumed.text
         assert not resumed.json()["data"]["advancement_paused"]
         await asyncio.to_thread(control.acknowledged, continued_call, "model.response_ready", 60)
+        replay = (await case.client.post("/api/v1/jobs/control", params=query, json=pause_command)).raise_for_status().json()["data"]
+        assert not replay["advancement_paused"] and replay["execution_id"] not in {None, original}
         original_steer_path = (
             f"/api/v1/sessions/{session}/threads/{first['thread_id']}/executions/{original}/steer"
         )
@@ -410,6 +418,8 @@ async def test_paused_execution_survives_process_loss_and_continues_before_pendi
         await case.hard_restart()
         idle = (await case.client.get("/api/v1/jobs/control", params=query)).json()["data"]
         assert idle["state"] == "idle" and not idle["can_resume"]
+        replay_after_restart = (await case.client.post("/api/v1/jobs/control", params=query, json=pause_command)).raise_for_status().json()["data"]
+        assert replay_after_restart == idle
         case.record("durable-pause", {
             "recovered": state, "executions": executions, "idle_after_second_restart": idle,
             "stream_before": original_stream, "stream_after": recovered_stream,

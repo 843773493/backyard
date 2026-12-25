@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict
-from typing import cast
+from typing import Literal, cast
 
 from backyard_plugin_sdk.request_context import (
     get_current_request_id,
@@ -39,6 +39,7 @@ from app.domain.itemized.execution_admission import (
     TaskTrigger,
 )
 from app.domain.itemized.execution_queue import (
+    ComposerAdmissionDelivery,
     ComposerQueueReceipt,
     DispatchPrerequisite,
     ExecutionQueuePause,
@@ -85,6 +86,7 @@ class RuntimeSourceDispatcher:
         expected_agent_id: str | None = None, authorize: Callable[[], None] | None = None,
         required_catalog_member: tuple[str, str] | None = None,
         required_source_revision: tuple[str, str, int] | None = None,
+        delivery: Literal["start_or_steer_turn", "queue"] = "start_or_steer_turn",
     ) -> ComposerQueueReceipt:
         """与普通待发共用队列和封存事务。入队不分配 Turn，也不打断原请求。"""
         validate_internal_message(message.content, message.metadata)
@@ -93,6 +95,7 @@ class RuntimeSourceDispatcher:
         submission_hash = sha256_jcs({
             "source_id": source_id, "batch": batch, "source_execution_id": source_execution_id,
             "content": message.content, "metadata": message.metadata,
+            **({"delivery": delivery} if delivery == "queue" else {}),
             **({"required_catalog_member": required_catalog_member} if required_catalog_member is not None else {}),
             **({"required_source_revision": required_source_revision} if required_source_revision is not None else {}),
         })
@@ -116,6 +119,7 @@ class RuntimeSourceDispatcher:
                         gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
                         required_catalog_member=required_catalog_member,
                         required_source_revision=required_source_revision,
+                        delivery=delivery,
                     )
             elif receipt.submission_hash != submission_hash:
                 raise MessageSubmissionConflictError("后台结果身份与其原提交不一致")
@@ -144,9 +148,11 @@ class RuntimeSourceDispatcher:
             await self._jobs.dispatch_composer_input(session_id, thread_id)
         return True
 
-    async def submit_collaboration_input(
+    async def submit_source_input(
         self, session_id: str, thread_id: str, message: PreparedInternalMessage, *, source_id: str,
-        operation_id: str, submission_hash: str, authorize: Callable[[], None] | None = None,
+        source: Literal["collaboration", "persistent_task"], operation_id: str, message_id: str,
+        submission_hash: str, delivery: ComposerAdmissionDelivery,
+        authorize: Callable[[], None] | None = None,
     ) -> ComposerQueueReceipt:
         validate_internal_message(message.content, message.metadata)
 
@@ -155,7 +161,7 @@ class RuntimeSourceDispatcher:
             first_received = receipt is None
             if receipt is not None:
                 if receipt.submission_hash != submission_hash:
-                    raise MessageSubmissionConflictError("协作操作身份与原接收不一致")
+                    raise MessageSubmissionConflictError("来源操作身份与原接收不一致")
             else:
                 selection = await self._sessions.resolve_thread_input_selection(session_id, thread_id)
                 async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
@@ -164,15 +170,16 @@ class RuntimeSourceDispatcher:
                     if authorize is not None:
                         authorize()
                     receipt = await run_sync_shielded(
-                        self._saver.enqueue_collaboration_input, session_id, thread_id,
-                        operation_id=operation_id, message_id=f"rmsg_{source_id}", message=message,
+                        self._saver.enqueue_source_input, session_id, thread_id,
+                        operation_id=operation_id, message_id=message_id, message=message,
                         submission_hash=submission_hash, source_id=source_id, agent_id=selection.agent_id,
                         model_plan_id=selection.model_plan_id,
                         gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
+                        delivery=delivery, source=source,
                     )
-        if receipt.disposition == "pending_steering":
-            if first_received:
-                await observe_phase(source_id, "communication.inbox.input_received")
+        if source == "collaboration" and first_received:
+            await observe_phase(source_id, "communication.inbox.input_received")
+        if source == "collaboration" and receipt.disposition in {"queued", "pending_steering"}:
             await self._jobs.dispatch_composer_input(session_id, thread_id)
         return receipt
 
@@ -372,7 +379,11 @@ class RuntimeSourceDispatcher:
             message_id=f"rmsg_{digest}", execution_id=f"rexec_{digest}",
             admission_idempotency_key=f"radm_{digest}",
         )
-        async with self._dispatch_locks.lock_for(intent.admission_idempotency_key), self._sessions.session_write_admission(session_id):
+        async with (
+            self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False),
+            self._dispatch_locks.lock_for(intent.admission_idempotency_key),
+            self._sessions.session_write_admission(session_id),
+        ):
             resolver = self._sessions.path_resolver
             resolver.resolve_thread_node(session_id, thread_id)
             with closing(SessionControlStore(

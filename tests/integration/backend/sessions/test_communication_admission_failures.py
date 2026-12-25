@@ -15,11 +15,11 @@ from pydantic import ValidationError
 
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.core.session_control_store import SessionControlStore
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.services.business.communication.errors import CommunicationContractError
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionError,
     InboxAdmissionTarget,
-    InboxExecutionBinding,
 )
 from tests.integration.backend.sessions.test_communication_observation_lifecycle import (
     _AdmissionProbe,
@@ -66,7 +66,7 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
     calls: list[InboxAdmissionTarget] = []
     record_messages: list[str] = []
 
-    async def fail_bind(target: InboxAdmissionTarget) -> InboxExecutionBinding:
+    async def fail_bind(target: InboxAdmissionTarget) -> ComposerQueueReceipt:
         calls.append(target)
         raise binding_failure
 
@@ -77,7 +77,7 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
                 record_messages.append(kwargs["last_error"])
                 raise record_failure
 
-            record_patch.setattr(SessionControlStore, "record_communication_inbox_admission_failure", fail_record)
+            record_patch.setattr(SessionControlStore, "update_communication_inbox_admission_error", fail_record)
         receipt = await case.send("cop_failed_binding_recovery")
         async with asyncio.timeout(5):
             while case.service._failure is None:
@@ -120,14 +120,13 @@ async def test_send_failure_keeps_safe_diagnostics_and_original_inbox_restart(
             original.admission_id, original.payload_hash, original.wakeup_key,
             original.target_thread_id, original.request_id, original.content,
         )
-        assert recovered.state == "execution_bound" and recovered.last_error is None
+        assert recovered.state == "target_accepted" and recovered.last_error is None
         assert recovered.admission_claim_generation > original.admission_claim_generation
         assert store.get_lease(lease.lease_id).state == "completed"
     assert list(recovered_probe.bindings) == [receipt.communication_id]
     binding = recovered_probe.bindings[receipt.communication_id]
-    assert (recovered.job_id, recovered.execution_id, recovered.turn_id) == (
-        binding.job_id, binding.execution_id, binding.turn_id,
-    )
+    assert (binding.operation_id, binding.submission_hash) == (recovered.admission_id, recovered.payload_hash)
+    assert recovered.job_id is recovered.execution_id is recovered.turn_id is None
     assert len(calls) == 1
 
 
@@ -257,9 +256,10 @@ async def test_invalid_target_receipt_keeps_original_send_retry_identity(
     async with asyncio.timeout(5):
         while True:
             with closing(case.service._store(case.target)) as store:
-                inbox = store.get_communication_inbox(communication_id)
-            if inbox.state == "execution_bound":
-                break
+                target_lease = store.find_lease_by_operation("communication-target|" + communication_id)
+                if target_lease is not None and target_lease.state == "completed":
+                    inbox = store.get_communication_inbox(communication_id)
+                    break
             await asyncio.sleep(0)
     assert list(probe.bindings) == [communication_id]
     rejected = False

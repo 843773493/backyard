@@ -30,10 +30,12 @@ export interface ThreadStatusBarProps extends ThreadStatusInput {
   backendBlocked?: boolean;
   noticeReadBlocked?: boolean;
   queueActions?: Pick<React.ComponentProps<typeof PendingQueueDetails>, "onSteer" | "onReorder"> & {
+    onLoadMore?: (afterCommit: number, revision: number) => Promise<void>;
     onWithdraw?: (targets: readonly PendingWithdrawalTarget[], forEdit?: boolean) => Promise<Record<string, string>>;
   };
   queueEditAction?: React.ComponentProps<typeof PendingQueueDetails>["editAction"];
   revealQueueOperationId?: string;
+  waitingUploads?: { operationIds: readonly string[]; rows: readonly React.ReactNode[] };
   submission?: Pick<SubmissionRecoveryView, "rows" | "attention" | "feedback">;
   tasks?: ComposerTasks;
   teams?: { items: Pick<TeamBoardSummaryDTO, "team_id" | "name" | "running_count" | "queued_count" | "paused_count">[]; onOpen: (teamId: string) => void; error: string | null };
@@ -80,7 +82,7 @@ type StatusItem = (
   | { id: "availability"; archived?: boolean }
   | { id: "approval" | "mcp-authorization" | "idle-compaction" | "recompaction" }
   | { id: "system" | "tasks" | "questions" | "teams"; count: number }
-  | { id: "queue"; count: number; recoveryCount: number }
+  | { id: "queue"; count: number; recoveryCount: number; uploadWaitCount: number }
 ) & {
   hint?: string;
   announcement?: string;
@@ -94,15 +96,17 @@ function statusTitle(item: StatusItem): string {
   const section = sections[item.id];
   const counted = "count" in item && "countTitle" in section && (item.count > 0 || item.id === "questions")
     ? t(section.countTitle, formatNumber(item.count)) : "";
-  if (item.id === "queue" && item.recoveryCount > 0) {
-    const recovery = t("thread.status.submissionCount", formatNumber(item.recoveryCount));
-    return counted ? `${counted} · ${recovery}` : recovery;
+  if (item.id === "queue") {
+    const labels = [counted];
+    if (item.uploadWaitCount) labels.push(t("thread.status.attachmentWaitCount", formatNumber(item.uploadWaitCount)));
+    if (item.recoveryCount) labels.push(t("thread.status.submissionCount", formatNumber(item.recoveryCount)));
+    return labels.filter(Boolean).join(" · ") || t(section.title);
   }
   return counted || t(section.title);
 }
 
 /** 只组合既有 owner 的展示事实与操作，不注册轮询或保存业务状态。 */
-export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
+export default function ThreadStatusBar({ queueActions: queue, queueEditAction, revealQueueOperationId, waitingUploads, submission, tasks, teams, threadOwner, mcpAuthorizationHref, mcpAuthorizationPending, availability, systemNotices, onFocusComposer, onRetrySync, backendBlocked = false, noticeReadBlocked = backendBlocked, ...input }: ThreadStatusBarProps) {
   const queueActions = backendBlocked ? undefined : queue;
   const availabilityScope = useMemo(() => ({ current: false }), [
     backendBlocked, threadOwner?.port, threadOwner?.workspaceKey, threadOwner?.sessionId, threadOwner?.threadId,
@@ -118,15 +122,33 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const [steerFailure, setSteerFailure] = useState<{ scope: typeof availabilityScope; error: QueueFeedback }>();
   const currentWithdrawal = withdrawal?.scope === availabilityScope ? withdrawal : undefined;
   const withdrawing = Boolean(currentWithdrawal?.ids.length);
-  const queued = queuedThreadMessages(input.conversations).filter(item =>
-    !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? ""));
-  const queueTargets = queued.filter(item => item.jobId || !item.taskTrigger)
-    .map(item => ({ messageId: item.userMessage!.message_id, operationId: item.queueOperationId }));
+  const pending = queuedThreadMessages(input.conversations).filter(item =>
+    !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? item.conversationId));
+  const uploadWaitCount = waitingUploads?.operationIds.length ?? 0;
+  const countedPage = input.conversations.find(row => row.pending && row.queuePage);
+  const queueCount = countedPage?.queuePage?.count ?? pending.length;
+  const [loadingQueuePage, setLoadingQueuePage] = useState(false);
+  const [queuePageError, setQueuePageError] = useState<string>();
+  const loadQueuePage = async () => {
+    const cursor = countedPage?.queuePage?.nextAfterCommit;
+    const revision = countedPage?.queueThreadRevision;
+    if (loadingQueuePage || cursor === undefined || revision === undefined || !queueActions?.onLoadMore) return;
+    setLoadingQueuePage(true);
+    setQueuePageError(undefined);
+    try {
+      await queueActions.onLoadMore(cursor, revision);
+    } catch (error) {
+      setQueuePageError(errorMessage(error));
+    } finally {
+      setLoadingQueuePage(false);
+    }
+  };
+  const queued = pending.filter(item => item.userMessage || pending.length >= 2 || submission?.rows.length || uploadWaitCount);
+  const queueTargets = queued.flatMap(item => item.queueWithdrawable
+    ? [{ messageId: item.userMessage?.message_id ?? item.conversationId, operationId: item.queueOperationId }] : []);
   const queueVersion = queued[0]?.queueSnapshotVersion;
-  const coversQueue = queueVersion !== undefined
+  const coversQueue = queueVersion !== undefined && queueTargets.length === queued.length && !countedPage?.queuePage?.nextAfterCommit
     && queued.every(item => item.source === "pending" && item.queueSnapshotVersion === queueVersion);
-  const latestQueueTargets = useRef(queueTargets);
-  latestQueueTargets.current = queueTargets;
   const report = useContext(ComposerDiagnosticsContext);
   const showMenu = useContext(ChatItemMenuContext);
   const [confirmQuestions, setConfirmQuestions] = useState(false);
@@ -182,7 +204,8 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const selected = systemNotices?.selected;
   const reveal = selected && selected !== presentation.selected;
   const revealQueue = revealQueueOperationId !== undefined && revealQueueOperationId !== presentation.revealedQueueOperationId
-    && queueTargets.some(({ operationId }) => operationId === revealQueueOperationId);
+    && (queued.some(({ queueOperationId }) => queueOperationId === revealQueueOperationId)
+      || waitingUploads?.operationIds.includes(revealQueueOperationId));
   const openDetail = reveal ? selected : revealQueue ? "queue" : typeof presentation.open === "object" && presentation.open !== selected
     ? "system" : presentation.open;
   const openSection = detailSection(openDetail);
@@ -364,47 +387,43 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const queueFeedback: QueueFeedback[] = [];
   for (const error of [currentWithdrawal?.error, steerFailure?.scope === availabilityScope ? steerFailure.error : undefined]) {
     if (!error) continue;
-    if (error.messageId && queueTargets.some(target => target.messageId === error.messageId)) {
+    if (error.messageId && queued.some(row => (row.userMessage?.message_id ?? row.conversationId) === error.messageId)) {
       feedbackByMessage.set(error.messageId, [...(feedbackByMessage.get(error.messageId) ?? []), error]);
     } else queueFeedback.push(error);
   }
-  if (queued.length || recoveryCount || queueFeedback.length) {
+  if (queued.length || uploadWaitCount || recoveryCount || queueFeedback.length) {
     const submissionNeedsAttention = Boolean(recoveryCount && submission?.attention);
     items.push({
-      id: "queue", count: queued.length, recoveryCount,
+      id: "queue", count: countedPage ? queueCount : queued.length, recoveryCount, uploadWaitCount,
       attention: submissionNeedsAttention || Boolean(queueFeedback.length || feedbackByMessage.size),
       announcement: queueFeedback.length ? queueFeedback.at(-1)?.label : undefined,
       hint: [
         ...queueFeedback.map(error => `${error.label}: ${error.message}`),
-        queued.length ? t("thread.status.queueHint", formatNumber(queued.length)) : "",
+        queued.length ? t("thread.status.queueHint", formatNumber(countedPage ? queueCount : queued.length)) : "",
         recoveryCount ? t("thread.status.submissionsHint", formatNumber(recoveryCount)) : "",
       ].filter(Boolean).join("\n"),
       action: queueTargets.length > 1 && queueActions?.onWithdraw ? {
         id: "withdrawQueue", label: t(coversQueue ? "chat.pending.withdrawAll" : "chat.pending.withdrawSeen"),
         tooltip: t("thread.status.withdrawQueueHint"),
         enabled: !withdrawing,
-        run: () => {
-          const ids = new Set(queueTargets.map(({ messageId }) => messageId));
-          if (coversQueue && latestQueueTargets.current.some(({ messageId }) => !ids.has(messageId))) {
-            setWithdrawal({ scope: availabilityScope, ids: [], error: {
-              label: t("thread.status.withdrawFailed"), message: t("thread.status.withdrawScopeChanged"),
-            } });
-            return;
-          }
-          return withdraw([...ids], () => queueActions.onWithdraw!(queueTargets));
-        },
+        run: () => withdraw(queueTargets.map(({ messageId }) => messageId), () => queueActions.onWithdraw!(queueTargets)),
       } : undefined,
       feedback: queueFeedback.length > 0 && <PanelFeedback count={queueFeedback.length}
         summary={t("thread.status.failures", queueFeedback.length)}
         message={queueFeedback.map(error => error.label + " · " + error.message).join("\n")} />,
-      content: <PendingQueueDetails queued={queued} readOnly={backendBlocked} onRemove={queueActions?.onWithdraw && !withdrawing
+      content: <><PendingQueueDetails queued={queued} readOnly={backendBlocked} onRemove={queueActions?.onWithdraw && !withdrawing
           ? messageId => withdraw([messageId], () => queueActions.onWithdraw!(queueTargets.filter(target => target.messageId === messageId)))
           : undefined}
           feedbackByMessage={feedbackByMessage}
           onSteer={withdrawing ? undefined : steerInput}
           onReorder={withdrawing ? undefined : queueActions?.onReorder}
           editAction={backendBlocked || withdrawing ? undefined : queueEditAction}
-          recoveryRows={submission?.rows} feedback={submission?.feedback} />,
+          recoveryRows={[...waitingUploads?.rows ?? [], ...submission?.rows ?? []]} feedback={submission?.feedback} />
+        {countedPage?.queuePage?.nextAfterCommit !== undefined && queueActions?.onLoadMore && <button
+          className="thread-status-link" type="button" disabled={loadingQueuePage} onClick={() => void loadQueuePage()}>
+          {t("chat.pending.loadMore")}
+        </button>}
+        {queuePageError && <p role="alert">{queuePageError}</p>}</>,
     });
   }
   if (questions.count > 0 || questions.removeFailed) items.push({

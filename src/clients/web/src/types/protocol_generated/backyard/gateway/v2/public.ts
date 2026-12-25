@@ -876,6 +876,7 @@ export interface GatewayWorkspaceDTO {
   parent_workspace: GatewaySearchWorkspaceOwnerDTO | undefined;
   remote_gateways: GatewayRemoteConnectionSummaryDTO[];
   backend_id?: string | undefined;
+  starting?: boolean | undefined;
 }
 
 export interface GatewayWorkspaceListDTO {
@@ -6761,6 +6762,7 @@ function createBaseGatewayWorkspaceDTO(): GatewayWorkspaceDTO {
     parent_workspace: undefined,
     remote_gateways: [],
     backend_id: undefined,
+    starting: undefined,
   };
 }
 
@@ -6792,6 +6794,7 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
         ? object.remote_gateways.map((e: any) => GatewayRemoteConnectionSummaryDTO.fromJSON(e))
         : [],
       backend_id: isSet(object.backend_id) ? globalThis.String(object.backend_id) : undefined,
+      starting: isSet(object.starting) ? globalThis.Boolean(object.starting) : undefined,
     };
   },
 
@@ -6854,6 +6857,9 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     if (message.backend_id !== undefined) {
       obj.backend_id = message.backend_id;
     }
+    if (message.starting !== undefined) {
+      obj.starting = message.starting;
+    }
     return obj;
   },
 
@@ -6884,6 +6890,7 @@ export const GatewayWorkspaceDTO: MessageFns<GatewayWorkspaceDTO> = {
     message.remote_gateways = object.remote_gateways?.map((e) => GatewayRemoteConnectionSummaryDTO.fromPartial(e)) ||
       [];
     message.backend_id = object.backend_id ?? undefined;
+    message.starting = object.starting ?? undefined;
     return message;
   },
 };

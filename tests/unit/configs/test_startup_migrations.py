@@ -35,7 +35,7 @@ from app.gateway.control.gateway_state import (
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
-from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v85_sqlite import (
+from app.services.infrastructure.rollout_context.storage.migrations.v42_sqlite_to_v86_sqlite import (
     ROLLOUT_STORAGE_UPGRADES,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v82_sqlite_to_v83_sqlite import (

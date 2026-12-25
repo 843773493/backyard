@@ -3795,6 +3795,11 @@ export declare type GatewayWorkspaceDTO = Message<"backyard.gateway.v2.GatewayWo
    * @generated from field: optional string backend_id = 24;
    */
   backendId?: string | undefined;
+
+  /**
+   * @generated from field: optional bool starting = 25;
+   */
+  starting?: boolean | undefined;
 };
 
 /**

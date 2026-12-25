@@ -38,7 +38,7 @@ app/prompting/
 
 # 典型用途示例
 
-跨会话消息需要同时携带系统生成的可信路由信息和其它会话提供的不可信正文。业务层必须先在 `registry.py` 注册 kind 与 section，再通过 Factory 构造消息，最后走内部消息入口：
+跨会话消息需要同时携带系统生成的可信路由信息和其它会话提供的不可信正文。业务层在 `registry.py` 注册 kind 与 section，再通过 Factory 构造消息。通信 owner 按原收件身份和授权提交，普通发送与引导经 `RuntimeSourceDispatcher.submit_source_input` 进入目标 Thread。以下只展示提示构造：
 
 ```python
 from app.prompting import PromptSection, internal_message_factory
@@ -57,15 +57,6 @@ prepared = internal_message_factory.build(
         PromptSection("session_message", user_supplied_message),
     ),
     metadata={"source": "send_message_to_thread"},
-)
-
-await runtime_source_dispatcher.submit(
-    target_session_id,
-    target_thread_id,
-    prepared,
-    source_id=communication_id,
-    idempotency_key=communication_id,
-    task_trigger="communication",
 )
 ```
 

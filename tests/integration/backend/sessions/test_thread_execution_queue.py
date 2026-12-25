@@ -685,7 +685,7 @@ async def test_failed_successor_dispatch_keeps_terminal_and_settles_on_reconnect
 ) -> None:
     case = queue_case
     streams = MessageStreamStore(path_resolver=case.workspace.resolver)
-    case.jobs.bind_thread_settlement(wake_continuations=lambda: False, publish=streams.publish_thread_settled)
+    case.jobs.bind_thread_settlement(wake_continuations=lambda *_target: False, publish=streams.publish_thread_settled)
     first = case.accept("当前执行")
     await case.start(*first)
     assert await asyncio.wait_for(case.executor.started.get(), 5) == first[1].job_id

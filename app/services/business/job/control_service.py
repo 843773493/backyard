@@ -203,18 +203,19 @@ class JobControlService:
 
     async def change_advancement(
         self, session_id: str, thread_id: str, *, action: Literal["pause", "resume"],
-        expected_execution_id: str | None,
+        expected_execution_id: str | None, operation_id: str | None,
         admit: Callable[[], AbstractAsyncContextManager[None]],
         resume_execution: Callable[[ExecutionQueuePause], Awaitable[str]] | None = None,
     ) -> ThreadExecutionControlDTO:
         async with admit(), self._dispatch_lock:
+            job = self._current(session_id, thread_id)
+            if action == "pause":
+                pausable_job = job if job is not None and job.status in PAUSABLE_JOB_STATUSES else None
+                await self._change_gate(session_id, thread_id, action=action, job=pausable_job, operation_id=operation_id)
+                return await self._snapshot(session_id, thread_id)
             observed = await self._snapshot(session_id, thread_id)
             if observed.execution_id != expected_execution_id:
                 raise JobControlValueError("执行已变化，请刷新控制状态后重试")
-            job = self._current(session_id, thread_id)
-            if action == "pause":
-                await self._change_gate(session_id, thread_id, action=action, job=job)
-                return await self._snapshot(session_id, thread_id)
             pause = await self._pending_requests.execution_queue.pause_state(session_id, thread_id)
             if pause is None:
                 raise JobControlValueError("当前 Thread 没有可继续的暂停")
@@ -233,19 +234,23 @@ class JobControlService:
     async def _change_gate(
         self, session_id: str, thread_id: str, *, action: Literal["pause", "resume"],
         job: JobControlTarget | None, pause_id: str | None = None,
-        continuation_job_id: str | None = None,
+        continuation_job_id: str | None = None, operation_id: str | None = None,
     ) -> None:
         async def commit() -> None:
             key = (session_id, thread_id)
             if action == "pause":
                 if job is not None and job.status not in PAUSABLE_JOB_STATUSES:
                     raise JobControlValueError(f"当前 Job 状态不能暂停: {job.status.value}")
-                if key in self._paused_threads:
+                if key in self._paused_threads and operation_id is None:
                     return
                 if job is not None and job.queue_record is None:
                     raise JobControlRuntimeError(f"当前 Job 缺少权威 execution admission: {job.job_id}")
                 execution_id = job.queue_record.cursor.admission.execution_id if job else None
-                await self._pending_requests.execution_queue.pause(session_id, thread_id, execution_id=execution_id)
+                pause = await self._pending_requests.execution_queue.pause(
+                    session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
+                )
+                if pause is None or key in self._paused_threads:
+                    return
                 gate = job.execution_pause if job else ExecutionPause()
                 self._paused_threads[key] = gate
                 gate.request()

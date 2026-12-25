@@ -130,7 +130,7 @@ export class ResourceOpener extends Disposable implements IOpener {
         }
         const target = await gateway.resolveWorkspaceTarget(owner);
         assertAccess();
-        if (!owner.gatewayConnectionId && target.status !== 'ready') throw new Error(t('quickAccess.resource.workspaceUnavailable', target.status));
+        if (!owner.gatewayConnectionId && !target.starting && target.status !== 'ready') throw new Error(t('quickAccess.resource.workspaceUnavailable', target.status));
         input = address.session_id
           ? { ...owner, workspaceKey: gatewayWorkspaceKey(target), sessionId: address.session_id,
             threadId: address.thread_id ?? trace?.thread_id ?? (await gateway.mainThread(target, address.session_id)).thread_id,

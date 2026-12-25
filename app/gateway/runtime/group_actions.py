@@ -182,6 +182,7 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         for member_id in old_contract.workspace_ids if self._registry.has_runtime(member_id)
                     }
                     contract = None
+                    self._registry.begin_workspace_startup(start_contract.workspace_ids)
                     try:
                         # start 的目录/身份校验也由唯一 owner 结算，不由创建入口补写状态。
                         await run_sync_shielded(owner.close)
@@ -207,6 +208,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         except BaseException as record_error:  # noqa: BLE001 — 状态记录失败不能替换启动或取消原异常。
                             start_error.add_note(f"记录Backend启动失败状态出错: {record_error}")
                         raise
+                    finally:
+                        self._registry.finish_workspace_startup(start_contract.workspace_ids)
                     return await self._group_result(workspace_id, "started", owner, list(contract.workspace_ids))
                 for member in owner.contract.members if not exiting_member else ():
                     member_id = member.workspace_id
@@ -271,6 +274,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                 drained: list[WorkspaceTarget] = []
                 candidate_contract = None
                 startup_contract = None
+                starting_members = desired_ids if action != "stop" else ()
+                self._registry.begin_workspace_startup(starting_members)
                 try:
                     for member_target in targets:
                         await self._runtime_action(member_target, "/api/v1/runtime/drain", request_id=request_id)
@@ -347,6 +352,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                             ))
                             publish_error.add_note(str(recovery_error))
                         raise
+                    self._registry.finish_workspace_startup(starting_members)
+                    starting_members = ()
                     return await self._group_result(
                         workspace_id, "restarted", owner, affected, restart=True, forced=forced,
                         blockers=blockers if forced else None,
@@ -378,6 +385,8 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                         except Exception as record_error:  # noqa: BLE001 — 失败记录不能覆盖主异常。
                             error.add_note(f"配置失败记录失败: {record_error}")
                     raise
+                finally:
+                    self._registry.finish_workspace_startup(starting_members)
 
     def _startup_options(self) -> dict[str, object]:
         return {

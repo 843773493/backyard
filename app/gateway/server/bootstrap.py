@@ -112,6 +112,7 @@ async def _restore_managed_local_runtimes(
     *, registry: GatewayWorkspaceRegistry, default_workspace_id: str,
     gateway_config: GatewayConfig | None = None, only_workspace_ids: set[str] | None = None,
     exclude_workspace_ids: set[str] | None = None, preserve_existing_managed_runtimes: bool = False,
+    on_settled: Callable[[set[str]], None] | None = None,
 ) -> None:
     resolved = gateway_config or load_gateway_config()
     # Launcher 绑定属于首次登记的本机目标，不随业务默认角色变更。
@@ -137,6 +138,9 @@ async def _restore_managed_local_runtimes(
             ))
             if preserve_existing_managed_runtimes:
                 raise
+        finally:
+            if on_settled is not None:
+                on_settled({bootstrap_target.workspace_id})
     for owner in registry.backend_owners():
         ids = set(owner.contract.workspace_ids)
         if (only_workspace_ids is not None and not ids.intersection(only_workspace_ids)) or (
@@ -145,6 +149,8 @@ async def _restore_managed_local_runtimes(
             continue
         async with registry.backend_topology_lock, owner.lock:
             if owner.process is not None and owner.process.is_alive() and owner.error is None:
+                if on_settled is not None:
+                    on_settled(ids)
                 continue
             contract: ManagedBackendContract | None = None
             try:
@@ -193,6 +199,9 @@ async def _restore_managed_local_runtimes(
                 if registry.active_workspace in {(registry.gateway_id, member_id) for member_id in ids} and registry.has_target(fallback_id):
                     registry.activate(fallback_id)
                     logger.warning("Gateway 完整组恢复失败，已回退到默认工作区: owner=%s", owner.contract.owner_id)
+            finally:
+                if on_settled is not None:
+                    on_settled(ids)
 
 
 

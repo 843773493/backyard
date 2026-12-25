@@ -1,15 +1,15 @@
-import { gatewayWorkspaceKey, nullableGatewayWorkspaceKey } from "../../../web/src/api/workspaceIdentity.js";
-import { getBrowserUiSettings } from "../../../web/src/hooks/settings/browserUiSettings.js";
+import { gatewayWorkspaceOwner, gatewayWorkspaceKey, nullableGatewayWorkspaceKey, workspaceRequestTargetFromKey, workspaceRequestKey, type GatewayWorkspaceRequestTarget } from "../../../web/src/api/workspaceIdentity.js";
+import { browserGatewayId, getBrowserUiSettings } from "../../../web/src/hooks/settings/browserUiSettings.js";
 import type { GatewayWorkspace, GatewayWorkspaceList, WebUiSettings } from '../../../web/src/types/backend.js';
 import { Emitter } from '../../upstream/src/vs/base/common/event.js';
-import { listGatewayWorkspaces } from '../../../web/src/gatewayApi.js';
-import { HttpRequestError } from '../../../web/src/api/http.js';
+import { listGatewayWorkspaces, watchGatewayWorkspaceDirectory } from '../../../web/src/gatewayApi.js';
 import { errorMessage } from '../../../web/src/utils/errorMessage.js';
-import { browserGatewayId } from '../../../web/src/hooks/settings/browserUiSettings.js';
-import { gatewayWorkspaceOwner } from '../../../web/src/api/workspaceIdentity.js';
 import { t } from '../../../shared/core/i18n/index.js';
 import { createSerialTaskQueue } from '../../../web/src/hooks/runtime/serialTaskQueue.js';
 import { olderGatewayWorkspaceDirectory } from '../../../web/src/state/gatewayWorkspaceState.js';
+
+import { HttpRequestError, LIFECYCLE_REQUEST_TIMEOUT_MS, onGatewayTokenInvalidated } from '../../../web/src/api/http.js';
+import { abortReason, awaitWithAbort } from '../../../web/src/utils/abortable.js';
 
 interface WorkspaceSnapshot {
   gatewayId: string | null;
@@ -26,6 +26,44 @@ let snapshot: WorkspaceSnapshot = { gatewayId: null, workspaces: [], activeId: n
 let navigationSwitching = false;
 let selectionVersion = 0;
 let refreshing: Promise<void> | undefined;
+let observation: AbortController | undefined;
+let credentialVersion = 0;
+const waits = new Map<string, { pending: Promise<void>; controller: AbortController; users: number }>();
+onGatewayTokenInvalidated(0, () => {
+  credentialVersion += 1;
+  const wasObserving = observation !== undefined;
+  observation?.abort();
+  observation = undefined;
+  refreshing = undefined;
+  workspaceContext.publish({ gatewayId: null, workspaces: [], activeId: null, settings: null, loading: true, error: null });
+  if (wasObserving) void workspaceContext.refreshDirectory().catch(cause => workspaceContext.reportDirectoryFailure(cause));
+});
+
+function observeDirectory(): void {
+  if (observation) return;
+  const controller = observation = new AbortController();
+  let pending: { directory: GatewayWorkspaceList; selection: number } | undefined;
+  void watchGatewayWorkspaceDirectory(0, directory => {
+    const queued = pending !== undefined;
+    pending = { directory, selection: selectionVersion };
+    if (queued) return;
+    void directoryQueue.enqueue(async () => {
+      const update = pending;
+      pending = undefined;
+      if (!update || controller.signal.aborted) return;
+      if (update.directory.directory_cursor && update.directory.directory_cursor === snapshot.directoryCursor && !snapshot.error) return;
+      // 保留导航当前的选择，除非目标已经不在登记中。
+      const stillListed = update.directory.items.some(item => gatewayWorkspaceKey(item) === snapshot.activeId);
+      workspaceContext.applyDirectory(update.directory, stillListed ? undefined : update.selection);
+    }).catch(cause => { if (!controller.signal.aborted) workspaceContext.reportDirectoryFailure(cause); });
+  }, controller.signal).catch(cause => {
+    if (!controller.signal.aborted) {
+      observation = undefined;
+      workspaceContext.reportDirectoryFailure(cause);
+    }
+  });
+}
+
 const listeners = new Set<() => void>();
 const directoryChanged = new Emitter<{ directory: GatewayWorkspaceList; applySelection: boolean }>();
 const directoryQueue = createSerialTaskQueue();
@@ -70,40 +108,134 @@ export const workspaceContext = {
     this.publish({ ...snapshot, ...(denied ? { workspaces: [], directoryCursor: null, activeId: null } : {}),
       loading: false, error: errorMessage(cause) });
   },
-  refresh(): Promise<void> {
+  refreshDirectory(): Promise<void> {
     if (refreshing) return refreshing;
-    refreshing = this.runDirectoryTask(async () => {
-      const before = snapshot;
+    const credentials = credentialVersion;
+    const read = this.runDirectoryTask(async () => {
       const selection = selectionVersion;
       let directory: GatewayWorkspaceList;
       let gatewayId: string;
       try {
         [directory, gatewayId] = await Promise.all([listGatewayWorkspaces(0), browserGatewayId(0)]);
       } catch (cause) {
-        if (snapshot === before) this.reportDirectoryFailure(cause);
+        if (credentialVersion === credentials) this.reportDirectoryFailure(cause);
         return;
       }
-      if (snapshot !== before && snapshot.gatewayId !== gatewayId) return;
+      if (credentialVersion !== credentials) throw new Error(t('quickAccess.resource.identityChanged'));
       this.applyDirectory(directory, selection, gatewayId);
-    }).then(async () => {
-      const { gatewayId, settings } = snapshot;
-      if (!gatewayId || settings || snapshot.error) return;
-      const loaded = await getBrowserUiSettings(0);
-      if (snapshot.gatewayId === gatewayId && !snapshot.settings) this.publish({ ...snapshot, settings: loaded });
-    }).finally(() => { refreshing = undefined; });
-    return refreshing;
+      observeDirectory();
+    }).finally(() => { if (refreshing === read) refreshing = undefined; });
+    return refreshing = read;
   },
-  async ensureReady(): Promise<WorkspaceSnapshot> {
-    const current = this.getSnapshot();
-    if (current.loading || current.error || !current.gatewayId) await this.refresh();
-    const ready = this.getSnapshot();
-    if (ready.error) throw new Error(ready.error);
-    if (!ready.gatewayId) throw new Error(t('workbench.resource.gatewayNotLoaded'));
-    return ready;
+  async refresh(): Promise<void> {
+    if (snapshot.loading || snapshot.error || !snapshot.gatewayId) await this.refreshDirectory();
+    const { gatewayId, settings } = snapshot;
+    if (!gatewayId || settings || snapshot.error) return;
+    const loaded = await getBrowserUiSettings(0);
+    if (snapshot.gatewayId === gatewayId && !snapshot.settings) this.publish({ ...snapshot, settings: loaded });
+  },
+  async ensureReady(signal?: AbortSignal): Promise<WorkspaceSnapshot> {
+    if (snapshot.loading || snapshot.error || !snapshot.gatewayId) {
+      await awaitWithAbort(this.refreshDirectory(), signal);
+    }
+    signal?.throwIfAborted();
+    if (snapshot.error) throw new Error(snapshot.error);
+    if (!snapshot.gatewayId) throw new Error(t('workbench.resource.gatewayNotLoaded'));
+    return snapshot;
+  },
+  async readDirectory(signal?: AbortSignal): Promise<GatewayWorkspaceList> {
+    const current = await this.ensureReady(signal);
+    return { items: current.workspaces, active_workspace: current.activeId
+      ? workspaceRequestTargetFromKey(current.activeId) : null, directory_cursor: current.directoryCursor ?? undefined };
   },
   async ensureGatewayReady(): Promise<void> {
     if (snapshot.gatewayId) return;
+    const credentials = credentialVersion;
     const gatewayId = await browserGatewayId(0);
+    if (credentials !== credentialVersion) throw new Error(t('quickAccess.resource.identityChanged'));
     if (!snapshot.gatewayId) this.publish({ ...snapshot, gatewayId });
   },
 };
+
+function admissionError(status: number, detail: string): HttpRequestError {
+  return new HttpRequestError(status, "Workspace unavailable", detail, "/api/gateway/workspaces", null);
+}
+
+/** 所有编辑器观察同一个目录。关闭一个编辑器只移除自己的等待引用。 */
+export async function waitForWorkspaceStartup(
+  requested: GatewayWorkspaceRequestTarget | undefined,
+  signal: AbortSignal | undefined,
+  deadline: number,
+  rejected?: { cursor: string; failure: HttpRequestError },
+): Promise<void> {
+  const initial = await workspaceContext.ensureReady(signal);
+  const target = requested ?? (initial.activeId ? workspaceRequestTargetFromKey(initial.activeId) : undefined);
+  if (!target) return; // Gateway 处理没有活动工作区时的原错误。
+  const credentials = credentialVersion;
+  const key = gatewayWorkspaceKey(target);
+  const inspect = (waiting: boolean) => {
+    if (credentials !== credentialVersion || snapshot.gatewayId !== initial.gatewayId
+      || (!requested && snapshot.activeId !== key)) throw new Error(t('quickAccess.resource.identityChanged'));
+    if (snapshot.error) throw new Error(snapshot.error);
+    const item = snapshot.workspaces.find(workspace => gatewayWorkspaceKey(workspace) === key);
+    if (!item) {
+      // 新登记的提交回执可能先于目录推送，普通首读沿 Gateway 原准入。
+      if (!waiting) return true;
+      throw admissionError(404, t('navigation.catalog.editorOwnerMissing'));
+    }
+    const connection = target.gateway_connection_id;
+    if (connection && !item.remote_gateways.some(route => route.gateway_connection_id === connection)) {
+      throw admissionError(404, t('quickAccess.resource.identityChanged'));
+    }
+    if (rejected) {
+      // Relay 的目录游标属于目标 Gateway，不能和本机镜像比较。
+      if (target.gateway_id !== snapshot.gatewayId) throw rejected.failure;
+      if (snapshot.directoryCursor === rejected.cursor || olderGatewayWorkspaceDirectory(snapshot.directoryCursor, rejected.cursor)) return false;
+    }
+    if (item.starting) return false;
+    // 失败及权限仍由真实代理响应交付，并保留请求标识。
+    return true;
+  };
+
+  if (inspect(Boolean(rejected))) return;
+  const waitKey = JSON.stringify([credentials, workspaceRequestKey(target), Boolean(requested), rejected?.cursor ?? null]);
+  let wait = waits.get(waitKey);
+  if (!wait) {
+    const controller = new AbortController();
+    const lifetime = AbortSignal.any([controller.signal, AbortSignal.timeout(LIFECYCLE_REQUEST_TIMEOUT_MS)]);
+    const pending = new Promise<void>((resolve, reject) => {
+      const dispose = workspaceContext.subscribe(check);
+      const cancel = () => settle(abortReason(lifetime));
+      function settle(error?: unknown): void {
+        dispose();
+        lifetime.removeEventListener("abort", cancel);
+        if (error !== undefined) reject(error);
+        else resolve();
+      }
+      function check(): void {
+        try {
+          if (inspect(true)) settle();
+        } catch (error) { settle(error); }
+      }
+      lifetime.addEventListener("abort", cancel, { once: true });
+      check();
+    });
+    wait = { pending, controller, users: 0 };
+    waits.set(waitKey, wait);
+  }
+  wait.users += 1;
+  try {
+    const timeout = AbortSignal.timeout(Math.max(0, Math.ceil(deadline - performance.now())));
+    await awaitWithAbort(wait.pending, signal ? AbortSignal.any([signal, timeout]) : timeout);
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "TimeoutError") {
+      throw new Error(`${t('gateway.workspace.startingWorkspace')}：${target.gateway_id}/${target.workspace_id}（${cause.message}）`, { cause });
+    }
+    throw cause;
+  } finally {
+    if (--wait.users === 0) {
+      waits.delete(waitKey);
+      wait.controller.abort();
+    }
+  }
+}

@@ -20,6 +20,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _post,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -56,7 +57,7 @@ async def test_external_notifications_keep_frozen_inputs_and_one_idempotent_deli
 payload = value['trigger']['payload']
 print(json.dumps({'decision':'proceed' if payload['ready'] else 'wait','reason':'external-state','result':payload}))
 """
-    configuration = _script_configuration(target, program, mode="context_and_run")
+    configuration = _script_configuration(target, program, mode="queue")
     configuration["trigger"]["type_id"] = "builtin.external"
     configuration["policies"]["match_mode"] = "rising_edge"
     task = await _create(case, configuration)
@@ -77,7 +78,7 @@ print(json.dumps({'decision':'proceed' if payload['ready'] else 'wait','reason':
     duplicates = await asyncio.gather(*[_notify(case, task, "online", ready) for _ in range(8)])
     assert len({run["run_id"] for run in duplicates}) == 1
     actual = await _run(case, task, duplicates[0])
-    await _job(case, actual["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, actual))["job_id"])
     assert actual["decision"]["result"] == ready
     assert _input(case, call, "notification-original-ready") == [
         {"trigger_input": ready}, {"condition_decision": actual["decision"]},
@@ -103,9 +104,9 @@ print(json.dumps({'decision':'proceed' if payload['ready'] else 'wait','reason':
     await _run(case, task, await _notify(case, task, "offline-again", waiting), "checked")
     call, = await case.plan(session_id, [{"content": "消费新边沿。"}])
     again = await _run(case, task, await _notify(case, task, "online-again", ready))
-    await _job(case, again["delivery"]["job_id"])
+    await _job(case, (await _run_input(case, again))["job_id"])
     assert again["definition_revision"] == task["definition_revision"] == 2
-    assert again["delivery"]["item_id"] != actual["delivery"]["item_id"]
+    assert again["delivery"]["input_operation_id"] != actual["delivery"]["input_operation_id"]
     assert case.call_count(session_id, thread_id) == 2
     manual = await _create(case, _configuration(target), "manual")
     wrong_trigger = await case.client.post(f"{ROOT}/{manual['task_id']}/notifications", json={"idempotency_key": "wrong-trigger", "payload": ready})

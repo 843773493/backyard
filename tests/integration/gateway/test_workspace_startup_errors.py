@@ -6,8 +6,10 @@ import json
 import os
 import re
 import sqlite3
+from collections import Counter
 from contextlib import ExitStack, closing
 from errno import EEXIST
+from math import ceil
 from pathlib import Path
 
 import httpx
@@ -236,3 +238,194 @@ async def test_managed_process_failure_stays_explicit_without_persisting_native_
         (context.artifacts_dir / "managed-backend-log-errors.json").write_text(
             json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
         )
+
+
+def startup_readiness_test_app():
+    """真实 Gateway 的测试入口，只推迟受管进程的准入证明。"""
+    import asyncio
+
+    from app.gateway.main import app
+    from app.gateway.runtime import local_workspace
+
+    gate = Path(os.environ["BACKYARD_TEST_WORKSPACE_STARTUP_GATE"])
+    verify = local_workspace.verify_managed_backend_group
+
+    async def wait_then_verify(*args, **kwargs):
+        gate.with_suffix(".entered").touch()
+        async with asyncio.timeout(90):
+            while not gate.is_file():
+                await asyncio.sleep(0.05)
+        if gate.read_text(encoding="utf-8") == "fail":
+            raise RuntimeError("测试受管 Backend 准入证明失败")
+        return await verify(*args, **kwargs)
+
+    local_workspace.verify_managed_backend_group = wait_then_verify
+    return app
+
+
+@pytest.mark.asyncio
+async def test_directory_and_ready_workspace_are_available_during_slow_startup(
+    request: pytest.FixtureRequest, integration_workspace_root_path: str,
+) -> None:
+    import asyncio
+    import time
+
+    from websockets.asyncio.client import connect
+
+    context = TestRunContext.from_test_file(Path(__file__)).prepare()
+    primary = Path(integration_workspace_root_path)
+    reset_gateway_persistent_state(workspace_root=primary)
+    ports = integration_ports_for_file(Path(request.node.fspath))
+    managed = primary / "slow-managed-member"
+    managed.mkdir()
+    gate = context.artifacts_dir / "workspace-startup-gate"
+    timings: dict[str, object] = {}
+
+    with ExitStack() as processes:
+        backend = start_backend_process(workspace_root=str(primary), port=ports.port(0), log_name="ready-backend")
+        processes.callback(close_backend_process, backend)
+
+        def start_gateway(*, delayed: bool = False):
+            options = {
+                "asgi_app": f"{__name__}:startup_readiness_test_app",
+                "extra_env": {"BACKYARD_TEST_WORKSPACE_STARTUP_GATE": str(gate)},
+            } if delayed else {}
+            gateway = start_gateway_process(
+                workspace_root=primary, default_backend_url=f"http://127.0.0.1:{backend.port}",
+                port=ports.port(1), artifacts_dir=context.artifacts_dir, **options,
+            )
+            processes.callback(close_gateway_process, gateway)
+            return gateway
+
+        gateway = await asyncio.to_thread(start_gateway)
+        base_url = f"http://127.0.0.1:{gateway.port}"
+        async with httpx.AsyncClient(base_url=base_url, headers=LOCAL_TOKEN_HEADERS, timeout=15, trust_env=False) as client:
+            request_paths: Counter[str] = Counter()
+
+            async def observe_request(outbound: httpx.Request) -> None:
+                request_paths[outbound.url.path] += 1
+
+            client.event_hooks["request"].append(observe_request)
+            registered = await client.post("/api/gateway/managed-workspaces", json={"root_path": str(managed)}, timeout=45)
+            registered.raise_for_status()
+            id_a, id_b = read_workspace_id(primary), read_workspace_id(managed)
+            header_a, header_b = ({"X-Backyard-Workspace-Id": value} for value in (id_a, id_b))
+            await asyncio.to_thread(close_gateway_process, gateway)
+
+            started = time.monotonic()
+            gateway = await asyncio.to_thread(start_gateway, delayed=True)
+            async with asyncio.timeout(12):
+                while not gate.with_suffix(".entered").is_file():
+                    await asyncio.sleep(0.05)
+            blocked_at = time.monotonic()
+            timings["owner_entered_ms"] = (blocked_at - started) * 1000
+            async with connect(f"ws://127.0.0.1:{gateway.port}/api/gateway/realtime") as socket:
+                await socket.send(json.dumps({"type": "auth", "token": LOCAL_TOKEN_HEADERS["X-Local-Token"]}))
+                assert json.loads(await socket.recv())["type"] == "ready"
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 1,
+                                              "path": "/api/gateway/workspaces/events"}))
+
+                async def directory_event(subscription_id: int, event_name: str, *, after: str | None = None):
+                    async with asyncio.timeout(10):
+                        while True:
+                            raw = await socket.recv()
+                            frame = json.loads(raw)
+                            if frame["type"] == "headers":
+                                assert frame["status"] == 200, frame
+                                continue
+                            if frame["type"] in {"event", "heartbeat"}:
+                                await socket.send(json.dumps({"type": "ack", "subscription_id": frame["subscription_id"],
+                                                              "consumed_bytes": len(raw.encode())}))
+                            if (frame.get("subscription_id") == subscription_id and frame.get("event") == event_name
+                                    and (after is None or frame["data"].get("directory_cursor") != after)):
+                                return frame["data"]
+
+                initial = (await client.get("/api/gateway/workspaces")).raise_for_status().json()
+                streamed = await directory_event(1, "snapshot")
+                assert streamed["directory_cursor"] == initial["data"]["directory_cursor"]
+                entries = {item["workspace_id"]: item for item in streamed["items"]}
+                assert len(entries) == 2
+                assert entries[id_a]["status"] == "ready" and not entries[id_a]["starting"]
+                assert entries[id_b]["status"] == "offline" and entries[id_b]["starting"]
+                assert not gate.exists()
+                timings["directory_ms"] = (time.monotonic() - started) * 1000
+                timings["directory_request_id"] = initial["request_id"]
+
+                readable = (await client.get("/api/v1/workspace", headers=header_a)).raise_for_status()
+                assert readable.json()["data"]["workspace_id"] == id_a
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 2,
+                                              "path": "/api/v1/session-catalog/snapshot/events", "headers": header_a}))
+                await directory_event(2, "session_navigation")
+                timings["ready_workspace_ms"] = (time.monotonic() - started) * 1000
+                timings["ready_request_id"] = readable.headers["X-Request-ID"]
+                (await client.get("/api/gateway/health")).raise_for_status()
+                (await client.get("/api/gateway/management/gateways")).raise_for_status()
+
+                refused = await client.get("/api/v1/workspace", headers=header_b)
+                assert refused.status_code == 503
+                assert refused.json()["detail"]["code"] == "workspace_starting"
+                assert refused.json()["detail"]["directory_cursor"] == streamed["directory_cursor"]
+                assert refused.json()["request_id"] == refused.headers["X-Request-ID"]
+                timings["waiting_request_id"] = refused.headers["X-Request-ID"]
+
+                await socket.send(json.dumps({"type": "subscribe", "subscription_id": 3,
+                                              "path": "/api/v1/session-catalog/snapshot/events", "headers": header_b}))
+                async with asyncio.timeout(10):
+                    while True:
+                        frame = json.loads(await socket.recv())
+                        if frame.get("subscription_id") == 3:
+                            break
+                assert frame["type"] == "headers" and frame["status"] == 503, frame
+                error = json.loads(frame["error_body"])
+                assert error["detail"] == refused.json()["detail"]
+                assert error["request_id"] == frame["headers"]["x-request-id"]
+                timings["waiting_subscription_request_id"] = error["request_id"]
+
+                await asyncio.sleep(max(0, blocked_at + 15.5 - time.monotonic()))
+                gate.write_text("ready", encoding="utf-8")
+                timings["held_ms"] = (time.monotonic() - blocked_at) * 1000
+                updated = await directory_event(1, "snapshot", after=streamed["directory_cursor"])
+                new = next(item for item in updated["items"] if item["workspace_id"] == id_b)
+                assert new["status"] == "ready" and not new["starting"] and new["backend_generation"]
+                settled = (await client.get("/api/v1/workspace", headers=header_b)).raise_for_status()
+                assert settled.json()["data"]["workspace_id"] == id_b
+                timings["second_workspace_ms"] = (time.monotonic() - started) * 1000
+                timings["second_workspace_request_id"] = settled.headers["X-Request-ID"]
+
+                before_warm = request_paths.copy()
+                warm = []
+                for _ in range(20):
+                    started_read = time.monotonic()
+                    response = (await client.get("/api/v1/workspace", headers=header_b)).raise_for_status()
+                    assert response.json()["data"]["workspace_id"] == id_b
+                    warm.append({"elapsed_ms": (time.monotonic() - started_read) * 1000,
+                                 "request_id": response.headers["X-Request-ID"], "bytes": len(response.content)})
+                durations = sorted(sample["elapsed_ms"] for sample in warm)
+                assert request_paths - before_warm == {"/api/v1/workspace": len(warm)}
+                timings["warm_read"] = {"samples": warm, "p50_ms": durations[ceil(len(warm) * 0.50) - 1],
+                                        "p95_ms": durations[ceil(len(warm) * 0.95) - 1],
+                                        "max_ms": durations[-1], "requests": dict(request_paths - before_warm)}
+
+            gate.write_text("fail", encoding="utf-8")
+            gate.with_suffix(".entered").unlink()
+            await asyncio.to_thread(close_gateway_process, gateway)
+            gateway = await asyncio.to_thread(start_gateway, delayed=True)
+            async with asyncio.timeout(20):
+                while True:
+                    data = (await client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]
+                    failed = next(item for item in data["items"] if item["workspace_id"] == id_b)
+                    if not failed["starting"]:
+                        break
+                    await asyncio.sleep(0.05)
+            assert failed["connection_error"] and "准入证明失败" in failed["connection_error"]
+            failure = await client.get("/api/v1/workspace", headers=header_b)
+            assert failure.status_code == 503
+            assert failure.json()["detail"] == failed["connection_error"]
+            assert failure.json()["request_id"] == failure.headers["X-Request-ID"]
+            (await client.get("/api/v1/workspace", headers=header_a)).raise_for_status()
+            timings["failure_request_id"] = failure.headers["X-Request-ID"]
+
+    (context.artifacts_dir / "workspace-startup-readiness.json").write_text(
+        json.dumps(timings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8",
+    )
+    assert durations[ceil(len(warm) * 0.95) - 1] <= 500 and durations[-1] <= 1500

@@ -7,6 +7,7 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 from time import monotonic
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -171,7 +172,7 @@ async def test_hundred_compactions_single_thread(
             assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         before_crash = _request(target, call)
         control_route = f"/api/v1/jobs/control?session_id={session}&thread_id={thread}"
-        paused = (await client.post(control_route, json={"action": "pause", "expected_execution_id": None})).raise_for_status()
+        paused = (await client.post(control_route, json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status()
         assert paused.json()["data"]["state"] == "paused"
         queued = await _submit(client, session, "暂停后重启，沿用现有摘要继续。")
         assert queued["disposition"] == "queued"

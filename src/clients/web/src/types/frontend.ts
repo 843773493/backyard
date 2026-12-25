@@ -158,6 +158,8 @@ export interface ConversationView {
   pendingSubmissionId?: string;
   activeJobOverlay?: boolean;
   queueOperationId?: string;
+  /** 已接受的非用户普通输入，只供 Composer 队列展示。 */
+  queueSourcePreview?: Pick<Message, "content" | "attachments">;
   pendingSteering?: boolean;
   steeringNotApplied?: boolean;
   enqueueSequence?: number;
@@ -165,6 +167,10 @@ export interface ConversationView {
   queueSnapshotVersion?: number;
   queueThreadRevision?: number;
   queueReorderable?: boolean;
+  queueWithdrawable?: boolean;
+  queueEditable?: boolean;
+  queueSteerable?: boolean;
+  queuePage?: { count: number; nextAfterCommit?: number };
   pendingPosition?: number;
   /** 后端 dispatch 快照直投的队列事实：排队 Job 数与含活动 Job 的待处理总数。 */
   queuedJobCount?: number;

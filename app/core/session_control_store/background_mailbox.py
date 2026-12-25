@@ -55,6 +55,14 @@ class BackgroundMailboxMixin:
                 raise SessionDeletionPendingError("Session 删除中，拒绝邮箱写入")
             return self._insert_background_message(connection, message)
 
+    def background_message(self, thread_id: str, message_id: str) -> BackgroundMessageDTO | None:
+        self._ensure_open()
+        row = self._connection.execute(
+            "SELECT message_json FROM background_mailbox WHERE message_id=? AND thread_id=?",
+            (message_id, thread_id),
+        ).fetchone()
+        return BackgroundMessageDTO.model_validate_json(row[0]) if row is not None else None
+
     def list_background_messages(
         self, thread_id: str, *,
         source_id: str | None = None, after_message_id: str | None = None, limit: int = 1000,

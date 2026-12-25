@@ -19,6 +19,7 @@ export {
   completePendingForJob,
   dispatchToConversationProjection,
   pendingSnapshotToConversations,
+  appendPendingQueuePage,
   preservePendingTerminalConversation,
   removePendingForTraceEvent,
   syncActiveJobConversation,

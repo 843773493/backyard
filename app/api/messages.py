@@ -134,15 +134,21 @@ async def list_pending_requests(
     job_service: Annotated[JobServiceProtocol, Depends(get_job_service)],
     session_service: Annotated[SessionThreadReaderProtocol, Depends(get_session_service)],
     thread_id: CanonicalThreadId | None = None,
+    after_commit: Annotated[int | None, Query(ge=1)] = None,
+    expected_revision: Annotated[int | None, Query(ge=0)] = None,
 ):
+    if (after_commit is None) != (expected_revision is None) or (after_commit is not None and thread_id is None):
+        raise HTTPException(status_code=422, detail="待发续页必须指定 Thread、原队列版本和续点")
     try:
         async with session_service.session_read_admission(session_id):
             if thread_id is not None:
                 thread_id = await session_service.resolve_thread(session_id, thread_id)
-            result = await job_service.list_pending(session_id, thread_id=thread_id)
+            result = await job_service.list_pending(
+                session_id, thread_id=thread_id, after_commit=after_commit, expected_revision=expected_revision,
+            )
     except (KeyError, NotFoundError) as error:
         raise not_found_http_error(error) from error
-    except (SessionDeletionPendingError, SessionArchiveConflictError) as error:
+    except (QueueOrderConflictError, SessionDeletionPendingError, SessionArchiveConflictError) as error:
         raise state_conflict_http_error(error) from error
     return APIResponse(data=result, request_id=request_id)
 

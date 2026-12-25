@@ -30,6 +30,8 @@ from app.core.resource_uri import parse_resource_uri, thread_resource_uri
 from app.core.session_control_store import SessionControlStore
 from app.core.session_lifecycle_gate import SessionDeletionPendingError
 from app.domain.communication_observation import RemoteObservationError
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
+from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.protocol.federation import (
     FEDERATION_DEADLINE_EXCEEDED,
     FEDERATION_TARGET_OWNER_REJECTED,
@@ -62,7 +64,6 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
 from app.services.infrastructure.session_trace.store import TraceEventStore
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionTarget,
-    InboxExecutionBinding,
 )
 from app.services.orchestration.communication.observation_persistence import (
     _observation_page_identity,
@@ -73,6 +74,7 @@ from tests.support.api_helpers import create_session, with_message_run_operation
 from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
+    _tool,
 )
 from tests.support.e2e_control.harness import control_request
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
@@ -85,6 +87,104 @@ from tests.unit.core.catalog_workspace_helper import (
 pytest_plugins = ["tests.integration.backend.sessions.test_session_communication_pipeline"]
 
 GATEWAY = "gateway_9b9b57aa1688b9a3f0d491abeaebc089"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("communication_case", [{"real_wait_clock": True}], indirect=True)
+async def test_two_sources_observe_one_adopting_execution_without_broadcast(communication_case: CommunicationCase) -> None:
+    case = communication_case
+    control = case.replay.control
+
+    async def create_address(name: str) -> dict[str, str]:
+        session = await create_session(case.client, name)
+        thread = (await case.client.get(f"/api/v1/sessions/{session}/main-thread")).raise_for_status().json()["data"]
+        return {"gateway_id": case.gateway_id, "workspace_id": case.backend.workspace_id,
+                "session_id": session, "thread_id": thread["thread_id"]}
+
+    async def submit(address: dict[str, str], content: str) -> str:
+        response = await case.client.post(f"/api/v1/sessions/{address['session_id']}/messages", json=with_message_run_operation_id({
+            "message": {"content": content}, "run": {"agent_id": "default"},
+        }))
+        return response.raise_for_status().json()["data"]["job_id"]
+
+    target = await create_address("共用采用边界")
+    target_uri = thread_resource_uri(target["workspace_id"], target["session_id"], target["thread_id"])
+    sources = [await create_address(f"独立通信来源 {number}") for number in (1, 2)]
+    marker = "target-terminal-text-private"
+    first, adopted = await case.plan(target["session_id"], [
+        _tool("read_file", {"path": "README.md"}, "shared-boundary"), {"content": marker},
+    ])
+    phase = "model.response_ready"
+    control.arm(first, phase)
+    control.arm(adopted, phase)
+
+    async def relay(source: dict[str, str], identity: str, operation: str, **body: object) -> dict:
+        response = await case.client.post("/api/gateway/federation/relay", json={
+            "operation": operation, "target": target,
+            "body": {"source": source, "target": target, "communication_id": identity, **body},
+        })
+        return response.raise_for_status().json()["data"]
+
+    senders = []
+    evidence = []
+    try:
+        target_job = await submit(target, "创建供两条输入共用的模型边界")
+        await asyncio.to_thread(control.acknowledged, first, phase, 25)
+        for number, source in enumerate(sources, 1):
+            identity = f"comm_{number:032x}"
+            content = f"isolated-communication-{number}"
+            await relay(source, identity, "thread_start_or_steer_turn", request_id=identity,
+                        start_or_steer_turn=True, payload={"content": content, "kind": "result"})
+            async with asyncio.timeout(15):
+                while (await relay(source, identity, "thread_activity")).get("disposition") != "pending_steering":
+                    await asyncio.sleep(.05)
+            senders.append((source, identity, content))
+        control.release(first, phase)
+        await asyncio.to_thread(control.acknowledged, adopted, phase, 25)
+        target_wire = json.dumps(case.request(adopted)["messages"], ensure_ascii=False)
+        for source, identity, content in senders:
+            receipt = await relay(source, identity, "thread_activity")
+            assert receipt["disposition"] == "applied" and receipt["job_id"] == target_job
+            assert target_wire.count(content) == 1
+            selector = {"target_thread_uri": target_uri, "communication_id": identity}
+            short, wait, final = await case.plan(source["session_id"], [
+                _tool("wait_for_thread", {**selector, "timeout_seconds": 2}, "wait-while-adopted"),
+                _tool("wait_for_thread", {**selector, "timeout_seconds": 30}, "wait-for-settlement"),
+                {"content": "已观察真实执行终态"},
+            ])
+            job = await submit(source, "只观察自己那条通信对应的执行终态")
+            wait_operation = software_tool_operation_id("wait", source["session_id"], source["thread_id"], wait, "wait-for-settlement")
+            evidence.append((source["session_id"], identity, receipt, job, short, wait_operation, final))
+        async with asyncio.timeout(22):
+            while not all(any(event["operation_id"] == operation and event["phase"] == "observation.target.baseline_frozen"
+                              for event in control.events) for _, _, _, _, _, operation, _ in evidence):
+                await asyncio.sleep(.05)
+        observed = []
+        for source_session, identity, receipt, _, short, _, final in evidence:
+            result = json.loads(case.tool_result(source_session, short + ":tool-call:wait-while-adopted")["content"])
+            assert result["status"] == "timed_out"
+            item, = result["observed"]
+            assert (item["selector_id"], item["state"]) == (identity, "running")
+            assert not any(event["operation_id"] == final for event in control.events)
+            observed.append({"receipt": receipt, "while_running": result})
+        control.release(adopted, phase)
+        await _completed(case.client, target_job)
+        for observation, (_, identity, _, job, _, _, final) in zip(observed, evidence, strict=True):
+            await _completed(case.client, job)
+            messages = case.request(final)["messages"]
+            result = json.loads([row["content"] for row in messages if row.get("name") == "wait_for_thread"][-1])
+            assert result["status"] == "completed"
+            assert result["baseline_revision"] != result["latest_revision"]
+            item, = result["observed"]
+            assert (item["selector_id"], item["state"]) == (identity, "completed")
+            source_wire = json.dumps(messages, ensure_ascii=False)
+            assert marker not in source_wire
+            assert all(content not in source_wire for _, _, content in senders)
+            observation["settled"] = result
+        case.record("two-source-execution-observation", {"target_job": target_job, "observations": observed})
+    finally:
+        control.release(first, phase)
+        control.release(adopted, phase)
 
 
 @dataclass
@@ -233,7 +333,7 @@ class _AdmissionProbe:
 
     sessions: SessionService
     barriers: dict[str, tuple[asyncio.Event, asyncio.Event]] = field(default_factory=dict)
-    bindings: dict[str, InboxExecutionBinding] = field(default_factory=dict)
+    bindings: dict[str, ComposerQueueReceipt] = field(default_factory=dict)
     fail_next: bool = False
 
     def arm(self, phase: str) -> tuple[asyncio.Event, asyncio.Event]:
@@ -247,16 +347,16 @@ class _AdmissionProbe:
             entered.set()
             await release.wait()
 
-    async def __call__(self, target: InboxAdmissionTarget) -> InboxExecutionBinding:
+    async def __call__(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
         if self.fail_next:
             self.fail_next = False
             raise RuntimeError("原 binder 故障")
         inbox = target.inbox
         async with self.sessions.session_write_admission(inbox.session_id):
             if inbox.communication_id not in self.bindings:
-                suffix = inbox.communication_id.removeprefix("comm_")
-                self.bindings[inbox.communication_id] = InboxExecutionBinding(
-                    job_id="job_" + suffix, execution_id="rexec_" + suffix, turn_id="turn_" + suffix,
+                self.bindings[inbox.communication_id] = ComposerQueueReceipt(
+                    inbox.admission_id, f"rmsg_{inbox.communication_id}", 1, inbox.payload_hash,
+                    "after_execution", "queued", None, None, None, None, 1,
                 )
             return self.bindings[inbox.communication_id]
 
@@ -286,7 +386,7 @@ async def _wait_deleting(case: _Case, session_id: str) -> None:
             await asyncio.sleep(0)
 
 
-@pytest.mark.parametrize("phase", ["target.accepted", "inbox.claimed", "inbox.job_created"])
+@pytest.mark.parametrize("phase", ["target.accepted", "inbox.claimed", "inbox.before_ack"])
 async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
     admission_case: tuple[_Case, _AdmissionProbe], phase: str,
 ) -> None:
@@ -324,10 +424,10 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
         assert (final.communication_id, final.admission_id, final.payload_hash, final.wakeup_key, final.target_thread_id) == (
             original.communication_id, original.admission_id, original.payload_hash, original.wakeup_key, original.target_thread_id,
         )
-        assert final.state == ("terminal" if phase == "inbox.job_created" else "cancelled")
+        assert final.state == "cancelled"
         assert lease.fencing_token == original_lease.fencing_token and lease.state in {"completed", "cancelled"}
         assert store.list_non_terminal_leases() == ()
-        assert (final.job_id is not None) == (phase == "inbox.job_created")
+        assert final.job_id is None
     with closing(case.service._store(case.source)) as store:
         outbox = store.get_communication_outbox(operation_id)
         assert outbox.state == "target_accepted" and outbox.latest_receipt == receipt.model_dump_json()
@@ -339,10 +439,10 @@ async def test_accepted_inbox_delete_settles_original_and_next_session_can_send(
     async with asyncio.timeout(5):
         while True:
             with closing(case.service._store(next_target)) as store:
-                if store.get_communication_inbox(next_receipt.communication_id).state == "execution_bound":
+                if store.find_lease_by_operation("communication-target|" + next_receipt.communication_id).state == "completed":
                     break
             await asyncio.sleep(0)
-    assert len(probe.bindings) == (2 if phase == "inbox.job_created" else 1)
+    assert len(probe.bindings) == (2 if phase == "inbox.before_ack" else 1)
     assert case.service._failure is None
 
 
@@ -412,7 +512,7 @@ async def test_shutdown_preserves_claim_for_same_inbox_startup_recovery(
         assert (recovered.admission_id, recovered.payload_hash, recovered.wakeup_key) == (
             original.admission_id, original.payload_hash, original.wakeup_key,
         )
-        assert recovered.state == "execution_bound" and recovered.admission_claim_generation > original.admission_claim_generation
+        assert recovered.state == "target_accepted" and recovered.admission_claim_generation > original.admission_claim_generation
         assert store.get_lease(original_lease.lease_id).state == "completed"
     assert len(recovered_probe.bindings) == 1 and case.service._failure is None
 
@@ -440,7 +540,7 @@ async def test_binder_failure_is_durable_and_restart_uses_original_admission(
         assert (recovered.admission_id, recovered.payload_hash, recovered.wakeup_key) == (
             original.admission_id, original.payload_hash, original.wakeup_key,
         )
-        assert recovered.state == "execution_bound" and recovered.last_error is None
+        assert recovered.state == "target_accepted" and recovered.last_error is None
     assert len(recovered_probe.bindings) == 1
 
 

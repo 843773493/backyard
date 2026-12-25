@@ -36,6 +36,8 @@ function queuedConversation(
     enqueueSequence: sequence,
     waitingReason,
     queueReorderable: true,
+    queueWithdrawable: true,
+    queueSteerable: true,
     queueThreadRevision: 8,
     source: "pending",
   };
@@ -63,12 +65,12 @@ describe("PendingQueueDetails", () => {
   test("只允许待投递的用户 Composer 消息从更多菜单取回", async () => {
     let renderer!: ReactTestRenderer;
     const queued = { ...queuedConversation("draftable", 1, "准备修改"), jobId: null,
-      queueOperationId: "native-input", queueReorderable: true, queueThreadRevision: 8 };
+      queueOperationId: "native-input", queueEditable: true, queueThreadRevision: 8 };
     const edits: unknown[] = [];
     act(() => {
       renderer = create(<PendingQueueDetails
         queued={[queued, { ...queuedConversation("job", 2, "已绑定执行"), jobId: "job_bound" },
-          { ...queued, conversationId: "background", queueOperationId: "background", queueReorderable: false }]}
+          { ...queued, conversationId: "background", queueOperationId: "background", queueEditable: false }]}
         editAction={{ run: async (message, operationId) => { edits.push([message, operationId]); } }}
       />);
     });

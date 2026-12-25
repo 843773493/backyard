@@ -59,7 +59,7 @@ ANNOTATION_FIELDS = (
     "attempt", "missing_tools", "source_address", "target", "communication_id", "kind", "reply_required", "reply_to_communication_id",
     "source", "channel_source",
     "tool_name",
-    "task_id", "task_revision", "task_check_only",
+    "task_id", "task_revision", "task_check_only", "task_run_id",
     "interrupted_at",
     "replay_action", "replaced_message_id",
     "parent_session_id", "parent_thread_id",

@@ -587,7 +587,7 @@ async def test_two_short_messages_start_and_converge_after_previous_turn(job_ser
     thread_id = job_fixture_thread_id(session_id)
     settlements = []
     service.bind_thread_settlement(
-        wake_continuations=lambda: False,
+        wake_continuations=lambda *_target: False,
         publish=lambda *settlement: settlements.append(settlement),
         composer_prediction_enabled=lambda _agent: True,
     )

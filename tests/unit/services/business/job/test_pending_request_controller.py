@@ -13,7 +13,7 @@ from app.domain.itemized.execution_admission import (
     InternalExecutionIntent,
     TurnExecutionIdentity,
 )
-from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.domain.itemized.execution_queue import ExecutionQueueInput, QueueWithdrawal
 from app.prompting import PromptSection, internal_message_factory
 from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.message import AttachmentRef, MessageDTO
@@ -541,11 +541,9 @@ async def test_clear_thread_pending_preserves_sibling_fifo_active_jobs_and_durab
 @pytest.mark.asyncio
 async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
     reference = AttachmentRef(file_id="backyard://gateway/attachment/original/missing.txt")
-    pending = SimpleNamespace(message_id="message", operation_id="operation", job_id=None,
-                              task_trigger=None, pending_steering=False, attachments=[reference])
-    withdraw = AsyncMock(return_value={"message": "withdrawn"})
+    withdraw = AsyncMock(return_value=QueueWithdrawal({"message": "withdrawn"}))
     queue = SimpleNamespace(
-        snapshot=AsyncMock(return_value=SimpleNamespace(requests=[pending])),
+        editable_attachments=AsyncMock(return_value=[reference]),
         withdraw_composer_inputs=withdraw,
     )
 
@@ -560,5 +558,6 @@ async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
     )
     with pytest.raises(RuntimeError, match="附件无法取回，消息留在原队列"):
         await service.withdraw("session", "thread", ("message",), for_edit=True)
+    queue.editable_attachments.assert_awaited_once_with("session", "thread", "message")
     withdraw.assert_not_awaited()
-    assert await service.withdraw("session", "thread", ("message",)) == {"message": "withdrawn"}
+    assert await service.withdraw("session", "thread", ("message",)) == QueueWithdrawal({"message": "withdrawn"})

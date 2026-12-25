@@ -20,6 +20,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -87,7 +88,7 @@ else:
     decision, ready = 'proceed', True
 print(json.dumps({{'decision':decision,'reason':'service-probe','result':{{'service_ready':ready,'probe_id':'script-result-original'}}}}))
 """
-        configuration = _script_configuration(target, program, mode="context_and_run")
+        configuration = _script_configuration(target, program, mode="queue")
         configuration["policies"]["completion"] = "after_delivery"
         task = await _create(case, configuration)
         for index in range(2):
@@ -100,7 +101,7 @@ print(json.dumps({{'decision':decision,'reason':'service-probe','result':{{'serv
         call, = await case.plan(session_id, [{"content": "已读取服务探测结果。"}])
         run = await _check(case, task, "ready")
         actual = await _run(case, task, run)
-        await _job(case, actual["delivery"]["job_id"])
+        await _job(case, (await _run_input(case, actual))["job_id"])
         message, = [message["content"] for message in case.request(call)["messages"]
                     if isinstance(message["content"], str) and "script-result-original" in message["content"]]
         body = ElementTree.fromstring(message).findtext("untrusted_instructions")

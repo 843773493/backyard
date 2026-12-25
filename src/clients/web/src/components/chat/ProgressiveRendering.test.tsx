@@ -222,7 +222,7 @@ describe("折叠详情按需解析", () => {
     const hiddenTail = "REASONING_HIDDEN_TAIL";
     const html = renderToStaticMarkup(
       <TranscriptTestView><ProcessActivity
-        process={{kind:"turn",id:"turn"}} settled stats={{duration_ms:7100,item_count:4,first_item_sequence:1,last_item_sequence:4}}
+        process={{kind:"turn",id:"turn"}} settled stats={{duration_ms:7100,item_count:4}}
         showRawDetails={false}
         groups={[{kind:"work",id:"group",items:[{
           kind: "aggregated_text",

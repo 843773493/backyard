@@ -8,18 +8,18 @@ import logging
 from collections.abc import Mapping
 
 import pytest
-from backyard_plugin_sdk.request_context import get_current_request_id
+from backyard_plugin_sdk.request_context import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.core.execution_identity import get_current_gateway_id
 from app.domain.itemized.runtime_wakeup import RuntimeExecutionWakeup
+from app.prompting import internal_message_factory
 from app.services.business.job.service import JobService
 from tests.integration.backend.sessions.test_persistent_tasks import (
-    ROOT,
-    _check,
-    _configuration,
-    _create,
-    _run,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -38,8 +38,7 @@ async def test_wakeup_failure_retains_original_admission_and_recovers_once(
     caplog: pytest.LogCaptureFixture, stage: str,
 ) -> None:
     case = source_case
-    session_id, thread_id, target = await _target(case)
-    task = await _create(case, _configuration(target, "context_and_run"))
+    session_id, thread_id, _ = await _target(case)
     dispatcher, saver = case.container.runtime_source_dispatcher, case.container.checkpointer
     jobs = case.container.job_service
     assert isinstance(jobs, JobService)
@@ -74,10 +73,18 @@ async def test_wakeup_failure_retains_original_admission_and_recovers_once(
                 fault.setattr(jobs, "start_job", fail_dispatch)
             else:
                 fault.setattr(saver, "finish_runtime_wakeup", fail_receipt)
-            run = await _check(case, task)
-            failed = await _run(case, task, run, "failed")
-            wakeup = dispatcher.submitted(session_id, thread_id, idempotency_key=run["run_id"])
-            assert wakeup is not None and wakeup.request_id == run["request_id"]
+            message = internal_message_factory.build(kind="checkpoint_reminder", control="核对原恢复输入。")
+            request_id = "wakeup-failure-test"
+            token = set_current_request_id(request_id)
+            try:
+                with pytest.raises(ValueError) as failed:
+                    await dispatcher.submit(session_id, thread_id, message, source_id="test:recovery",
+                                            idempotency_key=request_id, task_trigger="follow_up")
+            finally:
+                reset_current_request_id(token)
+            assert failed.value is raw_error
+            wakeup = dispatcher.submitted(session_id, thread_id, idempotency_key=request_id)
+            assert wakeup is not None and wakeup.request_id == request_id
             canonical = saver._storage.executions.runtime_wakeup_input(wakeup)
             admissions = case.sql(session_id, thread_id,
                 "SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash,outcome FROM executions")
@@ -143,10 +150,6 @@ async def test_wakeup_failure_retains_original_admission_and_recovers_once(
     assert len(case.requests()) == 1
     trace = [event.type for event in case.container.trace_event_store.read_events(session_id) if event.job_id == wakeup.job_id]
     assert trace.count("job_created") == trace.count("job_started") == 1
-    response = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
-    assert response.status_code == 200 and response.json()["data"]["run"] == failed
-    assert response.headers["X-Request-ID"] == response.json()["request_id"]
-    assert "wakeup-store.sqlite" not in response.text
     case.write_actual(f"wakeup-failure-{stage}", {
-        "failed_run": failed, "wakeup_error": failure, "terminal": terminal.model_dump(mode="json"),
+        "request_id": request_id, "wakeup_error": failure, "terminal": terminal.model_dump(mode="json"),
     })

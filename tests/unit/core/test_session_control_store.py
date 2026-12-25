@@ -3300,11 +3300,11 @@ def test_inbox_mark_bound_and_record_failure(tmp_path: Path) -> None:
         )
         fresh_id = fresh.communication_id
         with pytest.raises(ValueError, match="last_error 不能为空"):
-            store.record_communication_inbox_admission_failure(
+            store.update_communication_inbox_admission_error(
                 fresh_id, claim_owner="w1", claim_generation=1, last_error=""
             )
         with pytest.raises(RuntimeError, match="claim 与当前持有 claim 不一致"):
-            store.record_communication_inbox_admission_failure(
+            store.update_communication_inbox_admission_error(
                 fresh_id,
                 claim_owner="w1",
                 claim_generation=1,
@@ -3313,13 +3313,13 @@ def test_inbox_mark_bound_and_record_failure(tmp_path: Path) -> None:
         store.claim_communication_inbox_admission(
             fresh_id, claim_owner="w1", claim_generation=1
         )
-        recorded = store.record_communication_inbox_admission_failure(
+        recorded = store.update_communication_inbox_admission_error(
             fresh_id, claim_owner="w1", claim_generation=1, last_error="boom"
         )
         assert recorded.state == "target_accepted"
         assert recorded.last_error == "boom"
         with pytest.raises(RuntimeError, match="无失败可记录"):
-            store.record_communication_inbox_admission_failure(
+            store.update_communication_inbox_admission_error(
                 communication_id,
                 claim_owner="w1",
                 claim_generation=1,
@@ -3392,7 +3392,7 @@ def test_inbox_last_error_has_no_write_time_length_cap(tmp_path: Path) -> None:
             record.communication_id, claim_owner="w1", claim_generation=1
         )
         long_error = "x" * 200_000
-        updated = store.record_communication_inbox_admission_failure(
+        updated = store.update_communication_inbox_admission_error(
             record.communication_id,
             claim_owner="w1",
             claim_generation=1,
@@ -3401,7 +3401,7 @@ def test_inbox_last_error_has_no_write_time_length_cap(tmp_path: Path) -> None:
         assert updated.last_error == long_error
         # 空串仍然 fail closed（唯一保留的写入校验）。
         with pytest.raises(ValueError, match="不能为空"):
-            store.record_communication_inbox_admission_failure(
+            store.update_communication_inbox_admission_error(
                 record.communication_id,
                 claim_owner="w1",
                 claim_generation=1,

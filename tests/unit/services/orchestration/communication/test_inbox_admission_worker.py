@@ -20,37 +20,31 @@ from app.core.session_lifecycle_gate import (
     SessionLifecycleGate,
     SessionOperationLease,
 )
+from app.domain.itemized.execution_queue import ComposerQueueReceipt
 from app.services.orchestration.communication.inbox_admission_worker import (
     InboxAdmissionTarget,
     InboxAdmissionWorker,
-    InboxExecutionBinding,
 )
 from tests.support.graph_binding import TEST_THREAD_GRAPH_BINDING
 
 DEFAULT_CREATED_AT = datetime(2026, 9, 19, 12, 0, tzinfo=UTC)
 
 
-def _new_execution_job_id() -> str:
-    return f"job_{uuid.uuid4().hex}"
-
-
 @dataclass
 class FakeBinder:
     """可编程 fake binder：失败模式可注入，记录调用过的 wakeup_key。"""
 
-    job_id: str | None = None
     fail_message: str | None = None
     seen_wakeup_keys: list[str] | None = None
 
-    async def __call__(self, target: InboxAdmissionTarget) -> InboxExecutionBinding:
+    async def __call__(self, target: InboxAdmissionTarget) -> ComposerQueueReceipt:
         if self.seen_wakeup_keys is not None:
             self.seen_wakeup_keys.append(target.inbox.wakeup_key)
         if self.fail_message is not None:
             raise RuntimeError(self.fail_message)
-        return InboxExecutionBinding(
-            job_id=self.job_id or _new_execution_job_id(),
-            execution_id="exec-communication-test",
-            turn_id=None,
+        return ComposerQueueReceipt(
+            target.inbox.admission_id, f"rmsg_{target.inbox.communication_id}", 1, target.inbox.payload_hash,
+            "after_execution", "queued", None, None, None, None, 1,
         )
 
 
@@ -136,15 +130,15 @@ async def test_startup_recovery_binds_pending_inbox(harness: StoreHarness) -> No
     worker = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(job_id=_new_execution_job_id()),
+        binder=FakeBinder(),
     )
     worker.start()
     attempts = (await worker.admit_pending_once())
     worker.stop()
     assert [attempt.outcome for attempt in attempts] == ["bound"]
     bound = harness.store.get_communication_inbox(inbox.communication_id)
-    assert bound.state == "execution_bound"
-    assert bound.job_id == attempts[0].bound_inbox.job_id
+    assert bound.state == "target_accepted" and bound.job_id is None
+    assert harness.store.find_lease_by_operation("communication-target|" + inbox.communication_id).state == "completed"
     assert bound.admission_claim_owner == "worker-a"
 
 
@@ -170,16 +164,9 @@ async def test_recovery_after_restart_binds_remaining_inboxes(
     assert [attempt.communication_id for attempt in attempts] == [
         third.communication_id
     ]
-    assert harness.store.get_communication_inbox(first.communication_id).state == (
-        "execution_bound"
-    )
-    assert harness.store.get_communication_inbox(second.communication_id).state == (
-        "execution_bound"
-    )
-    assert (
-        harness.store.get_communication_inbox(third.communication_id).state
-        == "execution_bound"
-    )
+    for inbox in (first, second, third):
+        assert harness.store.find_lease_by_operation("communication-target|" + inbox.communication_id).state == "completed"
+    assert harness.store.list_target_accepted_communication_inboxes() == ()
 
 
 async def test_duplicate_claim_by_same_owner_is_idempotent(
@@ -231,11 +218,8 @@ async def test_stale_generation_is_rejected(harness: StoreHarness, monkeypatch: 
     )
     newer.start()
     assert (await newer.admit_pending_once())[0].outcome == "bound"
-    # bound 后重复 claim 直接拒绝（非 target_accepted）。
-    with pytest.raises(RuntimeError, match="非 target_accepted"):
-        harness.store.claim_communication_inbox_admission(
-            inbox.communication_id, claim_owner="worker-a", claim_generation=3
-        )
+    [repeated] = await newer.admit_pending_once(communication_id=inbox.communication_id)
+    assert repeated.outcome == "skipped_already_bound"
     # 同 owner 更高 generation 持有 claim 后，低 generation 重入被拒绝
     # （generation 只增不减，fail closed）。
     fresh = seed_pending_inbox(harness)
@@ -277,13 +261,13 @@ async def test_binder_failure_keeps_recoverable_then_retries(
     recovered = InboxAdmissionWorker(session_id=harness.session_id, lease_settlement=harness.lease_settlement,
         store=harness.store,
         claim_owner="worker-a",
-        binder=FakeBinder(job_id=_new_execution_job_id()),
+        binder=FakeBinder(),
     )
     recovered.start()
     attempts = await recovered.admit_pending_once(communication_id=inbox.communication_id)
     assert [attempt.outcome for attempt in attempts] == ["bound"]
     bound = harness.store.get_communication_inbox(inbox.communication_id)
-    assert (bound.state, bound.admission_claim_generation) == ("execution_bound", 2)
+    assert (bound.state, bound.admission_claim_generation, bound.last_error) == ("target_accepted", 2, None)
     pending = harness.store.get_communication_inbox(other.communication_id)
     assert (pending.state, pending.admission_claim_generation) == ("target_accepted", 8)
 

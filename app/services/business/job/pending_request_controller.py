@@ -15,9 +15,8 @@ from app.domain.itemized.execution_admission import (
 )
 from app.domain.itemized.execution_queue import (
     ComposerPendingRecord,
-    ExecutionQueueSnapshot,
     QueueOrderConflictError,
-    QueueWithdrawalOutcome,
+    QueueWithdrawal,
 )
 from app.schemas.internal_v2.common import JobStatus
 from app.schemas.internal_v2.message import AttachmentRef
@@ -129,6 +128,7 @@ class JobPendingRequestController:
         return PendingRequestDTO(
             **reference.model_dump(), content=display.content, attachments=list(attachments) if display.visible else [],
             message_created_at=created_at, message_metadata=display.metadata,
+            withdrawable=isinstance(execution_binding, TurnExecutionIdentity),
         )
 
     def _active_job_id(self, session_id: str, thread_id: str | None) -> str | None:
@@ -138,11 +138,12 @@ class JobPendingRequestController:
         return next((value for key, value in current_jobs.items() if key[0] == session_id), None)
 
     async def list(
-        self, session_id: str, *, thread_id: str | None = None, selected: ExecutionQueueSnapshot | None = None,
+        self, session_id: str, *, thread_id: str | None = None, after_commit: int | None = None,
+        expected_revision: int | None = None,
     ) -> PendingRequestListDTO:
         if self._execution_queue is not None:
             # 先读取权威顺序和 CAS 版本，再短暂读取本地等待原因。
-            snapshot = await self._execution_queue.snapshot(session_id, thread_id, selected=selected)
+            snapshot = await self._execution_queue.snapshot(session_id, thread_id, after_commit=after_commit, expected_revision=expected_revision)
             async with self._lock:
                 entries = {job_id: self._pending_queue.entry(job_id)
                            for job_id in self._pending_queue.queued_job_ids(session_id, thread_id)}
@@ -223,9 +224,9 @@ class JobPendingRequestController:
                     if self._guard is not None:
                         self._guard(session_id, entry.thread_id)
                     outcomes = await self._execution_queue.withdraw_composer_inputs(
-                        session_id, entry.thread_id, (message_id,), user_only=True,
+                        session_id, entry.thread_id, (message_id,), scope="user",
                     )
-                    if outcomes.get(message_id) != "withdrawn":
+                    if outcomes.outcomes.get(message_id) != "withdrawn":
                         raise QueueOrderConflictError("输入已领取或不属于用户待发队列")
                     return entry.thread_id
             job = self._job_by_message_id(session_id, message_id)
@@ -241,7 +242,7 @@ class JobPendingRequestController:
 
     async def withdraw(
         self, session_id: str, thread_id: str, message_ids: tuple[str, ...], *, for_edit: bool = False,
-    ) -> dict[str, QueueWithdrawalOutcome]:
+    ) -> QueueWithdrawal:
         async with self._lock:
             if self._guard is not None:
                 self._guard(session_id, thread_id)
@@ -249,22 +250,24 @@ class JobPendingRequestController:
                 if self._execution_queue is None or len(message_ids) != 1:
                     raise RuntimeError("取回编辑需要一个原生排队输入")
                 message_id = message_ids[0]
-                snapshot = await self._execution_queue.snapshot(session_id, thread_id)
-                target = next((item for item in snapshot.requests if item.message_id == message_id), None)
-                if target is None or target.operation_id is None or target.job_id is not None or target.task_trigger or target.pending_steering:
+                attachments = await self._execution_queue.editable_attachments(session_id, thread_id, message_id)
+                if attachments is None:
                     raise RuntimeError("消息已不在可编辑的排队状态")
-                if target.attachments:
+                if attachments:
                     if self._input_owner is None:
                         raise RuntimeError("取回编辑缺少消息附件校验入口")
                     try:
-                        await run_sync_shielded(self._input_owner.verify_attachment_references, target.attachments)
+                        await run_sync_shielded(self._input_owner.verify_attachment_references, attachments)
                     except (OSError, ValueError, RuntimeError) as error:
                         raise RuntimeError(f"附件无法取回，消息留在原队列：{error}") from error
-            outcomes = await self._execution_queue.withdraw_composer_inputs(
-                session_id, thread_id, message_ids, for_edit=for_edit, user_only=True,
-            ) if self._execution_queue is not None else {}
+            withdrawal = (
+                await self._execution_queue.withdraw_composer_inputs(
+                    session_id, thread_id, message_ids, for_edit=for_edit, scope="composer",
+                ) if self._execution_queue is not None else QueueWithdrawal({})
+            )
+            outcomes = withdrawal.outcomes
             if for_edit:
-                return {message_id: outcomes.get(message_id, "not_pending")}
+                return QueueWithdrawal({message_id: outcomes.get(message_id, "not_pending")})
             remaining = set(message_ids).difference(outcomes)
             if remaining:
                 jobs_by_id = self._get_jobs()
@@ -274,4 +277,7 @@ class JobPendingRequestController:
                     if job.message_id in remaining and isinstance(job.execution_binding, TurnExecutionIdentity):
                         await self._withdraw_job(job)
                         outcomes[job.message_id] = "withdrawn"
-            return {message_id: outcomes.get(message_id, "not_pending") for message_id in message_ids}
+            return QueueWithdrawal(
+                {message_id: outcomes.get(message_id, "not_pending") for message_id in message_ids},
+                withdrawal.communication_admissions,
+            )

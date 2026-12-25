@@ -107,8 +107,9 @@ export function observeWorkspaceSessionActivity(
     }
   };
 
+  const release = add(observation);
   void connect();
-  return add(observation);
+  return release;
 }
 
 export function useWorkspaceSessionActivity({

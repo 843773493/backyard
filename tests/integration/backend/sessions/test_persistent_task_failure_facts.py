@@ -28,6 +28,7 @@ from tests.integration.backend.sessions.test_persistent_tasks import (
     _create,
     _release_match,
     _run,
+    _run_input,
     _target,
 )
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
@@ -52,7 +53,7 @@ async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
     session_id, _thread_id, target = await _target(case)
     judge_id, _judge_thread, judge = await _target(case)
     configuration = (_model_configuration(target, judge) if stage.startswith("model-") else
-                     _configuration(target, "context_and_run" if stage == "execution-admission" else "context_only"))
+                     _configuration(target, "queue" if stage == "execution-admission" else "context_only"))
     if stage.startswith("model-"):
         configuration["action"]["delivery_mode"] = "context_only"
     task = await _create(case, configuration)
@@ -75,7 +76,7 @@ async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
         elif stage == "model-check-admission":
             fault.setattr(runtime._derived, "submit", fail_admission)
         else:
-            method = "publish_context" if stage == "context-admission" else "submit"
+            method = "publish_context" if stage == "context-admission" else "submit_source_input"
             fault.setattr(runtime._dispatcher, method, fail_admission)
         run = await _check(case, task)
         failed = await _run(case, task, run, "failed")
@@ -118,7 +119,7 @@ async def test_failed_admission_preserves_native_diagnostics_in_task_errors(
     assert delivered["run_id"] != failed["run_id"] and delivered["error"] is None
     assert await _check(case, resumed, "retry") == delivered
     if stage == "execution-admission":
-        await _job(case, delivered["delivery"]["job_id"])
+        await _job(case, (await _run_input(case, delivered))["job_id"])
     original = await case.client.get(f"{ROOT}/{task['task_id']}/runs/{run['run_id']}")
     assert original.json()["data"]["run"] == failed
     case.write_actual(f"task-failure-{stage}", {"failed": failed, "current": current, "recovered": delivered})

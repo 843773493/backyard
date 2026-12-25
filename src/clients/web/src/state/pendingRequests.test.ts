@@ -3,6 +3,7 @@ import type { ConversationView } from "../types/frontend";
 import type { PendingRequestList } from "../types/backend";
 
 import {
+  appendPendingQueuePage,
   pendingSnapshotToConversations,
   sortConversationViews,
   writePendingSnapshot,
@@ -46,6 +47,38 @@ function pendingConversation(
 }
 
 describe("待处理消息状态", () => {
+  test("重复首屏保留同一版本的续页，新版本淘汰旧续页", () => {
+    const mapKey = "workspace::ses_pending";
+    const session = "ses_pending";
+    const thread = "thr_018f0000000070008000000000000001";
+    const created = "2026-07-17T00:00:00Z";
+    const pending = new Map<string, ConversationView[]>();
+    const jobs = new Map<string, string>();
+    const versions = new Map<string, Map<string, number>>();
+    const page = (id: string, revision: number, next: number | null): PendingRequestList => ({
+      session_id: session, thread_id: thread, thread_revision: revision, snapshot_version: revision,
+      request_count: 2, next_after_commit: next,
+      requests: [{
+        session_id: session, thread_id: thread, operation_id: `op_${id}`, message_id: id, job_id: null,
+        turn_id: null, execution_binding: null, queue_dispatch_policy: "after_execution", content: id,
+        enqueue_sequence: id === "head" ? 1 : 2, position: 0, status: "queued", agent_id: "default", reorderable: true,
+        created_at: created, updated_at: created, message_created_at: created, message_metadata: { updated_at: created },
+        snapshot_version: revision,
+      }],
+    });
+    const head = page("head", 4, 1);
+    const tail = page("tail", 4, null);
+    const read = () => pending.get(mapKey)?.map(item => item.conversationId);
+    writePendingSnapshot(pending, jobs, head, mapKey, versions);
+    appendPendingQueuePage(pending, mapKey, tail, { afterCommit: 1, revision: 4 });
+    writePendingSnapshot(pending, jobs, head, mapKey, versions);
+    expect(read()).toEqual(["head", "tail"]);
+    expect(pending.get(mapKey)?.[0].queuePage).toEqual({ count: 2, nextAfterCommit: undefined });
+    writePendingSnapshot(pending, jobs, page("new", 5, 2), mapKey, versions);
+    appendPendingQueuePage(pending, mapKey, tail, { afterCommit: 1, revision: 4 });
+    expect(read()).toEqual(["new"]);
+  });
+
   test("以后端 enqueue_sequence 排序，并始终放在历史轮次之后", () => {
     const snapshot: PendingRequestList = {
       session_id: "ses_pending",
@@ -101,9 +134,10 @@ describe("待处理消息状态", () => {
     })).toThrow("缺少 canonical updated_at");
     const [goal] = pendingSnapshotToConversations({
       ...snapshot,
-      requests: [{ ...snapshot.requests![0], task_trigger: "goal", message_metadata: {} }],
+      requests: [{ ...snapshot.requests![0], turn_id: null, task_trigger: "goal", message_metadata: {} }],
     });
-    expect([goal.turnId, goal.taskTrigger, goal.userMessage]).toEqual(["turn_queued", "goal", null]);
+    expect([goal.turnId, goal.taskTrigger, goal.userMessage]).toEqual([undefined, "goal", null]);
+    expect(goal.queueSourcePreview?.content).toBe(snapshot.requests![0].content);
     const history = {
       ...pending[0],
       conversationId: "msg_history",

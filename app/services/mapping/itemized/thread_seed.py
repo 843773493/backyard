@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 
 from app.abstractions.internal_message import PreparedInternalMessage
+from app.abstractions.session_subagent import DelegatedResultDeliveryMode
 from app.core.session_control_store import ThreadCreationRecord
 from app.domain.itemized.hashing import sha256_jcs
 from app.prompting import PromptSection, internal_message_factory
@@ -20,6 +21,7 @@ class FrozenThreadSeed:
     gateway_id: str | None
     request_id: str | None
     auto_report_result: bool
+    result_delivery: DelegatedResultDeliveryMode
 
 
 def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
@@ -45,6 +47,10 @@ def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
     auto_report_result = seed.get("auto_report_result", True)
     if not isinstance(auto_report_result, bool):
         raise TypeError("child seed auto_report_result 必须是布尔值")
+    # 已有委派以字段缺省表示在父轮安全边界回报，重试保留原 seed 哈希。
+    result_delivery = seed.get("result_delivery", "start_or_steer_turn")
+    if result_delivery not in ("start_or_steer_turn", "queue"):
+        raise ValueError("child seed result_delivery 非法")
     seed_control = seed.get("seed_control")
     if seed_control is not None and (not isinstance(seed_control, str) or not seed_control.strip()):
         raise ValueError("child seed seed_control 必须是非空字符串")
@@ -59,6 +65,7 @@ def frozen_thread_seed(record: ThreadCreationRecord) -> FrozenThreadSeed:
         gateway_id=gateway_id,
         request_id=request_id,
         auto_report_result=auto_report_result,
+        result_delivery=result_delivery,
         reference={
             "creation_idempotency_key": record.thread_creation_idempotency_key,
             "task_seed_hash": sha256_jcs(seed),

@@ -485,7 +485,7 @@ export type MessageReplayAccepted = ComposerInputAccepted & Pick<WorkspaceProtoc
 export type AgentStateMessages = WorkspaceProtocol.AgentStateMessagesDTO;
 export type PendingRequest = Omit<
   WorkspaceProtocol.PendingRequestDTO,
-  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id" | "pending_steering" | "steering_not_applied"
+  "attachments" | "queue_dispatch_policy" | "status" | "waiting_reason" | "model_wait" | "last_dispatch_boundary" | "message_metadata" | "created_at" | "updated_at" | "turn_id" | "execution_binding" | "job_id" | "pending_steering" | "steering_not_applied"
 > & {
   turn_id: string | null;
   execution_binding: JsonObject | null;
@@ -496,6 +496,7 @@ export type PendingRequest = Omit<
   queue_dispatch_policy: ComposerDelivery;
   status?: "queued";
   waiting_reason?: string | null;
+  model_wait?: { retry_at?: string | null } | null;
   last_dispatch_boundary?: QueueDispatchBoundary | null;
   message_metadata?: JsonObject;
   created_at: string;

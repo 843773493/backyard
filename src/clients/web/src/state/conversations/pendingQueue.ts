@@ -130,6 +130,7 @@ export function pendingSnapshotToConversations(
       steeringNotApplied: request.steering_not_applied,
       enqueueSequence: request.enqueue_sequence,
       waitingReason: request.waiting_reason,
+      modelWait: request.model_wait ? { retryAt: request.model_wait.retry_at ?? undefined } : undefined,
       queueSnapshotVersion: snapshot.snapshot_version,
       queueThreadRevision: snapshot.thread_revision ?? undefined,
       queueReorderable: request.reorderable,

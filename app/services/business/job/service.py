@@ -22,6 +22,7 @@ from app.abstractions.execution_queue import (
     ExecutionQueueClaimProtocol,
     ExecutionQueueLoad,
     ExecutionQueueProtocol,
+    QueuedModelWait,
 )
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_executor import (
@@ -72,6 +73,7 @@ from app.schemas.internal_v2.job import (
 )
 from app.schemas.internal_v2.message import AttachmentRef
 from app.schemas.internal_v2.pending_request import (
+    PendingModelWaitDTO,
     PendingRequestDTO,
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
@@ -103,6 +105,17 @@ from app.services.business.message_display import project_message_for_display
 
 T = TypeVar("T")
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class _QueueRetry:
+    timer: asyncio.TimerHandle
+    unsubscribe: Callable[[], None] | None
+
+    def cancel(self) -> None:
+        self.timer.cancel()
+        if self.unsubscribe is not None:
+            self.unsubscribe()
 
 
 class QueueWriteAdmission(Protocol):
@@ -199,7 +212,7 @@ class JobService:
         input_owner: JobInputOwnerProtocol | None = None,
         dispatch_guard: Callable[[PendingJob, ExecutionQueueRecord], Awaitable[str | None]] | None = None,
         dispatch_waiting_reason: Callable[[ExecutionQueueRecord | ComposerPendingRecord], str | None] | None = None,
-        model_retry_delay: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[float | None]] | None = None,
+        model_queue_wait: Callable[[ExecutionQueueInput | ComposerQueueInput], Awaitable[QueuedModelWait | None]] | None = None,
     ):
         if (
             isinstance(job_idle_timeout_seconds, bool)
@@ -265,7 +278,7 @@ class JobService:
         self._dispatch_guard = dispatch_guard
         self._dispatch_waiting_reason = dispatch_waiting_reason
         self._deferred_dispatches: set[tuple[str, str]] = set()
-        self._model_retry_delay = model_retry_delay
+        self._model_queue_wait = model_queue_wait
         self._thread_settlements: dict[tuple[str, str], tuple[str, bool, str | None]] = {}
         self._settle_communication_withdrawal: Callable[[str, str, tuple[str, ...]], Awaitable[None]] | None = None
         self._wake_continuations: Callable[[str, str, str], bool] | None = None
@@ -273,7 +286,7 @@ class JobService:
         self._composer_prediction_enabled: Callable[[str], bool] | None = None
         self._publish_thread_idle: Callable[[str, str, str, str], None] | None = None
         self._enter_thread_activity: Callable[[str, str, str], None] | None = None
-        self._queue_retry_handles: dict[tuple[str, str], asyncio.TimerHandle] = {}
+        self._queue_retry_handles: dict[tuple[str, str], _QueueRetry] = {}
         self._pending_requests = JobPendingRequestService(
             pending_queue=self._pending_queue,
             lock=self._dispatch_lock,
@@ -329,13 +342,9 @@ class JobService:
         if self._admission_state == "stopping":
             raise JobAdmissionClosedError("Workspace API 正在退出，不能重新打开 Job 准入")
         self._admission_state = "open"
-        if not self._queue_retry_handles:
-            return
-        now = asyncio.get_running_loop().time()
         for key, retry_handle in self._queue_retry_handles.items():
-            if retry_handle.when() <= now:
-                retry_handle.cancel()
-                self._schedule_model_queue_retry(key, 0)
+            retry_handle.cancel()
+            self._schedule_model_queue_retry(key, QueuedModelWait(0))
 
     async def shutdown(self) -> None:
         """停在当前派发边界，让下一代 Backend 接手未发送的持久队列。"""
@@ -2339,11 +2348,11 @@ class JobService:
                 ):
                     head = await queue.head(session_id, thread_id)
                 # 命名密钥解析可能跨 Gateway；不持工作区调度锁或 Session 写锁等待。
-                retry_delay = None
-                if head is not None and self._model_retry_delay is not None:
+                model_wait = None
+                if head is not None and self._model_queue_wait is not None:
                     frozen = head.projection_input if isinstance(head, ComposerPendingRecord) else head.input
                     assert frozen is not None
-                    retry_delay = await self._model_retry_delay(frozen)
+                    model_wait = await self._model_queue_wait(frozen)
                 async with self._queue_dispatch_admission(session_id) as admitted:
                     if not admitted or not self._execution_open(session_id, thread_id) or self.advancement_paused(session_id, thread_id):
                         return False
@@ -2366,14 +2375,16 @@ class JobService:
                             # 已冻结的内部工作由原 wakeup 恢复或发布到驻留 Job 后唤醒。
                             return False
                     reason = self._dispatch_waiting_reason(head) if self._dispatch_waiting_reason is not None else None
-                    if reason is not None or retry_delay is not None:
+                    if reason is not None or model_wait is not None:
                         if await queue.head(session_id, thread_id) != head:
                             continue
-                        self._set_queue_waiting(session_id, thread_id, message_id, reason or "等待模型恢复")
                         if reason is None:
-                            assert retry_delay is not None
-                            self._schedule_model_queue_retry(key, retry_delay)
+                            assert model_wait is not None
+                            self._set_queue_waiting(session_id, thread_id, message_id, "等待模型恢复",
+                                                    PendingModelWaitDTO(retry_at=model_wait.retry_at))
+                            self._schedule_model_queue_retry(key, model_wait)
                         else:
+                            self._set_queue_waiting(session_id, thread_id, message_id, reason)
                             self._deferred_dispatches.add(key)
                         return False
                     claim = await queue.claim(head, completed_execution_id=completed_execution_id)
@@ -2437,8 +2448,10 @@ class JobService:
                 self._start_job_task(next_job)
                 return True
 
-    def _set_queue_waiting(self, session_id: str, thread_id: str, message_id: str, reason: str) -> None:
-        if self._pending_requests.set_head_wait(session_id, thread_id, message_id, reason):
+    def _set_queue_waiting(
+        self, session_id: str, thread_id: str, message_id: str, reason: str, model_wait: PendingModelWaitDTO | None = None,
+    ) -> None:
+        if self._pending_requests.set_head_wait(session_id, thread_id, message_id, reason, model_wait):
             self._control_service.notify_changed(session_id, thread_id)
 
     def _cancel_queue_retries(self, session_id: str, thread_id: str | None) -> None:
@@ -2446,9 +2459,9 @@ class JobService:
             if key[0] == session_id and (thread_id is None or key[1] == thread_id):
                 self._queue_retry_handles.pop(key).cancel()
 
-    def _schedule_model_queue_retry(self, key: tuple[str, str], delay: float) -> None:
+    def _schedule_model_queue_retry(self, key: tuple[str, str], wait: QueuedModelWait) -> None:
         async def dispatch() -> None:
-            if self._queue_retry_handles.get(key) is not handle:
+            if self._queue_retry_handles.get(key) is not retry:
                 return
             session_id, thread_id = key
             try:
@@ -2462,16 +2475,20 @@ class JobService:
                 return
             except (NotFoundError, SessionArchiveConflictError, SessionDeletionPendingError):
                 # 定时唤醒与归档、停止或删除并发时，尊重原生命周期准入。
-                if self._queue_retry_handles.get(key) is handle:
-                    self._queue_retry_handles.pop(key)
+                if self._queue_retry_handles.get(key) is retry:
+                    self._queue_retry_handles.pop(key).cancel()
 
         def wake() -> None:
-            self._spawn_finalization(dispatch())
+            if self._queue_retry_handles.get(key) is retry and self._admission_state == "open" and not retry.timer.cancelled():
+                retry.cancel()
+                self._spawn_finalization(dispatch())
 
-        handle = asyncio.get_running_loop().call_later(
-            delay, wake, context=contextvars.Context(),
-        )
-        self._queue_retry_handles[key] = handle
+        loop = asyncio.get_running_loop()
+        timer = loop.call_later(wait.delay, wake, context=contextvars.Context())
+        unsubscribe = (wait.subscribe_recovery(lambda: loop.call_soon_threadsafe(wake, context=contextvars.Context()))
+                       if wait.subscribe_recovery else None)
+        retry = _QueueRetry(timer, unsubscribe)
+        self._queue_retry_handles[key] = retry
 
     async def notify_execution_boundary(
         self,

@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from langchain_core.messages import AIMessage, ToolMessage
 
 from app import main
+from app.abstractions.execution_queue import QueuedModelWait
 from app.abstractions.job_executor import JobRuntimeStateProtocol
 from app.abstractions.state_conflict import ClientStateConflictError
 from app.abstractions.terminal.resources import TerminalCompletionSuperseded
@@ -1082,10 +1083,10 @@ async def test_goal_does_not_claim_ahead_of_cooling_user_input(
     jobs = case.container.job_service
 
     async def cooling(_input):
-        return 60.0
+        return QueuedModelWait(60)
 
     with monkeypatch.context() as cooldown:
-        cooldown.setattr(jobs, "_model_retry_delay", cooling)
+        cooldown.setattr(jobs, "_model_queue_wait", cooling)
         user_input = await _send(case, session, "先处理已接收的普通消息。")
         assert user_input["disposition"] == "queued" and user_input["job_id"] is None
         waiting = await case.client.get(f"/api/v1/sessions/{session}/pending-requests", params={"thread_id": thread})

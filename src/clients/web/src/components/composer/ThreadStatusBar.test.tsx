@@ -16,6 +16,7 @@ import type { ConversationView } from "../../types/frontend";
 import * as jobs from "../../api/jobs";
 import * as sessions from "../../api/session/sessions";
 import type { MessageStreamActivity } from "../../state/messageStream/types";
+import { t } from "../../../../shared/core/i18n/index.js";
 
 function props(): ThreadStatusBarProps {
   return { conversations: [], timeline: { ...createSessionTurnTimeline("scope"), phase: "ready" }, activeJobId: null, active: true };
@@ -39,6 +40,25 @@ function panel(renderer: ReactTestRenderer, section: string) {
 function visiblePanels(renderer: ReactTestRenderer) {
   return renderer.root.findAllByProps({ role: "region" }).filter(node => !node.props.hidden).map(node => node.props["data-status-panel"]);
 }
+
+test("模型等待直接可见，换模型先把原消息撤回草稿", async () => {
+  const waiting = { ...queued, queueEditable: true, modelWait: {} };
+  const completed: string[] = [];
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[waiting]}
+    queueActions={{ onWithdraw: async () => ({}) }} queueEditAction={{
+      run: async (message, operation) => { completed.push(`${message.message_id}:${operation}`); },
+      pickModel: async () => { completed.push("picker"); },
+    }} />); });
+  expect(visiblePanels(renderer)).toEqual(["queue"]);
+  expect(renderer.root.findAllByProps({ "data-status-section": "queue" })).toHaveLength(0);
+  expect(renderer.root.findAllByProps({ "aria-label": t("chat.pending.modelProbing") }).length).toBeGreaterThan(0);
+  const change = renderer.root.findAllByType("button").find(button => button.props["aria-label"] === t("chat.pending.changeModel"));
+  expect(change).toBeDefined();
+  await act(async () => { change!.props.onClick(); });
+  expect(completed).toEqual([`${waiting.userMessage?.message_id}:${waiting.queueOperationId}`, "picker"]);
+  act(() => renderer.unmount());
+});
 
 test("空闲首项经过权威队列不显示，后端确认需要等待才展开", () => {
   let renderer!: ReactTestRenderer;

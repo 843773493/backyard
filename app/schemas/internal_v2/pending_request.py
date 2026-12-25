@@ -78,6 +78,10 @@ class PendingRequestControl(BaseModel):
         return self
 
 
+class PendingModelWaitDTO(BaseModel):
+    retry_at: datetime | None = None
+
+
 class PendingRequestDTO(PendingRequestControl):
     """正文与附件只由已提交输入的展示投影提供，不是队列存储事实。"""
 
@@ -93,6 +97,7 @@ class PendingRequestDTO(PendingRequestControl):
     attachments: list[AttachmentRef] = Field(default_factory=list)
     message_created_at: str
     message_metadata: dict[str, object] = Field(default_factory=dict)
+    model_wait: PendingModelWaitDTO | None = None
 
 
 class PendingInputSteerRequest(BaseModel):

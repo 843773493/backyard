@@ -1,4 +1,4 @@
-import { t } from "../../../../../shared/core/i18n/index.js";
+import { formatDate, t } from "../../../../../shared/core/i18n/index.js";
 import React from "react";
 import { errorMessage } from "../../../utils/errorMessage";
 import type { Message } from "../../../types/backend";
@@ -9,7 +9,11 @@ import TooltipButton, { TooltipText } from "../../overlays/TooltipButton";
 import PendingAttachmentBadge from "./PendingAttachmentBadge";
 
 const QUEUE_DRAG_TYPE = "application/x-backyard-pending-message";
-type QueueEditAction = { run: (message: Message, operationId?: string) => Promise<void>; unavailable?: string };
+type QueueEditAction = {
+  run: (message: Message, operationId?: string) => Promise<void>;
+  pickModel?: () => Promise<void>;
+  unavailable?: string;
+};
 
 function pendingMessageId(row: ConversationView): string {
   return row.userMessage?.message_id ?? row.conversationId;
@@ -51,12 +55,16 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
   }
   const content = preview.content || sourceLabel || "";
   const recoverable = conversation.steeringNotApplied;
-  const status = t(recoverable ? "composer.steer.notApplied"
-    : conversation.pendingSteering ? "composer.steer.pending" : "chat.pending.queued");
+  const modelWait = conversation.modelWait;
+  const status = modelWait ? modelWait.retryAt
+    ? t("chat.pending.modelRetryAt", formatDate(new Date(modelWait.retryAt), { hour: "numeric", minute: "2-digit", second: "2-digit" }))
+    : t("chat.pending.modelProbing")
+    : t(recoverable ? "composer.steer.notApplied" : conversation.pendingSteering ? "composer.steer.pending" : "chat.pending.queued");
   const messageLabel = content || t("chat.pending.attachment");
   const revision = conversation.queueThreadRevision;
   const moreLabel = t("composer.status.more");
-  const hasMenu = recoverable ? Boolean(onRemove) : Boolean(editAction && userMessage);
+  const pickModel = modelWait && userMessage ? editAction?.pickModel : undefined;
+  const hasMenu = recoverable ? Boolean(onRemove) : Boolean(editAction && userMessage && !pickModel);
 
   const runAction = async (action: () => Promise<void>) => {
     if (actionRunning) return;
@@ -124,19 +132,31 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           tooltip={`${label}: ${message}`}>
           <span className="codicon codicon-warning" aria-hidden="true" />
         </TooltipText>)}
-        <TooltipText className={recoverable ? "chat-pending-state chat-pending-state-unapplied" : "chat-pending-state"} aria-label={status}
+        <TooltipText className={`chat-pending-state${recoverable ? " chat-pending-state-unapplied" : ""}${modelWait ? " chat-pending-model-wait" : ""}`} aria-label={status}
           tooltipPlacement={recoverable ? "top-end" : undefined}
           tooltip={recoverable ? t("composer.steer.notAppliedHint")
             : [sourceLabel, status, conversation.waitingReason].filter(Boolean).join("\n")}>
-          {!recoverable && <span className="codicon codicon-list-ordered" aria-hidden="true" />}
+          {!recoverable && <span className={`codicon ${modelWait ? "codicon-clock" : "codicon-list-ordered"}`} aria-hidden="true" />}
           <span className="chat-pending-state-label">{status}</span>
         </TooltipText>
-        {onSteer && conversation.queueSteerable && revision !== undefined ? <TooltipButton
+        {onSteer && !modelWait && conversation.queueSteerable && revision !== undefined ? <TooltipButton
           type="button" className="chat-pending-direction-button" disabled={actionRunning}
           aria-label={t("composer.steer.action")} tooltip={t("composer.steer.hint")} tooltipPlacement="top-end"
           onClick={() => void runAction(() => onSteer(messageId, revision))}>
           <span className="codicon codicon-send chat-pending-policy-icon" aria-hidden="true" />
           <span className="chat-pending-compact-label">{t("composer.steer.action")}</span>
+        </TooltipButton> : null}
+        {pickModel && editAction && userMessage ? <TooltipButton type="button" className="chat-pending-direction-button"
+          aria-label={t("chat.pending.changeModel")} tooltip={editAction.unavailable ?? t("chat.pending.changeModelHint")}
+          aria-disabled={Boolean(editAction.unavailable) || actionRunning}
+          onClick={() => {
+            if (!editAction.unavailable) void runAction(async () => {
+              await editAction.run(userMessage, conversation.queueOperationId);
+              await pickModel();
+            });
+          }}>
+          <span className="codicon codicon-edit chat-pending-policy-icon" aria-hidden="true" />
+          <span className="chat-pending-compact-label">{t("chat.pending.changeModel")}</span>
         </TooltipButton> : null}
         {editAction && recoverable && userMessage ? <TooltipButton type="button" className="composer-submission-action"
           aria-label={t("composer.steer.recover")} tooltip={editAction.unavailable ?? t("composer.steer.recoverHint")}

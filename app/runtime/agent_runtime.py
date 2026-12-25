@@ -15,6 +15,7 @@ from backyard_plugin_sdk.request_context import (
 from httpx import HTTPError
 
 from app.abstractions.communication import SessionCommunicationProtocol
+from app.abstractions.execution_queue import QueuedModelWait
 from app.abstractions.job_event_bus import JobEventBusProtocol
 from app.abstractions.job_service import JobServiceProtocol
 from app.abstractions.session_context import (
@@ -174,9 +175,9 @@ async def validate_agent_model_plan(
                 )
 
 
-async def queued_model_retry_delay(
+async def queued_model_wait(
     config_service: ConfigService, queued: ExecutionQueueInput | ComposerQueueInput,
-) -> float | None:
+) -> QueuedModelWait | None:
     """队首预检只读取现有冷却事实；完全可用的工作区不额外解析凭据。"""
     cooldowns = config_service.model_cooldowns
     if not cooldowns.has_deferred_candidates():
@@ -200,7 +201,7 @@ async def queued_model_retry_delay(
     finally:
         reset_current_gateway_id(gateway_token)
         reset_current_request_id(request_token)
-    return cooldowns.plan_retry_delay(identities) if identities is not None else None
+    return cooldowns.plan_queue_wait(identities) if identities is not None else None
 
 
 def prepare_agent_model(

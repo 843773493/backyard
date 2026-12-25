@@ -1708,6 +1708,10 @@ export interface NodeDebugVariableDTO {
   scope?: string | undefined;
 }
 
+export interface PendingModelWaitDTO {
+  retry_at: string | undefined;
+}
+
 export interface PendingRequestDTO {
   job_id?: string | undefined;
   message_id: string;
@@ -1740,6 +1744,7 @@ export interface PendingRequestDTO {
   withdrawable?: boolean | undefined;
   editable?: boolean | undefined;
   steerable?: boolean | undefined;
+  model_wait?: PendingModelWaitDTO | undefined;
 }
 
 export interface PendingRequestListDTO {
@@ -16410,6 +16415,33 @@ export const NodeDebugVariableDTO: MessageFns<NodeDebugVariableDTO> = {
   },
 };
 
+function createBasePendingModelWaitDTO(): PendingModelWaitDTO {
+  return { retry_at: undefined };
+}
+
+export const PendingModelWaitDTO: MessageFns<PendingModelWaitDTO> = {
+  fromJSON(object: any): PendingModelWaitDTO {
+    return { retry_at: isSet(object.retry_at) ? globalThis.String(object.retry_at) : undefined };
+  },
+
+  toJSON(message: PendingModelWaitDTO): unknown {
+    const obj: any = {};
+    if (message.retry_at !== undefined) {
+      obj.retry_at = message.retry_at;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<PendingModelWaitDTO>, I>>(base?: I): PendingModelWaitDTO {
+    return PendingModelWaitDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<PendingModelWaitDTO>, I>>(object: I): PendingModelWaitDTO {
+    const message = createBasePendingModelWaitDTO();
+    message.retry_at = object.retry_at ?? undefined;
+    return message;
+  },
+};
+
 function createBasePendingRequestDTO(): PendingRequestDTO {
   return {
     job_id: undefined,
@@ -16443,6 +16475,7 @@ function createBasePendingRequestDTO(): PendingRequestDTO {
     withdrawable: undefined,
     editable: undefined,
     steerable: undefined,
+    model_wait: undefined,
   };
 }
 
@@ -16486,6 +16519,7 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
       withdrawable: isSet(object.withdrawable) ? globalThis.Boolean(object.withdrawable) : undefined,
       editable: isSet(object.editable) ? globalThis.Boolean(object.editable) : undefined,
       steerable: isSet(object.steerable) ? globalThis.Boolean(object.steerable) : undefined,
+      model_wait: isSet(object.model_wait) ? PendingModelWaitDTO.fromJSON(object.model_wait) : undefined,
     };
   },
 
@@ -16584,6 +16618,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     if (message.steerable !== undefined) {
       obj.steerable = message.steerable;
     }
+    if (message.model_wait !== undefined) {
+      obj.model_wait = PendingModelWaitDTO.toJSON(message.model_wait);
+    }
     return obj;
   },
 
@@ -16623,6 +16660,9 @@ export const PendingRequestDTO: MessageFns<PendingRequestDTO> = {
     message.withdrawable = object.withdrawable ?? undefined;
     message.editable = object.editable ?? undefined;
     message.steerable = object.steerable ?? undefined;
+    message.model_wait = (object.model_wait !== undefined && object.model_wait !== null)
+      ? PendingModelWaitDTO.fromPartial(object.model_wait)
+      : undefined;
     return message;
   },
 };

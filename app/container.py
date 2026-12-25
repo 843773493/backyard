@@ -67,7 +67,7 @@ from app.domain.itemized.execution_queue import (
 from app.domain.session_stop import SessionStopPolicy
 from app.runtime.agent_runtime import (
     AgentRuntimeDependencyProvider,
-    queued_model_retry_delay,
+    queued_model_wait,
     validate_agent_model_plan,
 )
 from app.runtime.context_compaction import AgentSummarizationCompactor
@@ -1299,7 +1299,7 @@ def _build_app_container(
         input_owner=message_service,
         dispatch_guard=dispatch_guard,
         dispatch_waiting_reason=dispatch_waiting_reason,
-        model_retry_delay=partial(queued_model_retry_delay, config_service),
+        model_queue_wait=partial(queued_model_wait, config_service),
     )
     session_service.bind_job_service(job_service)
     session_catalog_service.bind_job_service(job_service)

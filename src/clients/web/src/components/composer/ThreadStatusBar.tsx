@@ -144,6 +144,8 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     : recoveryCount || uploadWaitCount));
   const displayedQueueCount = queued.length && (countedPage ? queueCount : queued.length);
   const pendingCount = displayedQueueCount + uploadWaitCount + recoveryCount;
+  const recoverable = input.conversations.filter(item => item.steeringNotApplied);
+  const inlineQueue = pendingCount === 1 && Boolean(queued[0]?.modelWait) && !recoverable.length;
   const queueTargets = queued.flatMap(item => item.queueWithdrawable
     ? [{ messageId: item.userMessage?.message_id ?? item.conversationId, operationId: item.queueOperationId }] : []);
   const queueVersion = queued[0]?.queueSnapshotVersion;
@@ -208,7 +210,8 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       || waitingUploads?.operationIds.includes(revealQueueOperationId));
   const openDetail = reveal ? selected : revealQueue ? "queue" : typeof presentation.open === "object" && presentation.open !== selected
     ? "system" : presentation.open;
-  const openSection = detailSection(openDetail);
+  const requestedSection = detailSection(openDetail);
+  const openSection = inlineQueue && requestedSection === "queue" ? undefined : requestedSection;
   const questions = useUserQuestions(backendBlocked ? undefined : threadOwner, openSection === "questions", report);
   useEffect(() => {
     if (backendBlocked) {
@@ -392,7 +395,10 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       feedbackByMessage.set(error.messageId, [...(feedbackByMessage.get(error.messageId) ?? []), error]);
     } else queueFeedback.push(error);
   }
-  const recoverable = input.conversations.filter(item => item.steeringNotApplied);
+  if (inlineQueue && queueFeedback.length) {
+    const messageId = queued[0].userMessage?.message_id ?? queued[0].conversationId;
+    feedbackByMessage.set(messageId, [...(feedbackByMessage.get(messageId) ?? []), ...queueFeedback]);
+  }
   const discardSteering = queueActions?.onWithdraw;
   if (pendingCount || queueFeedback.length || recoverable.length) {
     const submissionNeedsAttention = Boolean(recoveryCount && submission?.attention);
@@ -468,6 +474,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     </>,
   });
   const ids = items.map(item => item.id);
+  const hasTriggers = ids.some(id => id !== "queue" || !inlineQueue);
   // 按钮按第一次出现的顺序保留；被动更新不切走正在看的详情。
   const keepOpen = openSection && (ids.includes(openSection) || openSection === "system" && readingNotices);
   if (ids.length !== presentation.ids.length || ids.some(id => !presentation.ids.includes(id))
@@ -501,7 +508,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
     measure();
     observer.observe(element);
     return () => observer.disconnect();
-  }, [Boolean(items.length)]);
+  }, [hasTriggers]);
   if (!items.length && !confirmQuestions) return null;
   const priority: readonly Section[] = ["approval", "mcp-authorization", "availability", "system"];
   const orderedItems = [...priority, ...presentation.ids.filter(id => !priority.includes(id))]
@@ -510,10 +517,11 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       icon: item.id === "availability" && item.archived ? "codicon-lock"
         : item.id === "system" && item.attention ? "codicon-warning" : sections[item.id].icon,
     }));
-  const openItem = orderedItems.find(item => item.id === openSection);
-  const visibleItems = showMenu && (orderedItems.length !== 1 || orderedItems[0].action)
-    ? orderedItems.slice(0, slots) : orderedItems;
-  const hiddenItems = orderedItems.slice(visibleItems.length);
+  const triggerItems = inlineQueue ? orderedItems.filter(item => item.id !== "queue") : orderedItems;
+  const openItem = triggerItems.find(item => item.id === openSection);
+  const visibleItems = showMenu && (triggerItems.length !== 1 || triggerItems[0].action)
+    ? triggerItems.slice(0, slots) : triggerItems;
+  const hiddenItems = triggerItems.slice(visibleItems.length);
   const overflowLabel = t("thread.status.overflow");
   const overflowAttention = hiddenItems.filter(item => item.attention);
   const overflowName = hiddenItems.length
@@ -558,11 +566,14 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       focusAfterRemoval(openSection);
     }}>
       <div className="thread-status-stack" ref={stack}>
-        {orderedItems.map(item => <section key={item.id} id={`${panelPrefix}-${item.id}`}
-          className="thread-status-detail-body" role="region" aria-label={item.title}
-          data-status-panel={item.id} hidden={openSection !== item.id}>{item.content}</section>)}
+        {orderedItems.map(item => {
+          const inline = inlineQueue && item.id === "queue";
+          return <section key={item.id} id={`${panelPrefix}-${item.id}`}
+            className="thread-status-detail-body" role="region" aria-label={inline ? t("chat.pending.modelWaiting") : item.title}
+            data-status-panel={item.id} hidden={!inline && openSection !== item.id}>{item.content}</section>;
+        })}
       </div>
-      <div ref={row} className={`thread-status-row${openItem ? " has-details" : ""}`} role="group" aria-label={t("thread.status.label")}>
+      {hasTriggers && <div ref={row} className={`thread-status-row${openItem ? " has-details" : ""}`} role="group" aria-label={t("thread.status.label")}>
         {visibleItems.map(item => {
           const tip = [item.title, item.hint, showMenu && item.action ? t("thread.status.menuHint", item.action.label) : ""].filter(Boolean).join("\n");
           return <TooltipButton key={item.id} ref={node => { triggers.current[item.id] = node; }} type="button"
@@ -594,9 +605,10 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
           }, openItem?.id)}>
           <span className="codicon codicon-ellipsis" aria-hidden="true" />
         </TooltipButton> : null}
-      </div>
+      </div>}
       <span className="thread-status-announcement" role="status" aria-atomic={false}>
-        {orderedItems.map(item => <span key={item.id}>{item.announcement ?? item.title}{" "}</span>)}
+        {orderedItems.map(item => <span key={item.id}>{item.announcement ?? (inlineQueue && item.id === "queue"
+          ? t("chat.pending.modelWaiting") : item.title)}{" "}</span>)}
       </span>
     </div>}
     {!backendBlocked && confirmQuestions ? <WarmActionDialog open title={t("composer.questions.clear")} description={t("thread.status.clearQuestionsConfirm")}

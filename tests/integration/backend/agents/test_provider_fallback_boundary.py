@@ -41,7 +41,11 @@ from tests.integration.backend.sessions.itemized_dispatch_helpers import (
 from tests.integration.backend.sessions.test_runtime_source_pipeline import (
     _managed_gateway_skill_source,
 )
-from tests.support.api_helpers import create_session, with_message_run_operation_id
+from tests.support.api_helpers import (
+    create_session,
+    wait_for_opened_message,
+    with_message_run_operation_id,
+)
 from tests.support.api_waiters import wait_for_job_done
 from tests.support.http_server import running_http_server
 from tests.support.model_stream.workspace import prepare_source_workspace
@@ -369,10 +373,15 @@ async def test_product_uses_shared_cooldown_across_sessions(
             assert pending["active_job_id"] is None
             request, = pending["requests"]
             assert (request["job_id"], request["waiting_reason"]) == (accepted["job_id"], "等待模型恢复")
+            assert request["model_wait"]["retry_at"] is not None
+            assert request["message_id"] == accepted["message_id"]
             assert len(state.requests) == 1
+        job_id = accepted["job_id"]
         async with asyncio.timeout(30):
+            if job_id is None:
+                job_id = (await wait_for_opened_message(client, accepted))["job_id"]
             while True:
-                response = await client.get(f"/api/v1/jobs/{accepted['job_id']}")
+                response = await client.get(f"/api/v1/jobs/{job_id}")
                 assert response.status_code == 200, response.text
                 job = response.json()["data"]
                 if job["status"] in {"completed", "failed", "cancelled", "timed_out", "execution_lost"}:
@@ -424,6 +433,7 @@ async def test_model_stream_silence_preserves_partial_text_and_releases_queue(
     state.responses_failure = None
     state.response_text = "后续消息完成"
     successor = await send("请继续下一条")
+    successor = await wait_for_opened_message(client, successor, timeout=12)
     await wait_for_job_done(client, successor["job_id"], max_attempts=12)
 
     response = await client.get(

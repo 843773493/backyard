@@ -6,9 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from app.abstractions.execution_queue import QueuedModelWait
+from app.agents.model_retry_policy import ModelCooldowns
 from app.core.job_event_bus import JobEventBus
 from app.domain.itemized.execution_admission import TurnExecutionIdentity
 from app.domain.itemized.execution_queue import ExecutionQueueInput
+from app.runtime.provider_errors import ProviderFailure
 from app.schemas.internal_v2.common import JobStatus, MessageRole
 from app.schemas.internal_v2.message import MessageDTO
 from app.schemas.internal_v2.pending_request import (
@@ -471,11 +474,11 @@ async def test_queue_cooldown_expiring_during_drain_resumes_original_job(
     _prevent_background_execution(service, monkeypatch, started_jobs)
     attempts: list[str] = []
 
-    async def retry_delay(queued: ExecutionQueueInput) -> float | None:
+    async def retry_delay(queued: ExecutionQueueInput) -> QueuedModelWait | None:
         attempts.append(queued.message_id)
-        return 0.15 if len(attempts) == 1 else None
+        return QueuedModelWait(0.15) if len(attempts) == 1 else None
 
-    monkeypatch.setattr(service, "_model_retry_delay", retry_delay)
+    monkeypatch.setattr(service, "_model_queue_wait", retry_delay)
     await service.start_restored_executions()
     pending = await service.list_pending(session_id)
     assert pending.active_job_id is None
@@ -495,6 +498,44 @@ async def test_queue_cooldown_expiring_during_drain_resumes_original_job(
 
 
 @pytest.mark.asyncio
+async def test_shared_model_recovery_wakes_only_waiting_queue_heads(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_bundle_factory,
+    request_factory, pending_input_owner, session_lifecycle_guard,
+) -> None:
+    session_id = "ses_019c018e721e70b38f769ca61010e13a"
+    sessions_dir = tmp_path / "sessions"
+    session_bundle_factory(sessions_dir, session_id)
+    request_factory(session_id, job_id="job_wait", message_id="msg_wait", sequence=1)
+    service = _service(sessions_dir, session_lifecycle_guard, pending_input_owner)
+    started: list[str] = []
+    _prevent_background_execution(service, monkeypatch, started)
+    now = 100.0
+    cooldowns = ModelCooldowns(lambda: now)
+    model = cooldowns.for_identity("primary")
+    model.settle(model.admit(), accepted=False, started_at=now, failure=ProviderFailure("transient"))
+    before_probe = cooldowns.plan_queue_wait(["primary"])
+    assert before_probe and before_probe.retry_at is not None
+    now += before_probe.delay
+    probe = model.admit()
+    unrelated = cooldowns.for_identity("unrelated")
+    unrelated.settle(unrelated.admit(), accepted=False, started_at=now, failure=ProviderFailure("transient"))
+    async def wait(_input):
+        return cooldowns.plan_queue_wait(["primary"])
+
+    monkeypatch.setattr(service, "_model_queue_wait", wait)
+    await service.start_restored_executions()
+    waiting, = (await service.list_pending(session_id)).requests
+    assert waiting.model_wait is not None and waiting.model_wait.retry_at is None
+    assert started == []
+    model.settle(probe, accepted=True, started_at=now, failure=ProviderFailure("default"))
+    async with asyncio.timeout(0.7):
+        while not started:
+            await asyncio.sleep(0.01)
+    assert started == ["job_wait"]
+    assert unrelated.deferred() is not None
+
+
+@pytest.mark.asyncio
 async def test_removing_head_during_model_cooldown_check_rechecks_next_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_bundle_factory,
     request_factory, pending_input_owner, session_lifecycle_guard, empty_workspace_scope,
@@ -510,14 +551,14 @@ async def test_removing_head_during_model_cooldown_check_rechecks_next_message(
     checking_first = asyncio.Event()
     finish_check = asyncio.Event()
 
-    async def retry_delay(queued: ExecutionQueueInput) -> float | None:
+    async def retry_delay(queued: ExecutionQueueInput) -> QueuedModelWait | None:
         if queued.message_id == "msg_first":
             checking_first.set()
             await finish_check.wait()
             return None
-        return 30
+        return QueuedModelWait(30)
 
-    monkeypatch.setattr(service, "_model_retry_delay", retry_delay)
+    monkeypatch.setattr(service, "_model_queue_wait", retry_delay)
     async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
         tasks.create_task(service.start_restored_executions())
         await checking_first.wait()

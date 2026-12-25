@@ -164,6 +164,7 @@ export interface ConversationView {
   steeringNotApplied?: boolean;
   enqueueSequence?: number;
   waitingReason?: string | null;
+  modelWait?: { retryAt?: string };
   queueSnapshotVersion?: number;
   queueThreadRevision?: number;
   queueReorderable?: boolean;

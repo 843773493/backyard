@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.abstractions.execution_queue import QueuedModelWait
 from app.abstractions.state_conflict import SessionArchiveConflictError
 from app.agents.graph_binding import (
     DEEP_AGENT_CAPABILITY_PROFILE,
@@ -129,9 +130,9 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
     descendant = await sessions.create(SessionCreateRequest(title="导航后代", folder_id=session))
     descendant_path = resolver.resolve_session_node(descendant.session_id)
     async def delay_model(_input):
-        return 60
+        return QueuedModelWait(60)
 
-    monkeypatch.setattr(jobs, "_model_retry_delay", delay_model)
+    monkeypatch.setattr(jobs, "_model_queue_wait", delay_model)
     submissions = {}
     for thread_id in (child, sibling, child):
         accepted_input = (await client.post(f"/api/v1/sessions/{session}/threads/{thread_id}/messages", json={
@@ -273,7 +274,7 @@ async def test_exact_delete_recovers_and_replays_original_receipt(deletion_case,
         sibling_ran.set()
         return "继续执行原兄弟队列"
 
-    monkeypatch.setattr(jobs, "_model_retry_delay", None)
+    monkeypatch.setattr(jobs, "_model_queue_wait", None)
     monkeypatch.setattr(jobs._job_executor, "run", run_sibling)
     with workspace_context(container.workspace_id, container.workspace_root, session_catalog=container.session_catalog):
         try:
@@ -726,10 +727,10 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
     submissions = {}
 
     async def delay_model(_input):
-        return 60
+        return QueuedModelWait(60)
 
     async with WorkspaceLifespan(container):
-        monkeypatch.setattr(container.job_service, "_model_retry_delay", delay_model)
+        monkeypatch.setattr(container.job_service, "_model_queue_wait", delay_model)
         for thread_id in (child, sibling):
             operation_id = create_prefixed_id("op")
             receipt = (await client.post(f"{root}/{thread_id}/messages", json={
@@ -803,7 +804,7 @@ async def test_startup_settles_persisted_input_before_removing_child_history(del
         monkeypatch.setattr(resumed.job_service, "drain_preparations", observe_preparations)
         monkeypatch.setattr(resumed.checkpointer, "delete_thread_history", finish_child_history)
         monkeypatch.setattr(resumed.job_service._job_executor, "run", run_sibling)
-        monkeypatch.setattr(resumed.job_service, "_model_retry_delay", None)
+        monkeypatch.setattr(resumed.job_service, "_model_queue_wait", None)
         async with WorkspaceLifespan(resumed):
             await asyncio.wait_for(removed_child.wait(), 8)
             if parent_committed:
@@ -839,7 +840,7 @@ async def test_thread_delete_drains_composer_preparation_while_sibling_executes(
     draining = asyncio.Event()
     allow_prepare = asyncio.Event()
     sibling_started = asyncio.Event()
-    prepare = container.message_service.create
+    prepare = container.message_service.prepare_user_input
     drain = jobs.drain_preparations
 
     async def hold_target_prepare(session_id, message, *, thread_id):
@@ -858,10 +859,10 @@ async def test_thread_delete_drains_composer_preparation_while_sibling_executes(
         sibling_started.set()
         return "已完成兄弟 Thread 的执行"
 
-    monkeypatch.setattr(container.message_service, "create", hold_target_prepare)
+    monkeypatch.setattr(container.message_service, "prepare_user_input", hold_target_prepare)
     monkeypatch.setattr(jobs, "drain_preparations", observe_job_drain)
     # 只换模型执行边界，保留真实 Composer、SQLite 队列及派发。
-    monkeypatch.setattr(jobs, "_model_retry_delay", None)
+    monkeypatch.setattr(jobs, "_model_queue_wait", None)
     monkeypatch.setattr(jobs._job_executor, "run", run_sibling)
     submit = asyncio.create_task(client.post(f"{root}/{child}/messages", json=child_input))
     try:

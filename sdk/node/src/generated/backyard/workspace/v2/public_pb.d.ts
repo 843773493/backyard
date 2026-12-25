@@ -7395,6 +7395,22 @@ export declare type NodeDebugVariableDTO = Message<"backyard.workspace.v2.NodeDe
 export declare const NodeDebugVariableDTOSchema: GenMessage<NodeDebugVariableDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.PendingModelWaitDTO
+ */
+export declare type PendingModelWaitDTO = Message<"backyard.workspace.v2.PendingModelWaitDTO"> & {
+  /**
+   * @generated from field: google.protobuf.Timestamp retry_at = 1;
+   */
+  retryAt?: Timestamp | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.PendingModelWaitDTO.
+ * Use `create(PendingModelWaitDTOSchema)` to create a new message.
+ */
+export declare const PendingModelWaitDTOSchema: GenMessage<PendingModelWaitDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.PendingRequestDTO
  */
 export declare type PendingRequestDTO = Message<"backyard.workspace.v2.PendingRequestDTO"> & {
@@ -7552,6 +7568,11 @@ export declare type PendingRequestDTO = Message<"backyard.workspace.v2.PendingRe
    * @generated from field: optional bool steerable = 31;
    */
   steerable?: boolean | undefined;
+
+  /**
+   * @generated from field: optional backyard.workspace.v2.PendingModelWaitDTO model_wait = 32;
+   */
+  modelWait?: PendingModelWaitDTO | undefined;
 };
 
 /**

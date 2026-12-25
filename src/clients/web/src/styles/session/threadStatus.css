@@ -42,6 +42,7 @@
 .chat-pending-state { display: inline-flex; flex: 0 1 auto; align-items: center; gap: 2px; min-width: 0; color: var(--bkyd-text-muted); font-size: var(--bkyd-font-size-small); }
 .chat-pending-state-unapplied { max-inline-size: min(8em, 32%); }
 .chat-pending-state .codicon { flex: none; display: none; font-size: 14px; }
+/* 队列状态文案（含模型等待）始终单行。空间不足时用省略号截断，完整状态由控件提示提供。 */
 .chat-pending-state-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-pending-direction-button { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 4px; min-height: 24px; padding: 0 6px; border: 0; border-radius: 4px; color: var(--bkyd-text-muted); background: color-mix(in srgb, var(--bkyd-text-muted) 8%, transparent); font: inherit; font-size: var(--bkyd-font-size-small); white-space: nowrap; cursor: pointer; }
 .chat-pending-direction-button .codicon { font-size: 12px; }
@@ -77,7 +78,8 @@
   .composer-task-row { gap: 4px; }
   .chat-pending-composer-item-row { gap: 4px; }
   .chat-pending-state .codicon { display: inline-block; }
-  .chat-pending-state .codicon + .chat-pending-state-label { display: none; }
+  .chat-pending-state:not(.chat-pending-model-wait) .codicon + .chat-pending-state-label { display: none; }
+  .chat-pending-model-wait { max-inline-size: 58%; }
 }
 @container composer-status (max-width: 320px) {
   .chat-pending-direction-button .chat-pending-compact-label { display: none; }

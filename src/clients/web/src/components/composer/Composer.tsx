@@ -819,7 +819,11 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
               noticeReadBlocked={historyOnly || (historyReadBlocked ?? backendBlocked)}
               availability={status?.availability}
               queueEditAction={!statusBlocked && withdrawQueuedMessage
-                ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
+                ? { run: editQueuedMessage, unavailable: queueEditUnavailable,
+                  pickModel: selection.pickModelForNotice && (async () => {
+                    if (currentScopeKeyRef.current === currentThreadScopeKey
+                      && textareaRef.current?.checkVisibility({ visibilityProperty: true })) await selection.pickModelForNotice?.();
+                  }) } : undefined}
               revealQueueOperationId={!viewOnly && queueReveal?.scope === currentThreadScopeKey ? queueReveal.operationId : undefined}
               waitingUploads={viewOnly ? undefined : {
                 operationIds: visibleWaitingInputs.flatMap(item => item.operationId ? [item.operationId] : []),

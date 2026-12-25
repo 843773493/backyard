@@ -1681,6 +1681,10 @@ message NodeDebugVariableDTO {
   optional string scope = 5;
 }
 
+message PendingModelWaitDTO {
+  google.protobuf.Timestamp retry_at = 1;
+}
+
 message PendingRequestDTO {
   optional string job_id = 1;
   string message_id = 2;
@@ -1713,6 +1717,7 @@ message PendingRequestDTO {
   optional bool withdrawable = 29;
   optional bool editable = 30;
   optional bool steerable = 31;
+  optional PendingModelWaitDTO model_wait = 32;
 }
 
 message PendingRequestListDTO {

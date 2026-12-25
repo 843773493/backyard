@@ -10,6 +10,7 @@ from app.domain.itemized.execution_queue import (
     QueueWithdrawal,
 )
 from app.schemas.internal_v2.pending_request import (
+    PendingModelWaitDTO,
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
 )
@@ -37,7 +38,7 @@ class JobPendingRequestService:
     ) -> None:
         self._execution_queue = execution_queue
         self._pending_queue = pending_queue
-        self._head_waits: dict[tuple[str, str], tuple[str, str]] = {}
+        self._head_waits: dict[tuple[str, str], tuple[str, str, PendingModelWaitDTO | None]] = {}
         self._controller = JobPendingRequestController(
             pending_queue=pending_queue,
             lock=lock,
@@ -68,14 +69,16 @@ class JobPendingRequestService:
         requests = []
         for request in snapshot.requests:
             head = self._head_waits.get((request.session_id, request.thread_id))
-            if head is not None and head[0] == request.message_id and request.waiting_reason is None:
-                request = request.model_copy(update={"waiting_reason": head[1]})
+            if head is not None and head[0] == request.message_id and (request.waiting_reason is None or head[2] is not None):
+                request = request.model_copy(update={"waiting_reason": head[1], "model_wait": head[2]})
             requests.append(request)
         return snapshot.model_copy(update={"requests": requests})
 
-    def set_head_wait(self, session_id: str, thread_id: str, message_id: str, reason: str) -> bool:
+    def set_head_wait(
+        self, session_id: str, thread_id: str, message_id: str, reason: str, model_wait: PendingModelWaitDTO | None,
+    ) -> bool:
         key = (session_id, thread_id)
-        waiting = (message_id, reason)
+        waiting = (message_id, reason, model_wait)
         if self._head_waits.get(key) == waiting:
             return False
         self._head_waits[key] = waiting

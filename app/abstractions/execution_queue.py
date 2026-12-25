@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from app.domain.itemized.execution_queue import (
@@ -25,6 +27,13 @@ from app.schemas.internal_v2.pending_request import (
     PendingRequestListDTO,
     PendingRequestSummaryListDTO,
 )
+
+
+@dataclass(frozen=True, slots=True)
+class QueuedModelWait:
+    delay: float
+    retry_at: datetime | None = None
+    subscribe_recovery: Callable[[Callable[[], None]], Callable[[], None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)

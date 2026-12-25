@@ -2918,8 +2918,14 @@ class NodeDebugVariableDTO(_message.Message):
     scope: str
     def __init__(self, name: _Optional[str] = ..., value: _Optional[str] = ..., type: _Optional[str] = ..., object_id: _Optional[str] = ..., scope: _Optional[str] = ...) -> None: ...
 
+class PendingModelWaitDTO(_message.Message):
+    __slots__ = ("retry_at",)
+    RETRY_AT_FIELD_NUMBER: _ClassVar[int]
+    retry_at: _timestamp_pb2.Timestamp
+    def __init__(self, retry_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ...) -> None: ...
+
 class PendingRequestDTO(_message.Message):
-    __slots__ = ("job_id", "message_id", "session_id", "content", "attachments", "queue_dispatch_policy", "enqueue_sequence", "position", "status", "waiting_reason", "last_dispatch_boundary", "agent_id", "message_created_at", "message_metadata", "created_at", "updated_at", "snapshot_version", "gateway_id", "thread_id", "turn_id", "execution_binding", "reorderable", "request_id", "execution_id", "task_trigger", "operation_id", "pending_steering", "steering_not_applied", "withdrawable", "editable", "steerable")
+    __slots__ = ("job_id", "message_id", "session_id", "content", "attachments", "queue_dispatch_policy", "enqueue_sequence", "position", "status", "waiting_reason", "last_dispatch_boundary", "agent_id", "message_created_at", "message_metadata", "created_at", "updated_at", "snapshot_version", "gateway_id", "thread_id", "turn_id", "execution_binding", "reorderable", "request_id", "execution_id", "task_trigger", "operation_id", "pending_steering", "steering_not_applied", "withdrawable", "editable", "steerable", "model_wait")
     JOB_ID_FIELD_NUMBER: _ClassVar[int]
     MESSAGE_ID_FIELD_NUMBER: _ClassVar[int]
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
@@ -2951,6 +2957,7 @@ class PendingRequestDTO(_message.Message):
     WITHDRAWABLE_FIELD_NUMBER: _ClassVar[int]
     EDITABLE_FIELD_NUMBER: _ClassVar[int]
     STEERABLE_FIELD_NUMBER: _ClassVar[int]
+    MODEL_WAIT_FIELD_NUMBER: _ClassVar[int]
     job_id: str
     message_id: str
     session_id: str
@@ -2982,7 +2989,8 @@ class PendingRequestDTO(_message.Message):
     withdrawable: bool
     editable: bool
     steerable: bool
-    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., position: _Optional[int] = ..., status: _Optional[str] = ..., waiting_reason: _Optional[str] = ..., last_dispatch_boundary: _Optional[str] = ..., agent_id: _Optional[str] = ..., message_created_at: _Optional[str] = ..., message_metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., snapshot_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., execution_binding: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., reorderable: _Optional[bool] = ..., request_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., task_trigger: _Optional[str] = ..., operation_id: _Optional[str] = ..., pending_steering: _Optional[bool] = ..., steering_not_applied: _Optional[bool] = ..., withdrawable: _Optional[bool] = ..., editable: _Optional[bool] = ..., steerable: _Optional[bool] = ...) -> None: ...
+    model_wait: PendingModelWaitDTO
+    def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., position: _Optional[int] = ..., status: _Optional[str] = ..., waiting_reason: _Optional[str] = ..., last_dispatch_boundary: _Optional[str] = ..., agent_id: _Optional[str] = ..., message_created_at: _Optional[str] = ..., message_metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., snapshot_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., execution_binding: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., reorderable: _Optional[bool] = ..., request_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., task_trigger: _Optional[str] = ..., operation_id: _Optional[str] = ..., pending_steering: _Optional[bool] = ..., steering_not_applied: _Optional[bool] = ..., withdrawable: _Optional[bool] = ..., editable: _Optional[bool] = ..., steerable: _Optional[bool] = ..., model_wait: _Optional[_Union[PendingModelWaitDTO, _Mapping]] = ...) -> None: ...
 
 class PendingRequestListDTO(_message.Message):
     __slots__ = ("session_id", "active_job_id", "requests", "snapshot_version", "thread_id", "thread_revision", "request_count", "next_after_commit", "recoverable_inputs")

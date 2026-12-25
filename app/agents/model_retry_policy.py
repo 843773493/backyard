@@ -8,9 +8,11 @@ import time
 from collections.abc import Awaitable, Callable, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from threading import Lock
 from typing import NamedTuple, TypeVar
 
+from app.abstractions.execution_queue import QueuedModelWait
 from app.agents.sealed_assembly_dispatch import authorize_sealed_provider_send
 from app.core.failures import is_provider_failure
 from app.core.turn_execution_scope import get_current_turn_execution_scope
@@ -58,6 +60,7 @@ class ModelCooldown:
         self._slow = False
         self._retry_at = 0.0
         self._probing = False
+        self._recovery_listeners: set[Callable[[], None]] = set()
 
     def deferred(self) -> ModelCandidateDeferred | None:
         with self._lock:
@@ -69,6 +72,20 @@ class ModelCooldown:
         if self._retry_at > self.clock():
             return ModelCandidateDeferred(self._retry_at)
         return None
+
+    def subscribe_recovery(self, wake: Callable[[], None]) -> Callable[[], None]:
+        with self._lock:
+            available = self._deferred() is None
+            if not available:
+                self._recovery_listeners.add(wake)
+        if available:
+            wake()
+
+        def unsubscribe() -> None:
+            with self._lock:
+                self._recovery_listeners.discard(wake)
+
+        return unsubscribe
 
     def admit(self) -> tuple[int, bool]:
         with self._lock:
@@ -86,6 +103,7 @@ class ModelCooldown:
         self, admission: tuple[int, bool], *, accepted: bool, started_at: float | None, failure: ProviderFailure,
     ) -> None:
         generation, probe = admission
+        listeners: tuple[Callable[[], None], ...] = ()
         with self._lock:
             if generation != self._generation:
                 return
@@ -94,14 +112,17 @@ class ModelCooldown:
                 if accepted and started_at is not None:
                     self._stage, self._slow, self._retry_at = 0, False, 0.0
                     self._generation += 1
-            if started_at is None or not _POLICY[failure.kind].cooldown:
-                return
-            now = self.clock()
-            self._slow |= now - started_at > 10
-            stages = _SLOW if self._slow else _FAST
-            self._stage = next((value for value in stages if value > self._stage), stages[-1])
-            self._retry_at = max(now + self._stage, failure.retry_at or 0)
-            self._generation += 1
+                    listeners = tuple(self._recovery_listeners)
+                    self._recovery_listeners.clear()
+            if started_at is not None and _POLICY[failure.kind].cooldown:
+                now = self.clock()
+                self._slow |= now - started_at > 10
+                stages = _SLOW if self._slow else _FAST
+                self._stage = next((value for value in stages if value > self._stage), stages[-1])
+                self._retry_at = max(now + self._stage, failure.retry_at or 0)
+                self._generation += 1
+        for wake in listeners:
+            wake()
 
 
 class ModelCooldowns:
@@ -123,16 +144,33 @@ class ModelCooldowns:
         with self._lock:
             return any(cooldown.deferred() is not None for cooldown in self._models.values())
 
-    def plan_retry_delay(self, identities: Sequence[str]) -> float | None:
-        """所有候选均在冷却或恢复探测时，返回下次应重新读取的时间间隔。"""
+    def plan_queue_wait(self, identities: Sequence[str]) -> QueuedModelWait | None:
+        """仅在没有可用候选时，提供等待时间与任一候选恢复的通知。"""
         with self._lock:
-            deferred = [
-                cooldown.deferred() if (cooldown := self._models.get(identity)) is not None else None
-                for identity in identities
-            ]
-        if not deferred or any(item is None for item in deferred):
+            candidates = tuple(self._models.get(identity) for identity in dict.fromkeys(identities))
+        now = self._clock()
+        delays: list[float] = []
+        probing = False
+        for candidate in candidates:
+            if candidate is None or (deferred := candidate.deferred()) is None:
+                return None
+            delays.append(deferred.retry_delay(now))
+            probing |= deferred.retry_at is None
+        if not delays:
             return None
-        return min(item.retry_delay(self._clock()) for item in deferred if item is not None)
+
+        def subscribe(wake: Callable[[], None]) -> Callable[[], None]:
+            subscriptions = [candidate.subscribe_recovery(wake) for candidate in candidates if candidate is not None]
+
+            def unsubscribe() -> None:
+                for release in subscriptions:
+                    release()
+
+            return unsubscribe
+
+        delay = min(delays)
+        retry_at = None if probing else datetime.fromtimestamp(round(time.time() + delay), UTC)
+        return QueuedModelWait(delay, retry_at, subscribe)
 
 
 @dataclass(slots=True)

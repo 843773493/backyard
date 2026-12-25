@@ -36,14 +36,11 @@ from app.domain.itemized.derived_execution import COMPOSER_PREDICTION_BODY_BYTES
 from app.gateway.auth import (
     LOCAL_TOKEN,
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_download_access,
     verify_gateway_token,
 )
 from app.gateway.federation.messages import FEDERATION_DEADLINE_SECONDS
-from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.protocol.proxy import (
     is_proxied_event_stream_path,
     is_realtime_subscription_path,
@@ -74,9 +71,6 @@ from app.gateway.registry.owners import workspace_owner
 from app.gateway.registry.routes import WorkspaceQueryRoute
 from app.gateway.routes._shared import get_registry
 from app.gateway.runtime.managed_backend import ManagedBackendUnavailableError
-from app.gateway.server.developer_tools_proxy_policy import (
-    workspace_browser_capabilities,
-)
 from app.gateway.server.file_transfer_proxy import (
     RECEIVER_HEADERS,
     file_transfer_policy,
@@ -109,7 +103,6 @@ from app.schemas.internal_v2.session_context import (
     SessionContextReadRequest,
     SessionContextSearchRequest,
 )
-from app.schemas.internal_v2.sse import SseErrorDTO
 from app.schemas.internal_v2.workspace import WorkspaceFileScope
 from app.services.infrastructure.resource_platform.virtual_resources.resolver import (
     ResourceUriResolveError,
@@ -124,7 +117,6 @@ logger = logging.getLogger(__name__)
 # 工作区 API 代理在逐跳头部之外还要剥离浏览器 Cookie；Gateway 凭据
 # 与目标选择头部共用代理的同一份集合。
 PROXY_ONLY_DROPPED_HEADERS = GATEWAY_PROXY_DROPPED_HEADERS | {
-    "x-backyard-service-plugin-runtime-manage",
     "x-backyard-backend-workspace-id",
     "x-backyard-communication-origin",
     MEMORY_ACTOR_HEADER.lower(),
@@ -240,7 +232,6 @@ async def _stream_proxy_response(
     response: httpx.Response,
     route_lease: WorkspaceRouteLease,
     on_close: Callable[[], None] | None = None,
-    can_disclose: Callable[[], bool] | None = None,
 ) -> AsyncIterator[bytes]:
     ndjson = response.headers.get("content-type", "").split(";", 1)[0] == EVENT_MEDIA_TYPE
     lines = RealtimeLines() if ndjson else None
@@ -268,13 +259,6 @@ async def _stream_proxy_response(
             except StopAsyncIteration:
                 if lines is not None:
                     lines.finish()
-                return
-            if can_disclose is not None and not can_disclose():
-                error = SseErrorDTO(message="目标 Gateway 已撤销此订阅的读取权限")
-                if ndjson:
-                    yield _stream_error_frame(403, error.message)
-                else:
-                    yield f"\n\nevent: error\ndata: {error.model_dump_json()}\n\n".encode()
                 return
             if lines is not None:
                 for line in lines.feed(chunk):
@@ -305,27 +289,8 @@ def _stream_error_frame(status: int, message: str) -> bytes:
     return encode_event(REALTIME_ERROR_EVENT, {"status": status, "message": message}).encode()
 
 
-async def _stream_invalidation(request: Request, lease: WorkspaceRouteLease,
-                               can_disclose: Callable[[], bool] | None) -> bytes:
-    if can_disclose is None:
-        await lease.invalidated.wait()
-    else:
-        store: FederationPolicyStore = request.app.state.federation_policy_store
-        retired = asyncio.create_task(lease.invalidated.wait())
-        try:
-            while not lease.invalidated.is_set():
-                changed = store.changed
-                if not can_disclose():
-                    return _stream_error_frame(403, "目标 Gateway 已撤销此订阅的读取权限")
-                policy = asyncio.create_task(changed.wait())
-                try:
-                    await asyncio.wait((retired, policy), return_when=asyncio.FIRST_COMPLETED)
-                finally:
-                    policy.cancel()
-                    await asyncio.gather(policy, return_exceptions=True)
-        finally:
-            retired.cancel()
-            await asyncio.gather(retired, return_exceptions=True)
+async def _stream_invalidation(lease: WorkspaceRouteLease) -> bytes:
+    await lease.invalidated.wait()
     return _stream_error_frame(503, "原工作区路由已退役")
 
 
@@ -425,28 +390,10 @@ async def _proxy_workspace_request(
         len(segments) == 4 and segments[0] == "sessions" and segments[2:] == ["attachments", "download"]
     )
     transfer = file_transfer_policy(request, segments)
-    entry_capabilities = ()
-    if auth is not None and auth.kind == "federation":
-        entry_capabilities = await workspace_browser_capabilities(request, segments)
-        if composer_prediction:
-            entry_capabilities = ("read", "send")
-        if len(segments) == 6 and segments[0] == "sessions" and segments[2] == "threads" and segments[4] == "status-notices":
-            entry_capabilities = ("read",)
-        if history_evidence or request.method == "GET" and segments == ["sessions", "history", "evidence", "events"]:
-            entry_capabilities = ("read",)
-    if transfer is not None and auth is not None:
-        if requested_gateway_id is None or requested_workspace_id is None:
-            raise HTTPException(400, "文件传输需要明确的 Gateway 和工作区")
-        entry_capabilities = (*entry_capabilities, *transfer.capabilities)
-    if auth is not None:
-        for capability in entry_capabilities:
-            require_federation_capability(request, auth, capability)
+    if transfer is not None and auth is not None and (requested_gateway_id is None or requested_workspace_id is None):
+        raise HTTPException(400, "文件传输需要明确的 Gateway 和工作区")
     capture_route = segments == ["resources", "browser-captures"]
     file_observation = segments == ["workspace", "files", "events"] or (capture_route and request.method == "GET")
-    file_browse = segments[:2] == ["workspace", "files"] and (
-        (request.method in {"GET", "HEAD"} and segments[2:] in ([], ["content"], ["raw"], ["directory-revision"]))
-        or (request.method == "POST" and segments[2:] == ["references"])
-    )
     file_receipt = segments == ["workspace", "files", "operations"]
     file_mutation = (
         segments[:2] == ["workspace", "files"] and (
@@ -455,16 +402,6 @@ async def _proxy_workspace_request(
         )
         or capture_route and request.method == "DELETE"
     )
-    if auth is not None and (file_observation or file_receipt or file_mutation):
-        require_federation_capability(request, auth, "file_write" if file_mutation else "read")
-    if (file_download or file_browse) and auth is not None:
-        require_federation_capability(request, auth, "read")
-    if configuration_request:
-        if auth is None:
-            raise RuntimeError("配置代理请求缺少已认证 Gateway 主体")
-        require_federation_capability(request, auth, "configuration_read")
-        if request.method not in {"GET", "HEAD", "OPTIONS"}:
-            require_federation_capability(request, auth, "configuration_write")
     api_path = "/api/v1/" + path.lstrip("/")
     event_stream_route = is_proxied_event_stream_path(request.method, api_path)
     upstream_timeout = transfer.timeout_seconds if transfer else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
@@ -472,18 +409,9 @@ async def _proxy_workspace_request(
         request,
         streaming=bool(transfer and transfer.streaming_client) or file_download or _is_streaming_workspace_path(path),
     )
-    stream_capability = transfer.stream_request_capability if transfer else None
-    if stream_capability is not None and auth is not None and auth.kind == "federation":
-        async def authorized_body() -> AsyncIterator[bytes]:
-            async for chunk in request.stream():
-                require_federation_capability(request, auth, stream_capability)
-                yield chunk
-
-        request_content = authorized_body()
-    else:
-        request_content = request_body if request_body is not None else (
-            request.stream() if request.method in {"POST", "PUT", "PATCH", "DELETE"} else None
-        )
+    request_content = request_body if request_body is not None else (
+        request.stream() if request.method in {"POST", "PUT", "PATCH", "DELETE"} else None
+    )
     # 只为需要按主体对账的归档和目录操作注入本跳已认证的身份。
     navigation_actor = (
         _navigation_actor(auth)
@@ -583,11 +511,6 @@ async def _proxy_workspace_request(
         if memory_request and target.connection_kind == "local":
             assert auth is not None
             headers[MEMORY_ACTOR_HEADER] = auth.peer_gateway_id or local_gateway_id
-        if configuration_request and target.connection_kind == "local":
-            assert auth is not None  # 配置准入已在取得路由前核验。
-            headers["X-Backyard-Service-Plugin-Runtime-Manage"] = (
-                "true" if federation_capability_allowed(request, auth, "service_plugin_runtime_manage") else "false"
-            )
         if transfer is not None and target.connection_kind == "local":
             headers = await transfer.native_headers(request, target, headers)
         if request_body is not None:
@@ -607,27 +530,11 @@ async def _proxy_workspace_request(
             content=request_content,
             headers=headers,
         )
-        # 等待运行时之后再核写入准入；不能借旧策略继续提交。
-        if configuration_request:
-            assert auth is not None
-            require_federation_capability(request, auth, "configuration_read")
-            if request.method not in {"GET", "HEAD", "OPTIONS"}:
-                require_federation_capability(request, auth, "configuration_write")
-        if history_evidence and auth is not None:
-            require_federation_capability(request, auth, "read")
-        if composer_prediction and auth is not None:
-            require_federation_capability(request, auth, "read")
-            require_federation_capability(request, auth, "send")
-        if transfer is not None and auth is not None:
-            for capability in transfer.capabilities:
-                require_federation_capability(request, auth, capability)
         if navigation_route is not None:
             navigation_route.require_active()
         try:
             request.state.proxy_request = True
             response = await send_upstream_request(client, forwarded, response_headers_timeout_seconds=upstream_timeout)
-            if stream_capability is not None and auth is not None and auth.kind == "federation":
-                require_federation_capability(request, auth, stream_capability)
         except httpx.RequestError as error:
             if response is not None:
                 await response.aclose()
@@ -672,9 +579,6 @@ async def _proxy_workspace_request(
                 await response.aclose()
             if route_lease.invalidated.is_set():
                 raise HTTPException(409, "输入预测的路由已失效")
-            if auth is not None:
-                require_federation_capability(request, auth, "read")
-                require_federation_capability(request, auth, "send")
             return Response(content=bytes(body), status_code=response.status_code,
                             headers=_response_headers(response), media_type=media_type)
         event_stream = bool(media_type and media_type.split(";", 1)[0] in {"text/event-stream", "application/x-ndjson"})
@@ -688,8 +592,6 @@ async def _proxy_workspace_request(
                 body = await response.aread()
             finally:
                 await response.aclose()
-            assert auth is not None
-            require_federation_capability(request, auth, "configuration_read" if configuration_request else "read")
             return Response(content=body, status_code=response.status_code,
                             headers=_response_headers(response), media_type=media_type)
         if navigation_deadline_at is not None:
@@ -713,22 +615,17 @@ async def _proxy_workspace_request(
             registry.promote_route_reference(route_lease, observation=observation)
             reference_streaming = True
             reference_observation = observation
-            can_disclose = None
-            if auth is not None and auth.kind == "federation":
-                can_disclose = partial(federation_capability_allowed, request, auth,
-                                       "configuration_read" if configuration_request else "read")
             route_reference_handed_off = True
             return ProxyStreamingResponse(
                 _stream_proxy_response(
                     response,
                     route_lease,
                     release_route_reference,
-                    can_disclose,
                 ),
                 status_code=response.status_code,
                 media_type=media_type,
                 headers=headers,
-                invalidation=partial(_stream_invalidation, request, route_lease, can_disclose) if ndjson else None,
+                invalidation=partial(_stream_invalidation, route_lease) if ndjson else None,
                 close=partial(close_upstream_response, response, (), release_route_reference),
             )
         headers = _response_headers(response)
@@ -829,7 +726,7 @@ async def proxy_context_read(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> Response:
-    return await _proxy_context_request(request, payload, auth=auth, )
+    return await _proxy_context_request(request, payload, auth=auth)
 
 
 @router.api_route("/api/v1/context/search", methods=["POST"])
@@ -838,7 +735,7 @@ async def proxy_context_search(
     request: Request,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
 ) -> Response:
-    return await _proxy_context_request(request, payload, auth=auth, )
+    return await _proxy_context_request(request, payload, auth=auth)
 
 
 router.include_router(file_transfer_router)
@@ -1005,8 +902,6 @@ async def proxy_node_debug_dap(
                 x_local_token=websocket.headers.get("x-local-token"),
                 x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"),
             )
-        require_federation_capability(websocket, auth, "send")
-        require_federation_capability(websocket, auth, "read")
 
         requested_gateway_id = parse_target_gateway_id(gateway_id)
         header_gateway_id = parse_target_gateway_id(websocket.headers.get(TARGET_GATEWAY_ID_HEADER))
@@ -1079,27 +974,12 @@ async def proxy_node_debug_dap(
                     relay_websocket_upstream_to_client(websocket, upstream, send_timeout=10),
                 )
 
-        async def watch_access() -> None:
-            async def retired() -> None:
-                assert route_lease is not None
-                await route_lease.invalidated.wait()
-
-            if auth.kind == "local":
-                await retired()
-            else:
-                policy_store = websocket.app.state.federation_policy_store
-
-                async def policy() -> None:
-                    while True:
-                        changed = policy_store.changed
-                        require_federation_capability(websocket, auth, "send")
-                        require_federation_capability(websocket, auth, "read")
-                        await changed.wait()
-
-                await run_channel(retired(), policy())
+        async def watch_route() -> None:
+            assert route_lease is not None
+            await route_lease.invalidated.wait()
             raise LookupError("Debug DAP Workspace route 已退役")
 
-        await run_channel(relay(), watch_access())
+        await run_channel(relay(), watch_route())
     except PermissionError as error:
         await websocket.send_denial_response(JSONResponse(
             status_code=403, content={"detail": str(error), "request_id": get_request_id(websocket)},

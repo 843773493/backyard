@@ -8,7 +8,6 @@ import logging
 import shlex
 import subprocess
 import time
-from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -17,11 +16,9 @@ from typing import Literal, cast
 import httpx
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
-from app.core.failures import mark_public_failure
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.credentials import FederationCredential
-from app.gateway.federation.policy import CAPABILITIES, FEDERATION_DENIED_PREFIX
 from app.gateway.proxy_upstream import send_upstream_request
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.process_ports import allocate_ssh_tunnel_port
@@ -529,18 +526,7 @@ async def request_remote_gateway_management(
         payload=payload,
         timeout_seconds=timeout_seconds,
     )
-    try:
-        response.raise_for_status()
-    except httpx.HTTPStatusError as error:
-        if response.status_code == 403:
-            with suppress(ValueError):
-                body = response.json()
-                detail = body.get("detail") if isinstance(body, dict) else None
-                if isinstance(detail, str) and detail.startswith(FEDERATION_DENIED_PREFIX) and (
-                    detail.removeprefix(FEDERATION_DENIED_PREFIX) in CAPABILITIES
-                ):
-                    mark_public_failure(error, detail)
-        raise
+    response.raise_for_status()
     return _response_data(response)
 
 

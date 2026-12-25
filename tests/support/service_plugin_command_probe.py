@@ -70,7 +70,7 @@ server.listen(management.port, '127.0.0.1');
 
 def build_command_probe_archive(destination: Path, prepared_package_root: Path, *, python_source: str = PYTHON_COMMAND_SOURCE,
              version: str = "1.0.0", scope: str = "gateway") -> None:
-    command = {"id": "execute", "title": "Execute", "handler": "execute", "required_capabilities": ["read"],
+    command = {"id": "execute", "title": "Execute", "handler": "execute",
         "arguments_schema": {"type": "object", "additionalProperties": False, "required": ["mode", "value"],
             "properties": {"mode": {"enum": ["return", "wait", "error", "bad-result", "null", "configured"]}, "value": {"type": "string"}}},
         "result_schema": {"anyOf": [{"type": "null"}, {"type": "object", "additionalProperties": False, "required": ["runtime", "pid", "value"],

@@ -13,13 +13,16 @@ from pydantic import BaseModel, Field, HttpUrl
 from app.core.identifier import create_prefixed_id
 from app.core.path_utils import get_gateway_root
 from app.gateway.auth import verify_gateway_token
-from app.gateway.credentials import FederationCredential, FederationCredentialStore
+from app.gateway.credentials import (
+    DEVICE_PEER_PREFIX,
+    FederationCredential,
+    FederationCredentialStore,
+)
 from app.schemas.internal_v2.common import APIResponse
 
 router = APIRouter(prefix="/api/gateway/device-connections", tags=["gateway-devices"])
 
 DEVICE_CREDENTIAL_LIFETIME = timedelta(days=30)
-DEVICE_PEER_PREFIX = "device:"
 
 
 class CreateDeviceConnectionRequest(BaseModel):

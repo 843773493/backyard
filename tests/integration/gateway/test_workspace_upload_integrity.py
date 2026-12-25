@@ -15,7 +15,6 @@ from pathlib import Path
 from urllib.parse import unquote
 from uuid import uuid4
 
-import commentjson
 import httpx
 import psutil
 import pytest
@@ -75,23 +74,6 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
             assert reply.is_success, reply.text
             return reply.json()["data"]
 
-        async def edit_policy(*denied: str) -> None:
-            path = "/api/gateway/config/sources/gateway_mutable_override"
-            document = (await local.get(path)).raise_for_status().json()["data"]
-            config = commentjson.loads(document["jsonc"])
-            permissions = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-            permissions["federation"] = {"default_effect": "allow", "rules": [
-                {"origin_gateway_id": source.gateway_id, "capability": capability, "effect": "deny"}
-                for capability in denied
-            ]}
-            request = {"gateway_id": target.gateway_id, "source_key": "gateway_mutable_override",
-                       "jsonc": json.dumps(config, ensure_ascii=False), "base_file_digest": document["file_digest"],
-                       "base_layer_revision": document["layer_revision"], "base_layer_digest": document["layer_digest"],
-                       "expected_active_revision": document["active_revision"], "expected_active_digest": document["active_digest"],
-                       "idempotency_key": uuid4().hex}
-            reply = await local.put(path, json=request)
-            assert reply.raise_for_status().json()["data"]["edit"]["state"] == "active", reply.text
-
         async def restart_receiver() -> None:
             assert target.gateway is not None
             receiver = upload_receiver(target.gateway)
@@ -108,12 +90,6 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         assert (await other.client.get(task, headers=private)).status_code == 404
         assert operation_id not in (await other.client.get(TRANSFER)).raise_for_status().text
 
-        await edit_policy("file_write")
-        assert (await via.post(task + "/claim", json=claim)).status_code == 403
-        assert (await via.post(parts + "chunk", content=CHUNKS[1],
-                               headers={**initial, "X-Backyard-Upload-Hash": hashes[1]})).status_code == 403
-        assert (await via.get(task, headers=private)).status_code == 403
-        await edit_policy()
         await restart_receiver()
         changed = {"X-Backyard-Upload-Sender": (await post(task + "/claim", json={**claim, "client_id": uuid4().hex}))["sender"]}
         assert changed != initial
@@ -123,9 +99,6 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         for content, digest in zip(CHUNKS, hashes, strict=True):
             if digest in remaining:
                 await post(parts + "chunk", content=content, headers={**changed, "X-Backyard-Upload-Hash": digest})
-        await edit_policy("file_write")
-        assert (await via.post(task + "/complete", headers=changed)).status_code == 403
-        await edit_policy()
         assert (await post(task + "/complete", headers=changed))["state"] == "committed"
         assert (await other.client.get(task, headers=private)).status_code == 404
         assert (await via.get(task, headers={"X-Backyard-Attachment-Result-Key": uuid4().hex})).status_code == 403
@@ -175,12 +148,6 @@ async def test_attachment_transfer_over_ssh_rechecks_target_policy() -> None:
         assert server_receipt["state"] == "committed", server_receipt
         assert (target.workspace / server_file.name).read_bytes() == server_file.read_bytes() == server_bytes
 
-        await edit_policy("read")
-        assert (await via.get(first)).status_code == 403
-        assert (await via.get(bind, params=query)).status_code == 403
-        assert (await via.get(TRANSFER)).status_code == 403
-        assert (await via.post(TRANSFER + "/attachments/from-file",
-                               json={**from_file, "operation_id": "op_" + uuid4().hex})).status_code == 403
         shutdown = {}
         if sys.platform == "linux":
             assert target.gateway is not None and source.gateway is not None

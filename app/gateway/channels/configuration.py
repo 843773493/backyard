@@ -209,7 +209,7 @@ class ChannelAccountConfigurationOwner:
         mutation: ChannelConfigMutation,
         document,
         jsonc: str,
-        authorize_candidate: Callable[[GatewayConfig], None] | None = None,
+        validate_candidate: Callable[[GatewayConfig], None] | None = None,
     ) -> None:
         if mutation.expected_configuration_revision != self.reload.config.revision:
             raise ConfigConflictError("Gateway 配置 revision 已变化，请重新读取通道快照")
@@ -225,15 +225,15 @@ class ChannelAccountConfigurationOwner:
             idempotency_key=mutation.operation_id,
         )
 
-        def authorize(candidate: GatewayConfig) -> None:
+        def validate(candidate: GatewayConfig) -> None:
             self.runtime.validate(candidate.payload)
-            if authorize_candidate is not None:
-                authorize_candidate(candidate)
+            if validate_candidate is not None:
+                validate_candidate(candidate)
 
         await self.reload.save_source_edit(
             source_key=mutation.source_key,
             request=request,
-            authorize_candidate=authorize,
+            validate_candidate=validate,
         )
 
     @staticmethod
@@ -388,7 +388,7 @@ class ChannelAccountConfigurationOwner:
                 mutation=mutation,
                 document=document,
                 jsonc=jsonc,
-                authorize_candidate=validate_saved_account,
+                validate_candidate=validate_saved_account,
             )
         except BaseException:
             if written_references:
@@ -450,7 +450,7 @@ class ChannelAccountConfigurationOwner:
             mutation=mutation,
             document=document,
             jsonc=jsonc,
-            authorize_candidate=validate_connect_enabled,
+            validate_candidate=validate_connect_enabled,
         )
 
     async def delete(
@@ -497,7 +497,7 @@ class ChannelAccountConfigurationOwner:
             mutation=mutation,
             document=document,
             jsonc=jsonc,
-            authorize_candidate=validate_deleted,
+            validate_candidate=validate_deleted,
         )
 
 

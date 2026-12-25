@@ -18,7 +18,6 @@ import pytest
 
 from app.gateway.control.gateway_registry.snapshot import read_workspace_registry
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.federation_pairing import issue_federation_token
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.target_gateway_network import (
@@ -86,11 +85,12 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
             f"/api/gateway/local-directories?gateway_connection_id={first_connection}"
             "&filesystem_root=true&show_hidden=false&workspace_add=true"
         )
-        # 重现同一有效联邦凭据可用于发现，但缺少 SSH 签发来源时无法浏览目录。
         remote_credentials.put(replace(inbound, issued_via_ssh_pairing=False))
-        denied = request(local, "GET", directory_path, "req_target_workspace_picker_denied")
-        assert denied.status_code == 403, denied.text
-        assert denied.json()["detail"].endswith("目标 Gateway 未授权 managed_workspace_admin")
+        with httpx.Client(base_url=str(network.clients[1].base_url), trust_env=False) as unpaired:
+            denied = request(unpaired, "GET", "/api/gateway/federation/manifest", "req_target_unpaired",
+                headers={"X-Backyard-Federation-Token": inbound.token})
+            assert denied.status_code == 401, denied.text
+            assert "请重新连接" in denied.json()["detail"]
         reconnected = request(
             local, "POST", f"/api/gateway/remote-gateways/{first_connection}/reconnect", "req_target_reconnect",
         )
@@ -246,23 +246,6 @@ def test_real_gateways_authorize_source_edits_at_native_owner(
         evidence.append({"request_id": request_id, "path": path, "status": response.status_code, "body": response.json()})
         return response
 
-    def publish_policy(rules: list[dict[str, str]], label: str) -> None:
-        # 本机用户编辑正式 JSONC，由真实 watcher 发布；不直接改内存策略或数据库。
-        config_path = network.gateway_config_paths[1]
-        before = exchange(native, "GET", "/api/gateway/config/reload-status", f"{label}-before").json()["data"]
-        config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": rules}
-        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        deadline = time.monotonic() + 15
-        for attempt in range(76):
-            current = exchange(native, "GET", "/api/gateway/config/reload-status", f"{label}-poll-{attempt}").json()["data"]
-            if current["revision"] != before["revision"] and current["healthy"] is True:
-                assert current["state"] == "active" and current["restart_required"] is False
-                return
-            assert time.monotonic() < deadline, current
-            time.sleep(0.2)
-        raise AssertionError("配置 watcher 未在期限内发布策略")
-
     try:
         topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
         registered = exchange(local, "POST", "/api/gateway/remote-gateways", "config-register-peer", body={
@@ -273,9 +256,6 @@ def test_real_gateways_authorize_source_edits_at_native_owner(
         projected, = [item for item in registered.json()["data"]["items"] if item["gateway_id"] == gateway_b]
         assert projected["workspace_id"] == network.workspace_id
 
-        denied = exchange(local, "GET", source_path, "config-default-denied", remote=True)
-        assert denied.status_code == 403, denied.text
-        assert read_http_observations(network.observation_paths["backend-b"], "config-default-denied") == []
         baseline = exchange(native, "GET", source_path, "config-native-baseline")
         assert baseline.status_code == 200, baseline.text
         document = baseline.json()["data"]
@@ -291,22 +271,9 @@ def test_real_gateways_authorize_source_edits_at_native_owner(
             "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
             "expected_active_digest": document["active_digest"], "idempotency_key": "network-source-edit",
         }
-        publish_policy([{"capability": "configuration_read", "effect": "allow"}], "config-wildcard")
-        wildcard = exchange(local, "GET", source_path, "config-wildcard-denied", remote=True)
-        assert wildcard.status_code == 403, wildcard.text
-        principal = principal_ref_for_gateway(gateway_a)
-        read_rule = {"capability": "configuration_read", "effect": "allow", "principal_ref": principal}
-        publish_policy([read_rule], "config-read-only")
         readable = exchange(local, "GET", source_path, "config-read-allowed", remote=True)
         assert readable.status_code == 200, readable.text
         assert readable.json()["data"] == document
-        for method, suffix in (("POST", "/preflight"), ("PUT", "")):
-            rejected = exchange(local, method, source_path + suffix, f"config-read-only-{method}", remote=True, body=intent)
-            assert rejected.status_code == 403, rejected.text
-            assert read_http_observations(network.observation_paths["backend-b"], f"config-read-only-{method}") == []
-        assert tuple(path.read_bytes() for path in workspace_files) == originals
-
-        publish_policy([read_rule, {"capability": "configuration_write", "effect": "allow", "principal_ref": principal}], "config-read-write")
         preflight = exchange(local, "POST", source_path + "/preflight", "config-preflight", remote=True, body=intent)
         assert preflight.status_code == 200, preflight.text
         assert preflight.json()["data"]["candidate"]["ui"]["ignored_paths"] == ["**/peer-only/**"]
@@ -351,10 +318,6 @@ def test_real_gateways_authorize_source_edits_at_native_owner(
         assert len(committed) == 1 and committed[0]["result"] == "applied"
         assert committed[0]["candidate_id"] == result["edit"]["candidate_id"]
 
-        publish_policy([], "config-revoke")
-        revoked = exchange(local, "GET", source_path, "config-revoked-read", remote=True)
-        assert revoked.status_code == 403, revoked.text
-        assert read_http_observations(network.observation_paths["backend-b"], "config-revoked-read") == []
         assert workspace_files[0].read_bytes() == originals[0]
         local_config = exchange(local, "GET", f"/api/v1/workspaces/{network.workspace_id}/config", "config-local-owner", body=None)
         assert local_config.status_code == 200, local_config.text

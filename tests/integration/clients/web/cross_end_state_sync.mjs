@@ -776,69 +776,7 @@ try {
       await expect(summary(pane)).toHaveText("提示 1");
     }
 
-    result.phase = "composer-notices-revoke";
-    await produceNotice("notice-authorization-revoked");
-    if (await summary(first).getAttribute("aria-expanded") !== "true") await summary(first).click();
-    await expect(failure(first)).toBeVisible();
-    const path = "/api/gateway/config/sources/gateway_mutable_override";
-    const native = required("BACKYARD_SYNC_NATIVE_URL");
-    const credential = await fetch(native + "/api/gateway/auth/local-credential");
-    assert(credential.ok);
-    const nativeHeaders = { "X-Local-Token": (await credential.json()).data.token };
-    const readSource = async () => {
-      const config = await fetch(native + path, { headers: nativeHeaders });
-      assert(config.ok);
-      return (await config.json()).data;
-    };
-    const writeSource = async (source, jsonc, idempotency_key) => {
-      const changed = await fetch(native + path, { method: "PUT", headers: { ...nativeHeaders, "Content-Type": "application/json" }, body: JSON.stringify({
-        gateway_id: owner.gatewayId, source_key: source.source_key, jsonc,
-        base_file_digest: source.file_digest, base_layer_revision: source.layer_revision, base_layer_digest: source.layer_digest,
-        expected_active_revision: source.active_revision, expected_active_digest: source.active_digest,
-        idempotency_key,
-      }) });
-      assert(changed.ok, changed.ok ? undefined : await changed.text());
-      assert.equal((await changed.json()).data.edit.state, "active");
-    };
-    const source = await readSource();
-    const jsonc = applyEdits(source.jsonc, modify(source.jsonc, ["settings", "gateway", "permissions", "federation"], {
-      default_effect: "allow", rules: [{ capability: "read", effect: "deny", principal_ref: required("BACKYARD_SYNC_ENTRY_PRINCIPAL") }],
-    }, { formattingOptions: { insertSpaces: true, tabSize: 2 } }));
-    const activeNoticeRequests = [...noticeWire.active[0].keys()].filter(request => request.path === root + "/status-notices/events");
-    assert(activeNoticeRequests.length, "撤权前必须已建立真实提醒订阅");
-    await writeSource(source, jsonc, "composer-notices-revoke-entry-read");
-    const read = await api(pages[0], root + "/status-notices/state", { method: "POST", body }, 403);
-    const write = await api(pages[0], root + "/status-notices/acknowledged", { method: "PUT", body }, 403);
-    // 选择观察和提示观察可任一先收到撤权。前者先到时客户端会主动释放同一逻辑订阅。
-    await expect.poll(() => activeNoticeRequests.every(request => noticeWire.ended[0].some(event =>
-      event.request === request && (event.status === 403 || event.type === "unsubscribe"))), { timeout: 20_000 }).toBe(true);
-    await expect(failure(first)).toHaveCount(0);
-    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toHaveCount(0);
-    await expect(second.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible();
-    await expect(summary(second)).toHaveText("提示 1");
-
-    result.phase = "composer-notices-restore-authorization";
-    await writeSource(await readSource(), source.jsonc, "composer-notices-restore-entry-read");
-    const availability = first.locator('[data-status-section="availability"]');
-    const retry = first.locator('[data-status-panel="availability"]').getByRole("button", { name: "重试同步" });
-    if (await availability.isVisible() && await availability.getAttribute("aria-expanded") === "false") await availability.click();
-    if (await retry.isVisible()) await retry.click();
-    await expect(first.getByText("notice-authorization-revoked 已完成", { exact: true })).toBeVisible({ timeout: 25_000 });
-    await expect(summary(first)).toHaveAttribute("aria-expanded", "false");
-    await expect(failure(first)).toBeHidden();
-    const restoredSummary = await summary(first).innerText();
-    if (restoredSummary !== "提示 1") {
-      await summary(first).click();
-      const panel = first.locator('[data-status-panel="system"]');
-      result.restoredNoticeDetails = { text: await panel.innerText(), accessibility: await panel.ariaSnapshot() };
-      await summary(first).click();
-    }
-    await expect(summary(first)).toHaveText("提示 1");
-    result.composerNotices = { confirmedRequestId: response.headers()["x-request-id"], archivedAndRestored: true,
-      revokedRead: read.status, revokedWrite: write.status, revokedObservation: true, survivingObservation: true,
-      observationSettlement: noticeWire.ended[0].filter(event => activeNoticeRequests.includes(event.request))
-        .map(({ type, status }) => ({ type, status })),
-      recoveredWithoutReopeningDetail: true };
+    result.composerNotices = { confirmedRequestId: response.headers()["x-request-id"], archivedAndRestored: true };
   }
   if (scope === "archive") {
     const pageSize = 24;

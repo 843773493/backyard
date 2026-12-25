@@ -289,11 +289,10 @@ async def test_ndjson_invalidation_interrupts_pending_write_and_releases_lease(
     upstream = _StreamingResponse()
     upstream.headers["content-type"] = "application/x-ndjson"
     lease = registry.acquire_route_reference(WORKSPACE_ID, streaming=True)
-    request = Request({"type": "http"})
     stream = ProxyStreamingResponse(
         _stream_proxy_response(cast(httpx.Response, upstream), lease,
                                lambda: registry.release_route_reference(lease, streaming=True)),
-        media_type="application/x-ndjson", invalidation=lambda: _stream_invalidation(request, lease, None),
+        media_type="application/x-ndjson", invalidation=lambda: _stream_invalidation(lease),
     )
     pending = asyncio.Event()
     messages = []
@@ -435,50 +434,6 @@ async def test_streaming_proxy_uses_dedicated_http_client() -> None:
     finally:
         await normal_client.aclose()
         await streaming_client.aclose()
-
-
-@pytest.mark.asyncio
-async def test_private_header_write_keeps_accepted_result_when_write_capability_is_revoked(
-    registry: GatewayWorkspaceRegistry,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    application = FastAPI()
-    revoked = False
-    calls: list[str] = []
-
-    async def handler(upstream: httpx.Request) -> httpx.Response:
-        nonlocal revoked
-        revoked = True
-        return httpx.Response(200, headers={"content-type": "application/json"}, content=b'{"reference":"secret_1"}')
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
-        application.state.registry = registry
-        application.state.http_client = http_client
-
-        def authorize(_request, _auth, capability: str) -> None:
-            calls.append(capability)
-            if capability == "configuration_write" and revoked:
-                raise HTTPException(status_code=403, detail="configuration_write 已撤销")
-
-        monkeypatch.setattr(workspace_proxy_module, "require_federation_capability", authorize)
-        request = Request({
-            "type": "http",
-            "method": "POST",
-            "path": "/api/v1/mcp/private-headers",
-            "query_string": b"",
-            "headers": [(b"x-backyard-workspace-id", WORKSPACE_ID.encode())],
-            "app": application,
-        })
-        request.state.request_id = "req_private_header"
-        response = await _proxy_workspace_request("mcp/private-headers", request,
-            auth=GatewayAuthContext(kind="local"), include_credentials=False, request_body=b"{}")
-
-    assert response.status_code == 200
-    assert response.body == b'{"reference":"secret_1"}'
-    assert calls == [
-        "configuration_read", "configuration_write", "configuration_read", "configuration_write",
-        "configuration_read",
-    ]
 
 
 @pytest.mark.asyncio
@@ -907,7 +862,7 @@ async def test_configuration_proxy_rejects_truncated_record_without_disclosure(
     response = httpx.Response(200, headers={"content-type": "application/x-ndjson"},
                               content=b'{"type":"event","data":{"secret":"unfinished')
     terminal, = [chunk async for chunk in _stream_proxy_response(
-        response, registry.route_lease(WORKSPACE_ID), can_disclose=lambda: True,
+        response, registry.route_lease(WORKSPACE_ID),
     )]
     assert json.loads(terminal)["data"]["status"] == 422
     assert "未完成 JSON" in terminal.decode()

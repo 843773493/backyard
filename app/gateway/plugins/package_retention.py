@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import defaultdict
-from collections.abc import Callable
 
 import httpx
 from portalocker.exceptions import LockException
@@ -87,10 +86,9 @@ class BundledPackageRetention:
         return [*references.get(key, ()), *self._service_plugins.references(*key),
                 *self._skill_source_owner.read_references(*key)]
 
-    async def uninstall(self, package_id: str, version: str, *, authorize: Callable[[], None]) -> None:
+    async def uninstall(self, package_id: str, version: str) -> None:
         owner = self._service_plugins
         async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
-            authorize()
             package = await asyncio.to_thread(owner.packages.installed_metadata, package_id, version)
             references = self._configuration_references()
             if _has_workspace_scope(package):
@@ -99,7 +97,6 @@ class BundledPackageRetention:
                 ])
                 for key, reasons in workspace_references.items():
                     references[key].extend(reasons)
-            authorize()
             await run_sync_shielded(owner.packages.uninstall, package_id, version,
                 references=self._package_references(package, references))
             owner.release_uninstalled(package_id, version)
@@ -128,14 +125,12 @@ class BundledPackageRetention:
         return any(reason.startswith(("references-unavailable:", "remove-failed:")) for reason in entry.reasons)
 
     async def collect(self, *, confirmed: list[PluginCleanupVersion] | None = None,
-                      automatic: bool = False, authorize: Callable[[], None] | None = None) -> list[PluginCleanupEntry]:
+                      automatic: bool = False) -> list[PluginCleanupEntry]:
         if not self._current:
             return []
         owner = self._service_plugins
         selected = None if confirmed is None else {(item.package_id, item.package_version) for item in confirmed}
         async with self._gateway_config_reload.mutation_guard(), self._registry.backend_topology_lock:
-            if authorize:
-                authorize()
             packages = [pkg for pkg in await asyncio.to_thread(owner.packages.inventory)
                         if pkg.manifest.package_id in self._current]
             installed = {_key(pkg) for pkg in packages}
@@ -173,8 +168,6 @@ class BundledPackageRetention:
                         references[key].extend(reasons)
             result: list[PluginCleanupEntry] = []
             for pkg in candidates if automatic else packages:
-                if authorize:
-                    authorize()
                 package_id, version = _key(pkg)
                 if selected is not None and _key(pkg) not in selected:
                     continue
@@ -193,8 +186,6 @@ class BundledPackageRetention:
                             if reasons:
                                 outcome = "retained"
                             else:
-                                if authorize:
-                                    authorize()
                                 await run_sync_shielded(owner.packages.uninstall, package_id, version,
                                     bundled_at_ns=pkg.bundled_at_ns)
                                 owner.release_uninstalled(package_id, version)

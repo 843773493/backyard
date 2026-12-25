@@ -494,7 +494,7 @@ def test_install_accepts_typed_plugin_contributions(
         (lambda manifest: manifest["plugins"][0]["contributes"].update({
             "commands": [{"id": "browser.open", "title": "Open", "handler": "open", "arguments_schema": {}, "result_schema": {},
                           "required_capabilities": ["unknown_permission"]}],
-        }) or manifest["plugins"][0]["requires"].append({"extension_point": "commands", "version": 1}), "未知业务权限"),
+        }) or manifest["plugins"][0]["requires"].append({"extension_point": "commands", "version": 1}), "Extra inputs are not permitted"),
     ],
 )
 def test_install_rejects_invalid_contribution_contracts(

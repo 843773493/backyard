@@ -453,8 +453,6 @@ class WorkspaceUploadReceiver:
             raise WorkspaceFileOperationConflictError("文件发布核验要求 Gateway 的本机控制地址")
         params = {"workspace_id": self.owner.workspace_id, "gateway_id": transfer["publication_gateway"],
                   "peer_gateway_id": actor.removeprefix("federation:")}
-        if "source_reference" in transfer:
-            params["require_source_read"] = "true"
         request_id = transfer["publication_request_id"]
         try:
             with httpx.Client(trust_env=False, timeout=5) as client:

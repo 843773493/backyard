@@ -14,12 +14,9 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
 from app.domain.file_transfer import UPLOAD_LONG_REQUEST_SECONDS
 from app.gateway.auth import (
-    GatewayAuthContext,
-    require_federation_capability,
     verify_gateway_token,
 )
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.policy import Capability
 from app.gateway.proxy_upstream import UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.routes._shared import get_registry
@@ -38,8 +35,6 @@ RECEIVER_HEADERS = {COPY_PARTY_URL_HEADER, COPY_PARTY_PASSWORD_HEADER}
 
 @dataclass(frozen=True, slots=True)
 class FileTransferProxyPolicy:
-    capabilities: tuple[Capability, ...]
-    stream_request_capability: Capability | None
     streaming_client: bool
     timeout_seconds: float
     receiver: Literal["ensure", "running"] | None
@@ -72,11 +67,6 @@ def file_transfer_policy(request: Request, segments: list[str]) -> FileTransferP
     if segments[:3] != ["workspace", "files", "transfers"]:
         return None
     operation = segments[3:]
-    capabilities: list[Capability] = ["read" if request.method == "GET" else "file_write"]
-    if operation == ["attachments", "from-file"]:
-        capabilities.append("read")
-    if "x-backyard-attachment-result-key" in request.headers:
-        capabilities.append("file_write")
     receiver: Literal["ensure", "running"] | None = None
     chunk = complete = False
     if request.method == "POST":
@@ -89,8 +79,6 @@ def file_transfer_policy(request: Request, segments: list[str]) -> FileTransferP
                 receiver = "running"
     streaming = chunk or complete
     return FileTransferProxyPolicy(
-        capabilities=tuple(dict.fromkeys(capabilities)),
-        stream_request_capability="file_write" if chunk else None,
         streaming_client=streaming,
         timeout_seconds=UPLOAD_LONG_REQUEST_SECONDS if streaming else UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
         receiver=receiver,
@@ -101,7 +89,6 @@ def file_transfer_policy(request: Request, segments: list[str]) -> FileTransferP
             dependencies=[Depends(verify_gateway_token), Depends(verify_local_control_request)])
 def authorize_file_transfer_publication(
     request: Request, workspace_id: CanonicalWorkspaceId, gateway_id: str, peer_gateway_id: str,
-    require_source_read: bool = False,
 ) -> Response:
     registry = get_registry(request)
     if registry.gateway_id != gateway_id:
@@ -113,10 +100,6 @@ def authorize_file_transfer_publication(
     if target.connection_kind != "local":
         raise HTTPException(403, "文件发布只能由目标工作区核验")
     credentials = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json")
-    if not any(value.peer_gateway_id == peer_gateway_id for value in credentials.list_valid()):
+    if not any(value.issued_via_ssh_pairing and value.peer_gateway_id == peer_gateway_id for value in credentials.list_valid()):
         raise HTTPException(403, "文件上传主体的联邦凭据已撤销或过期")
-    actor = GatewayAuthContext(kind="federation", peer_gateway_id=peer_gateway_id)
-    require_federation_capability(request, actor, "file_write")
-    if require_source_read:
-        require_federation_capability(request, actor, "read")
     return Response(status_code=204)

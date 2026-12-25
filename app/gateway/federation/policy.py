@@ -1,234 +1,71 @@
-"""``permissions.federation`` 的原子热发布策略快照。
-
-内置默认值为 ``default_effect="allow"``、``rules=[]``、
-``hardening_enabled=false``：已认证且登记在同一 hub 拓扑的主体默认可使用全部
-核心 discovery/send/read/wait/reply/transit，不要求预先配置 allowlist。
-
-策略只影响每个实际操作与披露点的鉴权结果，不进入模型上下文、ToolSet、
-canonical item 或 sealed assembly；因此权限更新不改变已提交 wire prefix，
-也不重启既有 channel。候选规范化失败时明确报错且不部分生效。
-"""
+"""通过本机访问第三台 Gateway 的显式授权快照。"""
 
 from __future__ import annotations
 
-import asyncio
-import hashlib
-import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
-
-Capability = Literal["discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write", "thread_activity", "thread_start_or_steer_turn", "managed_workspace_admin", "configuration_read", "configuration_write", "service_plugin_installation_manage", "service_plugin_runtime_manage"]
-Effect = Literal["allow", "deny"]
-
-CORE_CAPABILITIES: tuple[Capability, ...] = (
-    "discovery",
-    "send",
-    "read",
-    "wait",
-    "reply",
-    "transit",
-    "fork_source",
-    "fork_target",
-    "file_write",
-    "thread_activity",
-    "thread_start_or_steer_turn",
-)
-
-ADMINISTRATIVE_CAPABILITIES: tuple[Capability, ...] = (
-    "managed_workspace_admin", "configuration_read", "configuration_write",
-    "service_plugin_installation_manage", "service_plugin_runtime_manage",
-)
-CAPABILITIES: tuple[Capability, ...] = (*CORE_CAPABILITIES, *ADMINISTRATIVE_CAPABILITIES)
-FEDERATION_DENIED_PREFIX = "目标 Gateway 未授权 "
+from typing import Literal, cast
 
 
 @dataclass(frozen=True, slots=True)
-class FederationPolicyRule:
-    """一条显式限制规则：命中即按 ``effect`` 处置。"""
-
-    capability: Capability
-    effect: Effect
+class TransitRule:
+    effect: Literal["allow", "deny"]
     origin_gateway_id: str | None = None
     principal_ref: str | None = None
-
-    def matches(
-        self,
-        *,
-        capability: Capability,
-        origin_gateway_id: str,
-        principal_ref: str,
-    ) -> bool:
-        if self.capability != capability:
-            return False
-        if self.origin_gateway_id is not None and (
-            self.origin_gateway_id != origin_gateway_id
-        ):
-            return False
-        return not (
-            self.principal_ref is not None and self.principal_ref != principal_ref
-        )
-
-    def to_payload(self) -> dict[str, object]:
-        return {
-            "capability": self.capability,
-            "effect": self.effect,
-            "origin_gateway_id": self.origin_gateway_id,
-            "principal_ref": self.principal_ref,
-        }
 
 
 @dataclass(frozen=True, slots=True)
 class FederationPolicySnapshot:
-    """不可变策略快照：``revision``/``content_hash`` 是审计与诊断身份。"""
-
     revision: int
-    default_effect: Effect
-    rules: tuple[FederationPolicyRule, ...]
-    hardening_enabled: bool
-    content_hash: str
+    rules: tuple[TransitRule, ...]
 
-    def evaluate(
-        self,
-        *,
-        capability: Capability,
-        origin_gateway_id: str,
-        principal_ref: str,
-        require_explicit: bool = False,
-        issued_via_ssh_pairing: bool = False,
-    ) -> bool:
-        """返回该实际操作/披露点是否获准；规则命中优先于默认值。"""
-
-        explicit = require_explicit or capability in ADMINISTRATIVE_CAPABILITIES
-        effect = "deny" if explicit else self.default_effect
-        if issued_via_ssh_pairing and capability == "managed_workspace_admin" and not require_explicit:
-            effect = "allow"
+    def allows_transit(self, *, origin_gateway_id: str, principal_ref: str) -> bool:
+        allowed = False
         for rule in self.rules:
-            # 管理能力只接受精确认证主体的显式 allow；通配 allow 不授予它。
-            if rule.matches(
-                capability=capability,
-                origin_gateway_id=origin_gateway_id,
-                principal_ref=principal_ref,
-            ) and (not explicit or rule.effect == "deny" or rule.principal_ref == principal_ref):
-                effect = rule.effect
-        return effect == "allow"
+            if rule.origin_gateway_id not in (None, origin_gateway_id):
+                continue
+            if rule.principal_ref not in (None, principal_ref):
+                continue
+            if rule.effect == "deny":
+                allowed = False
+            elif rule.principal_ref == principal_ref:
+                allowed = True
+        return allowed
 
 
-def _normalize_rule(raw: Mapping[str, object]) -> FederationPolicyRule:
-    capability = raw.get("capability")
-    if capability not in CAPABILITIES:
-        raise ValueError(f"federation 规则 capability 非法: {capability!r}")
-    effect = raw.get("effect", "deny")
-    if effect not in ("allow", "deny"):
-        raise ValueError(f"federation 规则 effect 非法: {effect!r}")
-    origin = raw.get("origin_gateway_id")
-    principal = raw.get("principal_ref")
-    for name, value in (("origin_gateway_id", origin), ("principal_ref", principal)):
-        if value is not None and (not isinstance(value, str) or not value.strip()):
-            raise ValueError(f"federation 规则 {name} 必须是非空字符串或 null")
-    return FederationPolicyRule(
-        capability=capability,
-        effect=effect,
-        origin_gateway_id=origin,
-        principal_ref=principal,
-    )
-
-
-def _canonical_bytes(value: object) -> bytes:
-    """确定性序列化：键排序、无空白，供 content hash 使用。"""
-
-    return json.dumps(
-        value, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    ).encode("utf-8")
-
-
-def normalize_policy(
-    raw: Mapping[str, object] | None,
-) -> FederationPolicySnapshot:
-    """把候选配置规范化为不可变快照；任何非法项都响亮拒绝且不部分生效。"""
-
+def normalize_policy(raw: Mapping[str, object] | None, *, revision: int = 0) -> FederationPolicySnapshot:
     payload = dict(raw or {})
-    default_effect = payload.get("default_effect", "allow")
-    if default_effect not in ("allow", "deny"):
-        raise ValueError(f"permissions.federation.default_effect 非法: {default_effect!r}")
-    hardening = payload.get("hardening_enabled", False)
-    if not isinstance(hardening, bool):
-        raise TypeError("permissions.federation.hardening_enabled 必须是布尔值")
+    if payload.keys() - {"rules"}:
+        raise ValueError("permissions.federation 仅支持第三台 Gateway 的中继规则")
     raw_rules = payload.get("rules", [])
-    if not isinstance(raw_rules, Iterable) or isinstance(raw_rules, (str, bytes)):
+    if not isinstance(raw_rules, list):
         raise TypeError("permissions.federation.rules 必须是数组")
-    rules: list[FederationPolicyRule] = []
+    rules: list[TransitRule] = []
     for item in raw_rules:
-        if not isinstance(item, Mapping):
-            raise TypeError("permissions.federation.rules 元素必须是对象")
-        rules.append(_normalize_rule(item))
-    canonical = _canonical_bytes(
-        {
-            "default_effect": default_effect,
-            "rules": [rule.to_payload() for rule in rules],
-            "hardening_enabled": hardening,
-        }
-    )
-    return FederationPolicySnapshot(
-        revision=0,
-        default_effect=default_effect,
-        rules=tuple(rules),
-        hardening_enabled=hardening,
-        content_hash=hashlib.sha256(canonical).hexdigest(),
-    )
+        if not isinstance(item, Mapping) or item.get("capability") != "transit":
+            raise ValueError("permissions.federation.rules 只允许 transit")
+        effect = item.get("effect", "deny")
+        if effect not in ("allow", "deny"):
+            raise ValueError(f"联邦中继 effect 非法: {effect!r}")
+        origin = item.get("origin_gateway_id")
+        principal = item.get("principal_ref")
+        for name, value in (("origin_gateway_id", origin), ("principal_ref", principal)):
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"联邦中继 {name} 必须是非空字符串或 null")
+        rules.append(TransitRule(effect, cast(str | None, origin), cast(str | None, principal)))
+    return FederationPolicySnapshot(revision, tuple(rules))
 
 
 class FederationPolicyStore:
-    """持有当前策略快照并按原子热发布推进 revision。
-
-    已有 channel 不重启；每个实际操作/披露点都读取最新 revision，所以撤权
-    立即阻止尚未 durable acceptance 的操作，恢复后的下一次实际调用立即生效。
-    """
+    """Gateway 按配置提交原子替换中继策略。"""
 
     def __init__(self, *, initial: Mapping[str, object] | None = None) -> None:
         self._snapshot = normalize_policy(initial)
-        self._changed = asyncio.Event()
-
-    @property
-    def changed(self) -> asyncio.Event:
-        """取得当前快照的失效信号；发布与换代之间没有 await。"""
-        return self._changed
 
     @property
     def snapshot(self) -> FederationPolicySnapshot:
         return self._snapshot
 
     def publish(self, raw: Mapping[str, object]) -> FederationPolicySnapshot:
-        """规范化候选并原子替换；失败时保留原快照，不做部分生效。"""
-
-        candidate = normalize_policy(raw)
-        self._snapshot = FederationPolicySnapshot(
-            revision=self._snapshot.revision + 1,
-            default_effect=candidate.default_effect,
-            rules=candidate.rules,
-            hardening_enabled=candidate.hardening_enabled,
-            content_hash=candidate.content_hash,
-        )
-        previous, self._changed = self._changed, asyncio.Event()
-        previous.set()
+        self._snapshot = normalize_policy(raw, revision=self._snapshot.revision + 1)
         return self._snapshot
-
-
-def default_policy_payload() -> dict[str, object]:
-    return {
-        "default_effect": "allow",
-        "rules": [],
-        "hardening_enabled": False,
-    }
-
-
-__all__ = [
-    "CORE_CAPABILITIES",
-    "Capability",
-    "Effect",
-    "FederationPolicyRule",
-    "FederationPolicySnapshot",
-    "FederationPolicyStore",
-    "default_policy_payload",
-    "normalize_policy",
-]

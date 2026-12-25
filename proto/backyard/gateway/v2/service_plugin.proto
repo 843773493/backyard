@@ -54,7 +54,7 @@ message PluginCommandContribution {
   string handler = 4;
   google.protobuf.Struct arguments_schema = 5;
   google.protobuf.Struct result_schema = 6;
-  repeated string required_capabilities = 7;
+  reserved 7;
   optional string enablement = 8;
 }
 

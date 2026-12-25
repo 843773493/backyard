@@ -6,11 +6,9 @@ import asyncio
 import json
 
 import commentjson
-import httpx
 
 from app.core.backend_identity import read_backend_id
 from app.gateway.credentials import FederationCredential
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.integration.test_shared_managed_backend_lifecycle import (
     SharedBackendCase,
     _join_group,
@@ -77,35 +75,6 @@ async def test_installation_identity_survives_group_changes_and_gateway_restart(
     blocked = await case.data("POST", restart_path)
     assert blocked["status"] == "blocked" and blocked["blockers"][0]["kind"] == "backend_group"
     assert await case.data("GET", config_status_path) == pending
-
-    gateway_config = case.backyard_home / "config/gateway.jsonc"
-    gateway_document = commentjson.loads(gateway_config.read_text(encoding="utf-8"))
-    permissions = gateway_document["settings"]["gateway"].setdefault("permissions", {})
-    permissions["federation"] = {"rules": [
-        {"capability": capability, "effect": effect,
-         "principal_ref": principal_ref_for_gateway(root_binding_peer_credential.peer_gateway_id)}
-        for capability, effect in (("managed_workspace_admin", "allow"), ("configuration_write", "deny"))
-    ]}
-    gateway_status_path = "/api/gateway/config/reload-status"
-    gateway_revision = (await case.data("GET", gateway_status_path))["active_revision"]
-    gateway_config.write_text(json.dumps(gateway_document, ensure_ascii=False), encoding="utf-8")
-    async with asyncio.timeout(15):
-        while True:
-            status = await case.data("GET", gateway_status_path)
-            assert status["last_error"] is None, status
-            if status["active_revision"] != gateway_revision:
-                break
-            await asyncio.sleep(0.1)
-    request_id = "installation-identity-denied-configuration-write"
-    async with httpx.AsyncClient(base_url=case.client.base_url, timeout=30, trust_env=False) as peer:
-        denied = await peer.post(restart_path, json=group, headers={
-            "X-Backyard-Federation-Token": root_binding_peer_credential.token, "X-Request-ID": request_id,
-        })
-    assert denied.status_code == 403, denied.text
-    assert denied.headers["X-Request-ID"] == request_id
-    assert "configuration_write" in denied.json()["detail"]
-    assert await case.data("GET", config_status_path) == pending
-    assert (await health(secondary))["process_id"] == joined_health[1]["process_id"]
 
     restarted = await case.data("POST", restart_path, json=group)
     assert restarted["status"] == "restarted", restarted

@@ -20,7 +20,6 @@ import httpx
 import psutil
 
 from app.core.resource_uri import parse_resource_uri
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from app.schemas.gateway.config import GatewayConfigSourceDocumentDTO
 from app.schemas.gateway.plugin_commands import PluginCommandSnapshotDTO
@@ -38,7 +37,6 @@ from tests.support.plugin_package import native_plugin_target
 from tests.support.service_plugin_stream_probe import STREAM_PLUGIN_SOURCE
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
-    read_http_observations,
 )
 
 
@@ -76,8 +74,7 @@ def _plugin_archive(version: str, *, target: dict[str, object] | None = None) ->
                     "arguments_schema": {"type": "object", "additionalProperties": False,
                         "properties": {"wait": {"type": "boolean"}, "parallel": {"type": "boolean"}}},
                     "result_schema": {"type": "object", "required": ["version", "pid", "count"],
-                        "properties": {"version": {"type": "string"}, "pid": {"type": "integer"}, "count": {"type": "integer"}}},
-                    "required_capabilities": ["read"]}],
+                        "properties": {"version": {"type": "string"}, "pid": {"type": "integer"}, "count": {"type": "integer"}}}}],
             },
         }],
     }
@@ -233,30 +230,6 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         assert installed.status == expected_status, installed
         return installed
 
-    def publish_policy(capabilities: list[str] | None) -> None:
-        principal = principal_ref_for_gateway(gateway_a)
-        rules = [] if capabilities is None else [
-            {"capability": capability, "effect": "allow", "principal_ref": principal}
-            for capability in capabilities
-        ]
-
-        def update(document: dict[str, object]) -> None:
-            permissions = document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-            assert isinstance(permissions, dict)
-            permissions["federation"] = {"default_effect": "deny", "rules": rules}
-
-        before = client_b.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-        previous_revision = before["revision"]
-        edit = edit_gateway_b(update)
-        assert edit.edit is not None and edit.edit.state == "active", edit
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            current = client_b.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-            if current["revision"] != previous_revision and current["healthy"] is True:
-                return
-            time.sleep(0.1)
-        raise AssertionError("Gateway B watcher 未发布 federation policy")
-
     def command_publication(*, relay: bool) -> dict:
         snapshot = PluginCommandSnapshotDTO.model_validate(exchange(client_a if relay else client_b,
             "/api/gateway/service-plugins/commands/publications", {"gateway_id": gateway_b},
@@ -323,15 +296,6 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         }).raise_for_status().json()["data"]
         assert source_edit["edit"]["state"] == "active", source_edit
 
-        # 安装资格默认拒绝；B 不应收到未经授权的 Relay 请求。
-        publish_policy(None)
-        exchange(client_a, "/api/gateway/service-plugins/inventory", target,
-                 "relay-inventory-denied", expected_status=403)
-        denied, = read_http_observations(network.observation_paths["gateway-b"], "relay-inventory-denied")
-        assert denied["status"] == 403
-
-        publish_policy(["service_plugin_installation_manage", "configuration_read",
-                        "service_plugin_runtime_manage", "configuration_write", "send", "read"])
         source = PluginSourceCatalogDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/source-catalog",
             {**target, "source_id": "relay-proof"}, "relay-source-catalog"))
         assert source.source_id == "relay-proof" and source.gateway_id == gateway_b
@@ -456,73 +420,14 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             assert called.status_code == 200 and called.content == payload
             assert called.headers["X-Request-ID"] == f"incompatible-{version}-old-call"
 
-        # 业务调用不需要安装／启停权限；同一条贡献流在业务撤权时结束。
-        publish_policy(["read", "send"])
-        business_command = command_publication(relay=True)
-        # revision 跟随当前配置；权限变更不改变绑定、实例或实际 handler 资格。
-        assert business_command == {**original_command, "revision": business_command["revision"]}
-        assert business_command["revision"] != original_command["revision"]
-        assert call_command(original_command, "relay-command-business-only")["count"] == 3
-        exchange(client_a, "/api/gateway/service-plugins/inventory", target,
-                 "command-business-no-install", expected_status=403)
         with client_a.stream("POST", "/api/gateway/service-plugins/commands/events", json=target,
-                            headers={**headers, "X-Request-ID": "relay-command-events"}, timeout=15) as stream:
+                             headers={**headers, "X-Request-ID": "relay-command-events"}, timeout=15) as stream:
             stream.raise_for_status()
             assert stream.headers["X-Request-ID"] == "relay-command-events"
-            lines = stream.iter_lines()
-            snapshot = json.loads(next(lines))
+            snapshot = json.loads(next(stream.iter_lines()))
             assert snapshot["event"] == "snapshot"
-            assert snapshot["data"]["publications"] == [business_command]
-            active_call = {**command_payload(original_command, "relay-command-in-flight"), "arguments": {"wait": True}}
-            with client_a.stream("POST", "/api/gateway/service-plugins/commands/call", json=active_call,
-                                 headers={**headers, "X-Request-ID": "relay-command-in-flight"}, timeout=15) as executing:
-                executing.raise_for_status()
-                assert executing.headers["X-Request-ID"] == "relay-command-in-flight"
-                command_lines = executing.iter_lines()
-                partial = [json.loads(next(command_lines)) for _ in range(2)]
-                assert [event["kind"] for event in partial] == ["started", "progress"]
-                assert all(event["call_id"] == event["request_id"] == "relay-command-in-flight" for event in partial)
-                assert partial[-1]["message"] == "relay-command-in-flight"
-                assert call_command(original_command, "native-command-concurrent", relay=False)["count"] == 5
-                publish_policy(["service_plugin_installation_manage", "configuration_read",
-                                "service_plugin_runtime_manage", "configuration_write"])
-                received, transport_error = [], None
-                try:
-                    received = list(command_lines)
-                except httpx.RemoteProtocolError as error:
-                    # 已发响应头的业务通道可中断分块传输；消费者按缺终态报告结果未知。
-                    transport_error = str(error)
-                assert received == [], "执行通道撤权后不能伪造成功或重放"
-                evidence.append({"command": "relay-command-in-flight", "events": partial,
-                                 "transport_error": transport_error, "result_unknown": True})
-            assert list(lines) == [], "撤权后原命令贡献订阅必须结清"
-        denied_command = client_a.post("/api/gateway/service-plugins/commands/call",
-            json=command_payload(original_command, "relay-command-revoked"),
-            headers={**headers, "X-Request-ID": "relay-command-revoked"})
-        assert denied_command.status_code == 403, denied_command.text
-        assert denied_command.headers["X-Request-ID"] == denied_command.json()["request_id"] == "relay-command-revoked"
-        assert call_command(original_command, "native-command-after-revoke", relay=False)["count"] == 6
-        revoked = client_a.post(service, headers={
-            **headers, "X-Request-ID": "relay-plugin-call-revoked",
-        }, content=gzip.compress(payload))
-        assert revoked.status_code == 403, revoked.text
-        assert revoked.headers["X-Request-ID"] == revoked.json()["request_id"] == "relay-plugin-call-revoked"
-        assert "send" in revoked.text
-        denied_skill = skill_request(relay=True, uri=original_uri, expected_status=409)
-        assert denied_skill["detail"]["code"] == "authorization-revoked", denied_skill
-        assert denied_skill["detail"]["detail"]["capability"] == "read"
-        assert skill_request(relay=False, uri=original_uri)["content"] == first_entry["content"]
-        native_status = PluginRuntimeStatusDTO.model_validate(client_b.post(
-            "/api/gateway/service-plugins/status", json=target).raise_for_status().json()["data"])
-        retained, = [plugin for plugin in native_status.plugins if plugin.binding.package_id == "relay.management.probe"]
-        assert retained.state == "ready" and retained.instance is not None
-        assert retained.instance.instance_id == instance_id
-        inventory_a = PluginInventoryResultDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/inventory",
-                       {"gateway_id": gateway_a}, "relay-inventory-a-after-revoke", remote=False))
-        assert all(package.manifest.package_id != "relay.management.probe" for package in inventory_a.packages)
+            assert snapshot["data"]["publications"] == [command_publication(relay=True)]
 
-        publish_policy(["service_plugin_installation_manage", "configuration_read",
-                        "service_plugin_runtime_manage", "configuration_write", "send", "read"])
         active_call = {**command_payload(original_command, "relay-command-cancelled"), "arguments": {"wait": True}}
         call_path = "/api/gateway/service-plugins/commands/call"
         cancel_path = "/api/gateway/service-plugins/commands/cancel"
@@ -549,7 +454,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
             events.extend(json.loads(line) for line in command_lines)
             assert [event["kind"] for event in events] == ["started", "progress", "cancelled"]
             assert all(event["request_id"] == active_call["call_id"] for event in events)
-            assert call_command(original_command, "native-command-after-cancel", relay=False)["count"] == 8
+            assert call_command(original_command, "native-command-after-cancel", relay=False)["count"] == 4
         install(artifacts["1.1.0"], source.catalog_revision)
         after_install = PluginRuntimeStatusDTO.model_validate(exchange(client_a, "/api/gateway/service-plugins/status", target, "relay-update-keeps-instance"))
         current, = [item for item in after_install.plugins if item.binding.package_id == "relay.management.probe"]
@@ -665,7 +570,7 @@ def test_plugin_management_and_call_relay_to_original_gateway(
         (network.context.artifacts_dir / "plugin-management-relay.json").write_text(
             json.dumps({"gateway_ids": [gateway_a, gateway_b], "instance_id": instance_id,
                         "replacement_id": replacement_id, "exited_pids": [original_pid, replacement_pid],
-                        "revoked_status": revoked.status_code, "skill_timings": skill_timings,
+                        "skill_timings": skill_timings,
                         "command_read_performance": command_read_performance,
                         "skill_versions": [first_entry, second_entry], "evidence": evidence},
                        ensure_ascii=False, indent=2), encoding="utf-8",

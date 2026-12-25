@@ -511,7 +511,7 @@ def remote_gateway_clients(
 
 
 @pytest.mark.parametrize("runtime", ["python", "node"])
-def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
+def test_real_ssh_remote_plugin_install_update_switch_unbind_and_reconnect(
     remote_gateway_clients: tuple[httpx.Client, httpx.Client, TestRunContext, str, str, str, int, _RemoteDistribution],
     runtime: Literal["python", "node"],
 ) -> None:
@@ -579,21 +579,6 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         edit = _JSON_OBJECT_ADAPTER.validate_python(result["edit"])
         assert edit["state"] == "active", result
         return result
-
-    def publish_policy(capabilities: set[str]) -> None:
-        from app.gateway.federation.ports import principal_ref_for_gateway
-
-        def update(document: dict[str, JsonValue]) -> None:
-            permissions = _JSON_OBJECT_ADAPTER.validate_python(document.get("permissions", {}))
-            permissions["federation"] = {
-                "default_effect": "deny",
-                "rules": [{
-                    "capability": capability, "effect": "allow",
-                    "principal_ref": principal_ref_for_gateway(gateway_a),
-                } for capability in sorted(capabilities)],
-            }
-            document["permissions"] = permissions
-        edit_b(update)
 
     def install(artifact: PluginSourceArtifact, *, expected_status: str = "succeeded") -> PluginInstallOperationDTO:
         operation_id = f"remote-ssh-install-{uuid4().hex}"
@@ -741,10 +726,6 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
         assert projected["workspace_id"]
 
-        publish_policy({
-            "service_plugin_installation_manage", "service_plugin_runtime_manage",
-            "configuration_read", "configuration_write", "send", "read",
-        })
         def configure_source(document: dict[str, JsonValue]) -> None:
             plugins = _JSON_OBJECT_ADAPTER.validate_python(document.get("plugins", {}))
             plugins["sources"] = {"entries": [{
@@ -773,35 +754,6 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
         relayed_call = echo(client_a, remote=True, instance_id=instance_id, version="1.0.0")
         assert direct_call["process_id"] == relayed_call["process_id"] == original_pid
         assert not any(has_package(item) for item in installation_inventory(client_a, False))
-
-        capabilities = {
-            "service_plugin_installation_manage", "service_plugin_runtime_manage",
-            "configuration_read", "configuration_write", "send", "read",
-        }
-        publish_policy(capabilities - {"send"})
-        denied = relay("GET", f"/api/gateway/service-plugins/{_PACKAGE_ID}/{_PLUGIN_ID}/instances/"
-                       f"{instance_id}/services/echo/?package_version=1.0.0", expected_status=403)
-        assert denied.status_code == 403
-        assert echo(client_b, remote=False, instance_id=instance_id, version="1.0.0")["instance_id"] == instance_id
-        publish_policy(capabilities)
-
-        # 撤销 send 后，已建立的业务流结束。
-        stream_started = threading.Event()
-        revoked_business_stream_closed = False
-        with ThreadPoolExecutor(max_workers=1) as executor:
-            stream_request_id = f"remote-plugin-revoked-stream-{len(evidence)}"
-            stream = executor.submit(open_relay_stream, instance_id, stream_request_id, stream_started)
-            assert stream_started.wait(timeout=15), "Relay 业务流未收到首帧"
-            publish_policy(capabilities - {"send"})
-            deadline = time.monotonic() + 10
-            while not stream.done() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert stream.done(), "撤销 send 后旧 Relay 业务流仍未关闭"
-            revoked_lines = stream.result(timeout=1)
-            assert any(json.loads(line).get("request_id") == stream_request_id
-                       for line in revoked_lines if line.startswith("{"))
-            revoked_business_stream_closed = True
-            publish_policy(capabilities)
 
         # 重建同一连接时，旧业务流和管理订阅都必须随原连接代次终止；
         # 原在途请求不能透明切到新隧道，后续请求再解析新路由。
@@ -919,8 +871,6 @@ def test_real_ssh_remote_plugin_install_update_switch_unbind_and_revoke(
             "direct_and_relay_same_instance": True,
             "request_ids_preserved": True,
             "gateway_a_installation_empty": True,
-            "revoked_request_status": denied.status_code,
-            "revoked_business_stream_closed": revoked_business_stream_closed,
             "retired_business_stream_closed": retired_business_stream_closed,
             "retired_management_stream_closed": retired_management_stream_closed,
             "new_route_served_after_reconnect": new_route_served_after_reconnect,

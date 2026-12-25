@@ -53,7 +53,7 @@
 
 ## 6. 接通工作区发现与跨端记忆操作
 
-- [x] 6.1 为内置记忆助手装配现有 `discover_workspaces` 和 `search_resources`，同步工具说明及发行 Skill。沿 Quick Access 范围和精确 Thread URI 衔接现有历史读取。用真实 Agent 从当前 Thread 找到不同工作区中的同名会话，验证标题和正文搜索、缺省范围及显式范围、同目标多连接仍沿原选择、无需用户提供 ID 或创建目标 Thread。跨 Gateway 原 `read` 撤销后验证正文读取仍返回 403。
+- [x] 6.1 为内置记忆助手装配现有 `discover_workspaces` 和 `search_resources`，同步工具说明及发行 Skill。沿 Quick Access 范围和精确 Thread URI 衔接现有历史读取。用真实 Agent 从当前 Thread 找到不同工作区中的同名会话，验证标题和正文搜索、缺省范围及显式范围、同目标多连接仍沿原选择、无需用户提供 ID 或创建目标 Thread。当时的撤权验收沿旧准入机制。当前准入见[连接级授权](../unify-gateway-connection-authorization/specs/remote-gateway-federation/spec.md)。
   - 双 Workspace 验证默认与显式搜索范围。三端 Gateway 验证同名远端 Thread、正文命中、同一远端经两条连接导入后沿所选连接选读，以及撤销原 `read` 后拒绝读正文（`run-ad13130c5b1c`）。
 - [x] 6.2 经入口 Gateway 和目标 Gateway 接通 `read_memory`、`manage_memory` 到目标 Workspace。复用连接认证、发起端工具策略及写入确认，确认包含实际目标和受众。验证同 Gateway 多工作区、跨 Gateway 多 Home，覆盖共用后端、默认目标、两种受众及查询、创建、修改、撤回。用真实请求验证断线后按原操作身份核验、并发同身份重试只产生一个提交、同身份异输入返回冲突、显式连接失效不改投。回执和变更必须在目标事务一起提交。
   - 共用 Backend 的双挂载验证目标 Workspace 与目标 Home 受众。三端验收核对原审批、并发重试、异输入冲突、源 Home 隔离、更正及撤回。在入库后且回执发出前硬停目标 Backend，真实 Agent 收到未知结果，目标重启后沿原路由核验，目标视图只含一次提交。移除原连接后，即使同一目标仍有可用连接，Agent 也保留未知结果并继续绑定原操作（`run-1fe5d1f2a5fe`）。真实 v1 SQLite 验证只读预检、原备份内容、v2 升级及重入。

@@ -29,9 +29,7 @@ from app.gateway.server.workspace_proxy import (
     _require_workspace_startup_settled,
 )
 from app.protocol.federation import (
-    FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
-    FEDERATION_HARDENING_ACTIVE,
     FEDERATION_MALFORMED_FRAME,
     FEDERATION_TARGET_AMBIGUOUS,
     FEDERATION_TARGET_NOT_RESOLVABLE,
@@ -210,7 +208,7 @@ async def _navigate_target(
                 and error.detail.get("code") == "file_not_found"
                 and error.detail.get("reason") == "not_found"):
             raise HTTPException(404, detail=error.detail) from error
-        if error.code in {FEDERATION_CAPABILITY_DENIED, FEDERATION_HARDENING_ACTIVE, FEDERATION_TARGET_NOT_RESOLVABLE} or (error.code == FEDERATION_AUTHORIZATION_REVOKED and error.detail.get("capability") == "read"):
+        if error.code in {FEDERATION_CAPABILITY_DENIED, FEDERATION_TARGET_NOT_RESOLVABLE}:
             error = FederationError(FEDERATION_TARGET_NOT_RESOLVABLE, "导航资源未共享或不存在")
         raise HTTPException(409, detail=error.to_wire()) from error
     except ResourceUriGrammarError as error:

@@ -15,13 +15,10 @@ from backyard_plugin_sdk.http import get_request_id, verify_local_control_reques
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
-from app.core.async_channel import run_channel
 from app.core.failures import HTTP_FAILURE_HEADER
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -275,7 +272,6 @@ async def write_gateway_private_input(payload: PluginPrivateInputWriteRequest, r
             raise relay_http_error(remote, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         response.headers["Cache-Control"] = "no-store"
         return APIResponse[PluginPrivateInputReference].model_validate_json(remote.content)
-    require_federation_capability(request, auth, "configuration_write")
     if payload.gateway_id != owner.gateway_id or payload.workspace_id is not None:
         raise HTTPException(409, "Gateway 私有输入必须属于当前原生配置 owner")
     try:
@@ -312,7 +308,6 @@ async def configuration_schemas(payload: PluginConfigurationSchemasRequest, requ
 
 def _configuration_schema_access(payload: PluginConfigurationSchemasRequest, request: Request,
                                  auth: GatewayAuthContext) -> None:
-    require_federation_capability(request, auth, "configuration_read")
     if payload.workspace_id is not None:
         try:
             target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
@@ -358,20 +353,15 @@ async def inventory_events(payload: PluginTarget, request: Request,
 async def _installed_package_events(payload: PluginConfigurationSchemasRequest | PluginTarget,
     request: Request, auth: GatewayAuthContext, owner: GatewayPluginRuntime,
 ) -> StreamingResponse:
-    capability = "configuration_read" if isinstance(payload, PluginConfigurationSchemasRequest) else "service_plugin_installation_manage"
-
     def check_access() -> None:
         if isinstance(payload, PluginConfigurationSchemasRequest):
             _configuration_schema_access(payload, request, auth)
-        else:
-            require_federation_capability(request, auth, capability)
 
     references = ExitStack()
     body: UpstreamResponseBody | None = None
     handed_off = False
     try:
         remote = references.enter_context(plugin_gateway_route(request, payload, auth))
-        require_federation_capability(request, auth, capability)
         if remote is None:
             check_access()
             stopped, changed = asyncio.Event(), asyncio.Event()
@@ -392,23 +382,17 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
             registry.add_commit_observer(registered)
             references.callback(registry.remove_commit_observer, registered)
 
-            async def installed_change() -> None:
-                await changed.wait()
-
             async def frames() -> AsyncIterator[str]:
                 while not stopped.is_set():
                     # 先清唤醒再读原库存，读取期间提交的发布不会丢失。
                     changed.clear()
-                    policy_changed = request.app.state.federation_policy_store.changed
-                    if not federation_capability_allowed(request, auth, capability):
-                        return
                     snapshot = (await _configuration_schema_snapshot(payload, request, auth, owner)
                                 if isinstance(payload, PluginConfigurationSchemasRequest)
                                 else await _inventory_snapshot(request, auth, owner))
                     if stopped.is_set():
                         return
                     yield encode_event('snapshot', snapshot)
-                    await run_channel(installed_change(), policy_changed.wait())
+                    await changed.wait()
 
             source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                                                close_source_on_exit=True)
@@ -426,8 +410,8 @@ async def _installed_package_events(payload: PluginConfigurationSchemasRequest |
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("插件安装事件的请求身份或协议不符")
             source, stopped = forward_realtime_body(body), remote.stopped
-        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
-            close=references.close, body=body, capabilities=(capability,))
+        result = plugin_events_response(source, stopped=stopped,
+            close=references.close, body=body)
         handed_off = True
         return result
     except LookupError as error:
@@ -462,9 +446,7 @@ async def inventory(payload: PluginInventoryRequest, request: Request,
 async def _inventory_snapshot(request: Request, auth: GatewayAuthContext,
     owner: GatewayPluginRuntime, *, compatible_only: bool = False,
 ) -> PluginInventoryResultDTO:
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     packages = await asyncio.to_thread(owner.packages.inventory, compatible_only=compatible_only)
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     retention = request.app.state.plugin_package_retention
     data = PluginInventoryResultDTO(packages=[InstalledPluginPackageDTO.model_validate({
         **package.model_dump(), "bundled_state": retention.bundled_state(package),
@@ -484,7 +466,6 @@ async def install(payload: InstallPluginRequest, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInstallOperationDTO].model_validate(response.json())
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     if payload.source_id is None and auth.kind != "local":
         raise HTTPException(422, "远端安装必须选择自有来源制品，不接受远端原生路径安装")
     if payload.path and not Path(payload.path).is_absolute():
@@ -507,7 +488,6 @@ async def installation_operation(payload: PluginInstallOperationRequest, request
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInstallOperationDTO].model_validate_json(response.content)
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     try:
         operation = request.app.state.plugin_installations.get(payload.operation_id)
     except KeyError as error:
@@ -524,7 +504,6 @@ async def cancel_installation(payload: PluginInstallOperationRequest, request: R
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginInstallOperationDTO].model_validate_json(response.content)
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     try:
         operation = request.app.state.plugin_installations.cancel(payload.operation_id)
     except KeyError as error:
@@ -541,7 +520,6 @@ async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginSourceCatalogDTO].model_validate_json(response.content)
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     try:
         source = enabled_source(request.app.state.gateway_config_reload.config.payload, payload.source_id)
         catalog = await read_catalog(request.app.state.external_http_client,
@@ -558,7 +536,6 @@ async def source_catalog(payload: PluginSourceCatalogRequest, request: Request,
         detail = (f"HTTP {error.response.status_code}" if isinstance(error, httpx.HTTPStatusError)
             else type(error).__name__)
         raise HTTPException(502, f"插件来源目录请求失败: {detail}") from error
-    require_federation_capability(request, auth, "service_plugin_installation_manage")
     return APIResponse(data=catalog, request_id=get_request_id(request))
 
 
@@ -572,11 +549,7 @@ async def cleanup_bundled(payload: PluginCleanupRequest, request: Request,
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginCleanupResult].model_validate(response.json())
 
-    def authorize() -> None:
-        require_federation_capability(request, auth, "service_plugin_installation_manage")
-
-    authorize()
-    entries = await request.app.state.plugin_package_retention.collect(confirmed=payload.confirmed, authorize=authorize)
+    entries = await request.app.state.plugin_package_retention.collect(confirmed=payload.confirmed)
     return APIResponse(data=PluginCleanupResult(entries=entries), request_id=get_request_id(request))
 
 
@@ -589,13 +562,9 @@ async def uninstall(payload: PluginVersionRequest, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginUninstallResultDTO].model_validate(response.json())
-    def authorize() -> None:
-        require_federation_capability(request, auth, "service_plugin_installation_manage")
-
-    authorize()
     retention: BundledPackageRetention = request.app.state.plugin_package_retention
     try:
-        await retention.uninstall(payload.package_id, payload.package_version, authorize=authorize)
+        await retention.uninstall(payload.package_id, payload.package_version)
     except (ValueError, RuntimeError, LookupError, FileNotFoundError, httpx.HTTPError) as error:
         raise HTTPException(409, str(error)) from error
     data = PluginUninstallResultDTO(package_id=payload.package_id, package_version=payload.package_version,
@@ -625,22 +594,15 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
     handed_off = False
     try:
         remote = references.enter_context(plugin_gateway_route(request, payload, auth))
-        require_federation_capability(request, auth, "service_plugin_runtime_manage")
         if remote is None:
             stopped = asyncio.Event()
-
-            async def wait_for_change(event: asyncio.Event) -> None:
-                await event.wait()
 
             async def frames() -> AsyncIterator[str]:
                 while not stopped.is_set():
                     changed = owner.changed
-                    policy_changed = request.app.state.federation_policy_store.changed
-                    if not federation_capability_allowed(request, auth, "service_plugin_runtime_manage"):
-                        return
                     snapshot = _plugin_runtime_status_snapshot(request, owner)
                     yield encode_event('snapshot', snapshot)
-                    await run_channel(wait_for_change(changed), wait_for_change(policy_changed))
+                    await changed.wait()
 
             source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                 close_source_on_exit=True)
@@ -658,8 +620,8 @@ async def runtime_status_events(payload: PluginTarget, request: Request,
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("插件运行状态流的请求身份或协议不符")
             source, stopped = forward_realtime_body(body), remote.stopped
-        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
-            close=references.close, body=body, capabilities=("service_plugin_runtime_manage",))
+        result = plugin_events_response(source, stopped=stopped,
+            close=references.close, body=body)
         handed_off = True
         return result
     except LookupError as error:
@@ -687,7 +649,6 @@ async def status(payload: PluginTarget, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginRuntimeStatusDTO].model_validate(response.json())
-    require_federation_capability(request, auth, "service_plugin_runtime_manage")
     data = _plugin_runtime_status_snapshot(request, owner)
     return APIResponse[PluginRuntimeStatusDTO](data=data, request_id=get_request_id(request))
 
@@ -731,9 +692,7 @@ async def restart(payload: RestartPluginRequest, request: Request,
         if response.is_error:
             raise relay_http_error(response, gateway_id=payload.gateway_id, request_id=get_request_id(request))
         return APIResponse[PluginSlotStatusDTO].model_validate(response.json())
-    require_federation_capability(request, auth, "service_plugin_runtime_manage")
     if is_workspace_host_plugin(payload.package_id, payload.plugin_id):
-        require_federation_capability(request, auth, "configuration_write")
         try:
             status = await request.app.state.workspace_plugin_bindings.recover_host_plugin(payload, get_request_id(request))
         except (ValueError, LookupError) as error:
@@ -761,12 +720,10 @@ async def restart(payload: RestartPluginRequest, request: Request,
                             current_binding.package_version, current_binding.workspace_id)
                         != (binding.package_id, binding.plugin_id, binding.package_version, binding.workspace_id)):
                     raise ValueError("插件实例 revision 已变化或 Workspace 原配置绑定已停用，拒绝重启")
-                require_federation_capability(request, auth, "service_plugin_runtime_manage")
                 result = await owner.apply_binding(current_binding, revision=snapshot.revision, restart=True,
                     parameters=snapshot.parameters.get(binding.package_id, {}).get(binding.plugin_id, {}))
             return APIResponse(data=PluginSlotStatusDTO.model_validate(result), request_id=get_request_id(request))
         async with request.app.state.gateway_config_reload.mutation_guard():
-            require_federation_capability(request, auth, "service_plugin_runtime_manage")
             config = request.app.state.gateway_config_reload.config
             slot = owner.slots.get(owner.key(binding))
             current_bindings = gateway_plugin_bindings(config.payload)

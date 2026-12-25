@@ -7,9 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import commentjson
 import httpx
-from httpx_sse import ServerSentEvent, connect_sse
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
     read_http_observations,
@@ -50,22 +48,6 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
                 "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
                 "expected_active_digest": document["active_digest"], "idempotency_key": key}
 
-    def grant(capabilities: tuple[str, ...], key: str) -> None:
-        # 策略经 B 的原生 writer 生效，不替产品准备 SQLite 或运行态事实。
-        current = exchange(native, "GET", source_path, f"{key}-read")
-        assert current.status_code == 200, current.text
-        document = current.json()["data"]
-        config = commentjson.loads(document["jsonc"])
-        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-            "default_effect": "allow",
-            "rules": [{"capability": capability, "effect": "allow",
-                       "principal_ref": principal_ref_for_gateway(gateway_a)} for capability in capabilities],
-        }
-        text = json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-        saved = exchange(native, "PUT", source_path, f"{key}-save", body=edit_request(document, text, key))
-        assert saved.status_code == 200, saved.text
-        assert saved.json()["data"]["edit"]["state"] == "active", saved.text
-
     try:
         topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
         paired = exchange(relay, "POST", "/api/gateway/remote-gateways", "source-relay-pair", body={
@@ -78,34 +60,6 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         connection, = peer["remote_gateways"]
         assert connection["gateway_id"] == gateway_b
         connection_id = connection["gateway_connection_id"]
-        denied = exchange(relay, "GET", source_path, "source-relay-default-denied", target=gateway_b)
-        assert denied.status_code == 403, denied.text
-        assert tuple(path.read_bytes() for path in network.gateway_config_paths) == originals
-        denied_status = exchange(relay, "GET", "/api/gateway/config/reload-status",
-                                 "source-relay-denied-status", target=gateway_b)
-        assert denied_status.status_code == 403, denied_status.text
-
-        grant(("configuration_read",), "source-relay-read-only")
-        readable = exchange(relay, "GET", source_path, "source-relay-readable", target=gateway_b)
-        assert readable.status_code == 200 and readable.json()["data"]["gateway_id"] == gateway_b, readable.text
-        document = readable.json()["data"]
-        rejected_body = edit_request(document, document["jsonc"], "source-relay-denied-write")
-        before = tuple(path.read_bytes() for path in network.gateway_config_paths)
-        for method, suffix in (("POST", "/preflight"), ("PUT", "")):
-            denied = exchange(relay, method, source_path + suffix, f"source-relay-denied-{method}",
-                              target=gateway_b, body=rejected_body)
-            assert denied.status_code == 403, denied.text
-        denied_retry = exchange(relay, "POST", "/api/gateway/config/retry-restart",
-                                "source-relay-denied-retry", target=gateway_b,
-                                params={"candidate_ref": "not-issued"})
-        assert denied_retry.status_code == 403, denied_retry.text
-        for suffix in ("reload-status", "events"):
-            allowed = exchange(relay, "GET", "/api/gateway/config/" + suffix,
-                               "source-relay-read-only-" + suffix, target=gateway_b)
-            assert allowed.status_code == 200, allowed.text
-        assert tuple(path.read_bytes() for path in network.gateway_config_paths) == before
-
-        grant(("configuration_read", "configuration_write"), "source-relay-read-write")
         listing = exchange(relay, "GET", "/api/gateway/config/sources", "source-relay-list", target=gateway_b)
         assert listing.status_code == 200, listing.text
         assert source_key in {item["source_key"] for item in listing.json()["data"]["sources"]}
@@ -116,7 +70,9 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
         assert listed_source["layer_digest"] == document["layer_digest"]
         assert listed_source["layer_revision"] == document["layer_revision"]
         config = commentjson.loads(document["jsonc"])
-        config["settings"]["gateway"]["permissions"]["federation"]["default_effect"] = "deny"
+        config["settings"]["gateway"].setdefault("permissions", {})["federation"] = {
+            "rules": [{"capability": "transit", "effect": "deny"}],
+        }
         text = "// 通过 A 保存 B 的来源\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
         request = edit_request(document, text, "source-relay-concurrent-save")
         before = tuple(path.read_bytes() for path in network.gateway_config_paths)
@@ -124,7 +80,7 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
                            target=gateway_b, body=request)
         assert preview.status_code == 200, preview.text
         assert preview.json()["data"]["document"]["gateway_id"] == gateway_b
-        assert preview.json()["data"]["changed_paths"] == ["/permissions/federation/default_effect"]
+        assert any(path.startswith("/permissions") for path in preview.json()["data"]["changed_paths"])
         assert tuple(path.read_bytes() for path in network.gateway_config_paths) == before
         with ThreadPoolExecutor(max_workers=2) as executor:
             futures = [executor.submit(exchange, relay, "PUT", source_path, request_id,
@@ -170,45 +126,17 @@ def test_gateway_source_relay_keeps_native_target_and_original_submission(
                                "source-relay-stream-invalid-" + str(expected), target=gateway_b,
                                params=params, extra_headers={"Last-Event-ID": value})
             assert invalid.status_code == expected, invalid.text
-        with connect_sse(relay, "GET", "/api/gateway/config/events/stream", headers={
+        with relay.stream("GET", "/api/gateway/config/events/stream", headers={
             "X-Request-ID": "source-relay-stream",
             "X-Backyard-Target-Gateway-Id": gateway_b,
             "Last-Event-ID": cursor,
         }) as stream:
-            assert stream.response.status_code == 200
-            assert stream.response.headers["X-Request-ID"] == "source-relay-stream"
-            records = stream.iter_sse()
-            replayed = next(records)
-            assert replayed.event == "config" and replayed.id == str(last_event["event_seq"])
-            assert replayed.json() == last_event
-            stream_events.append({"event": replayed.event, "id": replayed.id, "data": replayed.json()})
-            grant((), "source-relay-revoke")
-
-            def next_revocation_event() -> ServerSentEvent:
-                for event in records:
-                    # 官方解码器会把带 sticky id 的心跳空帧派发成空 message。
-                    if event.data == "" and event.event == "message" and event.id == replayed.id:
-                        continue
-                    return event
-                raise AssertionError("撤权后未收到原生配置错误事件")
-
-            executor = ThreadPoolExecutor(max_workers=1)
-            future = executor.submit(next_revocation_event)
-            try:
-                revoked_event = future.result(timeout=10)
-            finally:
-                if not future.done():
-                    stream.response.close()
-                executor.shutdown(wait=False, cancel_futures=True)
-            assert revoked_event.event == "error" and "configuration_read" in revoked_event.json()["message"]
-            stream_events.append({"event": revoked_event.event, "id": revoked_event.id, "data": revoked_event.json()})
-            assert next(records, None) is None
-        for suffix in ("sources/" + source_key, "reload-status", "events"):
-            revoked = exchange(relay, "GET", "/api/gateway/config/" + suffix,
-                               "source-relay-revoked-" + suffix.replace("/", "-"), target=gateway_b)
-            assert revoked.status_code == 403, revoked.text
-
-        grant(("configuration_read", "configuration_write"), "source-relay-pending-access")
+            assert stream.status_code == 200
+            assert stream.headers["X-Request-ID"] == "source-relay-stream"
+            assert stream.headers["Content-Type"].startswith("application/x-ndjson")
+            replayed = json.loads(next(stream.iter_lines()))
+            assert replayed == {"type": "event", "event": "config", "id": str(last_event["event_seq"]), "data": last_event}
+            stream_events.append(replayed)
         before_pending = exchange(relay, "GET", source_path, "source-relay-pending-baseline", target=gateway_b)
         assert before_pending.status_code == 200, before_pending.text
         document = before_pending.json()["data"]

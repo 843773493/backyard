@@ -13,7 +13,6 @@ class FederationProtocolManifestDTO(BaseModel):
     gateway_id: str
     federation_depth: Literal[0] = 0
     capabilities: list[str] = Field(default_factory=list)
-    managed_workspace_admin_allowed: bool | None = None
     config_event_cursor: int = Field(default=0, ge=0)
     config_reload_state: str | None = None
     config_reload_restart_required: bool = False

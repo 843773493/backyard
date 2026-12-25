@@ -118,44 +118,6 @@ async def test_federated_dap_keeps_selected_route_and_lets_workspace_bind_run(
             pytest.fail("入口接受了未关联该工作区的连接")
     assert wrong_route.value.response.status_code == 409
 
-    assert target.gateway_home is not None
-    policy_file = target.gateway_home / "config/gateway.jsonc"
-    original = policy_file.read_text(encoding="utf-8")
-    denied_policy = commentjson.loads(original)
-    target_settings = denied_policy.setdefault("settings", {}).setdefault("gateway", {})
-    target_settings.setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
-        {"capability": "read", "effect": "deny", "origin_gateway_id": entry.gateway_id},
-    ]
-
-    async def apply_policy(document: str) -> None:
-        url = "/api/gateway/config/reload-status"
-        before = _data(await target.client.get(url))["active_revision"]
-        policy_file.write_text(document, encoding="utf-8")
-        async with asyncio.timeout(15):
-            while True:
-                state = _data(await target.client.get(url))
-                assert state["last_error"] is None, state
-                if state["active_revision"] != before:
-                    return
-                await asyncio.sleep(0.1)
-
-    await apply_policy(json.dumps(denied_policy))
-    try:
-        with pytest.raises(InvalidStatus) as forbidden:
-            async with attach(thread["run_id"], thread_owner):
-                pytest.fail("目标 Gateway 接受了已撤权连接的调试请求")
-        assert forbidden.value.response.status_code == 403
-        assert json.loads(forbidden.value.response.body)["detail"] == "目标 Gateway 未授权 read"
-    finally:
-        await apply_policy(original)
-
-    async with attach(thread["run_id"], thread_owner) as socket:
-        reconnected = await entry.client.post(f"/api/gateway/remote-gateways/{connection_id}/reconnect")
-        assert reconnected.status_code == 200, reconnected.text
-        with pytest.raises(ConnectionClosed):
-            await asyncio.wait_for(socket.recv(), 10)
-    still_running = _data(await target.client.get("/api/v1/debug/node", params=thread_owner))
-    assert still_running["run_id"] == thread["run_id"] and still_running["status"] == "paused"
 
 
 def test_debug_plugin_runs_from_prepared_offline_package(

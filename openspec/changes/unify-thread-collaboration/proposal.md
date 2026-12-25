@@ -18,7 +18,7 @@
 
 ### Modified Capabilities
 
-- `remote-gateway-federation`：为跨会话的活动读取和执行控制增加独立的操作授权，沿现有 Gateway 路由和授权边界交付。
+- `remote-gateway-federation`：跨会话活动读取与执行控制沿现有 Gateway 连接准入和原业务边界交付。
 
 ## Impact
 

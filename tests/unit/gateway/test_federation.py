@@ -121,6 +121,8 @@ def test_federation_credentials_are_separate_and_owner_only(tmp_path: Path) -> N
     del payload["credentials"][0]["issued_via_ssh_pairing"]
     storage_path.write_text(json.dumps(payload), encoding="utf-8")
     assert not store.verify(issued.token).issued_via_ssh_pairing
+    with pytest.raises(PermissionError, match="当前方向的 SSH 签发记录"):
+        store.verify_inbound(issued.token)
 
 
 @pytest.mark.asyncio
@@ -141,6 +143,7 @@ async def test_inbound_access_excludes_credentials_held_for_outbound_gateways(
     store.issue(
         connection_id=f"rgw_inbound:{local_gateway_id}",
         peer_gateway_id="gateway_external",
+        issued_via_ssh_pairing=True,
     )
     registry = GatewayWorkspaceRegistry(storage_path=gateway_root / "workspaces.json")
 

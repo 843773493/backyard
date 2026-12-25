@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from functools import partial
 from pathlib import Path
 from traceback import format_exception
 from typing import Annotated
@@ -27,7 +26,6 @@ from app.core.logging_layout import get_runtime_log_root
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -539,7 +537,6 @@ async def safe_restart_managed_workspace_backend(
         get_workspace_runtime_controller
     ),
 ):
-    require_federation_capability(request, auth, "managed_workspace_admin")
     workspace_key = resolve_workspace_key(request, workspace_id, registry)
     try:
         if (
@@ -552,9 +549,6 @@ async def safe_restart_managed_workspace_backend(
             request_id=request_id,
             group_request=payload,
             gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
-            authorize_configuration_write=partial(
-                require_federation_capability, request, auth, "configuration_write",
-            ),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_restart_safe", label="工作区安全重启失败")) from error
@@ -584,7 +578,6 @@ async def force_restart_managed_workspace_backend(
         get_workspace_runtime_controller
     ),
 ):
-    require_federation_capability(request, auth, "managed_workspace_admin")
     workspace_key = resolve_workspace_key(request, workspace_id, registry)
     try:
         if (
@@ -597,9 +590,6 @@ async def force_restart_managed_workspace_backend(
             request_id=request_id,
             group_request=payload,
             gateway_connection_id=request.headers.get("X-Backyard-Gateway-Connection-Id"),
-            authorize_configuration_write=partial(
-                require_federation_capability, request, auth, "configuration_write",
-            ),
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_restart_force", label="工作区强制重启失败")) from error

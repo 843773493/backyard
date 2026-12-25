@@ -13,8 +13,6 @@ from app.core.failures import failure_detail
 from app.core.path_utils import get_gateway_root
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -211,7 +209,6 @@ async def stream_gateway_instance_resources(
     target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
     gateway_connection_id: str | None = None,
 ):
-    require_federation_capability(request, auth, "read")
     try:
         remote = await remote_management_stream(
             request, gateway_id=parse_target_gateway_id(target_gateway_id) or registry.gateway_id,
@@ -232,8 +229,6 @@ async def stream_gateway_instance_resources(
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as source:
             async for chunk in source:
-                if not federation_capability_allowed(request, auth, "read"):
-                    return
                 yield chunk if isinstance(chunk, str) else encode_event("snapshot", chunk)
 
     return StreamingResponse(events(), media_type=EVENT_MEDIA_TYPE, headers=EVENT_NO_CACHE_HEADERS)

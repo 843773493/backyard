@@ -22,8 +22,6 @@ from app.api.deps import (
 from app.core.backend_identity import load_or_create_backend_id
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
-from app.gateway.federation.policy import FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -43,17 +41,12 @@ PEER = "gateway_" + "a" * 32
 class PrivateHeaderAccess:
     client: httpx.AsyncClient
     registry: GatewayWorkspaceRegistry
-    policy: FederationPolicyStore
     owner: McpCatalogOwner
     workspace_id: str
     gateway_id: str
     backend_id: str
     calls: list[tuple[str, str]] = field(default_factory=list)
     before_response: Callable[[], None] | None = None
-
-    def allow(self, *capabilities: str) -> None:
-        self.policy.publish({"rules": [{"capability": capability, "effect": "allow",
-            "principal_ref": principal_ref_for_gateway(PEER)} for capability in capabilities]})
 
     @property
     def path(self) -> str:
@@ -97,9 +90,8 @@ async def private_header_access(
         name="原生工作区", root_path=str(root), backend_url="http://backend.test", connection_kind="local"),
         runtime=WorkspaceRuntime(service_urls={"workspace_api": "http://backend.test"}))
     token = FederationCredentialStore(storage_path=gateway_root / "credentials/federation.json").issue(
-        connection_id="mcp-peer", peer_gateway_id=PEER,
+        connection_id="mcp-peer", peer_gateway_id=PEER, issued_via_ssh_pairing=True,
     ).token
-    policy = FederationPolicyStore()
     app = FastAPI()
     app.add_middleware(TraceMiddleware)
     app.include_router(workspace_proxy.router)
@@ -111,13 +103,12 @@ async def private_header_access(
     app.add_exception_handler(HTTPException, http_error)
     app.state.registry = registry
     app.state.gateway_id = gateway_id
-    app.state.federation_policy_store = policy
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=backend)) as upstream:
             app.state.http_client = app.state.streaming_http_client = upstream
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://native-gateway.test",
                 headers={"X-Backyard-Federation-Token": token, "X-Request-ID": "mcp-private-header-access"}) as client:
-                case = PrivateHeaderAccess(client, registry, policy, owner, workspace_id, gateway_id, backend_id)
+                case = PrivateHeaderAccess(client, registry, owner, workspace_id, gateway_id, backend_id)
 
                 @backend.middleware("http")
                 async def observe(request: Request, call_next: Callable) -> Response:
@@ -134,20 +125,17 @@ async def private_header_access(
         registry.close()
 
 
-@pytest.mark.parametrize("capability", ["read", "configuration_read", "configuration_write"])
-async def test_private_header_requires_both_configuration_permissions_before_backend(
-    private_header_access: PrivateHeaderAccess, capability: str,
+async def test_private_header_rejects_invalid_peer_credential_before_backend(
+    private_header_access: PrivateHeaderAccess,
 ) -> None:
     case = private_header_access
-    case.allow(capability)
-    response = await case.client.post(case.path, json=case.request())
-    assert response.status_code == 403 and "configuration_" in response.text
+    response = await case.client.post(case.path, json=case.request(), headers={"X-Backyard-Federation-Token": "invalid"})
+    assert response.status_code == 401
     assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
 
 
 async def test_private_header_routes_to_exact_workspace_and_returns_no_value(private_header_access: PrivateHeaderAccess) -> None:
     case = private_header_access
-    case.allow("configuration_read", "configuration_write")
     payload = case.request()
     response = await case.client.post(case.path, json=payload)
     assert response.status_code == 200, response.text
@@ -161,11 +149,10 @@ async def test_private_header_routes_to_exact_workspace_and_returns_no_value(pri
     assert case.calls == [("POST", case.path)]
 
 
-async def test_private_header_rechecks_write_permission_on_new_request_after_startup(
+async def test_paired_private_header_waits_for_workspace_ready(
     private_header_access: PrivateHeaderAccess,
 ) -> None:
     case = private_header_access
-    case.allow("configuration_read", "configuration_write")
     case.registry.begin_workspace_startup((case.workspace_id,))
     try:
         response = await case.client.post(case.path, json=case.request())
@@ -174,44 +161,18 @@ async def test_private_header_rechecks_write_permission_on_new_request_after_sta
         assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
     finally:
         case.registry.finish_workspace_startup((case.workspace_id,))
-    case.allow("configuration_read")
     response = await case.client.post(case.path, json=case.request())
-    assert response.status_code == 403 and "configuration_write" in response.text
-    assert not case.calls and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
-
-
-@pytest.mark.parametrize("retained_capability", ["configuration_read", "configuration_write"])
-async def test_private_header_requires_read_permission_to_disclose_accepted_write_reference(
-    private_header_access: PrivateHeaderAccess,
-    retained_capability: str,
-) -> None:
-    case = private_header_access
-    case.allow("configuration_read", "configuration_write")
-    case.before_response = lambda: case.allow(retained_capability)
-    payload = case.request()
-    response = await case.client.post(case.path, json=payload)
-    if retained_capability == "configuration_read":
-        assert response.status_code == 200, response.text
-        assert response.json()["data"]["workspace_id"] == case.workspace_id
-        assert response.json()["data"]["header_name"] == payload["header_name"]
-        assert "value" not in response.json()["data"]
-    else:
-        assert response.status_code == 403
-        assert "configuration_read" in response.text and "version" not in response.text
-    assert str(payload["value"]) not in response.text
-    assert response.headers["X-Request-ID"] == "mcp-private-header-access"
-    assert case.calls == [("POST", case.path)]
-    assert case.registry.route_reference_counts(case.workspace_id) == (0, 0)
+    assert response.status_code == 200, response.text
+    assert case.calls == [("POST", case.path)] and case.registry.route_reference_counts(case.workspace_id) == (0, 0)
 
 
 @pytest.mark.parametrize("path", [
     "mcp/%2570rivate-headers",
     "mcp/unused/%252e%252e/private-headers",
 ])
-async def test_encoded_private_header_path_cannot_bypass_write_permission(
+async def test_invalid_peer_cannot_use_encoded_private_header_paths(
     private_header_access: PrivateHeaderAccess, path: str,
 ) -> None:
     case = private_header_access
-    case.allow("read")
-    response = await case.client.post(f"/api/v1/workspaces/{case.workspace_id}/{path}", json=case.request())
-    assert response.status_code in {400, 403} and not case.calls
+    response = await case.client.post(f"/api/v1/workspaces/{case.workspace_id}/{path}", json=case.request(), headers={"X-Backyard-Federation-Token": "invalid"})
+    assert response.status_code in {400, 401} and not case.calls

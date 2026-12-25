@@ -6,14 +6,11 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
-import commentjson
 import pytest
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
 )
@@ -150,25 +147,6 @@ def test_real_workbench_restores_distinct_gateway_owners(
     assert {(item["gateway_id"], item["workspace_id"]) for item in registered.json()["data"]["items"]} == {
         (gateway, network.workspace_id) for gateway in network.gateway_ids
     }
-    remote_config = network.gateway_config_paths[1]
-    policy_document = commentjson.loads(remote_config.read_text(encoding="utf-8"))
-    permissions = policy_document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-    policy = permissions.setdefault("federation", {})
-    policy.setdefault("rules", []).extend({
-        "capability": capability, "effect": "allow",
-        "principal_ref": principal_ref_for_gateway(network.gateway_ids[0]),
-    } for capability in ("configuration_read", "configuration_write"))
-    remote_config.write_text(json.dumps(policy_document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    deadline = time.monotonic() + 15
-    while True:
-        allowed = network.clients[0].get("/api/v1/config/sources/workspace_root_mutable_override", headers={
-            "X-Backyard-Target-Gateway-Id": network.gateway_ids[1],
-            "X-Backyard-Workspace-Id": network.workspace_id,
-        })
-        if allowed.status_code == 200:
-            break
-        assert allowed.status_code == 403 and time.monotonic() < deadline, allowed.text
-        time.sleep(0.2)
     result_path = context.artifacts_dir / "workspace-owner-result.json"
     screenshot_path = context.artifacts_dir / "workspace-owner-failure.png"
     command = ["node", "tests/integration/clients/web/workspace_owner_recovery.mjs"]

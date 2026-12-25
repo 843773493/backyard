@@ -17,8 +17,6 @@ from starlette.types import Message, Scope
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
-from app.gateway.federation.policy import FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.plugins import extension_points
 from app.gateway.plugins.package_retention import BundledPackageRetention
 from app.gateway.plugins.packages import PluginPackageStore
@@ -66,12 +64,6 @@ async def plugin_configuration_gateway(
         config_reload=Mock(), registry=registry, state_store=Mock(), workspace_bindings=Mock(),
         runtime=owner, skill_sources=skill_sources,
     )
-    app.state.federation_policy_store = FederationPolicyStore(initial={"default_effect": "deny", "rules": [
-        {"capability": "configuration_read", "effect": "allow",
-         "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
-        {"capability": "service_plugin_installation_manage", "effect": "deny"},
-        {"capability": "service_plugin_runtime_manage", "effect": "deny"},
-    ]})
     app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(
         kind="federation", peer_gateway_id=PEER_GATEWAY_ID,
     )
@@ -157,7 +149,7 @@ async def test_inventory_preserves_incompatible_installation_for_management(
     assert [package.manifest.version for package in owner.packages.inventory()] == ["2.0.0"]
 
 
-async def test_configuration_schemas_read_only_needs_configuration_read_and_never_starts_plugins(
+async def test_paired_configuration_schemas_never_start_plugins(
     plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
     tmp_path: Path,
 ) -> None:
@@ -226,63 +218,8 @@ async def test_configuration_schemas_resolve_workspace_and_filter_scope_and_inst
     assert registry.resolve((GATEWAY_ID, WORKSPACE_ID)).desired_running is False
 
 
-async def test_configuration_schemas_rejects_without_configuration_read(
-    plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
-) -> None:
-    app, owner, _ = plugin_configuration_gateway
-    app.state.federation_policy_store.publish({"default_effect": "deny", "rules": [
-        {"capability": "service_plugin_installation_manage", "effect": "allow",
-         "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
-        {"capability": "service_plugin_runtime_manage", "effect": "allow",
-         "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
-    ]})
-
-    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post(CONFIGURATION_SCHEMAS_PATH, json={"gateway_id": GATEWAY_ID})
-
-    assert response.status_code == 403
-    assert "configuration_read" in response.json()["detail"]
-    assert owner.slots == {}
-
-
-@pytest.mark.parametrize("capabilities", [
-    ("configuration_read",),
-    ("service_plugin_installation_manage",),
-    ("service_plugin_runtime_manage",),
-    ("configuration_read", "service_plugin_installation_manage", "service_plugin_runtime_manage"),
-])
-async def test_private_input_requires_configuration_write_before_creating_a_private_version(
-    plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
-    capabilities: tuple[str, ...],
-) -> None:
-    app, owner, _ = plugin_configuration_gateway
-    app.state.federation_policy_store.publish({"default_effect": "deny", "rules": [
-        {"capability": capability, "effect": "allow",
-         "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)}
-        for capability in capabilities
-    ]})
-    secret = "unauthorized-plugin-private-sentinel"
-
-    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        response = await client.post("/api/gateway/service-plugins/private-inputs", json={
-            "gateway_id": GATEWAY_ID,
-            "package_id": "gateway.settings",
-            "plugin_id": "settings",
-            "package_version": "1.0.0",
-            "source_key": "gateway_mutable_override",
-            "parameter_pointer": "/credential",
-            "value": secret,
-        })
-
-    assert response.status_code == 403
-    assert "configuration_write" in response.json()["detail"]
-    assert secret not in response.text
-    assert not owner.private_inputs.directory.exists()
-    assert owner.slots == {}
-
-
 @pytest.mark.parametrize("workspace_id,inventory", [(None, False), (WORKSPACE_ID, False), (None, True)])
-async def test_configuration_schema_events_follow_publication_and_revoke_without_runtime_access(
+async def test_schema_events_follow_publication_until_route_removal_or_disconnect(
     plugin_configuration_gateway: tuple[FastAPI, GatewayPluginRuntime, GatewayWorkspaceRegistry],
     tmp_path: Path, workspace_id: str | None, inventory: bool,
 ) -> None:
@@ -293,10 +230,6 @@ async def test_configuration_schema_events_follow_publication_and_revoke_without
     path = "/api/gateway/service-plugins/inventory/events" if inventory else CONFIGURATION_SCHEMAS_PATH + "/events"
     if inventory:
         app.state.gateway_config_reload = SimpleNamespace(config=SimpleNamespace(payload={}))
-        app.state.federation_policy_store.publish({"default_effect": "deny", "rules": [
-            {"capability": "service_plugin_installation_manage", "effect": "allow",
-             "principal_ref": principal_ref_for_gateway(PEER_GATEWAY_ID)},
-        ]})
     await incoming.put({"type": "http.request", "body": json.dumps(payload).encode(), "more_body": False})
     scope: Scope = {"type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"}, "http_version": "1.1",
         "method": "POST", "scheme": "http", "path": path, "raw_path": path.encode(), "query_string": b"",
@@ -329,14 +262,14 @@ async def test_configuration_schema_events_follow_publication_and_revoke_without
         await asyncio.to_thread(owner.packages.uninstall, "events.settings", "1.0.0")
         assert (await snapshot())["packages" if inventory else "plugins"] == []
         if workspace_id is None:
-            app.state.federation_policy_store.publish({"default_effect": "deny", "rules": []})
+            await incoming.put({"type": "http.disconnect"})
         else:
             registry.remove((GATEWAY_ID, workspace_id))
-        final = await asyncio.wait_for(outgoing.get(), 3)
-        assert final["type"] == "http.response.body" and final["more_body"] is False
-        ended = json.loads(final["body"])
-        assert ended["event"] == "realtime_error"
-        assert ended["data"]["status"] == (503 if workspace_id else 403)
+            final = await asyncio.wait_for(outgoing.get(), 3)
+            assert final["type"] == "http.response.body" and final["more_body"] is False
+            ended = json.loads(final["body"])
+            assert ended["event"] == "realtime_error"
+            assert ended["data"]["status"] == 503
         await asyncio.wait_for(running, 3)
         assert owner.packages._change_observers == ()
         assert registry._commit_observers == []

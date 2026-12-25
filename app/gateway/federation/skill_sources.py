@@ -120,7 +120,7 @@ async def relay_gateway_skill_sources(
         raise FederationError(FEDERATION_CAPABILITY_DENIED, "源 Workspace 不属于可信入口 Gateway 的本机 audience")
     channel = _registered_owner_channel(service, gateway_id)
     # 这是独立的 Gateway 来源读取协议；不把 Skill 伪装成 Session read grant。
-    service._require_current_policy(capability="read", origin=service.gateway_id, session=channel)
+    service._check_channel(channel)
     deadline = time.time() + FEDERATION_DEADLINE_SECONDS
     if request.get("kind") == "navigation":
         navigation = ResourceNavigationRequest.model_validate(request.get("navigation"))
@@ -134,7 +134,7 @@ async def relay_gateway_skill_sources(
     )
     if _registered_owner_channel(service, gateway_id) is not channel:
         raise FederationError(FEDERATION_UNKNOWN_PEER, "Gateway Skill source 返回前 channel 已更换")
-    service._require_current_policy(capability="read", origin=service.gateway_id, session=channel)
+    service._check_channel(channel)
     for field in ("gateway_id", "workspace_id", "request_id"):
         if result.get(field) != request.get(field):
             raise FederationError(FEDERATION_MALFORMED_FRAME, f"Gateway Skill source 回执 {field} 漂移")
@@ -162,7 +162,7 @@ async def serve_gateway_skill_sources(
         raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source 只允许已登记入口直达 owner")
     if request.get("origin_gateway_id") != session.peer_gateway_id or request.get("gateway_id") != service.gateway_id:
         raise FederationError(FEDERATION_UNKNOWN_PEER, "Gateway Skill source origin/target owner mismatch")
-    service._require_current_policy(capability="read", origin=session.peer_gateway_id, session=session)
+    service._check_channel(session)
     service._record_origin_first_use(request=request, session=session, grant_kind="gateway_skill_sources")
     if service.gateway_skill_sources is None:
         raise FederationError(FEDERATION_CAPABILITY_DENIED, "Gateway Skill source owner 未装配")
@@ -173,5 +173,5 @@ async def serve_gateway_skill_sources(
     async with asyncio.timeout(remaining_deadline(deadline_at)):
         result = await service.gateway_skill_sources.execute(request, deadline=deadline)
     remaining_deadline(deadline_at)
-    service._require_current_policy(capability="read", origin=session.peer_gateway_id, session=session)
+    service._check_channel(session)
     return result

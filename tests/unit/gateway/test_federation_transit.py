@@ -28,6 +28,7 @@ from app.gateway.federation.dialer import HubDialRequest, dial_spoke_channel
 from app.gateway.federation.grants import MAX_GATEWAY_HOPS, MAX_TRANSIT_GATEWAYS
 from app.gateway.federation.identity import load_or_create_signing_key
 from app.gateway.federation.policy import FederationPolicyStore
+from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.federation.router import router as federation_router
 from app.gateway.federation.rpc import FederationRpcService, FederationSpoke
 from app.gateway.federation.store import (
@@ -71,6 +72,13 @@ pytestmark = pytest.mark.contract
 
 PORT_RANGE = (8810, 8819)
 MAIN_C = TARGET_THREAD
+_TRANSIT_FROM_B = {"capability": "transit", "effect": "allow", "principal_ref": principal_ref_for_gateway("gateway_b")}
+
+
+@asynccontextmanager
+async def _allowed_reverse_access(*_):
+    # 独立的真实 SSH + Workbench 测试覆盖 registry 的默认拒绝、批准和撤销。
+    yield
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +202,7 @@ async def _start(
         session_main=session_main,
         credential_store=credential_store,
         spoke_directory=_SpokeDirectory(spokes) if role == "hub" else None,
+        reverse_access=_allowed_reverse_access if role == "hub" else None,
     )
     app = FastAPI()
     app.state.federation_rpc_service = service
@@ -262,13 +271,13 @@ async def _federation(tmp_path: Path, *, c_catalog: dict[str, tuple[str, ...]]):
         ) as hub,
     ):
         credential_b = gateway_b.credential_store.issue(
-            connection_id="rgw_hub", peer_gateway_id="gateway_hub"
+            connection_id="rgw_hub", peer_gateway_id="gateway_hub", issued_via_ssh_pairing=True
         )
         credential_c = gateway_c.credential_store.issue(
-            connection_id="rgw_hub", peer_gateway_id="gateway_hub"
+            connection_id="rgw_hub", peer_gateway_id="gateway_hub", issued_via_ssh_pairing=True
         )
-        hub.credential_store.put(replace(credential_b, connection_id="rgw_b"))
-        hub.credential_store.put(replace(credential_c, connection_id="rgw_c"))
+        hub.credential_store.put(replace(credential_b, connection_id="rgw_b", issued_via_ssh_pairing=False))
+        hub.credential_store.put(replace(credential_c, connection_id="rgw_c", issued_via_ssh_pairing=False))
         session_b = await dial_spoke_channel(
             request=HubDialRequest(
                 gateway_url=gateway_b.base_url,
@@ -295,6 +304,7 @@ async def _federation(tmp_path: Path, *, c_catalog: dict[str, tuple[str, ...]]):
         )
         await hub.service.adopt_outbound_channel(session_b)
         await hub.service.adopt_outbound_channel(session_c)
+        hub.service.policy_store.publish({"rules": [_TRANSIT_FROM_B]})
         try:
             yield hub, gateway_b, gateway_c
         finally:
@@ -416,16 +426,13 @@ async def test_discovery_transit_denial_blocks_spoke_queries_and_reallow_keeps_c
     async with _federation(tmp_path, c_catalog={TARGET_SESSION: (WORKSPACE_ID,)}) as (hub, source, target):
         source_channel = hub.service.channel_to(source.gateway_id)
         target_channel = hub.service.channel_to(target.gateway_id)
-        hub.service.policy_store.publish({"rules": [
-            {"capability": "discovery", "effect": "allow"},
-            {"capability": "transit", "effect": "deny"},
-        ]})
+        hub.service.policy_store.publish({"rules": []})
         with pytest.raises(FederationError) as failure:
-            await source.service.resolve_session_target(session_id=TARGET_SESSION)
+            await source.service.resolve_session_target(session_id=TARGET_SESSION, gateway_id=target.gateway_id)
         assert failure.value.code == FEDERATION_AUTHORIZATION_REVOKED
         assert target.service.session_main.queries == []
         assert target.service.session_main.operations == []
-        hub.service.policy_store.publish({"rules": []})
+        hub.service.policy_store.publish({"rules": [_TRANSIT_FROM_B]})
         resolved = await source.service.resolve_session_target(session_id=TARGET_SESSION)
         assert resolved["gateway_id"] == target.gateway_id
         assert target.service.session_main.queries == [TARGET_SESSION]
@@ -474,7 +481,7 @@ async def test_discovery_rechecks_hub_transit_during_fanout(
             expected_queries = [] if phase == "before_dispatch" else [TARGET_SESSION]
             assert target.service.session_main.queries == expected_queries
             assert target.service.session_main.operations == []
-            hub.service.policy_store.publish({"rules": []})
+            hub.service.policy_store.publish({"rules": [_TRANSIT_FROM_B]})
             resolved = await source.service.resolve_session_target(session_id=TARGET_SESSION)
             assert resolved["gateway_id"] == target.gateway_id
             assert target.service.session_main.queries == [*expected_queries, TARGET_SESSION]
@@ -712,9 +719,8 @@ def operation_body(relay_body: dict[str, object], operation: str) -> dict[str, o
 @pytest.mark.parametrize(("operation", "owner_rejects"), [
     ("send", False), ("read", False), ("wait", False), ("reply", False), ("wait", True),
 ])
-@pytest.mark.parametrize("revoked_at", ["origin", "hub", "target"])
-async def test_in_flight_operation_rechecks_policy_before_disclosure(
-    tmp_path: Path, paused_main: _PausedSessionMain, operation: str, operation_body: dict[str, object], revoked_at: str,
+async def test_in_flight_operation_rechecks_transit_before_disclosure(
+    tmp_path: Path, paused_main: _PausedSessionMain, operation: str, operation_body: dict[str, object],
     owner_rejects: bool,
 ) -> None:
     async with _federation(tmp_path, c_catalog={"ses_019b9dffc29a779e8564d196f78bb0a6": ("22222222-2222-4222-8222-222222222222",)}) as (hub, gateway_b, gateway_c):
@@ -726,8 +732,7 @@ async def test_in_flight_operation_rechecks_policy_before_disclosure(
         ))
         try:
             await asyncio.wait_for(paused_main.entered.wait(), timeout=3)
-            revoked = {"origin": gateway_b, "hub": hub, "target": gateway_c}[revoked_at]
-            revoked.service.policy_store.publish({"rules": [{"capability": operation, "effect": "deny"}]})
+            hub.service.policy_store.publish({"rules": []})
             paused_main.release.set()
             with pytest.raises(FederationError) as failure:
                 await task
@@ -844,11 +849,6 @@ async def test_qualified_discovery_and_context_rejects_share_original_star_chann
                 target=target, operation="read", body=body, deadline_at=time.time() - 1,
             )
         assert error.value.code == FEDERATION_DEADLINE_EXCEEDED
-        source.service.policy_store.publish({"rules":[{"capability":"read","effect":"deny"}]})
-        with pytest.raises(FederationError) as error:
-            await source.service.relay_operation(target=target, operation="read", body=body)
-        assert error.value.code == FEDERATION_AUTHORIZATION_REVOKED
-        source.service.policy_store.publish({"rules":[]})
         unknown = ContextGrantTarget(
             "gateway_unknown", target.resource_identity,
             session_resource_uri(WORKSPACE_ID, TARGET_SESSION, gateway_authority="gateway_unknown"),
@@ -918,12 +918,11 @@ async def test_navigation_read_grant_keeps_policy_deadline_and_channel_rejection
         with pytest.raises(FederationError) as error:
             await source.service.relay_operation(target=destination, operation="read", body=body, deadline_at=time.time() - 1)
         assert error.value.code == FEDERATION_DEADLINE_EXCEEDED
-        for owner, capability in ((source, "read"), (hub, "transit"), (target, "read")):
-            owner.service.policy_store.publish({"rules": [{"capability": capability, "effect": "deny"}]})
-            with pytest.raises(FederationError) as error:
-                await source.service.relay_operation(target=destination, operation="read", body=body)
-            assert error.value.code == FEDERATION_AUTHORIZATION_REVOKED
-            owner.service.policy_store.publish({"rules": []})
+        hub.service.policy_store.publish({"rules": []})
+        with pytest.raises(FederationError) as error:
+            await source.service.relay_operation(target=destination, operation="read", body=body)
+        assert error.value.code == FEDERATION_AUTHORIZATION_REVOKED
+        hub.service.policy_store.publish({"rules": [_TRANSIT_FROM_B]})
         assert len(executed) == 1
         channel = hub.service.channel_to("gateway_c")
         await channel.close()
@@ -955,7 +954,3 @@ async def test_gateway_context_search_keeps_original_star_grant_and_target(tmp_p
         assert call["body"] == body and call["target"] == target.to_payload()
         assert call["origin"] == "gateway_b" and call["operation"] == "read"
         assert call["timeout"] > 0
-        source.service.policy_store.publish({"rules": [{"capability": "read", "effect": "deny"}]})
-        with pytest.raises(FederationError) as rejected:
-            await source.service.relay_operation(target=target, operation="read", body=body)
-        assert rejected.value.code == FEDERATION_AUTHORIZATION_REVOKED and len(received) == 1

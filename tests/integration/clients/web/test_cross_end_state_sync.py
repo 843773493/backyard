@@ -93,27 +93,6 @@ async def test_cross_end_state_sync_through_two_gateways(
             assert source.gateway is not None and target.gateway is not None and secondary.gateway is not None
             if scope in {"transcript", "thread_availability"}:
                 replay.control.bind_process_control("b", target.restart_backend)
-            if scope == "queue_configuration":
-                # 管理能力经 B 的原来源 writer 精确授予两端，不改产品默认授权边界。
-                path = "/api/gateway/config/sources/gateway_mutable_override"
-                original = await target.client.get(path)
-                assert original.status_code == 200, original.text
-                document = original.json()["data"]
-                node = commentjson.loads(document["jsonc"])
-                node.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-                    "default_effect": "allow", "rules": [{"capability": capability, "effect": "allow",
-                        "principal_ref": principal_ref_for_gateway(entry.gateway_id)}
-                        for entry in (source, secondary) for capability in ("configuration_read", "configuration_write")],
-                }
-                granted = await target.client.put(path, json={
-                    "gateway_id": target.gateway_id, "source_key": document["source_key"],
-                    "jsonc": json.dumps(node, ensure_ascii=False, indent=2) + "\n",
-                    "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
-                    "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
-                    "expected_active_digest": document["active_digest"], "idempotency_key": "state-sync-permissions",
-                })
-                assert granted.status_code == 200, granted.text
-                assert granted.json()["data"]["edit"]["state"] == "active", granted.text
             configuration = commentjson.loads((target.workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))
             endpoint = configuration["profiles"]["provider.primary"]["settings"]["model_options"]["endpoint"]
             interactions = build_cassette(

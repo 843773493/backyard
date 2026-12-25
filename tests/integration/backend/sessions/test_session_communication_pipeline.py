@@ -22,7 +22,6 @@ from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
 from app.domain.itemized.runtime_wakeup import runtime_source_operation_digest
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.federation import (
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_TARGET_AMBIGUOUS,
@@ -65,7 +64,7 @@ async def test_thread_activity_relay_reads_cold_target_without_materializing(com
     body = {"source": source_address, "target": target_address}
     forged = await case.client.post(f"/api/v1/sessions/{target}/thread-activity",
                                    headers={"X-Backyard-Communication-Origin": case.gateway_id},
-                                   json={**body, "message_scopes": ["send", "reply"]})
+                                   json={**body, "can_start_or_steer_turn": True})
     assert forged.status_code == 422, forged.text
     samples = []
     for _ in range(21):
@@ -1633,21 +1632,23 @@ async def test_c3_real_reverse_channel_question_and_reply(communication_triad) -
         assert answer.reply_to_communication_id == question.communication_id
         assert answer.state == question.state == "target_accepted"
         assert answer.job_id is question.job_id is None
-        # 执行归属只由目标 Thread 队列给出。联邦链路仍使用各自原目标身份。
-        async def actual_job(communication_receipt, owner):
+        # 由原发送端查询投递状态，再向执行归属端读取 job。
+        async def actual_job(communication_receipt, sender, owner):
             async with asyncio.timeout(20):
                 while True:
-                    observed = (await owner.client.post("/api/gateway/federation/relay", json={
+                    response = await sender.client.post("/api/gateway/federation/relay", json={
                         "operation": "thread_activity", "target": communication_receipt["target"],
                         "body": {"source": communication_receipt["source"], "target": communication_receipt["target"],
                                  "communication_id": communication_receipt["communication_id"]},
-                    })).raise_for_status().json()["data"]
+                    })
+                    assert response.status_code == 200, response.text
+                    observed = response.json()["data"]
                     if observed["job_id"] is not None:
                         return await _completed(owner.client, observed["job_id"])
                     await asyncio.sleep(.05)
 
-        reply_job = await actual_job(results["reply"], source)
-        target_job = await actual_job(results["question"], target)
+        reply_job = await actual_job(results["reply"], target, source)
+        target_job = await actual_job(results["question"], source, target)
         channels = {name: node.channels() for name, node in nodes.items()}
         assert source.channels() == [(nodes["a"].gateway_id, "inbound")]
         assert target.channels() == [(nodes["a"].gateway_id, "inbound")]
@@ -1713,7 +1714,6 @@ async def test_steering_reconciles_on_second_explicit_connection(communication_t
                 "session_id": session, "thread_id": main["thread_id"]}
 
     source, target = await address(sender, source_session), await address(receiver, target_session)
-    await _set_remote_policy(receiver, sender, "permit-two-routes", "send", "thread_activity", "thread_start_or_steer_turn")
     call, = await case.plan(receiver, target_session, [{"content": "相同原操作只派发一次"}])
     control = case.replay.control
     communication_id = "comm_" + "3" * 32
@@ -1764,186 +1764,3 @@ async def test_steering_reconciles_on_second_explicit_connection(communication_t
     (case.artifacts / "steering-second-connection.json").write_text(json.dumps({
         "ambiguous": ambiguous.json(), "original": asdict(original), "reconciled": accepted, "observed": state,
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-
-
-async def _set_remote_policy(receiver, sender, revision: str, *capabilities: str) -> None:
-    path = "/api/gateway/config/sources/gateway_mutable_override"
-    status = "/api/gateway/config/reload-status"
-    before = (await receiver.client.get(status)).raise_for_status().json()["data"]["revision"]
-    initial = (await receiver.client.get(path)).raise_for_status().json()["data"]
-    document = commentjson.loads(initial["jsonc"])
-    permissions = document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-    permissions["federation"] = {"default_effect": "deny", "rules": [
-        {"capability": capability, "effect": "allow", "principal_ref": principal_ref_for_gateway(sender.gateway_id)}
-        for capability in capabilities
-    ]}
-    edited = await receiver.client.put(path, json={
-        "gateway_id": receiver.gateway_id, "source_key": "gateway_mutable_override",
-        "jsonc": json.dumps(document, ensure_ascii=False),
-        "base_file_digest": initial["file_digest"], "base_layer_revision": initial["layer_revision"],
-        "base_layer_digest": initial["layer_digest"], "expected_active_revision": initial["active_revision"],
-        "expected_active_digest": initial["active_digest"], "idempotency_key": revision,
-    })
-    assert edited.status_code == 200 and edited.json()["data"]["edit"]["state"] == "active", edited.text
-    async with asyncio.timeout(10):
-        while True:
-            current = (await receiver.client.get(status)).raise_for_status().json()["data"]
-            if current["healthy"] and current["revision"] != before:
-                return
-            await asyncio.sleep(.05)
-
-
-@pytest.mark.asyncio
-async def test_remote_collaboration_rechecks_native_policy_after_acceptance(communication_triad) -> None:
-    case = communication_triad
-    sender, receiver = case.nodes["b"], case.nodes["c"]
-    source_session = await create_session(sender.client, "跨 Gateway 来源")
-    target_session = await create_session(receiver.client, "跨 Gateway 目标")
-
-    async def address(node, session: str) -> dict[str, str]:
-        response = await node.client.get(f"/api/v1/sessions/{session}/main-thread")
-        assert response.status_code == 200, response.text
-        return {"gateway_id": node.gateway_id, "workspace_id": node.workspace_id,
-                "session_id": session, "thread_id": response.json()["data"]["thread_id"]}
-
-    source, target = await address(sender, source_session), await address(receiver, target_session)
-    child = "thr_" + case.replay.control.next_uuid("thr")
-    await case.plan(receiver, target_session, [{"content": "子 Thread 初始化完成"}], thread_id=child)
-    await case.plan(receiver, target_session, [
-        _tool("task", {"description": "初始化跨端协作目标。", "subagent_type": "general-purpose"}, "create-remote-target"),
-        {"content": "已委派目标 Thread"}, {"content": "已处理委派回报"},
-    ])
-    creation = await receiver.client.post(f"/api/v1/sessions/{target_session}/messages", json=with_message_run_operation_id({
-        "message": {"content": "创建协作目标"}, "run": {},
-    }))
-    await _completed(receiver.client, creation.raise_for_status().json()["data"]["job_id"])
-    async with asyncio.timeout(30):
-        while True:
-            children = (await receiver.client.get(f"/api/v1/sessions/{target_session}/child-threads")).raise_for_status()
-            if any(item["thread_id"] == child and item["report_status"] in {"completed", "completed_empty"}
-                   for item in children.json()["data"]["items"]):
-                break
-            await asyncio.sleep(.05)
-    main_target = target
-    target = {**main_target, "thread_id": child}
-    timings = []
-
-    async def policy(revision: str, *capabilities: str) -> None:
-        await _set_remote_policy(receiver, sender, revision, *capabilities)
-
-    async def relay(operation: str, **fields: object):
-        started = perf_counter()
-        response = await sender.client.post("/api/gateway/federation/relay", json={
-            "operation": operation, "target": target, "body": {"source": source, "target": target, **fields},
-        })
-        assert response.headers["X-Request-ID"] == response.json()["request_id"]
-        timings.append({"operation": operation, "status": response.status_code,
-                        "ms": (perf_counter() - started) * 1000,
-                        "request_id": response.headers["X-Request-ID"], "bytes": len(response.content)})
-        return response
-
-    running_call, accepted_call = await case.plan(receiver, target_session, [
-        {"content": "等待远端协作"}, {"content": "远端定向交付"},
-    ], thread_id=child)
-    control = case.replay.control
-    control.arm(running_call, "model.response_ready")
-    try:
-        running = await receiver.client.post(f"/api/v1/sessions/{target_session}/threads/{child}/messages", json=with_message_run_operation_id({
-            "message": {"content": "初始化目标执行"}, "run": {"agent_id": "default"},
-        }))
-        assert running.status_code == 200, running.text
-        await asyncio.to_thread(control.acknowledged, running_call, "model.response_ready", 40)
-        await policy("ordinary-and-activity", "send", "thread_activity")
-        first = await relay("thread_activity")
-        assert first.status_code == 200, first.text
-        activity = first.json()["data"]
-        assert activity["target"] == target
-        assert not activity["can_start_or_steer_turn"]
-        ordinary = "comm_" + "6" * 32
-        ordinary_result = await relay("send", communication_id=ordinary, request_id="remote-ordinary",
-                                      payload={"content": "普通发送获准", "kind": "result"})
-        assert ordinary_result.status_code == 200 and ordinary_result.json()["data"]["target"] == target, ordinary_result.text
-        root = f"/api/v1/sessions/{target_session}"
-        async with asyncio.timeout(10):
-            while True:
-                pending = (await receiver.client.get(f"{root}/pending-requests", params={"thread_id": child})).raise_for_status().json()["data"]
-                if row := next((item for item in pending["requests"] if item["operation_id"] == ordinary_result.json()["data"]["admission_id"]), None):
-                    break
-                await asyncio.sleep(.05)
-        assert not row["steerable"] and not row["editable"]
-        conversion = await receiver.client.post(f"{root}/threads/{child}/pending-requests/{row['message_id']}/steer", json={
-            "operation_id": "remote-without-steer-scope", "expected_thread_revision": pending["thread_revision"],
-        })
-        assert conversion.status_code == 409 and "原协作来源当前无权引导" in conversion.text, conversion.text
-        original = (await relay("thread_activity", communication_id=ordinary)).raise_for_status().json()["data"]
-        assert (original["delivery"], original["disposition"]) == ("queue", "queued")
-        steer_id = "comm_" + "a" * 32
-        steer_refusal = await relay(
-            "thread_start_or_steer_turn", communication_id=steer_id, request_id="remote-auto-steer-denied",
-            payload={"content": "普通发送权限不授予 Steer", "kind": "result"},
-            start_or_steer_turn=True,
-        )
-        assert steer_refusal.status_code == 403, steer_refusal.text
-        reply = "comm_" + "7" * 32
-        reply_refusal = await relay("reply", communication_id=reply, request_id="remote-reply-denied",
-                                    payload={"content": "不同授权的回复", "kind": "reply", "reply_to_communication_id": ordinary})
-        assert reply_refusal.status_code == 403, reply_refusal.text
-        # 不设独立 withdraw 策略；按普通 send 权限撤回。
-        withdrawal = await relay("thread_withdraw", communication_id=ordinary)
-        assert withdrawal.status_code == 200 and withdrawal.json()["data"]["outcome"] == "withdrawn", withdrawal.text
-        steering = "comm_" + "8" * 32
-        action = {"communication_id": steering, "request_id": "remote-steering-proof",
-                  "payload": {"content": "允许后，恢复只能派发一次", "kind": "result"},
-                  "start_or_steer_turn": True}
-        denied = await relay("thread_start_or_steer_turn", **action)
-        assert denied.status_code == 403 and denied.json()["detail"]["detail"].get("delivery") is None, denied.text
-        node = await receiver.session_node(target_session)
-        with closing(SessionControlStore(node / CONTROL_DATABASE_NAME, read_only=True)) as store:
-            for identity in (steering, steer_id):
-                with pytest.raises(KeyError):
-                    store.get_communication_inbox(identity)
-        await policy("permit-original-steering", "send", "thread_activity", "thread_start_or_steer_turn")
-        phase = "communication.target.accepted"
-        control.arm(steering, phase)
-        pending = asyncio.create_task(relay("thread_start_or_steer_turn", **action))
-        try:
-            await asyncio.to_thread(control.acknowledged, steering, phase, 10)
-            async with asyncio.timeout(10):
-                while True:
-                    committed = await relay("thread_activity", communication_id=steering)
-                    assert committed.status_code == 200, committed.text
-                    if committed.json()["data"].get("disposition") == "pending_steering":
-                        break
-                    await asyncio.sleep(.05)
-            await policy("revoke-original-steering", "send", "thread_activity")
-        finally:
-            control.release(steering, phase)
-            refused = await pending
-        assert refused.status_code == 403 and refused.json()["detail"]["detail"]["delivery"] == "unconfirmed", refused.text
-        await policy("restore-original-steering", "send", "thread_activity", "thread_start_or_steer_turn")
-        reconciled = await relay("thread_start_or_steer_turn", **action)
-        assert reconciled.status_code == 200, reconciled.text
-        with closing(SessionControlStore(node / CONTROL_DATABASE_NAME, read_only=True)) as store:
-            original = store.get_communication_inbox(steering)
-        assert original.job_id is None
-        control.release(running_call, "model.response_ready")
-        await _completed(receiver.client, running.json()["data"]["job_id"])
-        async with asyncio.timeout(15):
-            while True:
-                delivered = (await relay("thread_activity", communication_id=steering)).raise_for_status().json()["data"]
-                if delivered.get("disposition") == "opened":
-                    break
-                await asyncio.sleep(.05)
-        assert reconciled.json()["data"]["admission_id"] == original.admission_id
-        assert original.source_gateway_id == sender.gateway_id and original.source_thread_id == source["thread_id"]
-        assert original.target_thread_id == child != main_target["thread_id"]
-        assert (await _completed(receiver.client, delivered["job_id"]))["thread_id"] == child
-        assert "允许后，恢复只能派发一次" in json.dumps(case.request(accepted_call)["messages"], ensure_ascii=False)
-        (case.artifacts / "remote-collaboration-policy.json").write_text(json.dumps({
-            "denied": denied.json(), "refused_conversion": conversion.json(),
-            "revoked_after_acceptance": refused.json(), "reconciled": reconciled.json(),
-            "receipt": asdict(original), "delivery": delivered, "channels": {key: value.channels() for key, value in case.nodes.items()},
-            "timings": timings,
-        }, ensure_ascii=False, indent=2))
-    finally:
-        control.release(running_call, "model.response_ready")

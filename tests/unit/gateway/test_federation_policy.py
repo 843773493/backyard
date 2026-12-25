@@ -5,7 +5,6 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -28,15 +27,10 @@ from app.gateway.federation.identity import (
     public_key_pem,
 )
 from app.gateway.federation.policy import (
-    ADMINISTRATIVE_CAPABILITIES,
-    Capability,
     FederationPolicyStore,
-    default_policy_payload,
-    normalize_policy,
 )
 from app.gateway.federation.rpc import FederationRpcService
 from app.protocol.federation import (
-    FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_GRANT_AUDIENCE_MISMATCH,
     FEDERATION_GRANT_EXPIRED,
@@ -64,122 +58,22 @@ from app.services.infrastructure.resource_platform.virtual_resources.session_con
 from tests.support.communication.probe import TARGET_SESSION, WORKSPACE_ID
 
 
-def test_default_policy_allows_all_core_capabilities() -> None:
-    """内置默认值：default_effect=allow、rules=[]、hardening 关闭。"""
-
-    store = FederationPolicyStore()
-    snapshot = store.snapshot
-    assert snapshot.default_effect == "allow"
-    assert snapshot.rules == ()
-    assert snapshot.hardening_enabled is False
-    for capability in ("discovery", "send", "read", "wait", "reply", "transit", "fork_source", "fork_target", "file_write"):
-        assert snapshot.evaluate(
-            capability=capability,  # type: ignore[arg-type]
-            origin_gateway_id="gateway_peer",
-            principal_ref="prn_x",
-        )
-    for capability in ADMINISTRATIVE_CAPABILITIES:
-        assert not snapshot.evaluate(capability=capability, origin_gateway_id="gateway_peer", principal_ref="prn_x")
-        assert snapshot.evaluate(
-            capability=capability, origin_gateway_id="gateway_peer", principal_ref="prn_x",
-            issued_via_ssh_pairing=True,
-        ) is (capability == "managed_workspace_admin")
-
-
-@pytest.mark.parametrize("rules, expected", [
+@pytest.mark.parametrize("rules, allowed", [
     ([], False),
-    ([{"capability": "read", "effect": "allow", "principal_ref": "peer-principal"}], False),
-    ([{"capability": "managed_workspace_admin", "effect": "allow"}], False),
-    ([{"capability": "managed_workspace_admin", "effect": "allow", "origin_gateway_id": "peer"}], False),
-    ([{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": "other"}], False),
-    ([{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": "peer-principal"}], True),
-    ([{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": "peer-principal"},
-      {"capability": "managed_workspace_admin", "effect": "deny", "principal_ref": "peer-principal"}], False),
+    ([{"capability": "transit", "effect": "allow"}], False),
+    ([{"capability": "transit", "effect": "allow", "principal_ref": "other"}], False),
+    ([{"capability": "transit", "effect": "allow", "principal_ref": "peer-principal"}], True),
+    ([{"capability": "transit", "effect": "allow", "principal_ref": "peer-principal"},
+      {"capability": "transit", "effect": "deny"}], False),
 ])
-def test_workspace_admin_requires_explicit_authenticated_peer_principal(rules, expected) -> None:
-    snapshot = normalize_policy({"default_effect": "allow", "rules": rules})
-    assert snapshot.evaluate(capability="managed_workspace_admin", origin_gateway_id="peer", principal_ref="peer-principal") is expected
-
-
-def test_explicit_workspace_admin_denial_overrides_ssh_pairing() -> None:
-    auth = {"capability": "managed_workspace_admin", "origin_gateway_id": "peer", "principal_ref": "peer-principal"}
-    snapshot = normalize_policy({"default_effect": "deny", "rules": [
-        {"capability": "managed_workspace_admin", "effect": "deny", "principal_ref": "peer-principal"},
-        {"capability": "managed_workspace_admin", "effect": "allow"},
-    ]})
-    assert not snapshot.evaluate(**auth, issued_via_ssh_pairing=True)
-    restrictive_default = normalize_policy({"default_effect": "deny"})
-    assert restrictive_default.evaluate(**auth, issued_via_ssh_pairing=True)
-    assert not restrictive_default.evaluate(**auth, issued_via_ssh_pairing=True, require_explicit=True)
-
-
-@pytest.mark.parametrize("capability", [
-    "configuration_read", "configuration_write",
-    "service_plugin_installation_manage", "service_plugin_runtime_manage",
-])
-@pytest.mark.parametrize("binding,expected", [
-    ({}, False),
-    ({"origin_gateway_id": "peer"}, False),
-    ({"principal_ref": "other"}, False),
-    ({"principal_ref": "peer-principal"}, True),
-])
-def test_administrative_management_requires_exact_authenticated_principal(
-    capability: Capability, binding: dict[str, str], expected: bool,
-) -> None:
-    rules = [{"capability": capability, "effect": "allow", **binding}]
-    snapshot = normalize_policy({"default_effect": "allow", "rules": rules})
-    assert snapshot.evaluate(capability=capability, origin_gateway_id="peer", principal_ref="peer-principal") is expected
-    other = cast(Capability, {
-        "configuration_read": "configuration_write",
-        "configuration_write": "configuration_read",
-        "service_plugin_installation_manage": "service_plugin_runtime_manage",
-        "service_plugin_runtime_manage": "service_plugin_installation_manage",
-    }[capability])
-    assert not snapshot.evaluate(capability=other, origin_gateway_id="peer", principal_ref="peer-principal")
-    revoked = normalize_policy({"rules": [*rules, {"capability": capability, "effect": "deny"}]})
-    assert not revoked.evaluate(capability=capability, origin_gateway_id="peer", principal_ref="peer-principal")
-
-
-def test_publish_advances_revision_atomically() -> None:
+def test_transit_requires_exact_authenticated_principal(rules, allowed) -> None:
     store = FederationPolicyStore()
-    base = store.snapshot.revision
-    published = store.publish({"rules": [{"capability": "read", "effect": "deny"}]})
-    assert published.revision == base + 1
-    assert (
-        store.snapshot.evaluate(
-            capability="read", origin_gateway_id="peer", principal_ref="prn"
-        )
-        is False
-    )
-    # 未声明的能力仍按默认 allow。
-    assert (
-        store.snapshot.evaluate(
-            capability="send", origin_gateway_id="peer", principal_ref="prn"
-        )
-        is True
-    )
-
-
-def test_invalid_candidate_is_rejected_without_partial_effect() -> None:
-    store = FederationPolicyStore()
-    before = store.snapshot
-    with pytest.raises(ValueError):
-        store.publish({"rules": [{"capability": "teleport", "effect": "deny"}]})
-    assert store.snapshot is before
-    assert store.snapshot.revision == before.revision
-
-
-def test_normalize_rejects_non_boolean_hardening() -> None:
-    with pytest.raises(TypeError):
-        normalize_policy({"hardening_enabled": "yes"})
-
-
-def test_default_policy_payload_matches_design_contract() -> None:
-    assert default_policy_payload() == {
-        "default_effect": "allow",
-        "rules": [],
-        "hardening_enabled": False,
-    }
+    published = store.publish({"rules": rules})
+    assert published.revision == 1
+    assert published.allows_transit(origin_gateway_id="peer", principal_ref="peer-principal") is allowed
+    with pytest.raises(ValueError, match="只允许 transit"):
+        store.publish({"rules": [{"capability": "read", "effect": "allow"}]})
+    assert store.snapshot is published
 
 
 def _identity(root: Path, gateway_id: str) -> FederationPeerIdentity:
@@ -622,40 +516,19 @@ def test_fork_grant_cannot_be_signed_with_read_or_communication_capability(
 
 
 @pytest.fixture
-def read_only_fork_relay() -> FederationRpcService:
+def fork_relay() -> FederationRpcService:
     return FederationRpcService(
         gateway_id="gateway_c",
-        policy_store=FederationPolicyStore(initial={
-            "default_effect": "deny", "rules": [{"capability": "read", "effect": "allow"}],
-        }),
+        policy_store=FederationPolicyStore(),
         control_store=Mock(), signing_key=Mock(),
         session_main=Mock(execute=AsyncMock(side_effect=AssertionError("未获 fork 权限不得访问业务 owner"))),
         credential_store=Mock(),
     )
 
 
-async def test_real_relay_owner_denies_fork_when_only_read_is_allowed(
-    read_only_fork_relay: FederationRpcService, fork_grant_target: ForkGrantTarget, fork_preimage: dict[str, object],
-) -> None:
-    operation: OperationKind = "fork_source" if fork_grant_target.fork_role == "source" else "fork_target"
-    assert read_only_fork_relay.policy_store.snapshot.evaluate(
-        capability="read", origin_gateway_id="gateway_c", principal_ref="prn_c",
-    )
-    frozen_body = fork_preimage["body"]
-    assert isinstance(frozen_body, dict)
-    body = {**frozen_body, "source_gateway_id": read_only_fork_relay.gateway_id}
-    with pytest.raises(FederationError) as error:
-        await read_only_fork_relay.relay_operation(
-            target=fork_grant_target, operation=operation, body=body,
-        )
-    assert error.value.code == FEDERATION_AUTHORIZATION_REVOKED
-    assert error.value.detail["capability"] == operation
-
-
 async def test_real_relay_owner_reports_unreachable_fork_target(
-    read_only_fork_relay: FederationRpcService, fork_grant_target: ForkGrantTarget, fork_preimage: dict[str, object],
+    fork_relay: FederationRpcService, fork_grant_target: ForkGrantTarget, fork_preimage: dict[str, object],
 ) -> None:
-    read_only_fork_relay.policy_store.publish(default_policy_payload())
     target = ForkGrantTarget(
         gateway_id="gateway_offline",
         uri=thread_resource_uri(
@@ -670,11 +543,11 @@ async def test_real_relay_owner_reports_unreachable_fork_target(
     assert isinstance(frozen_request, dict)
     uri_field = "source_uri" if target.fork_role == "source" else "target_container_uri"
     body = {
-        **frozen_body, "source_gateway_id": read_only_fork_relay.gateway_id,
+        **frozen_body, "source_gateway_id": fork_relay.gateway_id,
         "fork_target": target.to_payload(), "request": {**frozen_request, uri_field: target.uri},
     }
     with pytest.raises(FederationError) as error:
-        await read_only_fork_relay.relay_operation(target=target, operation=operation, body=body)
+        await fork_relay.relay_operation(target=target, operation=operation, body=body)
     assert error.value.code == FEDERATION_CHANNEL_CLOSED
 
 
@@ -722,12 +595,6 @@ def test_file_write_target_rejects_other_capabilities(file_write_target, operati
     with pytest.raises(FederationError) as error:
         validate_grant_operation(ResourceNavigationGrantTarget(gateway_id=file_write_target.gateway_id, uri=file_write_target.uri), "file_write")
     assert error.value.code == FEDERATION_GRANT_KIND_MISMATCH
-
-
-def test_file_write_policy_is_independent_of_communication_read():
-    policy = normalize_policy({"default_effect": "deny", "rules": [{"capability": "read", "effect": "allow"}]})
-    assert policy.evaluate(capability="read", origin_gateway_id="gateway_b", principal_ref="prn_b")
-    assert not policy.evaluate(capability="file_write", origin_gateway_id="gateway_b", principal_ref="prn_b")
 
 
 def test_file_write_signature_binds_fixed_target_and_content(tmp_path, grant_request, file_write_target):

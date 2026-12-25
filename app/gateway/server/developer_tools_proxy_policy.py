@@ -2,30 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import re
 from types import MappingProxyType
 
 from backyard_plugin_sdk.http import verify_local_control_request
-from fastapi import HTTPException
 from starlette.requests import HTTPConnection, Request
 
 from app.gateway.auth import GatewayAuthContext
-from app.gateway.federation.policy import Capability
 from app.gateway.server.service_plugin_proxy import PluginServiceProxyPolicy
 
 _BROWSER_ARTIFACT = re.compile(r"api/browsers/[^/]+/(?:downloads|screenshots)/[^/]+")
-
-
-async def workspace_browser_capabilities(request: Request, segments: list[str]) -> tuple[Capability, ...]:
-    """在浏览器业务入口声明工作区 HTML 预览所需的文件读权限。"""
-    if request.method != "POST" or len(segments) != 3 or segments[::2] != ["resources", "browser-operation"]:
-        return ()
-    try:
-        command = await request.json()
-    except (json.JSONDecodeError, UnicodeDecodeError) as error:
-        raise HTTPException(400, "Browser 操作请求不是有效 JSON") from error
-    return ("read",) if isinstance(command, dict) and command.get("action") == "open-html" else ()
 
 
 def _native_owner(connection: HTTPConnection, auth: GatewayAuthContext, name: str, owner: str) -> dict[str, str]:
@@ -62,7 +48,7 @@ def _terminal_policy(service_id: str, method: str, path: str) -> PluginServicePr
 
 def _browser_policy(service_id: str, method: str, path: str) -> PluginServiceProxyPolicy:
     if service_id == "http" and method == "GET" and _BROWSER_ARTIFACT.fullmatch(path):
-        return PluginServiceProxyPolicy(capabilities=("read",))
+        return PluginServiceProxyPolicy()
     return PluginServiceProxyPolicy(
         resource_stream=(service_id, method, path) == ("http", "GET", "api/browsers/events"),
         native_headers=_browser_headers,

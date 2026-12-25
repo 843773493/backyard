@@ -17,6 +17,7 @@ from app.core.workspace_identity import (
 )
 from app.gateway.auth import (
     GatewayAuthContext,
+    verify_federation_token,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -120,7 +121,9 @@ def creation_app(creation_registry: GatewayWorkspaceRegistry, tmp_path: Path, mo
     application.exception_handler(HTTPException)(gateway_http_exception_handler)
     application.dependency_overrides[verify_gateway_token] = lambda: "local-token"
     application.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
-    application.dependency_overrides[federation.require_managed_workspace_admin] = lambda: None
+    application.dependency_overrides[verify_federation_token] = lambda: GatewayAuthContext(
+        kind="federation", peer_gateway_id="paired-gateway",
+    )
     application.dependency_overrides[get_registry] = lambda: creation_registry
     application.dependency_overrides[get_port_forward_manager] = lambda: None
     application.dependency_overrides[get_workspace_runtime_controller] = lambda: GatewayWorkspaceRuntimeController(

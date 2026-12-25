@@ -32,8 +32,6 @@ from app.core.logging_layout import get_runtime_log_root
 from app.gateway.auth import (
     LOCAL_TOKEN_COOKIE_NAME,
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
 )
 from app.gateway.config import (
@@ -351,7 +349,6 @@ async def gateway_config_sources(
     relayed = await _relay_gateway_config(request, auth=auth, target=target, method="GET", endpoint="sources", request_id=request_id)
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
     try:
         gateway_state = getattr(request.app.state, "gateway_state", None)
         config = (
@@ -367,7 +364,6 @@ async def gateway_config_sources(
         raise HTTPException(status_code=409, detail=str(error)) from error
     if config.schema_path is None:
         raise RuntimeError("Gateway 配置快照缺少 schema 来源")
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=GatewayConfigSourcesDTO(
             revision=config.revision,
@@ -442,14 +438,12 @@ async def gateway_config_source_document(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
     try:
         result = service.get_source_document(source_key=source_key, idempotency_key=idempotency_key)
     except (ConfigConflictError, FileNotFoundError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (TypeError, ValueError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -472,8 +466,6 @@ async def preflight_gateway_config_source(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
-    require_federation_capability(request, auth, "configuration_write")
     try:
         result = service.preflight_source_edit(source_key=source_key, request=payload)
         if result.candidate.get("plugins") != service.config.payload.get("plugins"):
@@ -482,7 +474,6 @@ async def preflight_gateway_config_source(
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (TypeError, ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -505,38 +496,17 @@ async def save_gateway_config_source(
     )
     if relayed is not None:
         return relayed
-    plugin_binding_changed = False
-
-    def require_write() -> None:
-        require_federation_capability(request, auth, "configuration_read")
-        require_federation_capability(request, auth, "configuration_write")
-        if plugin_binding_changed:
-            require_federation_capability(request, auth, "service_plugin_runtime_manage")
-
-    require_write()
     try:
-        from configs.plugin_parameters import plugin_parameters
-
-        def authorize_plugins(candidate) -> None:
-            nonlocal plugin_binding_changed
-            previous_plugins = service.config.payload.get("plugins", {})
-            candidate_plugins = candidate.payload.get("plugins", {})
-            plugin_binding_changed = (
-                any(candidate_plugins.get(key) != previous_plugins.get(key) for key in ("runtime", "workspace_defaults"))
-                or plugin_parameters(candidate.payload) != plugin_parameters(service.config.payload)
-            )
-            if plugin_binding_changed:
-                require_federation_capability(request, auth, "service_plugin_runtime_manage")
+        def validate_plugins(candidate) -> None:
             if candidate.payload.get("plugins") != service.config.payload.get("plugins"):
                 request.app.state.service_plugins.validate(candidate.payload)
 
         result = await service.save_source_edit(source_key=source_key, request=payload,
-            before_write=require_write, authorize_candidate=authorize_plugins)
+            validate_candidate=validate_plugins)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (TypeError, ValueError, FileNotFoundError) as error:
         raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(data=result, request_id=request_id)
 
 
@@ -556,9 +526,7 @@ async def gateway_config_reload_status(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
     status = get_gateway_config_reload_service(request).get_reload_status_dto()
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=status,
         request_id=request_id,
@@ -582,8 +550,6 @@ async def retry_gateway_config_restart(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_write")
-    require_federation_capability(request, auth, "configuration_read")
     try:
         status = get_gateway_config_reload_service(request).retry_pending_restart(
             candidate_ref=candidate_ref,
@@ -591,7 +557,6 @@ async def retry_gateway_config_restart(
         )
     except (ConfigConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=GatewayConfigReloadStatusDTO(
             available=True,
@@ -634,8 +599,6 @@ async def resolve_gateway_config_restart(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_write")
-    require_federation_capability(request, auth, "configuration_read")
     try:
         status = get_gateway_config_reload_service(request).resolve_pending_restart(
             candidate_ref=candidate_ref,
@@ -643,7 +606,6 @@ async def resolve_gateway_config_restart(
         )
     except (ConfigConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=GatewayConfigReloadStatusDTO(
             available=True,
@@ -686,8 +648,6 @@ async def discard_gateway_config_restart(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_write")
-    require_federation_capability(request, auth, "configuration_read")
     try:
         status = get_gateway_config_reload_service(request).discard_pending_restart(
             candidate_ref=candidate_ref,
@@ -696,7 +656,6 @@ async def discard_gateway_config_restart(
         )
     except (ConfigConflictError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=GatewayConfigReloadStatusDTO(
             available=True,
@@ -739,7 +698,6 @@ async def gateway_config_events(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
     service = get_gateway_config_reload_service(request)
     try:
         events = service.list_events(after=after, limit=limit)
@@ -752,7 +710,6 @@ async def gateway_config_events(
                 "first_available": error.first_available,
             },
         ) from error
-    require_federation_capability(request, auth, "configuration_read")
     return APIResponse(
         data=GatewayConfigEventsDTO(
             cursor=events[-1].event_seq if events else after,
@@ -785,7 +742,6 @@ async def gateway_config_event_stream(
     )
     if relayed is not None:
         return relayed
-    require_federation_capability(request, auth, "configuration_read")
     if last_event_id is not None:
         try:
             header_cursor = int(last_event_id)
@@ -818,10 +774,6 @@ async def gateway_config_event_stream(
                 frame = event if isinstance(event, str) else encode_event(
                     "config", _gateway_config_event_dto(event), id=event.event_seq,
                 )
-                # 序列化后、真正披露前再核对授权，撤权错误沿同一事件格式交付。
-                if not federation_capability_allowed(request, auth, "configuration_read"):
-                    yield encode_event("error", SseErrorDTO(message="目标 Gateway 已撤销 configuration_read"))
-                    return
                 yield frame
 
     return StreamingResponse(

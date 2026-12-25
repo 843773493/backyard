@@ -25,7 +25,6 @@ from app.gateway.control.catalog_search import (
 )
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -76,7 +75,6 @@ class Proxy:
     relay: Relay
     credentials: FederationCredentialStore
     catalog: GatewaySessionCatalogSearchService
-    policy: FederationPolicyStore
 
 
 @pytest.fixture
@@ -132,8 +130,6 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
     app.include_router(router)
     app.state.registry = registry
     app.state.gateway_id = gateway_id
-    policy = FederationPolicyStore()
-    app.state.federation_policy_store = policy
     relay = Relay(gateway_id)
     app.state.federation_rpc_service = relay
     async with httpx.AsyncClient(transport=httpx.MockTransport(receive)) as upstream:
@@ -143,39 +139,12 @@ async def target_proxy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Async
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway.test",
                                     headers={"X-Local-Token": get_gateway_local_token()}) as client:
             try:
-                yield Proxy(client, registry, gateway_id, forwarded, relay, credentials, catalog, policy)
+                yield Proxy(client, registry, gateway_id, forwarded, relay, credentials, catalog)
             finally:
                 for task in tuple(catalog._in_flight.values()):
                     task.cancel()
                 await asyncio.gather(*catalog._in_flight.values(), return_exceptions=True)
                 registry.close()
-
-
-@pytest.mark.parametrize(("method", "suffix"), [
-    ("GET", ""), ("GET", "/content"), ("HEAD", "/raw"), ("GET", "/raw"),
-    ("GET", "/directory-revision"), ("POST", "/references"),
-])
-async def test_workspace_file_browse_respects_federated_read_revocation(target_proxy: Proxy, method, suffix):
-    state = target_proxy
-    state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
-    credential = state.credentials.get("rgw_0")
-    response = await state.client.request(method, f"/api/v1/workspace/files{suffix}",
-        params={"path": ".bkyd"}, headers={"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
-            "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID})
-    assert response.status_code == 403, response.text
-    assert state.requests == []
-
-
-async def test_workspace_file_save_respects_federated_write_revocation(target_proxy: Proxy):
-    state = target_proxy
-    state.policy.publish({"rules": [{"capability": "file_write", "effect": "deny"}]})
-    credential = state.credentials.get("rgw_0")
-    response = await state.client.put("/api/v1/workspace/files/content", params={"path": ".bkyd/note.txt"},
-        json={"content": "blocked", "expected_revision": "0" * 64},
-        headers={"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
-                 "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID})
-    assert response.status_code == 403, response.text
-    assert state.requests == []
 
 
 @pytest.mark.parametrize("index", [None, 0, 1])
@@ -250,24 +219,6 @@ async def test_same_catalog_number_with_changed_projection_uses_authoritative_ra
     assert foreground.url.host == ("remote-0.test" if target_gateway else "local.test")
     assert foreground.headers["X-Request-ID"] == response.json()["request_id"] == "req_config_projection"
     assert state.registry.route_reference_counts((owner.gateway_id, WORKSPACE_ID)) == (0, 0)
-
-
-@pytest.mark.parametrize("path", ["children", "version", "snapshot"])
-async def test_catalog_read_permission_revocation_blocks_cached_and_authoritative_disclosure(target_proxy: Proxy, path):
-    state = target_proxy
-    owner = GatewaySearchWorkspaceOwnerDTO(gateway_id=state.gateway_id, workspace_id=WORKSPACE_ID)
-    state.catalog._snapshots[owner] = _CatalogSnapshot(owner, 105, "r105", datetime.now(UTC), {})
-    state.catalog._confirmed_at[owner] = datetime.now(UTC)
-    state.policy.publish({"rules": [{"capability": "read", "effect": "deny"}]})
-    credential = state.credentials.get("rgw_0")
-    headers = {"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token,
-        "X-Backyard-Gateway-Id": state.gateway_id, "X-Backyard-Workspace-Id": WORKSPACE_ID, "X-Request-ID": "req_catalog_revoked"}
-    response = await state.client.get(f"/api/v1/session-catalog/{path}", headers=headers)
-    assert response.status_code == 403, response.text
-    assert "read" in response.json()["detail"]
-    assert response.headers["X-Request-ID"] == response.json()["request_id"] == "req_catalog_revoked"
-    assert state.requests == []
-    assert state.registry.route_reference_counts((state.gateway_id, WORKSPACE_ID)) == (0, 0)
 
 
 @pytest.mark.parametrize("index", [None, 0, 1])

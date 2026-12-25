@@ -13,7 +13,6 @@ import httpx
 import pytest
 
 from app.core.resource_uri import parse_resource_uri
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.plugin_package import install_plugin
 from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
@@ -34,7 +33,7 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
 ) -> None:
     network = plugin_capable_target_gateway_network
     client_a, client_b = network.clients
-    gateway_a, gateway_b = network.gateway_ids
+    gateway_b = network.gateway_ids[1]
     workspace_id = network.workspace_id
     topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
     connection = client_a.post("/api/gateway/remote-gateways", json={
@@ -49,35 +48,6 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
         "X-Backyard-Workspace-Id": workspace_id,
         "X-Backyard-Gateway-Connection-Id": connection_id,
     }
-
-    def publish_read_policy(*, enabled: bool) -> None:
-        source_path = "/api/gateway/config/sources/gateway_mutable_override"
-        initial = client_b.get(source_path).raise_for_status().json()["data"]
-        document = commentjson.loads(initial["jsonc"])
-        rules = ([{"capability": "read", "effect": "allow",
-                   "principal_ref": principal_ref_for_gateway(gateway_a)}] if enabled else [])
-        document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "deny", "rules": rules}
-        edited = client_b.put(source_path, json={
-            "gateway_id": gateway_b, "source_key": "gateway_mutable_override",
-            "jsonc": json.dumps(document, ensure_ascii=False),
-            "base_file_digest": initial["file_digest"],
-            "base_layer_revision": initial["layer_revision"],
-            "base_layer_digest": initial["layer_digest"],
-            "expected_active_revision": initial["active_revision"],
-            "expected_active_digest": initial["active_digest"],
-            "idempotency_key": f"skill-metadata-read-{enabled}",
-        }).raise_for_status().json()["data"]
-        assert edited["edit"]["state"] == "active", edited
-        previous_revision = initial["active_revision"]
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            current = client_b.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-            if current["revision"] != previous_revision and current["healthy"] is True:
-                return
-            time.sleep(0.05)
-        raise AssertionError("Gateway B 未发布 federation read policy")
-
-    publish_read_policy(enabled=True)
 
     skill_root = network.gateway_homes[1] / "skills" / "metadata-proof"
     skill_root.mkdir(parents=True)
@@ -287,22 +257,4 @@ def test_gateway_skill_metadata_native_and_relay_use_exact_owner(
     refresh_observation, = read_http_observations(network.observation_paths["gateway-b"], "skill-metadata-setup-refresh")
     assert refresh_observation["path"] == "/api/gateway/skill-sources/refresh"
 
-    # 撤销 A 对 B 的 read 后，Relay 失败并保留原授权错误；B 原生访问仍可读。
-    publish_read_policy(enabled=False)
-
-    connected_revoked = client_a.get(connected_path, headers={
-        "X-Request-ID": "skill-metadata-connected-revoked",
-    })
-    assert connected_revoked.status_code == 409, connected_revoked.text
-    assert connected_revoked.headers["X-Request-ID"] == connected_revoked.json()["request_id"] == "skill-metadata-connected-revoked"
-    assert connected_revoked.json()["detail"]["code"] == "authorization-revoked"
-    assert connected_revoked.json()["detail"]["detail"]["capability"] == "read"
-
-    revoked = client_a.get(metadata_path, headers={
-        **relay_headers, "X-Request-ID": "skill-metadata-revoked",
-    })
-    assert revoked.status_code == 200, revoked.text
-    assert revoked.headers["X-Request-ID"] == revoked.json()["request_id"] == "skill-metadata-revoked"
-    assert revoked.json()["data"] == plugin_metadata
-    assert metadata(client_b, "skill-metadata-native-after-revoke", relay=False) == plugin_metadata
-
+    assert metadata(client_b, "skill-metadata-native-final", relay=False) == plugin_metadata

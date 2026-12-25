@@ -9,7 +9,6 @@ import commentjson
 import httpx
 
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.support.target_gateway_network import (
     TargetGatewayNetwork,
     read_http_observations,
@@ -42,19 +41,6 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
                 "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
                 "expected_active_digest": document["active_digest"], "idempotency_key": key}
 
-    def publish_policy(rules: list[dict[str, str]], label: str) -> None:
-        # 权限也通过本机真实来源 writer 发布，不预填数据库或内存策略。
-        current = exchange(native, "GET", source_path, f"{label}-read")
-        assert current.status_code == 200, current.text
-        document = current.json()["data"]
-        config = commentjson.loads(document["jsonc"])
-        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": rules}
-        text = "// 原生来源网络验收\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
-        saved = exchange(native, "PUT", source_path, f"{label}-save", body=edit_request(document, text, label))
-        assert saved.status_code == 200, saved.text
-        assert saved.json()["data"]["edit"]["state"] == "active"
-        assert saved.json()["data"]["status"]["restart_required"] is False
-
     try:
         topology = json.loads((network.context.artifacts_dir / "topology.json").read_text(encoding="utf-8"))
         paired = exchange(local, "POST", "/api/gateway/remote-gateways", "gateway-source-pair", body={
@@ -71,40 +57,19 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
         with httpx.Client(base_url=str(native.base_url), headers={
             "X-Backyard-Federation-Token": credential.token, "X-Backyard-Gateway-Id": gateway_a,
         }, timeout=25, trust_env=False) as peer:
-            denied = exchange(peer, "GET", source_path, "gateway-source-default-denied")
-            assert denied.status_code == 403, denied.text
-            assert tuple(path.read_bytes() for path in network.gateway_config_paths) == originals
-            publish_policy([{"capability": "configuration_read", "effect": "allow"}], "gateway-source-wildcard")
-            wildcard = exchange(peer, "GET", source_path, "gateway-source-wildcard-denied")
-            assert wildcard.status_code == 403, wildcard.text
-            principal = principal_ref_for_gateway(gateway_a)
-            read_rule = {"capability": "configuration_read", "effect": "allow", "principal_ref": principal}
-            publish_policy([read_rule], "gateway-source-read-only")
-            readable = exchange(peer, "GET", source_path, "gateway-source-readable")
-            assert readable.status_code == 200, readable.text
-            document = readable.json()["data"]
-            assert (document["gateway_id"], document["source_key"], document["writable"]) == (gateway_b, source_key, True)
-            request = edit_request(document, document["jsonc"], "gateway-source-denied-write")
-            before = tuple(path.read_bytes() for path in network.gateway_config_paths)
-            for method, suffix in (("POST", "/preflight"), ("PUT", "")):
-                rejected = exchange(peer, method, source_path + suffix, f"gateway-source-read-only-{method}", body=request)
-                assert rejected.status_code == 403, rejected.text
-            assert tuple(path.read_bytes() for path in network.gateway_config_paths) == before
-
-            publish_policy([read_rule, {"capability": "configuration_write", "effect": "allow", "principal_ref": principal}],
-                           "gateway-source-read-write")
             baseline = exchange(peer, "GET", source_path, "gateway-source-baseline")
             assert baseline.status_code == 200, baseline.text
             document = baseline.json()["data"]
             config = commentjson.loads(document["jsonc"])
-            config["settings"]["gateway"]["permissions"]["federation"]["default_effect"] = "deny"
+            rules = [{"capability": "transit", "effect": "allow", "principal_ref": "prn_test"}]
+            config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"rules": rules}
             text = "// 原生来源网络验收\n" + json.dumps(config, ensure_ascii=False, indent=2) + "\n"
             request = edit_request(document, text, "gateway-source-concurrent-save")
             before = tuple(path.read_bytes() for path in network.gateway_config_paths)
             preview = exchange(peer, "POST", source_path + "/preflight", "gateway-source-preview", body=request)
             assert preview.status_code == 200, preview.text
-            assert preview.json()["data"]["candidate"]["permissions"]["federation"]["default_effect"] == "deny"
-            assert preview.json()["data"]["changed_paths"] == ["/permissions/federation/default_effect"]
+            assert preview.json()["data"]["candidate"]["permissions"]["federation"]["rules"] == rules
+            assert any(path.startswith("/permissions") for path in preview.json()["data"]["changed_paths"])
             assert tuple(path.read_bytes() for path in network.gateway_config_paths) == before
             with ThreadPoolExecutor(max_workers=2) as executor:
                 futures = [executor.submit(exchange, peer, "PUT", source_path, request_id, body=request)
@@ -116,7 +81,7 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
             assert completed, results
             result = completed[0]
             assert all(item["edit"]["candidate_id"] == result["edit"]["candidate_id"] for item in results)
-            assert result["effective"]["permissions"]["federation"]["default_effect"] == "deny"
+            assert result["effective"]["permissions"]["federation"]["rules"] == rules
             assert network.gateway_config_paths[0].read_bytes() == originals[0]
             assert network.gateway_config_paths[1].read_text(encoding="utf-8") == text
             retried = exchange(peer, "PUT", source_path, "gateway-source-retry", body=request)
@@ -140,9 +105,6 @@ def test_paired_gateway_principal_edits_only_native_gateway_source(
                 assert read_http_observations(network.observation_paths["gateway-a"], request_id) == []
                 assert read_http_observations(network.observation_paths["backend-a"], request_id) == []
                 assert read_http_observations(network.observation_paths["backend-b"], request_id) == []
-            publish_policy([], "gateway-source-revoke")
-            revoked = exchange(peer, "GET", source_path, "gateway-source-revoked")
-            assert revoked.status_code == 403, revoked.text
             assert network.gateway_config_paths[0].read_bytes() == originals[0]
     finally:
         (network.context.artifacts_dir / "gateway-configuration-source-http.json").write_text(json.dumps({

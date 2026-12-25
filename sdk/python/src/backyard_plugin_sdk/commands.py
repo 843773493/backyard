@@ -59,7 +59,6 @@ class PluginCommandContribution(PluginCommandDescriptor):
 
     title: str = Field(min_length=1)
     category: str | None = None
-    required_capabilities: list[str] = Field(default_factory=list)
     enablement: str | None = None
 
 

@@ -21,8 +21,7 @@ from app.core.shielded_cleanup import run_sync_shielded
 from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
+    verify_federation_discovery_token,
     verify_federation_token,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
@@ -63,22 +62,13 @@ from app.schemas.internal_v2.common import APIResponse
 router = APIRouter()
 
 
-def require_managed_workspace_admin(
-    request: Request, auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],
-) -> None:
-    """目标 Gateway 在目录、registry 与 runtime 副作用前读取唯一 policy。"""
-    if auth.kind != "federation" or not auth.peer_gateway_id:
-        raise RuntimeError("federation 管理请求缺少认证 peer 身份")
-    require_federation_capability(request, auth, "managed_workspace_admin")
-
-
 @router.get(
     "/api/gateway/federation/manifest",
     response_model=APIResponse[FederationProtocolManifestDTO],
 )
 async def federation_manifest(
     request: Request,
-    auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],
+    _: Annotated[GatewayAuthContext, Depends(verify_federation_discovery_token)],
     request_id: str = Depends(get_request_id),
 ):
     gateway_state = getattr(request.app.state, "gateway_state", None)
@@ -90,14 +80,12 @@ async def federation_manifest(
         data=FederationProtocolManifestDTO(
             protocol_version=FEDERATION_PROTOCOL_VERSION,
             gateway_id=load_or_create_gateway_id(_gateway_root() / "identity.json"),
-            managed_workspace_admin_allowed=federation_capability_allowed(request, auth, "managed_workspace_admin"),
             capabilities=[
                 "workspace_discovery",
                 "workspace_proxy",
                 "auxiliary_proxy",
                 "diagnostics_logs",
                 "managed_backend_restart",
-                "managed_workspace_admin",
                 "thread_activity",
                 "thread_start_or_steer_turn",
                 "thread_withdraw",
@@ -117,7 +105,7 @@ async def federation_manifest(
 )
 async def federation_workspaces(
     verify_identity: Annotated[bool, Query()] = False,
-    _: object = Depends(verify_federation_token),
+    _: object = Depends(verify_federation_discovery_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
@@ -215,7 +203,7 @@ async def create_federation_managed_workspace(
     payload: CreateFederationManagedWorkspaceRequest,
     request: Request,
     controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)],
-    _: None = Depends(require_managed_workspace_admin),
+    _: None = Depends(verify_federation_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
 ):
@@ -254,7 +242,7 @@ async def remove_federation_managed_workspace(
     workspace_id: str,
     payload: Annotated[GatewayRuntimeGroupRequest | None, Body()] = None,
     force: bool = False,
-    _: None = Depends(require_managed_workspace_admin),
+    _: None = Depends(verify_federation_token),
     request_id: str = Depends(get_request_id),
     registry: GatewayWorkspaceRegistry = Depends(get_registry),
     controller: Annotated[GatewayWorkspaceRuntimeController, Depends(get_workspace_runtime_controller)] = None,
@@ -293,8 +281,6 @@ async def list_federation_directories(
     show_hidden: bool = True,
     workspace_add: bool = False,
 ):
-    if workspace_add:
-        require_managed_workspace_admin(request, auth)
     try:
         listing = await _directory_listing(
             request, path, limit=limit, base_path=base_path,

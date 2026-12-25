@@ -145,8 +145,8 @@ async def skill_route_case(tmp_path: Path):
                 gateway_skill_sources=GatewaySkillSourcePort(owner=owner, registry=registry),
             ))
         hub, spoke = services
-        inbound_credential = spoke.credential_store.issue(connection_id="hub-a", peer_gateway_id=HUB)
-        hub.credential_store.put(replace(inbound_credential, connection_id="registered-b"))
+        inbound_credential = spoke.credential_store.issue(connection_id="hub-a", peer_gateway_id=HUB, issued_via_ssh_pairing=True)
+        hub.credential_store.put(replace(inbound_credential, connection_id="registered-b", issued_via_ssh_pairing=False))
 
         def channel(service, peer, connection_id, role):
             return _DirectChannel(
@@ -265,7 +265,7 @@ async def test_publication_notice_uses_same_authenticated_direct_owner_and_deadl
     assert (await relay_gateway_skill_sources(case.hub, case.request()))["status"] == 200
 
 
-@pytest.mark.parametrize("failure", ["unknown", "duplicate", "connection", "credential", "policy"])
+@pytest.mark.parametrize("failure", ["unknown", "duplicate", "connection", "credential"])
 async def test_relay_rejects_untrusted_or_changed_connection_before_disclosure(skill_route_case, failure):
     case = skill_route_case
     expected = FEDERATION_UNKNOWN_PEER
@@ -277,9 +277,6 @@ async def test_relay_rejects_untrusted_or_changed_connection_before_disclosure(s
         case.directory.spokes = (FederationSpoke(SPOKE, "different-connection"),)
     elif failure == "credential":
         case.hub.credential_store.issue(connection_id="registered-b", peer_gateway_id=HUB)
-        expected = FEDERATION_AUTHORIZATION_REVOKED
-    else:
-        case.hub.policy_store.publish({"default_effect": "deny"})
         expected = FEDERATION_AUTHORIZATION_REVOKED
     with pytest.raises(FederationError) as caught:
         await relay_gateway_skill_sources(case.hub, case.request())
@@ -296,8 +293,8 @@ async def test_relay_rejects_receipt_identity_drift(skill_route_case, field):
     assert caught.value.code == FEDERATION_MALFORMED_FRAME
 
 
-@pytest.mark.parametrize("failure", ["connection", "credential", "policy"])
-async def test_relay_rechecks_current_connection_and_policy_after_owner_reply(skill_route_case, failure):
+@pytest.mark.parametrize("failure", ["connection", "credential"])
+async def test_relay_rechecks_current_connection_after_owner_reply(skill_route_case, failure):
     case = skill_route_case
 
     def change_authority() -> None:
@@ -305,8 +302,6 @@ async def test_relay_rechecks_current_connection_and_policy_after_owner_reply(sk
             case.directory.spokes = (FederationSpoke(SPOKE, "replacement-connection"),)
         elif failure == "credential":
             case.hub.credential_store.issue(connection_id="registered-b", peer_gateway_id=HUB)
-        else:
-            case.hub.policy_store.publish({"default_effect": "deny"})
 
     case.outbound.after_response = change_authority
     with pytest.raises(FederationError) as caught:
@@ -365,7 +360,7 @@ async def test_skill_navigation_consumes_original_federation_deadline(skill_rout
 async def two_entry_case(skill_route_case):
     case = skill_route_case
     other_gateway = "gateway_" + "3" * 32
-    credential = case.spoke.credential_store.issue(connection_id="hub-c", peer_gateway_id=other_gateway)
+    credential = case.spoke.credential_store.issue(connection_id="hub-c", peer_gateway_id=other_gateway, issued_via_ssh_pairing=True)
     other = FederationChannelSession(
         transport=_UnusedTransport(), handler=case.spoke.request_handler(),
         handshake=replace(case.inbound.handshake,
@@ -399,7 +394,7 @@ async def test_two_entries_keep_direct_reads_and_lifecycles_independent(two_entr
         await case.spoke.register_channel(replacement)
         assert case.inbound.closed
     else:
-        case.spoke.credential_store.issue(connection_id="hub-a", peer_gateway_id=HUB)
+        case.spoke.credential_store.issue(connection_id="hub-a", peer_gateway_id=HUB, issued_via_ssh_pairing=True)
     with pytest.raises(FederationError) as stale:
         await case.spoke.handle_request(method=METHOD_SKILL_SOURCES,
             request=case.request(origin_gateway_id=HUB, nonce="stale-entry"),

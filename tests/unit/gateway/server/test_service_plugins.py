@@ -274,7 +274,7 @@ async def test_plugin_service_rejects_connection_to_same_gateway_without_workspa
     assert calls == []
 
 
-async def test_install_authorization_is_decided_before_operation_acceptance(
+async def test_install_submits_original_operation_to_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     accepted: list[str] = []
@@ -292,15 +292,6 @@ async def test_install_authorization_is_decided_before_operation_acceptance(
         state=SimpleNamespace(request_id="install-request"),
     ))
     monkeypatch.setattr(management_plugins, "relay", AsyncMock(return_value=None))
-    checks = 0
-
-    def authorize(*_args: object) -> None:
-        nonlocal checks
-        checks += 1
-        if checks > 1:
-            raise HTTPException(403, "授权已撤销")
-
-    monkeypatch.setattr(management_plugins, "require_federation_capability", authorize)
     payload = InstallPluginRequest(gateway_id="gateway_" + "a" * 32, operation_id="install-1",
         path="/tmp/plugin.zip")
     result = await management_plugins.install(payload, request, GatewayAuthContext(kind="local"), Mock())
@@ -308,10 +299,9 @@ async def test_install_authorization_is_decided_before_operation_acceptance(
     assert result.data is not None
     assert result.data.operation_id == "install-1"
     assert accepted == ["install-1"]
-    assert checks == 1
 
 
-async def test_private_input_authorization_is_decided_before_secret_write(
+async def test_private_input_write_returns_owner_reference(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     gateway_id = "gateway_" + "a" * 32
@@ -343,21 +333,11 @@ async def test_private_input_authorization_is_decided_before_secret_write(
         return callback()
 
     monkeypatch.setattr(management_plugins, "run_sync_shielded", run_sync)
-    checks = 0
-
-    def authorize(*_args: object) -> None:
-        nonlocal checks
-        checks += 1
-        if checks > 1:
-            raise HTTPException(403, "授权已撤销")
-
-    monkeypatch.setattr(management_plugins, "require_federation_capability", authorize)
     result = await management_plugins.write_gateway_private_input(payload, request, Response(),
         GatewayAuthContext(kind="local"), cast(GatewayPluginRuntime, owner))
 
     assert result.data == reference
     assert written == ["secret"]
-    assert checks == 1
 
 
 async def test_service_path_cannot_escape_declared_service(plugin_proxy: tuple[FastAPI, list[httpx.Request]]) -> None:
@@ -397,7 +377,7 @@ async def test_service_replaces_duplicate_request_ids_and_drops_caller_credentia
 ) -> None:
     app, calls = plugin_proxy
     private_headers = ["X-Local-Token", "X-Backyard-Federation-Token", "Cookie",
-        "X-Backyard-Resource-Owner", "X-Backyard-Navigation-Actor", "X-Backyard-Service-Plugin-Runtime-Manage",
+        "X-Backyard-Resource-Owner", "X-Backyard-Navigation-Actor",
         "X-Backyard-Error-Context"]
     async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         response = await client.get(
@@ -452,9 +432,9 @@ async def test_relay_preserves_native_service_identity(instance_id: str) -> None
     try:
         if instance_id == "wrong-instance":
             with pytest.raises(ValueError, match="原始实例身份"):
-                _ServiceResponse(body, request=request, auth=GatewayAuthContext(kind="local"), route=route, response=response)
+                _ServiceResponse(body, request=request, route=route, response=response)
         else:
-            result = _ServiceResponse(body, request=request, auth=GatewayAuthContext(kind="local"), route=route, response=response)
+            result = _ServiceResponse(body, request=request, route=route, response=response)
             assert result.headers["X-Backyard-Plugin-Instance-Id"] == "original"
             assert result.headers["X-Backyard-Plugin-Gateway-Id"] == "native-gateway"
             assert result.headers["X-Backyard-Plugin-Package-Digest"] == "b" * 64

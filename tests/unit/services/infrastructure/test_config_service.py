@@ -3512,9 +3512,9 @@ async def test_reader_cannot_observe_sqlite_promotion_before_runtime_activation(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("version_change", "with_parameters"), [(False, True), (True, True), (True, False)])
+@pytest.mark.parametrize("with_parameters", [True, False])
 async def test_workspace_bound_parameters_are_checked_before_source_write(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version_change: bool, with_parameters: bool,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_parameters: bool,
 ) -> None:
     config_path = _write_workspace_config(tmp_path, _base_config())
     root = tmp_path / "workspace"
@@ -3534,25 +3534,21 @@ async def test_workspace_bound_parameters_are_checked_before_source_write(
         source.write_text(json.dumps(payload))
         service.validate_workspace_config()
         document = service.get_source_document(source_key="workspace_root_mutable_override", gateway_id="gateway-proof")
-        if version_change:
-            # 值不变也须按新版本校验，不能先把来源写完再拒绝候选。
-            binding["package_version"] = "2.0.0"
-            async def reject_new_schema(**kwargs) -> None:
-                assert kwargs["candidate"].to_dict()["plugins"]["runtime"]["entries"][0]["package_version"] == "2.0.0"
-                raise ConfigConflictError("新版本 schema 拒绝参数")
-            monkeypatch.setattr(service, "_validate_gateway_workspace_plugin_bindings", reject_new_schema)
-        else:
-            settings["plugins"]["configuration"]["values"]["proof"]["probe"]["label"] = "after"
+        # 值不变也须按新版本校验，不能先把来源写完再拒绝候选。
+        binding["package_version"] = "2.0.0"
+        async def reject_new_schema(**kwargs) -> None:
+            assert kwargs["candidate"].to_dict()["plugins"]["runtime"]["entries"][0]["package_version"] == "2.0.0"
+            raise ConfigConflictError("新版本 schema 拒绝参数")
+        monkeypatch.setattr(service, "_validate_gateway_workspace_plugin_bindings", reject_new_schema)
         request = ConfigSourceEditRequest(gateway_id="gateway-proof", workspace_id=workspace_id,
             source_key=document.source_key, jsonc=json.dumps(payload), base_file_digest=document.file_digest,
             base_layer_revision=document.layer_revision, base_layer_digest=document.layer_digest,
             expected_active_revision=document.active_revision, expected_active_digest=document.active_digest,
-            idempotency_key="parameters-no-runtime-permission")
+            idempotency_key="parameters-new-version-schema")
         original = source.read_bytes()
-        with pytest.raises(ConfigConflictError if version_change else PermissionError,
-            match="新版本 schema" if version_change else "插件运行绑定"):
+        with pytest.raises(ConfigConflictError, match="新版本 schema"):
             await service.save_source_edit(source_key=document.source_key, gateway_id="gateway-proof",
-                request=request, service_plugin_runtime_manage=version_change)
+                request=request)
         assert source.read_bytes() == original
         assert service.get_revision() == document.active_digest
 

@@ -90,8 +90,7 @@ def test_workbench_plugin_commands_lifecycle(request: pytest.FixtureRequest, plu
         "arguments_schema": {"type": "object", "additionalProperties": False,
             "properties": {"value": {"type": "string"}, "wait": {"type": "boolean"}}},
         "result_schema": {"type": "object", "required": ["value", "pid", "version"],
-            "properties": {"value": {"type": "string"}, "pid": {"type": "integer"}, "version": {"type": "string"}}},
-        "required_capabilities": ["read"]}
+            "properties": {"value": {"type": "string"}, "pid": {"type": "integer"}, "version": {"type": "string"}}}}
     manifest = {"package_id": "proof.command-ui", "version": "1.0.0", "name": "Command UI proof",
         "target": native_plugin_target("python"), "plugins": [{"id": "commands", "name": "Commands", "instance_scope": "gateway",
             "runtime": "python", "entrypoint": ["entry.py"], "management_protocol_version": 1,

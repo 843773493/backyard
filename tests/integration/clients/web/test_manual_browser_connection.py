@@ -20,7 +20,6 @@ import pytest
 from backyard_process_runtime import bounded_command_args
 from PIL import Image
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -493,24 +492,6 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
             denied = await revoked.get(download_url, headers=headers, params={"uri": capture_uri(capture_ids[0])})
             assert denied.status_code == 401
 
-        source_key = "gateway_mutable_override"
-        source_path = f"/api/gateway/config/sources/{source_key}"
-        async def deny_capture_capabilities(*capabilities: str) -> None:
-            config = (await target.client.get(source_path)).raise_for_status().json()["data"]
-            document = commentjson.loads(config["jsonc"])
-            document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-                "default_effect": "allow", "rules": [{
-                    "capability": capability, "effect": "deny", "principal_ref": principal_ref_for_gateway(source.gateway_id),
-                } for capability in capabilities],
-            }
-            edited = (await target.client.put(source_path, json={
-                "gateway_id": target.gateway_id, "source_key": source_key, "jsonc": json.dumps(document),
-                "base_file_digest": config["file_digest"], "base_layer_revision": config["layer_revision"],
-                "base_layer_digest": config["layer_digest"], "expected_active_revision": config["active_revision"],
-                "expected_active_digest": config["active_digest"], "idempotency_key": f"browser-read-policy-{config['layer_revision']}",
-            })).raise_for_status().json()["data"]
-            assert edited["edit"]["state"] == "active", edited
-
         assert session_download["requestId"]
         assert session_download["bytes"] == len(b"backyard-browser-session-download")
         assert all(item.get("title") != "session-download.txt" for item in captures.values())
@@ -523,21 +504,6 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
         operation_url = f"{target_resource_url}/browser-operation"
         browser_command = {"expected_revision": owner_resource["owner_revision"]}
         preview_uri = f"backyard://workspace/{target.workspace_id}/resources/files/root/{ordinary_path}"
-        await deny_capture_capabilities("read")
-        ordinary_browser = await source.client.post(
-            operation_url, headers=selected_headers, json={**browser_command, "action": "read"},
-        )
-        assert ordinary_browser.status_code == 200, ordinary_browser.text
-        denied_preview = await source.client.post(
-            operation_url, headers={**selected_headers, "X-Request-ID": "req_browser_html_without_read"},
-            json={**browser_command, "action": "open-html", "payload": {"uri": preview_uri}},
-        )
-        assert denied_preview.status_code == 403, denied_preview.text
-        assert denied_preview.json()["detail"] == "目标 Gateway 未授权 read"
-        assert "req_browser_html_without_read" not in (artifacts / "backend-b/c3-backend.stderr.log").read_text(encoding="utf-8")
-        denied_session_file = await source.client.get(session_path, headers=selected_headers)
-        assert denied_session_file.status_code == 403, denied_session_file.text
-        await deny_capture_capabilities()
         for uri, expected_status in (
             ("broken-uri", 400),
             (preview_uri.replace(target.workspace_id, source.workspace_id), 403),
@@ -585,25 +551,10 @@ async def test_browser_html_and_bounded_recording_through_real_ssh(
 
         screenshot_id = result["capture"]["id"]
         params = {"uri": capture_uri(screenshot_id)}
-        await deny_capture_capabilities("file_write")
-        denied_delete = await source.client.delete(url, headers=headers, params=params)
-        assert denied_delete.status_code == 403, denied_delete.text
-        allowed_download = (await source.client.get(download_url, headers=headers, params=params)).raise_for_status()
-        assert allowed_download.content == (published / screenshot_id).read_bytes()
-        await deny_capture_capabilities("file_write", "read")
-        denied = await source.client.get(download_url, headers=headers, params=params)
-        assert denied.status_code == 403, denied.text
-        trusted = (await target.client.get(download_url, params=params)).raise_for_status()
-        assert trusted.content == (published / screenshot_id).read_bytes()
-        denied_handoff = await source.client.get(bound)
-        assert denied_handoff.status_code == 403, denied_handoff.text
-        denied_delete = await source.client.delete(url, headers=headers, params=params)
-        assert denied_delete.status_code == 403, denied_delete.text
-        deleted_capture = await target.client.delete(url, params=params)
+        deleted_capture = await source.client.delete(url, headers=headers, params=params)
         assert deleted_capture.status_code == 204, deleted_capture.text
         assert not (published / screenshot_id).exists()
         assert (await target.client.get(download_url, params=params)).status_code == 404
-        await deny_capture_capabilities()
 
         workspaces = (await source.client.get("/api/gateway/workspaces")).raise_for_status().json()["data"]["items"]
         linked = next(item for item in workspaces if (item["gateway_id"], item["workspace_id"]) == (

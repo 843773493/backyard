@@ -138,8 +138,14 @@ def test_every_gateway_route_mounts_a_credential_dependency() -> None:
         names = _dependant_dependency_names(route)
         if not (
             names
-            & {"verify_gateway_token", "verify_gateway_access", "verify_federation_token",
-               "verify_gateway_content_access", "verify_gateway_download_access"}
+            & {
+                "verify_gateway_token",
+                "verify_gateway_access",
+                "verify_federation_token",
+                "verify_federation_discovery_token",
+                "verify_gateway_content_access",
+                "verify_gateway_download_access",
+            }
         ):
             unprotected.append(f"{','.join(sorted(methods))} {path}")
 

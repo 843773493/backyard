@@ -7,14 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 from uuid import uuid4
 
 import commentjson
 import pytest
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -75,26 +73,6 @@ async def test_same_model_names_keep_native_target_preferences_and_credentials(
         "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
     })
     assert registered.status_code == 200, registered.text
-    # 远端管理需由 B 的用户配置显式授权 A，等待原 watcher 发布后再使用。
-    native = network.clients[1]
-    before = (await asyncio.to_thread(native.get, "/api/gateway/config/reload-status")).json()["data"]
-    config_path = network.gateway_config_paths[1]
-    config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": [
-        {"capability": capability, "effect": "allow", "principal_ref": principal_ref_for_gateway(network.gateway_ids[0])}
-        for capability in ("configuration_read", "configuration_write")
-    ]}
-    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    deadline = time.monotonic() + 15
-    while True:
-        response = await asyncio.to_thread(native.get, "/api/gateway/config/reload-status")
-        assert response.status_code == 200, response.text
-        current = response.json()["data"]
-        if current["revision"] != before["revision"] and current["healthy"] is True:
-            assert current["state"] == "active" and current["restart_required"] is False
-            break
-        assert time.monotonic() < deadline, current
-        await asyncio.sleep(0.2)
     values = [f"model-target-{index}-{uuid4().hex}" for index in range(2)]
     for gateway_id, value in zip(network.gateway_ids, values, strict=True):
         created = await asyncio.to_thread(hub.post, "/api/gateway/secrets",

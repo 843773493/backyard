@@ -7,14 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import commentjson
 import pytest
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import validate_source_workbench_assets
 from tests.support.paths import chromium_temporary_environment
@@ -55,23 +53,6 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
     executable = os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH") or shutil.which("chromium")
     assert executable, "来源归属验收需要真实 Chromium"
     gateway_a, gateway_b = network.gateway_ids
-    # 配对不自动授予配置读写权；只在本场景隔离 Home 显式授权，等待原 watcher 激活。
-    for native, policy_path, peer_id in zip(network.clients, network.gateway_config_paths, (gateway_b, gateway_a), strict=True):
-        before_policy = native.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-        gateway_config = commentjson.loads(policy_path.read_text(encoding="utf-8"))
-        gateway_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-            "default_effect": "allow", "rules": [{"capability": capability, "effect": "allow",
-                "principal_ref": principal_ref_for_gateway(peer_id)} for capability in ("configuration_read", "configuration_write")],
-        }
-        policy_path.write_text(json.dumps(gateway_config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            policy = native.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-            if policy["revision"] != before_policy["revision"] and policy["healthy"] is True:
-                break
-            time.sleep(0.1)
-        else:
-            raise AssertionError(f"测试配置读写授权未激活：{policy}")
     initial_documents = []
     for client, workspace in zip(network.clients, network.workspace_roots, strict=True):
         assert commentjson.loads((workspace / ".bkyd/workspace.jsonc").read_text(encoding="utf-8"))["extends"] == str(shared)

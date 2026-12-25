@@ -1,4 +1,4 @@
-"""精确历史取材经真实 Gateway 路由和目标的读权限。"""
+"""精确历史取材经真实 Gateway 连接和目标归属。"""
 
 import asyncio
 import json
@@ -8,7 +8,6 @@ from contextlib import closing
 from uuid import uuid4
 from xml.etree import ElementTree
 
-import commentjson
 import pytest
 from backyard_plugin_sdk.request_context import (
     reset_current_request_id,
@@ -50,6 +49,18 @@ from tests.support.processes.gateway import LOCAL_TOKEN_HEADERS
 from tests.support.session_navigation.http_operations import submit_navigation_operation
 
 
+async def _add_history_connection(entrance, target, original: str) -> str:
+    assert target.gateway is not None
+    response = await entrance.client.post("/api/gateway/remote-gateways", json={
+        "name": "历史来源专用连接", "connection_id": original, "remote_gateway_port": target.gateway.port,
+    })
+    workspace, = [item for item in response.raise_for_status().json()["data"]["items"]
+                  if (item["gateway_id"], item["workspace_id"]) == (target.gateway_id, target.workspace_id)]
+    connection_id, = [route["gateway_connection_id"] for route in workspace["remote_gateways"]
+                      if route["gateway_connection_id"] != original]
+    return connection_id
+
+
 @pytest.fixture
 async def history_transport(
     communication_triad: FederatedCommunicationCase,
@@ -65,7 +76,7 @@ async def history_transport(
 
 
 @pytest.mark.asyncio
-async def test_history_evidence_uses_the_selected_route_and_checks_read_permission(
+async def test_history_evidence_uses_the_selected_route(
     communication_triad: FederatedCommunicationCase,
     history_transport: GatewaySessionContextClient,
 ) -> None:
@@ -271,33 +282,13 @@ async def test_history_evidence_uses_the_selected_route_and_checks_read_permissi
     selected_read = json.loads(case.tool_result(selected, f"{evidence}:tool-call:read-target")["content"])
     assert selected_read == second_data
 
-    assert target.gateway_home is not None
-    config_path = target.gateway_home / "config/gateway.jsonc"
-    configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
-    permissions = configuration.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-    permissions.setdefault("federation", {})["rules"] = [{"capability": "read", "effect": "deny"}]
-    config_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    async with asyncio.timeout(20):
-        while True:
-            denied = await entrance.client.post(endpoint, json=payload, headers=headers)
-            if denied.status_code == 403:
-                break
-            assert denied.status_code == 200, denied.text
-            await asyncio.sleep(0.05)
-    assert "真实历史取材回答" not in denied.text
-    validation = await entrance.client.post(validate, json={"boundary": data["boundary"]}, headers=headers)
-    assert validation.status_code == 403, validation.text
-    with pytest.raises(WorkspaceSessionContextAccessError, match="request_id=history-evidence-boundary-validation") as denied_boundary:
-        await validate_through_transport(data["boundary"])
-    assert denied_boundary.value.status_code == 403
-    with pytest.raises(WorkspaceSessionContextAccessError, match="request_id=history-evidence-directory") as denied_catalog:
-        await list_sources()
-    assert denied_catalog.value.status_code == 403
-    empty_validation = await entrance.client.post(validate, json={"boundary": empty["boundary"]}, headers=headers)
-    assert empty_validation.status_code == 403, empty_validation.text
-    rejected = await use_evidence("remote-evidence-revoked")
-    assert "status=403" in rejected["content"]
-    assert "真实历史取材回答" not in rejected["content"]
+    (await entrance.client.delete(f"/api/gateway/remote-gateways/{explicit}")).raise_for_status()
+    retired_headers = {**headers, "X-Backyard-Gateway-Connection-Id": explicit}
+    denied = await entrance.client.post(endpoint, json=payload, headers=retired_headers)
+    assert denied.status_code == 404 and "真实历史取材回答" not in denied.text, denied.text
+    assert (await entrance.client.post(validate, json={"boundary": data["boundary"]}, headers=headers)).status_code == 200
+    await validate_through_transport(data["boundary"])
+    assert (await list_sources()).thread_uris
 
 
 @pytest.mark.asyncio
@@ -455,6 +446,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
 ) -> None:
     case = communication_triad
     entrance, remote = case.nodes["a"], case.nodes["c"]
+    connection_id = await _add_history_connection(entrance, remote, "rgw_c3_c")
     window = {"start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z"}
 
     async def append(node, session: str, thread: str, question: str) -> None:
@@ -503,7 +495,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     configuration["condition"] = {"version": "1", "type_id": "builtin.model", "model": {
         "thread_uri": judge_uri, "instruction": "提取本页用于周报的事实", "history": {"range": "absolute", **window,
             "targets": [
-                {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id, "connection_id": "rgw_c3_c"},
+                {"gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id, "connection_id": connection_id},
                 {"gateway_id": entrance.gateway_id, "workspace_id": entrance.workspace_id},
             ]},
     }}
@@ -583,18 +575,11 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     await asyncio.to_thread(entrance.restart_backend, "kill")
     control_request(json.loads(control.environment["BACKYARD_E2E_TEST_CONTROL"]), {"action": "release_match", "barrier_id": barrier})
 
-    assert remote.gateway_home is not None
-    path = remote.gateway_home / "config/gateway.jsonc"
-    config = commentjson.loads(path.read_text(encoding="utf-8"))
-    config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault(
-        "federation", {},
-    )["rules"] = [{"capability": "read", "effect": "deny"}]
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    (await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")).raise_for_status()
     headers = {"X-Backyard-Target-Gateway-Id": remote.gateway_id, "X-Backyard-Workspace-Id": remote.workspace_id,
-               "X-Backyard-Gateway-Connection-Id": "rgw_c3_c"}
-    async with asyncio.timeout(20):
-        while (await entrance.client.post("/api/v1/sessions/history/evidence/sources", headers=headers, json={})).status_code != 403:
-            await asyncio.sleep(0.05)
+               "X-Backyard-Gateway-Connection-Id": connection_id}
+    unavailable = await entrance.client.post("/api/v1/sessions/history/evidence/sources", headers=headers, json={})
+    assert unavailable.status_code == 404, unavailable.text
 
     await asyncio.to_thread(entrance.restart_backend, "start")
     with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
@@ -620,7 +605,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     by_source = {entry["thread_uri"]: entry for entry in history["sources"]}
     revoked_source = by_source[remote_uri]
     assert revoked_source["accepted_pages"] == 2
-    assert revoked_source["summary"] is None and "status=403" in revoked_source["gap"]
+    assert revoked_source["summary"] is None and "status=404" in revoked_source["gap"]
     assert by_source[local_uri]["summary"] == "本地汇总标记" and by_source[local_uri]["accepted_pages"] == 1
     interrupted_wire = case.request(interrupted_call)["messages"]
     remote_wire = case.request(remote_call)["messages"]
@@ -693,21 +678,15 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     with closing(AgentMemoryStore(entrance.gateway_home)) as memories:
         assert not memories.read_view(entrance.workspace_id).entries
 
-    # 一页已发往 Provider 后撤销既有读权限。迟到的模型失败不能覆盖原来源失效事实。
-    config["settings"]["gateway"]["permissions"]["federation"].pop("rules")
-    path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # 模型读取一页后停用来源。迟到的模型失败不能覆盖原来源失效事实。
+    connection_id = await _add_history_connection(entrance, remote, "rgw_c3_c")
+    headers["X-Backyard-Gateway-Connection-Id"] = connection_id
     evidence_path = f"/api/v1/sessions/{remote_session}/threads/{remote_thread}/history/evidence"
-    async with asyncio.timeout(20):
-        while True:
-            eligible = await entrance.client.post(evidence_path, json={"mode": "time_range", **window}, headers=headers)
-            if eligible.status_code == 200:
-                page = eligible.json()["data"]
-                break
-            assert eligible.status_code == 403, eligible.text
-            await asyncio.sleep(0.05)
+    eligible = await entrance.client.post(evidence_path, json={"mode": "time_range", **window}, headers=headers)
+    page = eligible.raise_for_status().json()["data"]
     batch_key = sha256_jcs({"source": remote_uri, "boundary": page["boundary"], "input": page["input_id"], "cursor": None})
     configuration["condition"]["model"]["history"]["targets"] = [{
-        "gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id, "connection_id": "rgw_c3_c",
+        "gateway_id": remote.gateway_id, "workspace_id": remote.workspace_id, "connection_id": connection_id,
     }]
     [in_flight] = await case.plan(entrance, judge, [{"content": json.dumps({"batch_key": batch_key, "summary": "不得接受"})}],
                                   finish_reason="length")
@@ -716,15 +695,9 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     in_flight_run = await _check(entrance, in_flight_task, "history-in-flight-revoke")
     await asyncio.to_thread(control.acknowledged, in_flight, "model.response_ready")
     try:
-        config["settings"]["gateway"]["permissions"]["federation"]["rules"] = [{"capability": "read", "effect": "deny"}]
-        path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        async with asyncio.timeout(20):
-            while True:
-                inaccessible = await entrance.client.post(evidence_path, json={"mode": "time_range", **window}, headers=headers)
-                if inaccessible.status_code == 403:
-                    break
-                assert inaccessible.status_code == 200, inaccessible.status_code
-                await asyncio.sleep(0.1)
+        (await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")).raise_for_status()
+        inaccessible = await entrance.client.post(evidence_path, json={"mode": "time_range", **window}, headers=headers)
+        assert inaccessible.status_code == 404, inaccessible.text
     finally:
         control.release(in_flight, "model.response_ready")
     settled = await _run(entrance, in_flight_task, in_flight_run)
@@ -732,7 +705,7 @@ async def test_persistent_history_resumes_accepted_batch_and_excludes_revoked_so
     assert not receipt["complete"]
     [source] = receipt["sources"]
     assert source["thread_uri"] == remote_uri and source["accepted_pages"] == 0 and source["summary"] is None
-    assert "status=403" in source["gap"]
+    assert "status=404" in source["gap"]
 
 
 @pytest.mark.asyncio
@@ -831,7 +804,7 @@ async def test_published_history_follows_connection_retirement(communication_tri
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("invalidation", ["delete", "rewind", "revoke"])
+@pytest.mark.parametrize("invalidation", ["delete", "rewind", "retire_connection"])
 async def test_cross_home_history_withdrawal_survives_target_outage_and_source_restart(
     communication_triad: FederatedCommunicationCase, invalidation: str,
 ) -> None:
@@ -839,7 +812,9 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
     entrance, source, target = (case.nodes[name] for name in ("a", "b", "c"))
     assert entrance.gateway_home is not None and target.gateway_home is not None
     assert all(peer != source.gateway_id for peer, _ in target.channels())
-    source_route = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id, "connection_id": "rgw_c3_b"}
+    connection_id = (await _add_history_connection(entrance, source, "rgw_c3_b")
+                     if invalidation == "retire_connection" else "rgw_c3_b")
+    source_route = {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id, "connection_id": connection_id}
     target_route = {"gateway_id": target.gateway_id, "workspace_id": target.workspace_id, "connection_id": "rgw_c3_c"}
     window = {"start": "2000-01-01T00:00:00Z", "end": "2100-01-01T00:00:00Z"}
     titles = ("将撤回的来源摘要", "继续有效的来源摘要")
@@ -917,13 +892,8 @@ async def test_cross_home_history_withdrawal_survives_target_outage_and_source_r
             )
             await _completed(source.client, replay.raise_for_status().json()["data"]["job_id"])
         else:
-            assert source.gateway_home is not None
-            path = source.gateway_home / "config/gateway.jsonc"
-            config = commentjson.loads(path.read_text(encoding="utf-8"))
-            permissions = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})
-            permissions.setdefault("federation", {})["rules"] = [{"capability": "read", "effect": "deny"}]
-            path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        route = (source.gateway_id, source.workspace_id, "rgw_c3_b")
+            (await entrance.client.delete(f"/api/gateway/remote-gateways/{connection_id}")).raise_for_status()
+        route = (source.gateway_id, source.workspace_id, connection_id)
         async with asyncio.timeout(35):
             while not any(entry.invalidated for entry in origin.forwarded_history_sources(
                 entrance.workspace_id, route, session_id=None, after=("", ""), limit=8,

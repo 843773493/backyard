@@ -46,7 +46,7 @@
 
 插件秘密参数 SHALL 支持用户在原设置表单／Quick Input 的密码控件中直接输入，确认后由所属 Gateway／Workspace 配置 owner 沿现有私有文件权限／ACL 与原子发布保存不可变值，并只返回正式登记的插件参数引用。输入与保存 SHALL 冻结原生目标、必要 workspace、来源层、package_id／plugin_id、参数位置及校验使用的确切包版本。引用再绑定不可变值版本，不能直接复用 MCP Server 专用引用或接受任意文件路径。首版不要求新增系统密钥链、通用 SecretStorage SDK、秘密账本或跨机器同步，不得将权限受限文件称为已经具备系统加密存储。
 
-writeOnly SHALL 在本项目驱动秘密输入及禁止回显：专用受保护写入口允许接收真实值并核原 configuration_write，普通 JSONC／参数通道只接受合法私有引用或既有显式环境引用，拒绝秘密明文。普通配置读取只能返回引用及配置状态，不提供回读原值接口，安装或运行管理权限不代授秘密访问。真实值按确切包版本 schema 验证，错误不得携带输入正文；不能按字段名猜测秘密，或因普通正文包含类似引用的文本而自动解引用。
+writeOnly SHALL 在本项目驱动秘密输入及禁止回显：专用受保护写入口允许接收真实值并校验认证连接和目标，普通 JSONC／参数通道只接受合法私有引用或既有显式环境引用，拒绝秘密明文。普通配置读取只能返回引用及配置状态，不提供回读原值接口，安装或运行管理权限不代授秘密访问。真实值按确切包版本 schema 验证，错误不得携带输入正文；不能按字段名猜测秘密，或因普通正文包含类似引用的文本而自动解引用。
 
 环境变量 SHALL 作为可选来源保留，沿本项目既有 `${ENV_NAME}`／`env:NAME` 合同由配置所属目标解释，不读取浏览器／Relay 环境，不为对齐 VS Code 增加另一语法。私有引用失效不得静默改用环境值，环境缺失也不得借同名秘密或其它目标补齐。
 
@@ -83,8 +83,8 @@ writeOnly SHALL 在本项目驱动秘密输入及禁止回显：专用受保护�
 设置入口 SHALL 从原登记和配置 owner 发现合法目标、来源、已安装 schema 及可写能力，不以插件 ready／运行权限为前提，不为普通读取启动服务或 Backend。发现只披露配置权限允许的稳定身份；实际 Workspace 来源读取仍须其原 owner 可达，离线或缺少 writer 如实说明，不让 Gateway 越界读取工作区文件、不返回虚构完整配置或借安装权限代授配置读取。用户显式启动 Backend 是独立生命周期操作。
 
 #### Scenario: 只有配置权限且插件已停止
-- **WHEN** 用户打开已停止插件的合法 Gateway 配置来源，具有 configuration_read 而无服务运行权限
-- **THEN** 可读取已授权 schema／脱敏来源而不启动插件；写入仍独立核 configuration_write，不请求旧宿主 profile 或运行态
+- **WHEN** 用户打开已停止插件的合法 Gateway 配置来源，并已通过 Gateway 连接准入
+- **THEN** 可读取已授权 schema／脱敏来源而不启动插件；写入继续由原配置 owner 校验，不请求旧宿主 profile 或运行态
 
 ### Requirement: 设置归属必须复用原 owner 而非统一成新配置域
 
@@ -138,23 +138,17 @@ Workbench 展示设置、Gateway runtime 配置、Workspace 配置、会话设�
 
 ### Requirement: 远端配置必须在远端授权并持有唯一有效事实
 
-远端设置 SHALL 由远端原生 owner 最终判权、验证和提交，本地 Gateway 只保存原连接登记及允许的展示投影，不保存另一份可生效远端配置。读取／配对能力不自动授予配置写入。写入中断后 SHALL 查询原幂等提交身份，不能以新身份自动重放；无法确认时表达待核实。凭据保持目标侧私有，不进入配置镜像、普通日志或快速访问历史。
+远端设置 SHALL 由远端原生 owner 最终判权、验证和提交，本地 Gateway 只保存原连接登记及允许的展示投影，不保存另一份可生效远端配置。配置请求消费同一连接准入。写入中断后 SHALL 查询原幂等提交身份，不能以新身份自动重放；无法确认时表达待核实。凭据保持目标侧私有，不进入配置镜像、普通日志或快速访问历史。
 
-新管理合同 SHALL 在现有联邦 policy 登记默认拒绝、绑定认证主体的 configuration_read／configuration_write：read 覆盖脱敏 schema／source／effective／pending／提交状态与事件披露；write 覆盖来源预检、候选／提交／删除覆盖及 pending 管理，所需读取另核 read。重启仍核原生命周期管理能力；discovery、普通 read 或 managed_workspace_admin 不代授配置权限。撤权须在实际披露／写入点生效，不扩展或重定义无关业务 API。
-
-pending retry／discard／resolve／失败记录 SHALL 核 configuration_write 及原 CAS／证明／fencing，返回投影另核 read；retry 状态不得代替真实重启。实际 managed_backend_restart 操作仍核原 managed_workspace_admin，消费配置 candidate 时还须 configuration_write。Gateway restart-development SHALL 保持 local-only／源码环境约束，不能借 Backend 权限新增远端 Gateway 重启；远端 UI 显示需原生管理端处理。
+原 owner SHALL 校验来源、读写合同、CAS、fencing 和运行状态。pending retry 只处理候选，受管 Backend 重启沿本身的运行时合同。Gateway restart-development 保持本机源码环境约束。
 
 #### Scenario: 远端提交成功但响应丢失
 - **WHEN** B 已提交配置而客户端未收到响应，随后本地重连
 - **THEN** 查询 B 的原提交身份恢复真实状态，不重复分配候选或将本地镜像回写 B；无管理权限时原生 B 拒绝且没有目标写入
 
-#### Scenario: 只有配置读取授权并在订阅中撤权
-- **WHEN** 主体获 configuration_read 而无 configuration_write，读取 B1 来源并订阅事件后尝试提交，随后读取权限也撤销
-- **THEN** 提交被原生 owner 拒绝且无写入，撤权后不再披露事件或新读取结果；普通 discovery／read 授权不能绕过该边界
-
-#### Scenario: 配置 retry 不授予实际重启权限
-- **WHEN** 主体有配置 read／write、没有 managed_workspace_admin，重试 pending 后请求实际 Backend 或远端 Gateway 开发栈重启
-- **THEN** retry 仅按原状态机更新候选，Backend 重启被拒；远端 Gateway 重启仍不可用，配置权限不提升进程管理权限或伪造健康证明
+#### Scenario: 配置 retry 只处理候选
+- **WHEN** 已配对的客户端重试远端 pending
+- **THEN** 原生 Gateway 仅按状态机处理候选，受管 Backend 重启仍经原重启入口
 
 ### Requirement: 设置入口必须复用原命令并保持运行面一致
 

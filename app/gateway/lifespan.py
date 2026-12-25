@@ -361,7 +361,6 @@ async def _lifespan_owned(
         storage_path=_gateway_root() / "credentials" / "federation.json"
     )
     app.state.federation_gateway_root = _gateway_root()
-    app.state.federation_policy_store = federation_policy
     app.state.federation_control_store = federation_control
     async def federation_inventory() -> GatewayWorkspaceListDTO:
         return await registry.workspace_directory(check_health=False)

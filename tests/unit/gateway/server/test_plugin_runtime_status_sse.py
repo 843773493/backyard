@@ -12,7 +12,6 @@ from fastapi import FastAPI
 
 from app.core.trace_middleware import TraceMiddleware
 from app.gateway.auth import GatewayAuthContext, verify_gateway_access
-from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.server.service_plugins import router
 from app.schemas.gateway.service_plugin import (
@@ -50,7 +49,6 @@ def runtime_status_gateway(tmp_path: Path) -> tuple[FastAPI, RuntimeStatusOwner,
     app.state.registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "registry.json", gateway_id=gateway_id)
     app.state.gateway_config_reload = SimpleNamespace(config=SimpleNamespace(payload={}))
     app.state.workspace_plugin_bindings = workspace
-    app.state.federation_policy_store = FederationPolicyStore(initial={"default_effect": "allow", "rules": []})
     app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
     return app, owner, workspace, workspace_id, binding
 

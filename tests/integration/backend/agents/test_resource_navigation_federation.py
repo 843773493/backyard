@@ -16,9 +16,6 @@ from langchain_core.messages import ToolMessage
 
 from app.core.resource_uri import resource_display_uri
 from app.gateway.credentials import FederationCredentialStore
-from app.protocol.federation import (
-    FEDERATION_AUTHORIZATION_REVOKED,
-)
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.integration.backend.agents.test_resource_navigation import _tracking_counts
 from tests.support.api_helpers import (
@@ -48,6 +45,17 @@ async def test_navigation_uses_original_star_channels_and_fixed_owner(communicat
         with closing(sqlite3.connect(f"file:{target.gateway_root / 'gateway.sqlite'}?mode=ro", uri=True)) as database:
             return database.execute("SELECT * FROM gateway_workspace_registry ORDER BY workspace_id").fetchall()
 
+    # Gateway 的控制面健康检查早于默认工作区启动结算。
+    async with asyncio.timeout(30):
+        while True:
+            ready = await target.client.get(f"/api/v1/workspaces/{target.workspace_id}/health")
+            if ready.status_code != 503:
+                ready.raise_for_status()
+                break
+            detail = ready.json().get("detail")
+            if not isinstance(detail, dict) or detail.get("code") != "workspace_starting":
+                ready.raise_for_status()
+            await asyncio.sleep(0.1)
     registered_before = registry_snapshot()
     references = await target.client.post("/api/v1/workspace/files/references", json={"paths": [str(external)]})
     assert references.status_code == 200, references.text
@@ -388,6 +396,12 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
     names = ("remote-edit.txt", "remote-delete.txt", "remote-moved.txt", "remote-added.txt", "remote-written.txt")
     for name in names:
         (source.workspace / "src" / name).write_text("SOURCE DECOY " + name)
+    # 每个用例拥有独立工作区，先提交源端基线再核远端操作没有产生本地变更。
+    for args in (("init",), ("add", *(f"src/{name}" for name in names)), ("commit", "-m", "baseline")):
+        await asyncio.to_thread(
+            subprocess.run, ("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args),
+            cwd=source.workspace, check=True, timeout=10, capture_output=True,
+        )
     root = resource_display_uri(scope="workspace", scope_id=target.workspace_id, kind="files",
         tail_segments=("root", "src"), gateway_authority=target.gateway_id)
     session = await create_session(source.client, "模型远端条件写入")
@@ -460,36 +474,6 @@ async def test_model_remote_text_mutations_preserve_owner_versions_and_source_ch
         assert denied.status_code == 400, denied.text
         assert denied.json()["detail"] == "联邦文本修改必须通过独立 file_write grant relay"
     assert not (target.workspace / "src/bypass.txt").exists()
-    # 热撤销只影响写权限；现有通道与 read 能力保留，不能改投 source。
-    before = await target.client.get("/api/gateway/config/reload-status")
-    assert before.status_code == 200, before.text
-    config_path = target.gateway_home / "config/gateway.jsonc"
-    config = commentjson.loads(config_path.read_text())
-    config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {}).setdefault("rules", []).append({
-        "capability": "file_write", "effect": "deny", "origin_gateway_id": source.gateway_id,
-    })
-    config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-    async with asyncio.timeout(15):
-        while True:
-            reload = await target.client.get("/api/gateway/config/reload-status")
-            assert reload.status_code == 200, reload.text
-            status = reload.json()["data"]
-            assert status["last_error"] is None, status
-            if status["active_revision"] != before.json()["data"]["active_revision"]:
-                break
-            await asyncio.sleep(0.1)
-    frozen = {"gateway_id": target.gateway_id, "uri": root + "/revoked.txt", "mutation_kind": "text"}
-    denied = await source.client.post("/api/gateway/federation/relay", json={
-        "operation": "file_write", "mutation_target": frozen,
-        "body": {"source_gateway_id": source.gateway_id, "source_workspace_id": source.workspace_id,
-                 "mutation_target": frozen, "mutation": {"create": {
-                     "target": frozen["uri"], "content": "forbidden"}}},
-    })
-    assert denied.status_code == 403, denied.text
-    assert denied.json()["detail"]["code"] == FEDERATION_AUTHORIZATION_REVOKED, denied.text
-    assert denied.json()["detail"]["detail"]["capability"] == "file_write"
-    assert not (target.workspace / "src/revoked.txt").exists()
-    assert not (source.workspace / "src/revoked.txt").exists()
     readable = await source.client.post("/api/v1/resources/navigation", json={"uri": root + "/remote-moved.txt", "operation": "read"})
     assert readable.status_code == 200, readable.text
     assert readable.json()["data"]["content"] == raw.replace(b"old", b"patched").decode()

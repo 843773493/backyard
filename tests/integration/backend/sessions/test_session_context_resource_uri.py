@@ -260,10 +260,10 @@ async def test_federated_discovery_fences_the_target_workspace(communication_tri
     assert unavailable.status_code == 409, unavailable.text
     assert unavailable.json()["detail"]["code"] == FEDERATION_SESSION_MAIN_UNAVAILABLE
 
-    config_file = target.gateway_root.parent.parent / "config/gateway.jsonc"
+    config_file = hub.gateway_root.parent.parent / "config/gateway.jsonc"
     config = commentjson.loads(config_file.read_text(encoding="utf-8"))
     federation = config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {})
-    federation["rules"] = [{"capability": "discovery", "effect": "deny"}]
+    federation["rules"] = [{"capability": "transit", "effect": "deny", "origin_gateway_id": source.gateway_id}]
     config_file.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     async with asyncio.timeout(20):
         while True:

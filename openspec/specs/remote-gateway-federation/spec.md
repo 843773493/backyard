@@ -35,16 +35,31 @@ SSH 远程连接 SHALL（必须）只转发远程 Gateway 控制端点，MUST NO
 
 ### Requirement: SSH 反向访问须经拨号端用户授权
 
-A 通过 SSH 连接 B 时，A SHALL 默认阻止 B 在联邦通道上主动发起的业务请求。A 发起的访问、既有订阅返回和心跳继续工作。A SHALL 在访问本机数据或转发前拒绝未确认的请求，保留每条连接的一项待确认状态。A 的 Workbench SHALL 通过原实时通道优先显示原生非模态通知，并在「连接」页提供当前状态、允许、拒绝和撤销操作。关闭通知继续阻止访问，重复请求不重复弹出。仅 A 本机管理身份可提交决定，授权后由 B 显式发起新请求。
+A 经 SSH 配对 B 时，B SHALL 验证本机签发的入站凭据后接受 A 经 HTTP、WebSocket 和联邦 RPC 请求。操作继续按实际目标和领域 owner 校验。
 
-授权 SHALL 绑定 A 的连接登记、B 的 Gateway ID 和握手公钥。同一身份重连保持决定，删除连接或身份变更后重新确认。B 的访问仍须通过 A 和实际资源 owner 的业务授权。B 通过 A 访问第三台 Gateway 时，还须获得 A 联邦策略对该主体的显式中继授权。
+A SHALL 默认阻止 B 通过该连接主动发起的反向业务，按现有 registry 和原生非模态通知确认。连接页提供同一允许、拒绝和撤销决定。授权 SHALL 绑定 A 的连接登记、B 的 Gateway ID 和握手公钥，并按修订提交。同一身份重连保持决定，删除连接或身份变化重新确认。
 
-A 主动访问 B 的工作区管理权限 SHALL 由 B 按 `multi-workspace-backend-mounting` 的 SSH 配对合同判定。正向权限仅随 B 的本机凭据签发记录生效，B 主动发起请求仍须通过 A 的反向准入。
+批准 SHALL 使 B 能按原协议访问 A 本机业务，且 SHALL NOT 要求附加逐项联邦权限。撤销 SHALL 阻止新请求，终止本机在途等待并阻止在途结果披露。真正访问第三台时，中继 A SHALL 另外核验对认证来源的显式中继规则。
 
-#### Scenario: 首次反向访问、批准与撤销
-- **WHEN** B 首次尝试发现 A 的会话，用户在 A 的 Workbench 通知中批准，B 发起新的发现请求
-- **THEN** 首次请求返回需确认，只有新请求进入原资源准入，A 主动访问 B 的链路继续可用
-- **AND** 在连接页撤销后，B 的新请求被阻止，A 终止该授权下进行中的本机等待，并停止披露其他在途反向请求的结果
+#### Scenario: 正向配对
+- **WHEN** A 使用 B 实例经 SSH 签发的有效凭据，读取 B 的配置、工作区或插件
+- **THEN** 请求进入 B 的原业务 owner，A 的本机反向决定不影响该方向
+
+#### Scenario: 反向确认与撤销
+- **WHEN** B 首次访问 A，随后 A 允许、B 重试并发起等待，随后 A 撤销
+- **THEN** 第一次请求返回待确认，重试可进入原 owner，撤销后的新访问和在途结果被阻止
+
+#### Scenario: 显式第三台中继
+- **WHEN** A 已允许 B 反向访问，B 以 A 为中继访问 C
+- **THEN** A 仅在 B 获显式中继允许时向 C 发送经过身份和路径绑定的请求
+
+#### Scenario: 出站凭据不能用作入站凭据
+- **WHEN** 对端将 A 本机保存的出站凭据副本提交给 A 的 HTTP 或 channel 握手
+- **THEN** A 拒绝该请求
+
+#### Scenario: 外部设备发现
+- **WHEN** 外部设备提交本机签发的有效设备凭据
+- **THEN** 可读取配发信息列出的联邦清单和工作区目录；设备凭据不能用于 Gateway 配对通道或管理入口
 
 #### Scenario: 多客户端作出相冲突的决定
 - **WHEN** 两个本机管理客户端同时显示同一项反向访问确认，其中一个先提交决定
@@ -100,10 +115,9 @@ Gateway-to-Gateway 调用 MUST（必须）使用与浏览器本地认证分离�
 - **WHEN** 已配对连接请求重新签发凭据，但该端口的 Gateway 身份发生变化
 - **THEN** 拒绝签发并报告身份冲突
 
-#### Scenario: 已配对连接验证工作区管理授权
-- **WHEN** 对已有连接执行只读连接测试
-- **THEN** 目标 Gateway 基于当前凭据和策略报告是否允许工作区管理，与 SSH 可达和已有工作区的读取结果区分
-- **AND** 目标未报告管理授权时显示未验证，管理请求被拒时保留目标返回的公开授权原因及请求身份
+#### Scenario: 已配对连接验证有效凭据与原生目标
+- **WHEN** 对已有 SSH 配对连接执行只读连接测试
+- **THEN** 验证目标 Gateway 的签发凭据、身份、协议和原生工作区目录；缺少签发记录时提示重新连接
 
 #### Scenario: 联邦凭据无效
 - **WHEN** 远程请求携带无效或已过期的联邦凭据
@@ -194,37 +208,13 @@ Federation manifest SHALL（必须）返回 `config_event_cursor`、`config_relo
 - **WHEN** 远程 Gateway 请求删除或替换一个仍有本地代理 lease 的目标
 - **THEN** 本地先报告真实 blockers 并完成排空，未完成时保留隧道和投影，不提前关闭连接
 
-### Requirement: 自有插件安装与运行管理必须分别由原生目标授权
+### Requirement: 自有插件安装与运行管理由原生目标执行
 
-原联邦 policy 与 Gateway schema SHALL 登记 `service_plugin_installation_manage` 和 `service_plugin_runtime_manage`，均属于管理能力、默认拒绝，只有精确绑定已认证主体的显式 allow 生效。前者覆盖自有包来源／计划、安装／整体更新／卸载及对应管理记录；后者覆盖明确插件绑定的开启／关闭／重启、运行状态和管理通道，不提供按需启动授权流程。普通 discovery／read、配置读写、managed_workspace_admin 及另一项管理能力不得代授。
+安装、更新、卸载、启停及诊断 SHALL 在连接通过准入后交给插件原生 owner。插件开关沿原配置来源提交；包安装本身不启动插件。原生目标 SHALL 核精确实例、工作区、资源和命令注册，远端调用不触发隐式启动，也不解除秘密保护。已停止插件的原合法 schema 和配置来源仍可查询。
 
-实际插件业务调用 SHALL 继续核原工作区／资源权限与精确服务范围；运行管理权限不授予任意工作区文件、工具或秘密访问，安装权限也不自动启用／运行服务。已认证 Backend 的服务请求 SHALL 由原登记身份映射工作区，不信任未验证的调用方自报归属。旧 `extension_installation_manage`、`extension_host_manage` 和 `mcp_installation_manage` 的新体系消费者 SHALL 迁齐后物理删除；支持基线需要升级的授权经显式原 owner 迁移，不运行时互认／合并权限。
-
-原生目标 SHALL 在实际资源准入和披露点最终判权，Relay 只传原请求、明确目标及同一 request_id，不借本机凭据代授，不读取／复制远端安装事实、工作区秘密或业务状态。长连接保留原授权与撤权边界；撤权不假报已经发生的副作用被回滚。
-
-自有贡献清单、schema 和状态读取 SHALL 沿其原披露权限执行，不以 runtime 已启动或运行管理权限为前提；命令调用另核其声明的业务能力及实际资源 owner，未绑定合法权限的命令明确拒绝，不以可见菜单或插件安装资格放行。插件开启／关闭会持久修改 enabled，原生目标 SHALL 在配置提交及运行副作用前同时核验 service_plugin_runtime_manage 和 configuration_write，任缺其一均拒绝且不写来源；只重启当前绑定、不写配置时仅按运行管理及原业务边界核验。自动恢复只消费已提交配置和原受管身份，不伪造用户配置提交。已开启插件的普通业务调用不要求启停权限，也不触发启动。具名命令不是任意 shell 或 Gateway 管理能力的别名。
-
-包内 Skill 的发现及配套资源读取 SHALL 沿原 Skill 来源和原生目标资源权限核验，启用范围限定到明确绑定；安装或运行管理资格不代授工作区 Skill／工具访问，读取 Skill 也不授予工具执行或进程启动。Relay 不复制目标技能目录，不将同名本地 Skill 当作远端副本；撤权后撤销对应的新读取／加载及观察准入，保留原会话已封存历史。
-
-#### Scenario: 安装管理与运行管理独立
-- **WHEN** 主体只有安装管理却请求启动／重启，或只有运行管理却请求安装／卸载，或只有配置能力访问两者
-- **THEN** 原生 Gateway 在进程和制品副作用前拒绝缺少的能力，Relay 不代授，旧管理能力也不隐式放行
-
-#### Scenario: 插件开关必须同时取得配置和运行管理授权
-- **WHEN** 主体只有 configuration_write 或只有 service_plugin_runtime_manage，尝试修改插件 enabled
-- **THEN** 原生目标在来源写入及进程动作前拒绝，enabled 和实例均不改变；仅重启不写配置另按运行管理授权执行
-
-#### Scenario: 业务请求不能伪造工作区
-- **WHEN** Backend 或用户请求 Gateway 插件业务路由，声明另一个没有访问资格的工作区或资源
-- **THEN** 原身份／资源 owner 拒绝，不因服务是 gateway 单实例而共享该工作区的终端、浏览器或 MCP 凭据
-
-#### Scenario: 经 Relay 调用插件命令不继承安装权限
-- **WHEN** A 的主体可查看或安装 B 的插件，但缺少该命令的业务能力，经命令面板向 B1 发起调用
-- **THEN** B 在实际命令执行前拒绝；A 不凭本机主体代授，菜单可见和 runtime 已 ready 也不造成业务副作用
-
-#### Scenario: 远端插件关闭与普通调用权限分离
-- **WHEN** 主体可调用 B1 已开启插件的业务但无运行管理权限，另一个获准用户关闭该插件
-- **THEN** 关闭前业务按原权限可用，关闭后新调用明确不可用且零自动启动；关闭只影响 B1 精确插件，A／B2 和兄弟插件不变
+#### Scenario: 命令绑定与工作区归属
+- **WHEN** 已配对的 Gateway 从插件命令面板调用 B 上的具名命令
+- **THEN** 只有属于冻结工作区和原插件实例的注册才可执行，Relay 保留原请求身份
 
 ### Requirement: 远端插件管理与业务通道必须抵达原生实例
 
@@ -240,33 +230,9 @@ B 的实例创建、进程日志与退出核实 SHALL 由 B 原进程 owner 执�
 - **WHEN** B 已收到安装、终端命令或浏览器写操作但 A 未取得完整响应
 - **THEN** 保留原请求／操作身份及实际未知状态，已有查询合同可查原状态，Relay 不更换幂等身份或自动发送到新实例
 
-### Requirement: 远端配置管理必须使用独立读写能力
+### Requirement: 远端配置管理由原生 owner 执行
 
-远端配置管理 SHALL 在原联邦 policy 注册 `configuration_read` 与 `configuration_write`，两者默认拒绝，仅精确绑定已认证主体的显式 allow 授权。discovery、普通 read 或 managed_workspace_admin 不代授配置能力；Relay 透传原请求、稳定目标、CAS／幂等身份及错误，由原生 Gateway 最终判权和配置 owner 执行，不保存可生效远端副本。
-
-`configuration_read` SHALL 覆盖脱敏 schema／source／effective／pending／提交状态及事件披露；`configuration_write` SHALL 覆盖来源预检、候选创建／提交、删除覆盖和 pending retry／discard／resolve／失败记录，以及所属目标插件参数的受保护秘密写入、更换与引用清除。秘密写入只返回引用，不因 read／write 或安装／运行权限提供原值回读；Relay 仅认证转送至冻结的原 owner，不保存秘密或在本机解析其环境引用。返回配置投影另核 read，读取不授写权限。长订阅在实际披露点使用现行策略；撤权停止后续披露或写入准入，已经接受的操作仍按原身份查询获准状态，不假报副作用已撤销。
-
-实际受管 Backend 重启 SHALL 继续核原 `managed_workspace_admin`；消费配置 candidate 时另核 `configuration_write`，retry 不能代替真实重启或健康证明。Gateway 自身 `restart-development` 保持 local-only／源码环境限制，不新增联邦 Gateway 重启能力。
-
-#### Scenario: 发现或普通读取权限不能写配置
-- **WHEN** 已认证远端主体只有 discovery、read 或 managed_workspace_admin，尝试读取新配置来源入口或提交来源修改
-- **THEN** 原生 Gateway 拒绝缺少的配置能力，目标没有来源写入或配置执行，Relay 不改投本地目标
-
-#### Scenario: 配置读写独立且通配不授管理权
-- **WHEN** 主体只有精确配置 read，或 policy 只有未绑定主体的配置管理 allow，尝试预检／提交
-- **THEN** 缺少 write 或精确认证主体时拒绝且无写入；只有 write 的请求也不能取得未经 read 授权的配置投影
-
-#### Scenario: 经 Relay 保存插件秘密仍由目标 owner 判权
-- **WHEN** A 为 B1 插件提交密码输入，主体只有 configuration_read 或只有安装／运行管理权限；随后获 configuration_write 再提交
-- **THEN** 前者在秘密写入前拒绝，获准后仅 B1 原 owner 保存并返回绑定原目标的引用；普通响应不含原值，A 不持久化副本，切换界面目标不改变在途写入归属
-
-#### Scenario: 订阅期间撤销读取授权
-- **WHEN** 主体已订阅配置事件，原生 Gateway 撤销其 configuration_read 后产生新配置事件
-- **THEN** 后续事件与重放内容不再披露给该主体，不以订阅建立时的旧快照继续授权
-
-#### Scenario: 配置权限不授予进程重启
-- **WHEN** 主体具有 configuration_read／configuration_write 而没有 managed_workspace_admin，执行 pending retry 并请求实际 Backend 重启或远端 Gateway 开发栈重启
-- **THEN** retry 只处理原候选状态；Backend 重启被拒，远端 Gateway 开发栈重启仍不可用，不伪造健康证明
+通过已认证连接的请求 SHALL 由原生 Gateway 接受，并由配置 owner 执行原 CAS、幂等、状态发布及配置校验。配置和插件秘密只返回脱敏投影或引用。受管 Backend 重启按原运行时条件办理，Gateway restart-development 继续限定为本机源码环境。
 
 #### Scenario: 原生 Gateway 来源经 Relay 读取和保存
 - **WHEN** 用户通过 A 为明确的目标 B 读取来源列表／正文、预检或保存，并在断流后用原幂等键查询
@@ -278,8 +244,8 @@ B 的实例创建、进程日志与退出核实 SHALL 由 B 原进程 owner 执�
 
 #### Scenario: 原生 Gateway pending 管理沿原状态机执行
 - **WHEN** 用户经 A 查询 B 的配置状态，或以原 candidate_ref、证明及 active 基线请求 retry／resolve／discard
-- **THEN** 由 B 核配置读写能力并执行原 CAS／fencing／证明校验，原状态及冲突回到客户端；A 的 active／pending 不改变，retry 不被解释为实际 Gateway 重启
+- **THEN** 由 B 执行原 CAS／fencing／证明校验，原状态及冲突回到客户端；A 的 active／pending 不改变，retry 不被解释为实际 Gateway 重启
 
 #### Scenario: 配置事件 Relay 保留游标与撤权边界
-- **WHEN** 用户经 A 为 B 以 after 或 Last-Event-ID 续读事件，期间 B 撤销 configuration_read，或客户端在响应头及正文阶段断开
-- **THEN** B 按原规则拒绝非法／冲突／过期游标，已建立的流透传原事件身份并在撤权后以原 error 终止；A 不另建事件消费事实或自动续连，开放响应及客户端真正关闭后才结清该连接引用，未开始的正文也执行同一关闭链
+- **WHEN** 用户经 A 为 B 以 after 或 Last-Event-ID 续读事件，期间原连接退役，或客户端在响应头及正文阶段断开
+- **THEN** B 按原规则拒绝非法／冲突／过期游标，已建立的流透传原事件身份并在连接退役时终止；A 不另建事件消费事实或自动续连，开放响应及客户端真正关闭后才结清该连接引用，未开始的正文也执行同一关闭链

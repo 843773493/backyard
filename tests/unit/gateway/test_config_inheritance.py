@@ -204,13 +204,13 @@ async def test_source_writer_rechecks_all_parents_before_file_write(source_servi
         expected_active_digest=document.active_digest,
     )
 
-    def change_parent():
+    def change_parent(_candidate):
         write_node(root / "gateway.jsonc", parent="builtin:gateway", settings={
             "gateway": {"logging": {"runtime": {"level": "error"}}},
         })
 
     with pytest.raises(ConfigConflictError, match="父依赖"):
-        await service.save_source_edit(source_key=key, request=request, before_write=change_parent)
+        await service.save_source_edit(source_key=key, request=request, validate_candidate=change_parent)
     assert (root / "gateway_local.jsonc").read_bytes() == original
 
 

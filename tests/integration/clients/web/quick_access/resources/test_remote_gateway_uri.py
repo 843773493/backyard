@@ -16,7 +16,6 @@ import httpx
 import pytest
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.integration.clients.web.quick_access.resources.test_thread_references import (
     _configure_gateway_url,
@@ -234,24 +233,6 @@ def test_remote_gateway_uri_keeps_owner_across_open_copy_restore_and_route_reuse
                 # 保留原 mtime，让实际保存经过 Gateway 和后端的原字节 revision 检查。
                 os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns))
                 receipt = {"action": action}
-            elif action == "revoke-file-write":
-                key = "gateway_mutable_override"
-                path = f"/api/gateway/config/sources/{key}"
-                current = client_b.get(path).raise_for_status().json()["data"]
-                document = commentjson.loads(current["jsonc"])
-                document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {
-                    "default_effect": "allow", "rules": [{
-                        "capability": "file_write", "effect": "deny", "principal_ref": principal_ref_for_gateway(gateway_a),
-                    }],
-                }
-                edited = client_b.put(path, json={
-                    "gateway_id": gateway_b, "source_key": key, "jsonc": json.dumps(document),
-                    "base_file_digest": current["file_digest"], "base_layer_revision": current["layer_revision"],
-                    "base_layer_digest": current["layer_digest"], "expected_active_revision": current["active_revision"],
-                    "expected_active_digest": current["active_digest"], "idempotency_key": "resource-working-copy-revoke",
-                }).raise_for_status()
-                assert edited.json()["data"]["edit"]["state"] == "active", edited.text
-                receipt = {"action": action, "request_id": edited.headers["X-Request-ID"]}
             else:
                 raise AssertionError(f"未知浏览器进程协调动作：{action}")
             host_actions.append(receipt)

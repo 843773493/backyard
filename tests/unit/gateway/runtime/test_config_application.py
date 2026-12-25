@@ -287,7 +287,6 @@ def config_application(request: pytest.FixtureRequest, runtime_config_consumers_
         app = FastAPI()
         app.state.gateway_config = config
         policy = FederationPolicyStore(initial={})
-        app.state.federation_policy_store = policy
         consumers = runtime_config_consumers_factory(
             config=config, read_snapshot=lambda: app.state.gateway_config,
             write_snapshot=lambda candidate: setattr(app.state, "gateway_config", candidate),
@@ -309,14 +308,12 @@ async def test_reload_persists_real_proofs_and_compensates_the_frozen_consumers(
     case = config_application
     initial = case.service.config
     baseline = case.store.get_active_config_snapshot("gateway")
-    replacement = FederationPolicyStore(initial={"default_effect": "deny"})
     case.path.write_text(json.dumps(_gateway_source({
-        "permissions": {"federation": {"default_effect": "deny"}},
+        "permissions": {"federation": {"rules": [{"capability": "transit", "effect": "deny"}]}},
     })), encoding="utf-8")
 
     def reject_promotion(**kwargs):
-        assert case.policy.snapshot.default_effect == "deny"
-        case.app.state.federation_policy_store = replacement
+        assert len(case.policy.snapshot.rules) == 1
         raise ConfigConflictError("最终 CAS 冲突")
 
     if conflict:
@@ -325,12 +322,11 @@ async def test_reload_persists_real_proofs_and_compensates_the_frozen_consumers(
             await case.service.reload()
         assert case.app.state.gateway_config is initial
         assert case.service.config is initial
-        assert case.policy.snapshot.default_effect == "allow"
-        assert replacement.snapshot.default_effect == "deny"
+        assert case.policy.snapshot.rules == ()
         assert case.store.get_active_config_snapshot("gateway") == baseline
     else:
         await case.service.reload()
-        assert case.policy.snapshot.default_effect == "deny"
+        assert len(case.policy.snapshot.rules) == 1
         assert case.app.state.gateway_config is case.service.config
         assert case.service.config.revision != initial.revision
 

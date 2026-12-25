@@ -428,16 +428,16 @@ class WorkspaceSessionMainPort:
                 raise FederationError(FEDERATION_SESSION_MAIN_UNAVAILABLE, "relay operation 与 payload 投递方式不一致")
         elif operation == "thread_withdraw":
             from app.schemas.internal_v2.communication import (
-                TargetCommunicationWithdrawRequest,
+                CommunicationWithdrawRequest,
             )
 
-            address = TargetCommunicationWithdrawRequest.model_validate(body).target
+            address = CommunicationWithdrawRequest.model_validate(body).target
         elif operation == "thread_activity":
             from app.schemas.internal_v2.communication import (
-                TargetThreadActivityRequest,
+                ThreadActivityRequest,
             )
 
-            address = TargetThreadActivityRequest.model_validate(body).target
+            address = ThreadActivityRequest.model_validate(body).target
         else:
             from app.schemas.internal_v2.communication import (
                 CommunicationObservationRequest,

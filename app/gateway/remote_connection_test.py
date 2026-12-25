@@ -71,16 +71,9 @@ async def test_remote_connection(
                 record("not_tested", "尚未配对；添加并连接时才建立授权关系")
             else:
                 credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials" / "federation.json").get(saved.connection_id)
-                manifest, workspaces = await discover_remote_gateway(gateway_url=runtime.service_urls["workspace_api"], credential=credential,
+                _, workspaces = await discover_remote_gateway(gateway_url=runtime.service_urls["workspace_api"], credential=credential,
                     expected_remote_gateway_id=saved.remote_gateway_id)
-                detail = f"身份、协议验证成功，可读取 {len(workspaces)} 个工作区"
-                admin = manifest.get("managed_workspace_admin_allowed")
-                if admin is True:
-                    record("passed", f"{detail}，可管理工作区")
-                elif admin is False:
-                    record("failed", f"{detail}，目标 Gateway 未授权工作区管理")
-                else:
-                    record("not_tested", f"{detail}，目标 Gateway 未报告工作区管理授权")
+                record("passed", f"SSH 签发凭据、Gateway 身份和协议验证成功，可读取 {len(workspaces)} 个工作区")
     except (OSError, RuntimeError, ValueError, LookupError, httpx.HTTPError, subprocess.SubprocessError, TimeoutError) as error:
         record("failed", failure_detail(error, stage=f"connection_test_{stage}", label="连接测试失败"))
     finally:

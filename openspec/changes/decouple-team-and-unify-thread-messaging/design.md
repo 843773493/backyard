@@ -1,4 +1,4 @@
-> Thread 引导、联邦权限和待采用顺序以[后继合同](../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)为准。
+> Thread 引导与待采用顺序见[后继合同](../separate-thread-steering-from-message-queue/specs/thread-collaboration/spec.md)。跨 Gateway 准入见[连接级授权](../unify-gateway-connection-authorization/specs/remote-gateway-federation/spec.md)。
 
 ## Context
 

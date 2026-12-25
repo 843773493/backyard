@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -75,7 +74,6 @@ async def _manage(request: Request, auth: GatewayAuthContext, connection_id: str
     remote = await _relay(request, auth, connection_id)
     if remote is not None:
         return remote
-    require_federation_capability(request, auth, "configuration_read" if action == "list" else "configuration_write")
 
     def operate():
         if isinstance(payload, CreateSecretRequest):

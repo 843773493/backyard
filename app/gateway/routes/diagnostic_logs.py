@@ -11,8 +11,6 @@ from fastapi.responses import StreamingResponse
 from app.core.failures import failure_detail
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_federation_token,
     verify_gateway_access,
     verify_gateway_token,
@@ -65,7 +63,6 @@ async def list_logs(
     target_gateway_id: Annotated[str | None, Header(alias=TARGET_GATEWAY_ID_HEADER)] = None,
     gateway_connection_id: str | None = None, workspace_id: str | None = None, log_id: str | None = None,
 ):
-    require_federation_capability(request, auth, "read")
     try:
         with management_gateway_route(request, gateway_id=parse_target_gateway_id(target_gateway_id) or registry.gateway_id,
                                       gateway_connection_id=gateway_connection_id, auth=auth) as route:
@@ -97,7 +94,6 @@ async def stream_log(
     gateway_connection_id: str | None = None, workspace_id: str | None = None,
 ):
     gateway_id = parse_target_gateway_id(target_gateway_id) or registry.gateway_id
-    require_federation_capability(request, auth, "read")
 
     try:
         remote = await remote_management_stream(
@@ -123,9 +119,6 @@ async def stream_log(
             heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS, close_source_on_exit=True,
         )) as source:
             async for chunk in source:
-                if not federation_capability_allowed(request, auth, "read"):
-                    # 正常结束流。原实时入口重订阅时会收到明确的 403。
-                    return
                 if isinstance(chunk, str):
                     yield chunk
                 else:
@@ -269,7 +262,6 @@ async def federation_history_log(
     request_id: Annotated[str, Depends(get_request_id)],
     registry: Annotated[GatewayWorkspaceRegistry, Depends(get_registry)],
 ):
-    require_federation_capability(request, auth, "read")
     try:
         result = await read_diagnostic_log_history(registry, payload, gateway_id=request.app.state.gateway_id)
     except RuntimeLogQueryError as error:

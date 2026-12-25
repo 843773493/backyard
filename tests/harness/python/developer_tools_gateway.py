@@ -22,7 +22,6 @@ from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.gateway.credentials import load_or_create_gateway_id
-from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.plugins.workspaces import WorkspacePluginBindings
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.runtime.process_logs import ProcessLogStore
@@ -257,7 +256,6 @@ async def install_developer_tools_gateway_components(
         if not any(middleware.cls is TraceMiddleware for middleware in app.user_middleware):
             app.add_middleware(TraceMiddleware)
         app.state.registry = registry
-        app.state.federation_policy_store = FederationPolicyStore()
         async with GatewaySkillSourceOwner(
             gateway_id=gateway_id, skills_root=backyard_home / "skills", update_policy=SourceUpdatePolicy(mode="manual"),
         ).lifespan() as skill_sources, plugin_runtime_lifespan(

@@ -111,36 +111,18 @@ try {
   await details.locator('.workspace-details-help > summary').click();
   await expect(details.getByText(/移除只注销登记/)).toBeVisible();
   assert.deepEqual((await api('/api/gateway/workspaces')).active_workspace, { gateway_id: fixture.gatewayA, workspace_id: fixture.workspaceId });
-  const [deniedSettings] = await Promise.all([
-    page.waitForResponse(response => response.status() === 403 && new URL(response.url()).pathname === '/api/v1/config/sources'),
+  const [remoteSettings] = await Promise.all([
+    page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/config/sources'),
     details.getByRole('button', { name: '工作区设置', exact: true }).click(),
   ]);
+  assert.equal(remoteSettings.status(), 200, await remoteSettings.text());
   const quick = page.locator('.quick-input-widget');
-  // 目标配置默认拒绝是 Gateway 的真实403；本次入口必须保留它的原request_id。
-  await expect(details.getByRole('alert')).toContainText('configuration_read');
-  await details.locator('.panel-feedback-toggle').click();
-  const errorText = await details.locator('.panel-feedback-message').innerText();
   await page.keyboard.press('Escape');
-  const deniedRequestId = deniedSettings.headers()['x-request-id'];
-  assert(deniedRequestId && errorText.includes(deniedRequestId) && errorText.includes(fixture.gatewayB) && errorText.includes(fixture.workspaceId), errorText);
-  result.remoteSettingsFailure = errorText;
   await closeDetails();
 
-  result.phase = 'remote-directory-permission';
-  // 添加工作区在浏览目录时即校验管理权限，拒绝后不能进入创建阶段。
-  const denied = await browseDirectory('详情目标 B', fixture.remoteRoot);
-  await expect(directories.getByRole('button', { name: '添加工作区', exact: true })).toBeDisabled();
-  assert.equal(denied.status(), 403, await denied.text());
-  await directories.locator('.workspace-add-path .panel-feedback-toggle').click();
-  const directoryError = page.locator('.panel-feedback-message');
-  await expect(directoryError).toContainText(denied.headers()['x-request-id']);
-  await expect(directoryError).toContainText(fixture.connectionId);
-  // 原公开失败合同保留状态与阶段，不复制远端正文；真实目标拒绝由 Python 的 HTTP 旁路记录交叉核对。
-  await expect(directoryError).toContainText('403 Forbidden');
-  await expect(directoryError).toContainText('stage=directory_browse, error=HTTPStatusError');
-  result.deniedDirectory = { requestId: denied.headers()['x-request-id'], status: denied.status(),
-    detail: (await denied.json()).detail, visibleError: await directoryError.innerText() };
-  await page.keyboard.press('Escape');
+  result.phase = 'remote-directory-browse';
+  const remoteDirectory = await browseDirectory('详情目标 B', fixture.remoteRoot);
+  assert.equal(remoteDirectory.status(), 200, await remoteDirectory.text());
   await directories.getByRole('button', { name: '取消', exact: true }).click();
 
   result.phase = 'local-registration-cancel';

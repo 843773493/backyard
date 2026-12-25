@@ -257,17 +257,6 @@ async def write_plugin_private_input(
     return APIResponse(data=reference, request_id=request_id)
 
 
-def _service_plugin_runtime_manage(request: Request) -> bool:
-    value = request.headers.get("x-backyard-service-plugin-runtime-manage")
-    if value is None:
-        return True
-    if value == "true":
-        return True
-    if value == "false":
-        return False
-    raise HTTPException(status_code=400, detail="插件运行绑定授权头必须为 true 或 false")
-
-
 @router.get("", response_model=APIResponse[ConfigDTO], summary="获取配置")
 async def get_config(
     _: str = Depends(verify_local_token),
@@ -442,8 +431,7 @@ async def save_config_source(
 ):
     try:
         result = await config_service.save_source_edit(source_key=source_key,
-            gateway_id=require_current_gateway_id("配置来源保存"), request=payload,
-            service_plugin_runtime_manage=_service_plugin_runtime_manage(request))
+            gateway_id=require_current_gateway_id("配置来源保存"), request=payload)
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except PermissionError as error:

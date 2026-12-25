@@ -80,6 +80,8 @@
 
 ## 13. 浏览器 HTML 预览授权
 
+以下记录的是当时的验收。当前的 Gateway 准入沿[连接级授权](../unify-gateway-connection-authorization/specs/remote-gateway-federation/spec.md)，文件访问仍由目标 Workspace 检查。
+
 - [x] 13.1 将 `open-html` 的联邦文件读要求移至浏览器入口声明，目标 Gateway 核对连接授予，Workspace 复用原文件读取校验。迁齐入口与调用方后删除通用代理的浏览器正文解析。
   - 真实 SSH 场景验证普通浏览器读取可用，禁止文件读的预览请求在 Gateway 拒绝且未进入目标 Backend。证据见 `browser-html-owner-real-03.log`。
 - [x] 13.2 用显式远端连接验证普通浏览器操作不额外要求 `read`，无 `read` 的 HTML 预览在文件读取前被拒绝。具备 `read` 时验证目标 Workspace 仍拒绝不合法、归属不符或无权读取的 URI，合法目标可以预览。

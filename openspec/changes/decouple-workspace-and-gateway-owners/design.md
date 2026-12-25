@@ -24,14 +24,14 @@
 2. **在现有插件服务接线注册入口规则。** 先清点内置终端和浏览器的管理、只读产物、观察及字节流入口，把子路径和领域授权规则放回相应宿主接线。入站规则由宿主按方法、规范服务路径及实例选择；声明和请求提供的数据只参与原身份解析。入口 Gateway 在转发前核验显式连接与工作区关联，目标端继续核验本机 Backend 管理身份、浏览器 actor、一次性附加凭据及实际业务权限。复用原权限失效观察和流租约。以插件版本替换和两条远端连接验证接入边界。
 3. **通道拥有账号差异与登记状态。** 让现有 channel hook 消费冻结的实例和候选配置，判断账号原位更新、正常接管对账或仍需走原进程应用策略。通道 owner 用现有配置 revision 与精确实例标识管理登记，通过进程 owner 的实例结果核对存活状态。结果写回前沿原绑定串行边界复核代际及配置 revision。撤销准入、过程失败、正常接管及退出沿原生命周期结算。沿现有 hook 和恢复入口迁齐通道对进程槽的直接读写。
 4. **配置事务交付领域准备结果。** Workspace 的文件监听、候选身份、CAS、应用权和发布继续在原配置 owner。MCP owner 判断哪些引用受影响，插件 owner 核对实际绑定、版本和就绪。调用会产生外部副作用的准备前，沿原应用 journal 写意图；用同一候选、尝试、绑定和实例身份记录准备回执。保留 active 配置快照与 MCP publication 的共同发布边界。恢复沿原意图核验结果并由有权 owner 结算，结果待核实时沿用现有待恢复状态。跳过与插件和 MCP 无关的运行操作。 [现行配置生命周期](../../../docs/architecture/runtime-distribution.md#配置生命周期)
-5. **浏览器产物复用领域寻址与文件交付。** 将已发布截图和录制接入实际 owner 和资源分派，保留已发布产物 ID、正文及所属工作区。由原 owner 提供列表、删除及定点读取。现有下载交接记录保存精确 URI、原目标和连接，交付时复核原授权。联邦读取沿 `read`，删除沿 `file_write`。迁齐独立 attach、Workbench 和原生下载交接才退休内部伪路径分支，复用同一实体及磁盘布局。发布范围内若存在外部旧调用，先按项目发布基线核实入口合同。 [统一文件操作](../../specs/resource-file-operations/spec.md)
+5. **浏览器产物复用领域寻址与文件交付。** 将已发布截图和录制接入实际 owner 和资源分派，保留已发布产物 ID、正文及所属工作区。由原 owner 提供列表、删除及定点读取。现有下载交接记录保存精确 URI、原目标和连接，交付时复核原连接及资源归属。删除继续由原产物 owner 确认资格。迁齐独立 attach、Workbench 和原生下载交接才退休内部伪路径分支，复用同一实体及磁盘布局。发布范围内若存在外部旧调用，先按项目发布基线核实入口合同。 [统一文件操作](../../specs/resource-file-operations/spec.md)
 6. **Fork 消费领域回执。** 原预检及提交点调用对应 owner 的已有操作，确有缺口时补精确结果。资源 owner 在真实关联时核对作用域和版本，并分别给出原提交回执及当下关联可用性。Task owner 处理目标端任务复制；远端制品仍由来源 owner 保留，目标发出的释放请求必须有原发布或中止终态。Fork 保持冻结来源、目标发布和幂等事实，按原操作聚合结果。恢复沿原任务复制或远端释放续点处理，保留已发布目标。普通分支只走所选范围。
 7. **运行详情直接读取权威投影。** 用原工作区及投递回执中的 Session、Thread、Item 和适用的来源版本／执行身份调用 Rollout 的只读入口。事件按 Item 定位，状态按来源和 revision 定位，采用证据取实际派发的封存请求。采用者和任务绑定执行是两份事实，分别使用已有的身份和结果字段。Rollout 内复用原读取快照取得对应事实；任务侧使用原运行冻结配置、触发和检查结果。移除服务层经 runtime 访问 saver 的路径。
 8. **目录入口消费公开镜像。** Gateway 现有目录读取入口负责同一 owner 的镜像资格、版本和适用范围。共享现有纯目录排序、游标和错误合同，Workspace SQL 仍查询原 catalog，Gateway 只维护原公开投影。保留最低提交版本、过期游标、离线标记、撤权失效和同步合并。入口 Gateway 先完成路由和授权，再将显式连接请求交该连接；入口的缓存只服务符合原条件的镜像读取。确认读取按原权威范围补读，无需等待完整镜像导出。
 9. **Workspace 从自己的配置来源读取业务默认值。** 将发行包默认 Skill 组移到 `workspace_inline.jsonc`，由原 Workspace 配置链解析，沿现有 Skill 目录发布和激活边界使用。组名和发行包资源继续沿现有规则校验。移除 Gateway 配置项与 `BACKYARD_DEFAULT_SKILL_GROUPS` 传递。Gateway 用户 Skill、插件 Skill 仍由各自来源发布。历史策略同样从所属 Workspace 的已提交配置读取，复用原会话／Thread 的历史服务和请求级显式分页参数。迁齐 bootstrap、Session／Thread 历史及游标消费者后，移除 Gateway 历史配置和 `X-Backyard-History-Loading` 的写入与读取；外部同名请求头不得决定策略。归属迁移时逐个入口核对当前实际缺省行为，保留 bootstrap 最新一轮、分页和锚点各自的默认值、显式参数及现有预算。 [Skill 目录](../../../app/agents/skill_catalog.py#L174) · [历史入口](../../../app/api/session_turns.py#L190)
 
 10. **按工作区隔离目录镜像加载故障。** 目录镜像服务在单个工作区的快照加载边界处理权限、读取和解码错误，记录所属 Gateway、工作区及失败原因，并将镜像标为不可用。其余镜像继续加载，单份派生快照故障不阻塞 Gateway 启动或候选接管。该工作区在线时，目录入口沿原授权和连接读取所需权威范围，无须等待镜像修复。目标不可达或权威读取失败时，明确返回实际失败。沿现有同步链路用有效的公开快照恢复镜像资格，继续遵守版本、新鲜度和撤权规则。 [启动入口](../../../app/gateway/lifespan.py#L705) · [快照加载](../../../app/gateway/control/catalog_search.py#L155)
-11. **HTML 预览由浏览器入口声明额外授权。** 由现有浏览器专用入口或宿主接线声明 `open-html` 所需的联邦 `read`，目标 Gateway 在使用文件前核对该连接的授予范围。目标 Workspace 的原文件读取入口校验资源 URI、工作区归属与实际文件访问权限。通用代理复用路由和授权机制，移除解析浏览器请求正文以辨别操作的分支。普通网页打开、标签切换等仍使用已有浏览器权限，转发继续沿用户选择的连接。 [代理解析](../../../app/gateway/server/workspace_proxy.py#L458) · [浏览器操作入口](../../../app/api/resources.py#L454)
+11. **HTML 预览由目标 Workspace 校验文件访问。** `open-html` 与普通浏览器操作均沿用户选择的已认证连接路由。目标 Workspace 通过原文件读取入口校验资源 URI、工作区归属和实际文件访问权限。通用代理不解析浏览器业务正文。 [代理解析](../../../app/gateway/server/workspace_proxy.py#L458) · [浏览器操作入口](../../../app/api/resources.py#L454)
 
 12. **联邦会话发现使用权威定点查询。** Gateway 按请求的 Gateway、工作区及现有发现授权限定候选，再查询各候选 Workspace。已指定工作区时不访问该 Gateway 上的其它工作区；未指定时只在既有授权与期限内查询候选。由原会话目录 owner 一次给出符合现有发现规则的会话身份及其权威 main Thread，复用现有精确读取。移除 Gateway 下载完整目录、扫描节点及随后补查 main Thread 的链路。保留联邦扇出上限、撤权、歧义和不可解析合同。候选查询失败沿原错误语义处理，不能当作无匹配并据此确认唯一结果。 [当前目录查询](../../../app/gateway/federation/workspace_port.py#L98) · [当前候选过滤](../../../app/gateway/federation/rpc.py#L1011)
 13. **原生目录导航共用同机执行路由。** Gateway 范围的原生目录继续由原生 Gateway 持有 URI 根绑定。HTTP 与联邦导航统一经现有路由 owner 选择并固定有资格的同机 Workspace 文件服务，复用相同的目标、可用性和租约检查。请求已有合法的明确执行路由时沿该路由；不可用时按原错误返回。文件服务负责读取和权限校验，执行身份不进入目录 URI 或绑定。去掉两个导航入口独立按 UUID 选执行进程的分支。 [本机导航](../../../app/gateway/server/resource_navigation.py#L140) · [联邦导航](../../../app/gateway/federation/workspace_port.py#L445) · [根绑定合同](../../specs/virtual-resource-addressing/spec.md#requirement-原生目录根绑定必须由目标-gateway-唯一持有)
@@ -53,7 +53,7 @@
 
 ### 联邦授权的校验、准入和首次使用
 
-- `_verify_inbound_grant()` 除了校验 grant，还检查当前通道和策略并记录 nonce 的首次使用，适合用 `_admit_inbound_grant()`。同一路径的 `_verify_grant_current()` 在长等待前和调用后复核签名绑定与剩余有效期，可用 `_reverify_grant_binding()`；调用点仍按原顺序另行调用当前策略检查。[首次准入与复核](../../../app/gateway/federation/rpc.py#L1072) · [长等待及返回边界](../../../app/gateway/federation/rpc.py#L821)
+- `_admit_inbound_grant()` 校验 grant 与当前通道并记录 nonce 的首次使用。`_reverify_grant_binding()` 在长等待前和调用后复核签名绑定与剩余有效期。反向访问由连接决定，第三台转发由中继检查当前显式规则。[首次准入与复核](../../../app/gateway/federation/rpc.py#L1072) · [长等待及返回边界](../../../app/gateway/federation/rpc.py#L821)
 - 存储层 `adopt_grant()` 持久记录已准入 grant 的首次使用，建议用 `record_grant_first_use()`。继续在原事务中提交 nonce 和请求摘要，并沿用同 nonce 重放或正文冲突的原错误。[首次使用记录](../../../app/gateway/federation/store.py#L106)
 
 ### 插件候选的应用权

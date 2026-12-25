@@ -7,15 +7,12 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
-import commentjson
 import pytest
 from backyard_process_runtime import bounded_command_args
 
 from app.core.resource_uri import parse_resource_uri
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.harness.python.web_workbench import (
     source_workbench_assets,
@@ -66,36 +63,6 @@ async def test_skill_management_commands_use_gateway_and_workspace_owners(
     projected, = [item for item in registration["items"] if item["gateway_id"] == remote_gateway_id]
     connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
     assert connection_id
-
-    source_path = "/api/gateway/config/sources/gateway_mutable_override"
-    source_document = remote.get(source_path).raise_for_status().json()["data"]
-    configuration = commentjson.loads(source_document["jsonc"])
-    permissions = configuration["settings"].setdefault("gateway", {}).setdefault("permissions", {})
-    permissions["federation"] = {
-        "default_effect": "deny",
-        "rules": [{"capability": "read", "effect": "allow",
-                   "principal_ref": principal_ref_for_gateway(gateway_id)}],
-    }
-    policy = remote.put(source_path, json={
-        "gateway_id": remote_gateway_id, "source_key": "gateway_mutable_override",
-        "jsonc": json.dumps(configuration, ensure_ascii=False, indent=2) + "\n",
-        "base_file_digest": source_document["file_digest"],
-        "base_layer_revision": source_document["layer_revision"],
-        "base_layer_digest": source_document["layer_digest"],
-        "expected_active_revision": source_document["active_revision"],
-        "expected_active_digest": source_document["active_digest"],
-        "idempotency_key": "skill-management-remote-read-policy",
-    }).raise_for_status().json()["data"]
-    assert policy["edit"]["state"] == "active", policy
-    previous_revision = source_document["active_revision"]
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        status = remote.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-        if status["revision"] != previous_revision and status["healthy"] is True:
-            break
-        await asyncio.sleep(0.05)
-    else:
-        raise AssertionError("远端 Gateway B 未接受 Skill 来源读取授权")
 
     remote_skill_name = "remote-skill-management-proof"
     remote_skill_marker = "REMOTE_GATEWAY_SKILL_SOURCE_BODY_7f3c"

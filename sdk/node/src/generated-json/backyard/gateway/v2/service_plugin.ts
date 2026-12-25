@@ -60,7 +60,6 @@ export interface PluginCommandContribution {
   handler: string;
   arguments_schema: { [key: string]: any } | undefined;
   result_schema: { [key: string]: any } | undefined;
-  required_capabilities: string[];
   enablement?: string | undefined;
 }
 
@@ -792,7 +791,6 @@ function createBasePluginCommandContribution(): PluginCommandContribution {
     handler: "",
     arguments_schema: undefined,
     result_schema: undefined,
-    required_capabilities: [],
     enablement: undefined,
   };
 }
@@ -806,9 +804,6 @@ export const PluginCommandContribution: MessageFns<PluginCommandContribution> = 
       handler: isSet(object.handler) ? globalThis.String(object.handler) : "",
       arguments_schema: isObject(object.arguments_schema) ? object.arguments_schema : undefined,
       result_schema: isObject(object.result_schema) ? object.result_schema : undefined,
-      required_capabilities: globalThis.Array.isArray(object?.required_capabilities)
-        ? object.required_capabilities.map((e: any) => globalThis.String(e))
-        : [],
       enablement: isSet(object.enablement) ? globalThis.String(object.enablement) : undefined,
     };
   },
@@ -833,9 +828,6 @@ export const PluginCommandContribution: MessageFns<PluginCommandContribution> = 
     if (message.result_schema !== undefined) {
       obj.result_schema = message.result_schema;
     }
-    if (message.required_capabilities?.length) {
-      obj.required_capabilities = message.required_capabilities;
-    }
     if (message.enablement !== undefined) {
       obj.enablement = message.enablement;
     }
@@ -853,7 +845,6 @@ export const PluginCommandContribution: MessageFns<PluginCommandContribution> = 
     message.handler = object.handler ?? "";
     message.arguments_schema = object.arguments_schema ?? undefined;
     message.result_schema = object.result_schema ?? undefined;
-    message.required_capabilities = object.required_capabilities?.map((e) => e) || [];
     message.enablement = object.enablement ?? undefined;
     return message;
   },

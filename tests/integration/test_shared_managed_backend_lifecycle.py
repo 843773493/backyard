@@ -28,8 +28,6 @@ from app.gateway.credentials import (
     load_or_create_gateway_id,
 )
 from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayConnection
-from app.gateway.federation.policy import FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes.workspaces_managed import router as managed_workspaces_router
@@ -219,7 +217,7 @@ async def test_memory_audience_uses_target_mount_on_shared_backend(shared_backen
 def root_binding_peer_credential(shared_backend_case: SharedBackendCase) -> FederationCredential:
     return FederationCredentialStore(
         storage_path=shared_backend_case.backyard_home / "state/gateway/credentials/federation.json",
-    ).issue(connection_id="root-binding-peer", peer_gateway_id="gateway_0123456789abcdef0123456789abcdef")
+    ).issue(connection_id="root-binding-peer", peer_gateway_id="gateway_0123456789abcdef0123456789abcdef", issued_via_ssh_pairing=True)
 
 
 @pytest.fixture
@@ -251,10 +249,6 @@ async def root_binding_relay_client(
     app.state.workspace_runtime_controller = GatewayWorkspaceRuntimeController(
         registry=registry, project_root=Path.cwd(), log_dir=source_root / "logs",
     )
-    app.state.federation_policy_store = FederationPolicyStore(initial={"rules": [{
-        "capability": "managed_workspace_admin", "effect": "allow",
-        "principal_ref": principal_ref_for_gateway(root_binding_peer_credential.peer_gateway_id),
-    }]})
     app.include_router(managed_workspaces_router)
     try:
         async with httpx.AsyncClient(
@@ -403,29 +397,6 @@ async def test_real_peer_admin_root_binding_survives_restart_and_revocation(
     root_binding_relay_client: httpx.AsyncClient,
 ) -> None:
     case = shared_backend_case
-    config_path = case.backyard_home / "config/gateway.jsonc"
-    config = commentjson.loads(config_path.read_text())
-    rules = [{
-        "capability": "managed_workspace_admin", "effect": "allow",
-        "principal_ref": principal_ref_for_gateway(root_binding_peer_credential.peer_gateway_id),
-    }]
-
-    async def publish_policy(value: list[dict[str, str]]) -> None:
-        before = await case.data("GET", "/api/gateway/config/reload-status")
-        config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"rules": value}
-        config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n")
-        async with asyncio.timeout(30):
-            while True:
-                status = await case.data("GET", "/api/gateway/config/reload-status")
-                assert status["last_error"] is None, status
-                if status["active_revision"] != before["active_revision"]:
-                    assert not status["restart_required"], status
-                    assert any(path == "/permissions" or path.startswith("/permissions/federation")
-                               for path in status["applied_paths"]), status
-                    return
-                await asyncio.sleep(0.1)
-
-    await publish_policy(rules)
     probe = case.roots[1] / "root-binding-probe.txt"
     probe.write_text("原生 owner 的固定根\n")
     registered = await root_binding_relay_client.post("/api/gateway/managed-workspaces", json={
@@ -458,16 +429,6 @@ async def test_real_peer_admin_root_binding_survives_restart_and_revocation(
     assert restored_target["workspace_id"] == backend_id
     await read_bound_root()
 
-    # 撤权在实际调用前生效；目标注册和物理根不得被源端 allow 覆盖。
-    await publish_policy([])
-    denied = await root_binding_relay_client.delete(
-        f"/api/gateway/managed-workspaces/{target_id}",
-        params={"gateway_connection_id": root_binding_peer_credential.connection_id},
-    )
-    assert denied.status_code == 403, denied.text
-    assert any(item["workspace_id"] == target_id for item in (await case.data("GET", "/api/gateway/workspaces"))["items"])
-    await read_bound_root()
-    await publish_policy(rules)
     removed = await root_binding_relay_client.delete(
         f"/api/gateway/managed-workspaces/{target_id}",
         params={"gateway_connection_id": root_binding_peer_credential.connection_id},
@@ -478,7 +439,7 @@ async def test_real_peer_admin_root_binding_survives_restart_and_revocation(
     assert not list(case.replay.artifacts.glob("*.json"))
     (case.context.artifacts_dir / "root-binding-peer-granted.json").write_text(json.dumps({
         "target_id": target_id, "backend_id": backend_id, "gateway_restarted": True,
-        "denied_status": denied.status_code, "removed_status": removed.status_code,
+        "removed_status": removed.status_code,
     }, ensure_ascii=False, indent=2) + "\n")
 
 

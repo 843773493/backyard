@@ -16,8 +16,6 @@ from app.gateway.auth import (
     verify_gateway_token,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
-from app.gateway.federation.policy import FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.managed_workspaces import create_direct_managed_workspace
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import _shared, federation, workspaces_lifecycle
@@ -75,7 +73,6 @@ def directory_http_app(gateway_directory_request: Request, tmp_path: Path):
     app.dependency_overrides[verify_federation_token] = lambda: GatewayAuthContext(
         kind="federation", peer_gateway_id=_DIRECTORY_PEER_ID,
     )
-    app.state.federation_policy_store = FederationPolicyStore()
     registry = GatewayWorkspaceRegistry(storage_path=tmp_path / "workspaces.json")
     app.dependency_overrides[get_registry] = lambda: registry
     return app
@@ -222,17 +219,6 @@ async def test_workspace_picker_resolves_missing_address_without_creating_it(
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=directory_http_app), base_url="http://gateway") as client:
         url = f"/api/gateway/{endpoint}"
         params = {"path": str(target), "workspace_add": "true"}
-        if endpoint == "federation/directories":
-            denied = await client.get(url, params=params)
-            assert denied.status_code == 403
-            assert str(directory_root) not in denied.text
-            directory_http_app.state.federation_policy_store.publish({
-                "rules": [{
-                    "capability": "managed_workspace_admin",
-                    "effect": "allow",
-                    "principal_ref": principal_ref_for_gateway(_DIRECTORY_PEER_ID),
-                }],
-            })
         response = await client.get(url, params=params)
         assert response.status_code == 200, response.text
         data = response.json()["data"]
@@ -405,7 +391,6 @@ async def test_managed_registration_http_uses_target_directory_binding(
     app.include_router(module.router)
     app.dependency_overrides[verify_gateway_token] = lambda: "local-token"
     app.dependency_overrides[verify_federation_token] = lambda: "federation-token"
-    app.dependency_overrides[federation.require_managed_workspace_admin] = lambda: None
     app.dependency_overrides[get_request_id] = lambda: "req-managed-uri"
     app.dependency_overrides[get_registry] = lambda: AsyncMock()
     app.dependency_overrides[get_port_forward_manager] = lambda: AsyncMock()

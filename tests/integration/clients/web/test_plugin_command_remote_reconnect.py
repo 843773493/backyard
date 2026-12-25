@@ -15,7 +15,6 @@ import commentjson
 import pytest
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.web_workbench import (
     web_workbench_assets as web_workbench_assets,  # noqa: PLC0414
 )
@@ -70,7 +69,6 @@ def test_remote_command_subscriber_recovers_after_explicit_reconnect(
                     "result_schema": {"type": "object", "required": ["value", "pid", "count"],
                         "properties": {"value": {"type": "string"}, "pid": {"type": "integer"},
                             "count": {"type": "integer"}}},
-                    "required_capabilities": ["read"],
                 }],
                 "configuration": {"type": "object", "required": ["output"],
                     "properties": {"output": {"type": "string"}}},
@@ -141,11 +139,6 @@ asyncio.run(server.serve())
         plugins["configuration"] = {"values": {"proof.remote-command-ui": {
             "commands": {"output": str(output.resolve())},
         }}}
-        principal_ref = principal_ref_for_gateway(gateway_a)
-        gateway_settings["permissions"] = {"federation": {"default_effect": "deny", "rules": [
-            {"capability": capability, "effect": "allow", "principal_ref": principal_ref}
-            for capability in ("read", "send")
-        ]}}
 
     edit_remote_gateway(bind_plugin)
     deadline = time.monotonic() + 25

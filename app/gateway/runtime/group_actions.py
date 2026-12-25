@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -62,7 +61,6 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
         *, request_id: str, group_request: GatewayRuntimeGroupRequest | None,
         gateway_connection_id: str | None = None,
         remove_target: bool = False,
-        authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeStateResultDTO | GatewayRuntimeRestartResultDTO:
         target = self._registry.resolve(workspace_id)
         if remove_target and target.connection_kind != "local":
@@ -268,8 +266,6 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                 prepared_config = await self._prepare_config_restart(
                     target, request_id=request_id,
                 ) if restart and workspace_id in desired_ids and not remove_target else None
-                if prepared_config is not None and authorize_configuration_write is not None:
-                    authorize_configuration_write()
                 targets = [self._registry.resolve(member_id) for member_id in owner.contract.workspace_ids]
                 drained: list[WorkspaceTarget] = []
                 candidate_contract = None
@@ -295,8 +291,6 @@ class ManagedBackendGroupActions(ManagedWorkspaceMemberActions):
                             return await self._group_result(workspace_id, "blocked", owner, affected, restart=restart, forced=forced, blockers=blockers)
                         await asyncio.sleep(self._drain_poll_interval_seconds)
                     if prepared_config is not None:
-                        if authorize_configuration_write is not None:
-                            authorize_configuration_write()
                         startup_contract = await self._start_config_restart(target, prepared_config, request_id=request_id)
                     if forced:
                         # 所有 mount 的 interrupted durable 提交成功之后，才能关闭唯一 Backend。

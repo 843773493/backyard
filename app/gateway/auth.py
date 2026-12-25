@@ -4,17 +4,10 @@ from dataclasses import dataclass
 from typing import Literal
 
 from fastapi import Header, HTTPException, Request
-from starlette.requests import HTTPConnection
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.policy import (
-    FEDERATION_DENIED_PREFIX,
-    Capability,
-    FederationPolicyStore,
-)
-from app.gateway.federation.ports import principal_ref_for_gateway
 
 LOCAL_TOKEN = "local-dev-token"
 LOCAL_TOKEN_COOKIE_NAME = "backyard_local_token"
@@ -24,7 +17,6 @@ LOCAL_TOKEN_COOKIE_NAME = "backyard_local_token"
 class GatewayAuthContext:
     kind: Literal["local", "federation"]
     peer_gateway_id: str | None = None
-    issued_via_ssh_pairing: bool = False
 
 
 def verify_gateway_token(x_local_token: str | None = Header(default=None)) -> str:
@@ -43,17 +35,22 @@ def verify_gateway_access(
         if x_local_token is not None:
             raise HTTPException(status_code=401, detail="invalid local token")
         raise HTTPException(status_code=401, detail="缺少 Gateway 访问凭据")
+    return _authenticate_inbound(x_backyard_federation_token)
+
+
+def _authenticate_inbound(token: str | None, *, device_discovery: bool = False) -> GatewayAuthContext:
+    if token is None:
+        raise HTTPException(status_code=401, detail="缺少 Gateway 联邦凭据")
     store = FederationCredentialStore(
         storage_path=get_gateway_root() / "credentials" / "federation.json"
     )
     try:
-        credential = store.verify(x_backyard_federation_token)
+        credential = store.verify_inbound(token, device_discovery=device_discovery)
     except PermissionError as error:
         raise HTTPException(status_code=401, detail=str(error)) from error
     return GatewayAuthContext(
         kind="federation",
         peer_gateway_id=credential.peer_gateway_id,
-        issued_via_ssh_pairing=credential.issued_via_ssh_pairing,
     )
 
 
@@ -87,35 +84,10 @@ def verify_gateway_download_access(
 def verify_federation_token(
     x_backyard_federation_token: str | None = Header(default=None),
 ) -> GatewayAuthContext:
-    if x_backyard_federation_token is None:
-        raise HTTPException(status_code=401, detail="缺少 Gateway 联邦凭据")
-    return verify_gateway_access(
-        x_local_token=None,
-        x_backyard_federation_token=x_backyard_federation_token,
-    )
+    return _authenticate_inbound(x_backyard_federation_token)
 
 
-def federation_capability_allowed(
-    request: HTTPConnection, auth: GatewayAuthContext, capability: Capability,
-) -> bool:
-    """只用本跳已认证主体和当前策略判权；本机访问沿原认证契约。"""
-    if auth.kind == "local":
-        return True
-    if auth.kind != "federation" or not auth.peer_gateway_id:
-        raise RuntimeError("federation 请求缺少认证 peer 身份")
-    policy_store = getattr(request.app.state, "federation_policy_store", None)
-    if not isinstance(policy_store, FederationPolicyStore):
-        raise TypeError("Gateway federation policy 尚未初始化")
-    return policy_store.snapshot.evaluate(
-        capability=capability,
-        origin_gateway_id=auth.peer_gateway_id,
-        principal_ref=principal_ref_for_gateway(auth.peer_gateway_id),
-        issued_via_ssh_pairing=auth.issued_via_ssh_pairing,
-    )
-
-
-def require_federation_capability(
-    request: HTTPConnection, auth: GatewayAuthContext, capability: Capability,
-) -> None:
-    if not federation_capability_allowed(request, auth, capability):
-        raise HTTPException(status_code=403, detail=f"{FEDERATION_DENIED_PREFIX}{capability}")
+def verify_federation_discovery_token(
+    x_backyard_federation_token: str | None = Header(default=None),
+) -> GatewayAuthContext:
+    return _authenticate_inbound(x_backyard_federation_token, device_discovery=True)

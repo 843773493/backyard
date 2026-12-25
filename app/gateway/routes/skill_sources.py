@@ -53,7 +53,7 @@ async def refresh_local_skill_sources(
     owner: Annotated[GatewaySkillSourceOwner, Depends(_get_skill_source_owner)],
     request_id: str = Depends(get_request_id),
 ) -> APIResponse[GatewaySkillRefreshDTO]:
-    """仅本机管理权限可触发获取；既有联邦只读授权不扩大为刷新权。"""
+    """远端读取来源快照，本机管理入口负责触发刷新。"""
     return APIResponse(data=await owner.refresh(), request_id=request_id)
 
 

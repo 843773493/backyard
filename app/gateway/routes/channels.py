@@ -14,7 +14,6 @@ from fastapi.responses import StreamingResponse
 
 from app.gateway.auth import (
     GatewayAuthContext,
-    require_federation_capability,
     verify_gateway_access,
     verify_gateway_token,
 )
@@ -60,16 +59,6 @@ def channel_service(request: Request) -> ChannelService:
     if not isinstance(value, ChannelService):
         raise TypeError("Gateway 通道 owner 尚未初始化")
     return value
-
-
-def _require_read(request: Request, auth: GatewayAuthContext) -> None:
-    require_federation_capability(request, auth, "configuration_read")
-    require_federation_capability(request, auth, "service_plugin_runtime_manage")
-
-
-def _require_write(request: Request, auth: GatewayAuthContext) -> None:
-    require_federation_capability(request, auth, "configuration_write")
-    require_federation_capability(request, auth, "service_plugin_runtime_manage")
 
 
 async def _relay(
@@ -142,7 +131,6 @@ async def snapshot(
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     service: Annotated[ChannelService, Depends(channel_service)],
 ) -> APIResponse[ChannelSnapshotDTO]:
-    _require_read(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
         return _remote_result(
@@ -164,7 +152,6 @@ async def registration_flows(
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     service: Annotated[ChannelService, Depends(channel_service)],
 ) -> APIResponse[ChannelRegistrationReceiptDTO]:
-    _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
         receipt = _remote_result(
@@ -195,7 +182,6 @@ async def accounts(
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     service: Annotated[ChannelService, Depends(channel_service)],
 ) -> APIResponse[ChannelSnapshotDTO]:
-    _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
         return _remote_result(
@@ -221,7 +207,6 @@ async def bindings(
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)],
     service: Annotated[ChannelService, Depends(channel_service)],
 ) -> APIResponse[ChannelSnapshotDTO]:
-    _require_write(request, auth)
     remote = await _relay(request, payload.target, auth)
     if remote is not None:
         return _remote_result(
@@ -258,7 +243,6 @@ async def events(
             gateway_connection_id=payload.target.gateway_connection_id,
             auth=auth,
         ))
-        _require_read(request, auth)
         if route is None:
             stopped = asyncio.Event()
 
@@ -306,12 +290,9 @@ async def events(
             source, stopped = forward_realtime_body(body), route.stopped
         result = plugin_events_response(
             source,
-            request=request,
-            auth=auth,
             stopped=stopped,
             close=references.close,
             body=body,
-            capabilities=("configuration_read", "service_plugin_runtime_manage"),
         )
         handed_off = True
         return result

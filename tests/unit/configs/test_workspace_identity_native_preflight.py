@@ -38,7 +38,7 @@ async def native_preflight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
     workspace_id = load_or_create_workspace_id(workspace)
     gateway_id = load_or_create_gateway_id(root / "identity.json")
     credential = FederationCredentialStore(storage_path=root / "credentials/federation.json").issue(
-        connection_id="rgw_inbound", peer_gateway_id="gateway_" + "b" * 32,
+        connection_id="rgw_inbound", peer_gateway_id="gateway_" + "b" * 32, issued_via_ssh_pairing=True,
     )
     with GatewayStateStore(path=root / "gateway.sqlite") as store:
         registry = GatewayWorkspaceRegistry(storage_path=root / "workspaces.json", state_store=store)

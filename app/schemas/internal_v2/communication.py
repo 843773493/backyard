@@ -81,7 +81,7 @@ class ThreadMessageToolReceipt(CommunicationReceipt):
 
 
 class ThreadActivityRequest(BaseModel):
-    """只读目标操作；动作权限仅由认证后的目标 Gateway 交接。"""
+    """通过认证连接读取精确 Thread 活动或原通信回执。"""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -97,11 +97,6 @@ class ThreadActivityRequest(BaseModel):
                 or self.before_sequence is not None and self.withdrawal_id is None):
             raise ValueError("活动查询只选择一个回执；分页仅用于撤回回执")
         return self
-
-
-class TargetThreadActivityRequest(ThreadActivityRequest):
-    message_scopes: tuple[Literal["send", "reply"], ...] = Field(max_length=2)
-    can_start_or_steer_turn: bool = False
 
 
 WithdrawMode = Literal["one", "latest_pending", "all_pending"]
@@ -124,10 +119,6 @@ class CommunicationWithdrawRequest(BaseModel):
         elif self.operation_id is None or self.communication_id is not None:
             raise ValueError("按目标撤回必须只指定原撤回 operation_id")
         return self
-
-
-class TargetCommunicationWithdrawRequest(CommunicationWithdrawRequest):
-    message_scopes: tuple[Literal["send", "reply"], ...] = Field(max_length=2)
 
 
 class CommunicationObservationRequest(BaseModel):

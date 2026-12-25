@@ -143,7 +143,6 @@ def test_gateway_proxy_headers_drop_hop_and_credential_headers() -> None:
                 (b"x-local-token", b"attacker"),
                 (b"x-backyard-workspace-id", b"gw_attacker"),
                 (b"cookie", b"session=1"),
-                (b"x-backyard-service-plugin-runtime-manage", b"true"),
                 (b"x-end-to-end", b"kept"),
             ],
         }
@@ -155,7 +154,6 @@ def test_gateway_proxy_headers_drop_hop_and_credential_headers() -> None:
     assert headers["x-end-to-end"] == "kept"
     assert "connection" not in {key.lower() for key in headers}
     assert "cookie" not in {key.lower() for key in headers}
-    assert "x-backyard-service-plugin-runtime-manage" not in {key.lower() for key in headers}
     assert headers["X-Local-Token"] == "local-dev-token"
     assert "X-Backyard-Workspace-Id" not in headers
 
@@ -166,11 +164,13 @@ def test_gateway_proxy_dropped_header_set_is_exactly_the_shared_contract() -> No
     from app.gateway.server.workspace_proxy import PROXY_ONLY_DROPPED_HEADERS
 
     assert GATEWAY_PROXY_DROPPED_HEADERS == _EXPECTED_GATEWAY_DROPPED_HEADERS
-    # 工作区 API 代理额外剥离后端 UUID proof、会话加载策略和浏览器 Cookie。
+    # 工作区 API 代理额外剥离由本跳绑定的内部身份、上传凭据和浏览器 Cookie。
     assert PROXY_ONLY_DROPPED_HEADERS == GATEWAY_PROXY_DROPPED_HEADERS | {
-        "x-backyard-history-loading",
         "x-backyard-backend-workspace-id",
-        "x-backyard-service-plugin-runtime-manage",
+        "x-backyard-communication-origin",
+        "x-backyard-memory-actor",
+        "x-backyard-internal-upload-url",
+        "x-backyard-internal-upload-password",
         "cookie",
     }
 

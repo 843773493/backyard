@@ -21,7 +21,6 @@ from app.gateway.auth import GatewayAuthContext, verify_gateway_token
 from app.gateway.config import ConfiguredRemoteGateway, GatewayConfig
 from app.gateway.credentials import FederationCredential, FederationCredentialStore
 from app.gateway.federation import RemoteGatewayConnection
-from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.routes import (
     remote_connections,
@@ -97,7 +96,6 @@ async def test_remote_observer_does_not_block_disable_or_stop_other_entry(
                 app.state.streaming_http_client = streaming
                 app.state.http_client = normal
                 app.state.service_plugins = SimpleNamespace(client=normal)
-                app.state.federation_policy_store = FederationPolicyStore()
                 scope = {'type': 'http', 'asgi': {'spec_version': '2.4'}, 'method': 'GET' if feed == 'logs' else 'POST',
                     'path': '/api/gateway/diagnostics/logs/stream' if feed == 'logs' else f'/api/gateway/service-plugins/{feed}/events',
                     'scheme': 'http', 'headers': [], 'query_string': b'log_id=gateway&gateway_connection_id=rgw_settings', 'app': app}

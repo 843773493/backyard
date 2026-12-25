@@ -129,7 +129,7 @@ message FederationProtocolManifestDTO {
   optional string config_reload_state = 6;
   optional bool config_reload_restart_required = 7;
   optional string config_reload_candidate_ref = 8;
-  optional bool managed_workspace_admin_allowed = 9;
+  reserved 9;
 }
 
 message FederationWorkspaceDTO {

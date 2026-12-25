@@ -51,8 +51,6 @@ from app.schemas.internal_v2.communication import (
     CommunicationAcceptanceRequest,
     CommunicationReceipt,
     CommunicationWithdrawRequest,
-    TargetCommunicationWithdrawRequest,
-    TargetThreadActivityRequest,
     ThreadActivityRequest,
     WithdrawMode,
 )
@@ -275,7 +273,7 @@ class SessionCommunicationService:
             outgoing.target_session_id, outgoing.target_thread_id,
         )
 
-    async def inspect_target(self, request: TargetThreadActivityRequest) -> dict[str, object]:
+    async def inspect_target(self, request: ThreadActivityRequest) -> dict[str, object]:
         target = request.target
         if target.gateway_id != require_current_gateway_id("thread activity") or target.workspace_id != self._sessions.workspace_id:
             raise ValueError("活动查询目标不是当前 Gateway/工作区")
@@ -311,16 +309,15 @@ class SessionCommunicationService:
                 wakeup_limit=_THREAD_ACTIVITY_LIMIT + 1 if communication_id is None and withdrawal_id is None else None,
             )
         self._sessions.path_resolver.resolve_thread_node(target.session_id, target.thread_id)
-        return self._inspect_thread(TargetThreadActivityRequest(
+        return self._inspect_thread(ThreadActivityRequest(
             source=source, target=target, communication_id=communication_id, withdrawal_id=withdrawal_id,
-            before_sequence=before_sequence, message_scopes=("send", "reply"),
-            can_start_or_steer_turn=can_direct,
-        ), team_id=team_id, project_activity=None if wakeups is None else partial(
+            before_sequence=before_sequence,
+        ), team_id=team_id, team_can_direct=can_direct, project_activity=None if wakeups is None else partial(
             policy.project_communication_activity, team_id=team_id, task=task, wakeups=wakeups, limit=_THREAD_ACTIVITY_LIMIT,
         ))
 
     def _inspect_thread(
-        self, request: TargetThreadActivityRequest, *, team_id: str | None = None,
+        self, request: ThreadActivityRequest, *, team_id: str | None = None, team_can_direct: bool = True,
         project_activity: Callable[[dict[str, object], dict[str, object], dict[str, str]], None] | None = None,
     ) -> dict[str, object]:
         source, target = request.source, request.target
@@ -328,25 +325,22 @@ class SessionCommunicationService:
             with closing(self._store(target.session_id, read_only=True)) as store, store.read_transaction() as connection:
                 scope = store.communication_withdrawal_scope(request.withdrawal_id)
                 if (scope["source"] != list(asdict(source).values()) or scope["team_id"] != team_id
-                        or scope["target_thread_id"] != target.thread_id
-                        or not set(scope["message_scopes"]).intersection(request.message_scopes)):
+                        or scope["target_thread_id"] != target.thread_id):
                     raise KeyError("无可披露的撤回回执")
                 if team_id is not None:
                     self._require_team_operations().validate_withdrawal_receipt(store, source, team_id, scope["source_revision"], connection)
                 return store.communication_withdrawal_results(
-                    request.withdrawal_id, message_scopes=request.message_scopes, before=request.before_sequence,
+                    request.withdrawal_id, before=request.before_sequence,
                 )
         if request.communication_id is not None:
             with closing(self._store(target.session_id, read_only=True)) as store:
                 inbox = store.get_communication_receipt(request.communication_id)
-            scope = "reply" if inbox["kind"] == "reply" else "send"
             raw = inbox["collaboration_json"]
             delivery = None if raw is None else _DELIVERY.validate_json(raw)
             team = None if delivery is None else delivery.team
             if ((team_id is not None and (team is None or team_id != team.team_id))
                     or (team is not None and team.sender == "user")
-                    or scope not in request.message_scopes or
-                    (inbox["source_gateway_id"], inbox["source_workspace_id"], inbox["source_session_id"], inbox["source_thread_id"]) !=
+                    or (inbox["source_gateway_id"], inbox["source_workspace_id"], inbox["source_session_id"], inbox["source_thread_id"]) !=
                     (source.gateway_id, source.workspace_id, source.session_id, source.thread_id) or
                     inbox["target_thread_id"] != target.thread_id):
                 raise KeyError("无可披露的通信回执")
@@ -368,7 +362,7 @@ class SessionCommunicationService:
         )
         execution = activity["execution"]
         steering_reason = ("same_thread" if source == target else
-                           "permission_denied" if not request.can_start_or_steer_turn or not request.message_scopes else
+                           "permission_denied" if not team_can_direct else
                            "paused" if activity["paused"] else None)
         with closing(self._store(target.session_id, read_only=True)) as store:
             background = store.background_thread_wakeups(target.thread_id, limit=limit + 1)
@@ -616,15 +610,14 @@ class SessionCommunicationService:
             async with self._sessions.session_read_admission(session_id):
                 with closing(self._store(session_id, read_only=True)) as store, store.read_transaction():
                     team_scope = policy.communication_scope(store, source, target, team_id)
-            return await self._withdraw(TargetCommunicationWithdrawRequest(
+            return await self._withdraw(CommunicationWithdrawRequest(
                 source=source, target=target, communication_id=communication_id, mode=mode, operation_id=operation_id,
-                message_scopes=("send", "reply"),
             ), team_scope=team_scope)
         request = CommunicationWithdrawRequest(source=source, target=target, communication_id=communication_id,
                                                mode=mode, operation_id=operation_id)
         return await self._transport.operation(operation="thread_withdraw", target=target, body=request.model_dump(mode="json"))
 
-    async def withdraw_target(self, request: TargetCommunicationWithdrawRequest) -> dict[str, object]:
+    async def withdraw_target(self, request: CommunicationWithdrawRequest) -> dict[str, object]:
         target = request.target
         if target.gateway_id != require_current_gateway_id("thread withdraw") or target.workspace_id != self._sessions.workspace_id:
             raise ValueError("撤回目标不是当前 Gateway/工作区")
@@ -632,7 +625,7 @@ class SessionCommunicationService:
         return await self._withdraw(request)
 
     async def _withdraw(
-        self, request: TargetCommunicationWithdrawRequest, *, team_scope: TeamCommunicationScope | None = None,
+        self, request: CommunicationWithdrawRequest, *, team_scope: TeamCommunicationScope | None = None,
     ) -> dict[str, object]:
         if request.communication_id is not None:
             return await self._withdraw_one(request, request.communication_id, team_scope=team_scope)
@@ -642,27 +635,24 @@ class SessionCommunicationService:
         scope = {"source": list(asdict(request.source).values()), "target_thread_id": target.thread_id, "mode": request.mode,
                  "team_id": team_scope.team_id if team_scope is not None else None,
                  "source_revision": team_scope.source_revision if team_scope is not None else None,
-                 "target_revision": team_scope.target_revision if team_scope is not None else None,
-                 "message_scopes": sorted(request.message_scopes)}
+                 "target_revision": team_scope.target_revision if team_scope is not None else None}
         rollout_index = self._sessions.path_resolver.resolve_thread_node(target.session_id, target.thread_id) / "rollout/index.sqlite"
         async with self._holder.lock_for(target.session_id, exclusive=False), self._withdrawal_locks.lock_for(operation_id):
             with closing(self._store(target.session_id)) as store:
                 async with self._sessions.session_write_admission(target.session_id, thread_id=target.thread_id):
                     self._authorize_team_withdrawal(store, request, team_scope)
                     store.begin_communication_withdrawal(operation_id, scope)
-                selected = store.next_communication_withdrawal_batch(operation_id, rollout_index, request.message_scopes)
+                selected = store.next_communication_withdrawal_batch(operation_id, rollout_index)
                 if selected:
                     await observe_phase(operation_id, "communication.withdrawal.selected",
                                         details={"count": len(selected)})
-                for sequence, communication_id, kind in selected:
-                    scope = "reply" if kind == "reply" else "send"
-                    result = (await self._withdraw_one(request, communication_id, team_scope=team_scope)
-                              if scope in request.message_scopes else {"outcome": "not_authorized"})
+                for sequence, communication_id in selected:
+                    result = await self._withdraw_one(request, communication_id, team_scope=team_scope)
                     store.settle_communication_withdrawal_item(operation_id, sequence, result)
-                return store.communication_withdrawal_results(operation_id, message_scopes=request.message_scopes)
+                return store.communication_withdrawal_results(operation_id)
 
     async def _withdraw_one(
-        self, request: TargetCommunicationWithdrawRequest, communication_id: str, *,
+        self, request: CommunicationWithdrawRequest, communication_id: str, *,
         team_scope: TeamCommunicationScope | None,
     ) -> dict[str, object]:
         target, source = request.target, request.source
@@ -683,9 +673,6 @@ class SessionCommunicationService:
                 sender_scope = None if team_scope is None else (team_scope.team_id, team_scope.source_revision, team_scope.sender)
                 inbox_scope = None if team is None else (team.team_id, team.source_revision, team.sender)
                 if sender_scope != inbox_scope:
-                    return {"communication_id": communication_id, "outcome": "not_accepted"}
-                scope = "reply" if inbox.kind == "reply" else "send"
-                if scope not in request.message_scopes:
                     return {"communication_id": communication_id, "outcome": "not_accepted"}
                 receipt = {"communication_id": communication_id, "message_kind": inbox.kind}
                 if delivery is not None and delivery.mailbox:
@@ -750,7 +737,7 @@ class SessionCommunicationService:
         self._local_report_delivery_changed(store, inbox)
 
     def _authorize_team_withdrawal(
-        self, store: SessionControlStore, request: TargetCommunicationWithdrawRequest, team_scope: TeamCommunicationScope | None,
+        self, store: SessionControlStore, request: CommunicationWithdrawRequest, team_scope: TeamCommunicationScope | None,
     ) -> None:
         if team_scope is not None:
             with store.read_transaction() as connection:

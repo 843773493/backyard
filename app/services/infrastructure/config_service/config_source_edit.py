@@ -56,10 +56,8 @@ from app.services.infrastructure.config.state import (
 )
 from app.services.infrastructure.config.workspace_plugins import (
     project_workspace_plugin_versions,
-    workspace_plugin_entries,
 )
 from configs.inheritance.values import ResolvedNode, json_pointer, thaw
-from configs.plugin_parameters import plugin_parameters
 
 if TYPE_CHECKING:
     from app.services.infrastructure.config_service import ConfigService
@@ -486,7 +484,6 @@ class ConfigSourceEditMixin:
 
     async def save_source_edit(
         self, *, source_key: str, gateway_id: str, request: ConfigSourceEditRequest,
-        service_plugin_runtime_manage: bool = True,
     ) -> ConfigSourceDocumentDTO:
         service = cast("ConfigService", self)
         path, _, store = self._source_target(source_key)
@@ -508,16 +505,6 @@ class ConfigSourceEditMixin:
         text, candidate = self._preflight_source_edit(source_key, gateway_id, request, pending)
         verify_stable_config_file(previous_file)
 
-        def require_plugin_permission() -> None:
-            current = service._require_snapshot().to_dict()
-            desired = candidate.to_dict()
-            if not service_plugin_runtime_manage and (
-                workspace_plugin_entries(current) != workspace_plugin_entries(desired)
-                or plugin_parameters(current) != plugin_parameters(desired)
-            ):
-                raise PermissionError("当前 Gateway 未授权修改 Workspace 插件运行绑定")
-
-        require_plugin_permission()
         # 原校验入口按绑定／参数变化判断；空参数也不能绕过写文件前的版本准入。
         previous = service._require_snapshot()
         await service._validate_gateway_workspace_plugin_bindings(
@@ -544,7 +531,6 @@ class ConfigSourceEditMixin:
                         return False
                 elif claim is not None:
                     raise ConfigConflictError("已有配置 apply claim，禁止接受另一来源 intent")
-                require_plugin_permission()
                 # 配置图已冻结并预检；提交前只重查期间可能变化的本地默认值。
                 service._validate_workspace_session_defaults(candidate)
                 file = self._check_source_edit(source_key, gateway_id, request, accepted)

@@ -36,7 +36,6 @@ from app.core.env import get_project_root
 from app.core.failures import report_failure
 from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.shielded_cleanup import run_sync_shielded
-from app.gateway.federation.policy import Capability
 from app.gateway.plugins.dependencies import validate_gateway_runtime_target
 from app.gateway.plugins.packages import PluginPackageStore
 from app.gateway.plugins.sources import plugin_sources
@@ -245,7 +244,6 @@ class PluginCommandEndpoint:
     url: httpx.URL
     headers: dict[str, str] = field(repr=False)
     stopped: asyncio.Event
-    required_capabilities: tuple[Capability, ...]
     arguments_validator: Draft202012Validator
     result_validator: Draft202012Validator
 
@@ -981,13 +979,12 @@ class GatewayPluginRuntime:
         if registered is None or registered.registration_id != registration_id:
             raise LookupError("原具名命令注册已失效或未声明")
         assert slot.declaration is not None and slot.base_url is not None and slot.token is not None
-        command = next(item for item in slot.declaration.contributes.commands if item.id == command_id)
         arguments_validator, result_validator = slot.command_validators[command_id]
         operation = "cancel" if cancel else "call"
         return PluginCommandEndpoint(
             httpx.URL(f"{slot.base_url}/internal/plugin/commands/{operation}"),
             {"X-Local-Token": slot.token, "X-Request-ID": request_id},
-            slot.stopped, tuple(cast(list[Capability], command.required_capabilities)),
+            slot.stopped,
             arguments_validator, result_validator,
         )
 

@@ -22,7 +22,6 @@ import pytest
 from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 from backyard_process_runtime import bounded_command_args
 
-from app.gateway.federation.ports import principal_ref_for_gateway
 from tests.harness.python.run_context import TestRunContext
 from tests.harness.python.web_workbench import source_workbench_assets
 from tests.harness.python.web_workbench import (
@@ -69,14 +68,6 @@ def test_workbench_settings_selects_remote_gateway_and_returns_to_local(
     remote_target, = [item for item in remote.json()["data"]["items"] if item["gateway_id"] == gateway_b]
     connection, = remote_target["remote_gateways"]
 
-    def grant_configuration_read(document: dict[str, object]) -> None:
-        gateway = document.setdefault("settings", {}).setdefault("gateway", {})
-        gateway.setdefault("permissions", {})["federation"] = {"default_effect": "deny", "rules": [{
-            "capability": "configuration_read", "effect": "allow",
-            "principal_ref": principal_ref_for_gateway(gateway_a),
-        }]}
-
-    _save_gateway_config(network.clients[1], gateway_b, grant_configuration_read, "settings-target-allow-read")
     settings_build = Path(os.environ["BACKYARD_WEB_ASSETS"])
     assert settings_build.is_dir(), "必须显式复用已验收的完整 Workbench 构建"
     result_path = context.artifacts_dir / "settings-target-gateway-result.json"
@@ -242,16 +233,11 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     for client, gateway_id in zip(network.clients, network.gateway_ids, strict=True):
         _install(client, gateway_id, package)
 
-        def configure(document: dict[str, object], owner_id: str = gateway_id) -> None:
+        def configure(document: dict[str, object]) -> None:
             settings = document.setdefault("settings", {}).setdefault("gateway", {})
             settings.setdefault("plugins", {})["runtime"] = {"entries": [{
                 "package_id": _PACKAGE_ID, "plugin_id": _PLUGIN_ID, "package_version": "1.0.0", "enabled": True,
             }]}
-            if owner_id == gateway_b:
-                settings["permissions"] = {"federation": {"default_effect": "deny", "rules": [
-                    {"capability": capability, "effect": "allow", "principal_ref": principal_ref_for_gateway(gateway_a)}
-                    for capability in ("configuration_read", "service_plugin_installation_manage", "service_plugin_runtime_manage", "read", "send")
-                ]}}
 
         _save_gateway_config(client, gateway_id, configure, f"log-ui-seed-{gateway_id}")
     slots = [_wait_ready(client, gateway_id, "1.0.0")
@@ -285,22 +271,12 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     projected = client_a.get("/api/gateway/workspaces").raise_for_status().json()["data"]
     assert any(item["gateway_id"] == gateway_b and item["workspace_id"] == target_workspace["workspace_id"]
                for item in projected["items"])
-    config_source = "/api/gateway/config/sources/gateway_mutable_override"
-    document = client_b.get(config_source).raise_for_status().json()["data"]
-    config = commentjson.loads(document["jsonc"])
-    federation = config["settings"]["gateway"]["permissions"]["federation"]
-    federation["rules"] = [rule for rule in federation["rules"] if rule["capability"] != "read"]
     environment = os.environ | {
         "BACKYARD_PLUGIN_LOG_UI_FIXTURE": json.dumps({
             "baseUrl": str(client_a.base_url), "gatewayA": gateway_a, "gatewayB": gateway_b,
             "workspaceId": network.workspace_id, "remoteName": "日志目标 Gateway B",
             "connectionId": connection["gateway_connection_id"], "packageId": _PACKAGE_ID, "pluginId": _PLUGIN_ID,
             "remoteLogPath": str(remote_log_path), "managedWorkspaceId": target_workspace["workspace_id"],
-            "revokeRead": {"url": str(client_b.base_url.join(config_source)), "token": client_b.headers["X-Local-Token"],
-                "body": {"gateway_id": gateway_b, "source_key": "gateway_mutable_override", "jsonc": json.dumps(config),
-                    "base_file_digest": document["file_digest"], "base_layer_revision": document["layer_revision"],
-                    "base_layer_digest": document["layer_digest"], "expected_active_revision": document["active_revision"],
-                    "expected_active_digest": document["active_digest"], "idempotency_key": "log-ui-revoke-read"}},
             "remoteRegistration": {"host": "127.0.0.1", "port": 22, "username": "log-ui-second",
                 "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3]},
             "slots": slots, "resultPath": str(result_path), "artifacts": str(context.artifacts_dir),
@@ -340,8 +316,6 @@ def test_workbench_logs_open_read_locate_and_keep_original_gateway(
     assert result["replacement"]["original_log_id"] != result["replacement"]["replacement"]["log_id"]
     assert result["replacement"]["historic_reference"] == result["coordinates"]["reference"]
     assert result["remoteWorkspaceHistory"]["workspace_id"] == target_workspace["workspace_id"]
-    assert result["revocation"]["stream_status"] == 403
-    assert result["revocation"]["history_request_id"] and result["revocation"]["late_locate_rejected"] is True
     assert result["localWindow"] == {"channel": "窗口", "gateway_reads": 0}
     startup = result["startupFailure"]
     assert startup["blocked_main"] == "/out/main.js"
@@ -426,12 +400,6 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
     _install(client_b, gateway_b, package_b_v1)
     _install(client_b, gateway_b, package_b_v2)
 
-    capabilities = (
-        "configuration_read", "configuration_write", "service_plugin_installation_manage",
-        "service_plugin_runtime_manage", "send", "read",
-    )
-    principal = principal_ref_for_gateway(gateway_a)
-
     def bind_gateway(configuration: dict[str, object], version: str, marker: str) -> None:
         gateway_settings = configuration["settings"]["gateway"]
         plugins = gateway_settings.setdefault("plugins", {})
@@ -448,27 +416,12 @@ def test_workbench_extension_title_target_keeps_remote_plugin_state_on_original_
         configuration["settings"]["gateway"]["plugins"]["sources"] = {"entries": [{
             "source_id": "target-ui", "protocol_version": 1, "base_url": plugin_source_server, "enabled": True,
         }]}
-        configuration["settings"]["gateway"]["permissions"] = {"federation": {
-            "default_effect": "deny",
-            "rules": [{"capability": capability, "effect": "allow", "principal_ref": principal}
-                for capability in capabilities],
-        }}
 
     def configure_a(configuration: dict[str, object]) -> None:
         bind_gateway(configuration, "2.0.0", "A-unchanged")
 
-    before_b_policy = client_b.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
     _save_gateway_config(client_b, gateway_b, configure_b, "target-ui-seed-b")
     _save_gateway_config(client_a, gateway_a, configure_a, "target-ui-seed-a")
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        after_b_policy = client_b.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-        if after_b_policy["revision"] != before_b_policy["revision"] and after_b_policy["healthy"] is True:
-            break
-        time.sleep(0.1)
-    else:
-        raise AssertionError(f"Gateway B 未激活插件运行权限：{after_b_policy}")
-
     initial_a = _wait_ready(client_a, gateway_a, "2.0.0")
     initial_b = _wait_ready(client_b, gateway_b, "1.0.0")
     initial_a_instance = initial_a["instance"]

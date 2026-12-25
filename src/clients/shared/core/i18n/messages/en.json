@@ -5375,7 +5375,7 @@
   "gateway.reverseAccess.label": "Reverse access",
   "gateway.reverseAccess.status.unconfirmed": "Blocked until approved",
   "gateway.reverseAccess.status.pending": "Request awaiting approval",
-  "gateway.reverseAccess.status.allowed": "Allowed, subject to local permissions",
+  "gateway.reverseAccess.status.allowed": "Reverse access allowed",
   "gateway.reverseAccess.status.blocked": "Blocked",
   "gateway.reverseAccess.prompt": "Allow “{0}” ({1}) to initiate requests to this Gateway?",
   "gateway.reverseAccess.allow": "Allow reverse access",

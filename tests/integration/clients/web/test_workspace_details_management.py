@@ -7,10 +7,8 @@ import json
 import os
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
-import commentjson
 import pytest
 from backyard_process_runtime import bounded_command_args
 
@@ -39,7 +37,7 @@ def workspace_details_assets(request: pytest.FixtureRequest, monkeypatch: pytest
 def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_network: TargetGatewayNetwork) -> None:
     network = target_gateway_network
     context = network.context
-    local, remote = network.clients
+    local = network.clients[0]
     gateway_a, gateway_b = network.gateway_ids
     topology = json.loads((context.artifacts_dir / "topology.json").read_text())
     registered = local.post("/api/gateway/remote-gateways", json={
@@ -48,21 +46,6 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     }).raise_for_status().json()["data"]
     projected, = [item for item in registered["items"] if item["gateway_id"] == gateway_b]
     connection_id = projected["remote_gateways"][0]["gateway_connection_id"]
-    # 本机用户修改目标 Gateway 的正式 JSONC，由原 watcher 发布真实拒绝策略。
-    before = remote.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-    configuration = commentjson.loads(network.gateway_config_paths[1].read_text())
-    configuration["settings"]["gateway"].setdefault("permissions", {})["federation"] = {
-        "default_effect": "allow", "rules": [{"capability": "managed_workspace_admin", "effect": "deny"}],
-    }
-    network.gateway_config_paths[1].write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n")
-    deadline = time.monotonic() + 15
-    while True:
-        current = remote.get("/api/gateway/config/reload-status").raise_for_status().json()["data"]
-        if current["revision"] != before["revision"] and current["healthy"]:
-            assert current["state"] == "active" and not current["restart_required"]
-            break
-        assert time.monotonic() < deadline, current
-        time.sleep(.2)
     workspace_root = prepare_default_test_workspace(
         workspace_root=context.output_root / "registered/workspace",
         template_root=Path.cwd() / "tests/fixtures/workspaces/default_test_workspace",
@@ -97,13 +80,6 @@ def test_workspace_details_keep_owner_root_and_removed_data(target_gateway_netwo
     assert process.returncode == 0, f"{process.stdout}\n{process.stderr}\n{context.artifacts_dir}"
     result = json.loads((context.artifacts_dir / "result.json").read_text())
     assert result["phase"] == "completed" and not result["pageErrors"] and not result["unexpectedCalls"]
-    denied = result["deniedDirectory"]
-    remote_observations = [json.loads(line) for line in network.observation_paths["gateway-b"].read_text().splitlines()]
-    rejected = [item for item in remote_observations if item["request_id"] == denied["requestId"]]
-    assert len(rejected) == 1
-    assert rejected[0]["method"] == "GET" and rejected[0]["path"] == "/api/gateway/federation/directories"
-    assert rejected[0]["status"] == 403 and rejected[0]["response_request_id"] == denied["requestId"]
-    assert "stage=directory_browse, error=HTTPStatusError" in denied["detail"]
     assert result["workspaceId"] == read_workspace_id(workspace_root)
     assert marker.read_text() == "注销登记保留文件和会话\n"
     assert result["removedReload"] and result["sessionPreserved"]

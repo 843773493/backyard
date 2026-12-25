@@ -4,12 +4,12 @@
 
 内置记忆助手 SHALL 默认装配 `discover_workspaces` 与 `search_resources`，其他 Agent 沿现有工具策略使用相同入口。Agent SHALL 能在发起 Thread 中发现当前 Gateway 已登记的工作区（包括导入的远端工作区），并按会话标题、Thread 名称或消息正文在已选范围查询。工作区发现 SHALL 只读原登记及导航元数据。资源查询 SHALL 复用 Quick Access 的范围和分页合同，省略范围时只查发起工作区，跨工作区使用明确选集或用户明确要求的 `all`，无命中、拒绝和失败 MUST NOT 自动扩大范围。
 
-Agent SHALL 能用搜索命中的精确 Thread URI 调用 `read_thread_evidence`，或用已有的 Session／目录资源引用调用 `read_context` 支持的视图。历史正文读取和续页 SHALL 继续使用所属历史 owner、原连接选择和既有读取检查，包括跨 Gateway 的 `read`。查询消息正文的搜索也 SHALL 沿原领域搜索授权。发现结果 MUST NOT 替代正文读取检查。用户无须预先提供 Thread ID、切换工作区或在目标端创建 Thread。
+Agent SHALL 能用搜索命中的精确 Thread URI 调用 `read_thread_evidence`，或用已有的 Session／目录资源引用调用 `read_context` 支持的视图。历史正文读取和续页 SHALL 继续使用所属历史 owner、原连接选择和既有读取检查，跨 Gateway 时校验实际连接。查询消息正文的搜索也 SHALL 沿原领域搜索授权。发现结果 MUST NOT 替代正文读取检查。用户无须预先提供 Thread ID、切换工作区或在目标端创建 Thread。
 
 #### Scenario: 从当前 Thread 找到远端同名会话
 
 - **WHEN** 用户以工作区名和会话标题指向一个远端会话，其他工作区也有同名会话
-- **THEN** Agent 可先发现目标工作区，再在明确范围内搜索并用命中的精确 URI 读取该 Thread 历史，无需用户提供 ID；如果现有 `read` 被撤销，后续正文读取沿原入口返回拒绝
+- **THEN** Agent 可先发现目标工作区，再在明确范围内搜索并用命中的精确 URI 读取该 Thread 历史，无需用户提供 ID；如果原连接失去准入，后续正文读取沿原入口返回拒绝
 
 ### Requirement: 现有记忆工具支持指定工作区与 Home
 

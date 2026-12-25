@@ -5375,7 +5375,7 @@
   "gateway.reverseAccess.label": "反向访问",
   "gateway.reverseAccess.status.unconfirmed": "等待授权，当前已阻止",
   "gateway.reverseAccess.status.pending": "有请求待确认",
-  "gateway.reverseAccess.status.allowed": "已允许，仍按本机权限检查",
+  "gateway.reverseAccess.status.allowed": "已允许反向访问",
   "gateway.reverseAccess.status.blocked": "已阻止",
   "gateway.reverseAccess.prompt": "「{0}」（{1}）请求反向访问此 Gateway，是否允许？",
   "gateway.reverseAccess.allow": "允许反向访问",

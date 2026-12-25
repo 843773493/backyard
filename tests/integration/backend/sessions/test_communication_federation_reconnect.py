@@ -8,7 +8,6 @@ import sqlite3
 from contextlib import closing
 from dataclasses import asdict
 
-import commentjson
 import pytest
 
 from app.core.path_utils import get_session_path_resolver
@@ -16,7 +15,6 @@ from app.core.resource_uri import thread_resource_uri
 from app.core.session_control_primitives import CONTROL_DATABASE_NAME
 from app.core.session_control_store import SessionControlStore
 from app.domain.itemized.identity.tool_call_identity import software_tool_operation_id
-from app.protocol.federation import FEDERATION_AUTHORIZATION_REVOKED
 from tests.support.api_helpers import create_session, with_message_run_operation_id
 from tests.support.communication.cases import (
     FederatedCommunicationCase,
@@ -91,30 +89,6 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
                 assert inbox.state == "target_accepted", inbox
                 await asyncio.sleep(0.05)
 
-        # 已冻结目标后撤销 discovery；恢复只沿原目标地址投递。
-        assert source.gateway_home is not None
-        config_path = source.gateway_home / "config/gateway.jsonc"
-        configuration = commentjson.loads(config_path.read_text(encoding="utf-8"))
-        configuration.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
-            {"capability": "discovery", "effect": "deny"},
-        ]
-        config_path.write_text(json.dumps(configuration, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        discovery_body = {
-            "source": {"gateway_id": source.gateway_id, "workspace_id": source.workspace_id,
-                       "session_id": source_session, "thread_id": source_thread},
-            "session_id": target_session,
-        }
-        async with asyncio.timeout(20):
-            while True:
-                denied = await source.client.post("/api/gateway/federation/discovery", json=discovery_body)
-                if denied.status_code == 409:
-                    break
-                assert denied.status_code == 200, denied.text
-                await asyncio.sleep(0.05)
-        denial = denied.json()["detail"]
-        assert denial["code"] == FEDERATION_AUTHORIZATION_REVOKED, denial
-        assert denial["detail"]["capability"] == "discovery", denial
-
         before = _channel(hub, target.gateway_id)
         assert before is not None
         workspaces = await hub.client.get("/api/gateway/workspaces")
@@ -162,12 +136,10 @@ async def test_pinned_outbox_recovers_after_channel_epoch_without_discovery(
         for node, table in ((source_node, "communication_outbox"), (target_node, "communication_inbox")):
             with sqlite3.connect((node / CONTROL_DATABASE_NAME).as_uri() + "?mode=ro", uri=True) as connection:
                 assert connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 1
-        still_denied = await source.client.post("/api/gateway/federation/discovery", json=discovery_body)
-        assert still_denied.status_code == 409 and still_denied.json()["detail"] == denial
         (case.artifacts / "reconnect-actual.json").write_text(json.dumps({
             "outbox_before": asdict(original), "outbox_after": asdict(recovered), "inbox": asdict(inbox),
             "lease_before": asdict(lease), "lease_after": asdict(recovered_lease),
-            "channel_before": before, "channel_after": after, "discovery_denial": denial,
+            "channel_before": before, "channel_after": after,
             "source_killed": killed, "source_restarted": restarted,
         }, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     finally:

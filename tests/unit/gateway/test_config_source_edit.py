@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -21,8 +22,7 @@ from app.gateway.config import (
     load_gateway_config,
 )
 from app.gateway.control.gateway_state import GatewayStateStore
-from app.gateway.federation.policy import Capability, FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
+from app.gateway.federation.policy import FederationPolicyStore
 from app.gateway.routes.health_config import router
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeConsumerApplyResult
 from app.schemas.gateway.config import GatewayConfigSourceEditRequest
@@ -49,7 +49,6 @@ class SourceOwner:
     store: GatewayStateStore
     service: GatewayConfigReloadService
     app: FastAPI
-    policy: FederationPolicyStore
     calls: list[str] = field(default_factory=list)
     entered: asyncio.Event = field(default_factory=asyncio.Event)
     release: asyncio.Event = field(default_factory=asyncio.Event)
@@ -68,12 +67,6 @@ class SourceOwner:
         with sqlite3.connect(self.store.path) as connection:
             database = "\n".join(connection.iterdump())
         return database, {p.name: p.read_bytes() for p in self.path.parent.iterdir() if p.is_file()}
-
-    def allow(self, *capabilities: Capability) -> None:
-        self.policy.publish({"rules": [
-            {"capability": value, "effect": "allow", "principal_ref": principal_ref_for_gateway(PEER)}
-            for value in capabilities
-        ]})
 
     def rebuild(self) -> GatewayConfigReloadService:
         config = load_gateway_config(
@@ -135,12 +128,10 @@ def source_owner(tmp_path: Path) -> Iterator[SourceOwner]:
         service.initialize_active_snapshot()
         app.add_middleware(TraceMiddleware)
         app.include_router(router)
-        policy = FederationPolicyStore()
         app.state.gateway_state = store
         app.state.gateway_config_reload = service
-        app.state.federation_policy_store = policy
         app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="federation", peer_gateway_id=PEER)
-        case = SourceOwner(path, local, store, service, app, policy)
+        case = SourceOwner(path, local, store, service, app)
         service._on_runtime_config = case.apply
         yield case
 
@@ -413,7 +404,6 @@ async def test_source_http_validation_preserves_source_and_path_fidelity(
     source_owner: SourceOwner, validation_kind: str,
 ) -> None:
     case = source_owner
-    case.allow("configuration_read", "configuration_write")
     payload = _source_document({})
     if validation_kind == "document":
         payload["profiles"] = {"field.with.dot/and.slash": {"extends": 7, "settings": {}}}
@@ -448,54 +438,6 @@ async def test_source_http_validation_preserves_source_and_path_fidelity(
     assert case.snapshot() == before and not case.calls
 
 
-@pytest.mark.parametrize("capabilities", [(), ("configuration_read",), ("configuration_write",)])
-async def test_source_mutations_require_both_permissions_before_owner(
-    source_owner: SourceOwner, capabilities: tuple[Capability, ...],
-) -> None:
-    case = source_owner
-    case.allow(*capabilities)
-    request = case.request(_source_text({"logging": {"runtime": {"level": "debug"}}}))
-    before = case.snapshot()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=case.app), base_url="http://test") as client:
-        for method, suffix in (("POST", "/preflight"), ("PUT", "")):
-            denied = await client.request(method, "/api/gateway/config/sources/" + SOURCE + suffix, json=request.model_dump())
-            assert denied.status_code == 403, denied.text
-    assert case.snapshot() == before and not case.calls
-
-
-async def test_permissions_rechecked_after_waiting_for_reload_lock(source_owner: SourceOwner) -> None:
-    case = source_owner
-    case.allow("configuration_read", "configuration_write")
-    request = case.request(_source_text({"logging": {"runtime": {"level": "debug"}}}))
-    before = case.snapshot()
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=case.app), base_url="http://test") as client:
-        async with case.service._reload_lock:
-            writing = asyncio.create_task(client.put("/api/gateway/config/sources/" + SOURCE, json=request.model_dump()))
-            await asyncio.sleep(0.05)
-            assert not writing.done()
-            case.allow("configuration_read")
-        denied = await asyncio.wait_for(writing, 2)
-    assert denied.status_code == 403 and "configuration_write" in denied.text
-    assert case.snapshot() == before and not case.calls
-
-
-async def test_read_revocation_during_apply_prevents_response_disclosure(source_owner: SourceOwner) -> None:
-    case = source_owner
-    case.allow("configuration_read", "configuration_write")
-    case.blocked = True
-    request = case.request(_source_text({"logging": {"runtime": {"level": "debug"}}}))
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=case.app), base_url="http://test") as client:
-        writing = asyncio.create_task(client.put("/api/gateway/config/sources/" + SOURCE, json=request.model_dump()))
-        await asyncio.wait_for(case.entered.wait(), 2)
-        case.allow("configuration_write")
-        case.release.set()
-        denied = await asyncio.wait_for(writing, 2)
-        assert denied.status_code == 403 and '"jsonc"' not in denied.text
-        denied_get = await client.get("/api/gateway/config/sources/" + SOURCE)
-        assert denied_get.status_code == 403
-    assert len(case.calls) == 1 and len(case.service.list_events()) == 1
-
-
 async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_save(
     source_owner: SourceOwner, runtime_config_consumers_factory,
 ) -> None:
@@ -504,7 +446,7 @@ async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_sav
     consumers = runtime_config_consumers_factory(
         config=case.service.config, read_snapshot=lambda: case.app.state.gateway_config,
         write_snapshot=lambda config: setattr(case.app.state, "gateway_config", config),
-        state_store=case.store, federation_policy=case.policy,
+        state_store=case.store, federation_policy=FederationPolicyStore(),
     )
     case.service._on_runtime_config = consumers.apply
     initial = case.service.config
@@ -520,11 +462,11 @@ async def test_start_and_noop_keep_real_runtime_snapshot_identity_before_hot_sav
         assert case.service.config.payload == initial.payload
         assert case.service.config.source_details != initial.source_details
         assert [event.result for event in case.service.list_events()] == ["unchanged"]
-        request = case.request(_source_text({"permissions": {"federation": {"default_effect": "deny"}}}, parent="user:gateway"), source=LOCAL, key="hot-runtime")
+        request = case.request(_source_text({"permissions": {"federation": {"rules": [{"capability": "transit", "effect": "deny"}]}}}, parent="user:gateway"), source=LOCAL, key="hot-runtime")
         applied = await case.service.save_source_edit(source_key=LOCAL, request=request)
         assert applied.edit is not None and applied.edit.state == "active"
         assert case.app.state.gateway_config is case.service.config
-        assert case.service.config.payload["permissions"]["federation"]["default_effect"] == "deny"
+        assert case.service.config.payload["permissions"]["federation"]["rules"] == [{"capability": "transit", "effect": "deny"}]
         assert [event.result for event in case.service.list_events()] == ["unchanged", "applied"]
     finally:
         await case.service.stop()
@@ -560,22 +502,20 @@ async def test_recovery_required_source_is_observed_without_reapplying(source_ow
 
 
 @pytest.mark.parametrize("bound", [True, False])
-async def test_plugin_parameters_require_runtime_permission_only_when_bound(source_owner: SourceOwner, bound: bool) -> None:
+async def test_plugin_parameters_save_without_projecting_private_configuration(source_owner: SourceOwner, bound: bool) -> None:
     case = source_owner
+    validated = []
+    case.app.state.service_plugins = SimpleNamespace(validate=validated.append)
     binding = {"package_id": "proof", "plugin_id": "probe", "package_version": "1.0.0", "enabled": False}
     source = _source_document({"plugins": {"runtime": {"entries": [binding] if bound else []},
         "configuration": {"values": {"proof": {"probe": {"label": "before"}}}}}})
     await case.service.save_source_edit(source_key=SOURCE, request=case.request(json.dumps(source), key="setup"))
-    case.allow("configuration_read", "configuration_write")
     source["settings"]["gateway"]["plugins"]["configuration"]["values"]["proof"]["probe"]["label"] = "after"
     request = case.request(json.dumps(source), key="parameters")
-    before = case.path.read_bytes()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=case.app), base_url="http://gateway") as client:
         response = await client.put(f"/api/gateway/config/sources/{SOURCE}", json=request.model_dump(mode="json"))
-    assert response.status_code == (403 if bound else 200), response.text
-    if bound:
-        assert case.path.read_bytes() == before
-    else:
-        data = response.json()["data"]
-        assert "configuration" not in data["effective"]["plugins"]
-        assert data["source_effective"]["plugins"]["configuration"]["values"]["proof"]["probe"]["label"] == "after"
+    assert response.status_code == 200, response.text
+    data = response.json()["data"]
+    assert bool(validated) is bound
+    assert "configuration" not in data["effective"]["plugins"]
+    assert data["source_effective"]["plugins"]["configuration"]["values"]["proof"]["probe"]["label"] == "after"

@@ -88,7 +88,7 @@ function publication(target, { revision, version, title, enablement, location, w
   return {
     binding: { package_id: packageId, plugin_id: pluginId, package_version: version, workspace_id: target.workspace_id, enabled: true },
     revision, state, ...(error ? { error } : {}), instance_id: instance,
-    commands: [{ id: commandId, title, handler: 'perform', enablement, arguments_schema: undefined, result_schema: undefined, required_capabilities: [] }],
+    commands: [{ id: commandId, title, handler: 'perform', enablement, arguments_schema: undefined, result_schema: undefined }],
     registrations: [{ command_id: commandId, handler: 'perform', registration_id: `${instance}:run` }],
     menus: [{ id: `${target.workspace_id}:menu`, location, command_id: commandId, group: 'navigation', order: 1, when }],
     keybindings: [{ id: `${target.workspace_id}:key`, command_id: commandId, key, mac: macKey, win: winKey, linux: linuxKey, when }],

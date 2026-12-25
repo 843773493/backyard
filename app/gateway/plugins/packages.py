@@ -23,7 +23,6 @@ from jsonschema.exceptions import SchemaError
 
 from app.core.distribution_identity import bundled_plugin_source
 from app.core.filesystem import fsync_directory
-from app.gateway.federation.policy import CAPABILITIES
 from app.gateway.plugins.dependencies import (
     compatible_package_target,
     validate_gateway_runtime_target,
@@ -551,9 +550,6 @@ def _declared_file(path: str, available: set[str], label: str) -> str | None:
 
 
 def _validate_contribution_schemas(plugin: ServicePluginManifest) -> None:
-    for command in plugin.contributes.commands:
-        if unknown := set(command.required_capabilities) - set(CAPABILITIES):
-            raise ValueError(f"命令 {command.id} 声明了未知业务权限: {sorted(unknown)}")
     schemas = [
         (f"command {command.id} arguments_schema", command.arguments_schema)
         for command in plugin.contributes.commands

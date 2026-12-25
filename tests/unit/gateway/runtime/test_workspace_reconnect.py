@@ -33,8 +33,6 @@ from app.gateway.auth import (
 )
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.federation import RemoteGatewayConnection
-from app.gateway.federation.policy import FederationPolicyStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.main import gateway_http_exception_handler
 from app.gateway.registry import GatewayWorkspaceRegistry, WorkspaceTarget
 from app.gateway.routes import (
@@ -1363,9 +1361,6 @@ def deletion_http_application(workspace_runtime_controller_case, tmp_path, monke
     app.dependency_overrides[verify_gateway_token] = lambda: "local-test-token"
     app.dependency_overrides[verify_gateway_access] = lambda: GatewayAuthContext(kind="local")
     app.dependency_overrides[verify_federation_token] = lambda: GatewayAuthContext(kind="federation", peer_gateway_id="peer")
-    app.state.federation_policy_store = FederationPolicyStore(initial={"rules": [{
-        "capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer"),
-    }]})
     app.dependency_overrides[_shared.get_workspace_runtime_controller] = lambda: controller
     app.dependency_overrides[get_port_forward_manager] = lambda: app.state.port_forward_manager
     monkeypatch.setattr(_shared, "_gateway_root", lambda: tmp_path / "gateway-home")
@@ -2084,7 +2079,7 @@ async def test_stopped_publication_online_null_member_runtime_fails_before_commi
 
 
 @pytest.fixture
-def paired_deletion_http_application(deletion_http_application, tmp_path, monkeypatch):
+def unpaired_deletion_http_application(deletion_http_application, tmp_path, monkeypatch):
     from app.gateway.credentials import FederationCredentialStore
     app = deletion_http_application
     app.dependency_overrides.pop(verify_federation_token)
@@ -2097,21 +2092,14 @@ def paired_deletion_http_application(deletion_http_application, tmp_path, monkey
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("rules", [
-    [],
-    [{"capability": "read", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")}],
-    [{"capability": "managed_workspace_admin", "effect": "allow"}],
-    [{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("other")}],
-])
 @pytest.mark.parametrize("method", ["POST", "DELETE"])
-async def test_paired_peer_without_explicit_admin_has_zero_side_effects(
-    workspace_runtime_controller_case, process_boundary, paired_deletion_http_application, tmp_path, rules, method,
+async def test_unpaired_peer_has_zero_management_side_effects(
+    workspace_runtime_controller_case, process_boundary, unpaired_deletion_http_application, tmp_path, method,
 ) -> None:
     registry = workspace_runtime_controller_case.registry
     graph = workspace_runtime_controller_case.graph
     runtime_actions = workspace_runtime_controller_case.runtime_actions
-    app, headers = paired_deletion_http_application
-    app.state.federation_policy_store.publish({"default_effect": "allow", "rules": rules})
+    app, headers = unpaired_deletion_http_application
     before = registry._storage_path.read_bytes()
     revision = registry.registry_revision
     contract = graph.owner.contract
@@ -2123,7 +2111,7 @@ async def test_paired_peer_without_explicit_admin_has_zero_side_effects(
         path += "/00000000-0000-4000-8000-000000000001"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://target") as client:
         response = await client.request(method, path, headers=headers, json={"root_path": str(root), "create_directory": True} if method == "POST" else None)
-    assert response.status_code == 403
+    assert response.status_code == 401
     assert response.headers["X-Request-ID"] == headers["X-Request-ID"]
     assert response.json()["request_id"] == headers["X-Request-ID"]
     assert registry._storage_path.read_bytes() == before and registry.registry_revision == revision
@@ -2132,43 +2120,13 @@ async def test_paired_peer_without_explicit_admin_has_zero_side_effects(
     assert all(registry.managed_runtime(identity) is runtime and all(not handle.closed for handle in runtime.processes.values()) for identity, runtime in runtimes.items())
 
 
-@pytest.mark.asyncio
-async def test_admin_revocation_is_checked_before_delete_side_effects(
-    workspace_runtime_controller_case, process_boundary, paired_deletion_http_application,
-) -> None:
-    registry = workspace_runtime_controller_case.registry
-    graph = workspace_runtime_controller_case.graph
-    runtime_actions = workspace_runtime_controller_case.runtime_actions
-    app, headers = paired_deletion_http_application
-    workspace_runtime_controller_case.blockers_by_workspace[UUID_A] = [
-        {"kind": "job", "resource_id": "busy", "session_id": "session-a", "status": "running"},
-    ]
-    policy = app.state.federation_policy_store
-    policy.publish({"rules": [{"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")}]})
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://target") as client:
-        blocked = await client.delete("/api/gateway/federation/managed-workspaces/00000000-0000-4000-8000-000000000001", headers=headers)
-        assert blocked.status_code == 409
-        assert blocked.json()["detail"]["blockers"][0]["resource_id"] == "busy"
-        before = registry._storage_path.read_bytes()
-        actions_before = list(runtime_actions)
-        policy.publish({"rules": []})
-        denied = await client.delete("/api/gateway/federation/managed-workspaces/00000000-0000-4000-8000-000000000001", headers=headers)
-    assert denied.status_code == 403 and registry._storage_path.read_bytes() == before
-    assert runtime_actions == actions_before and not graph.owner.process.closed and not process_boundary.starts
-
-
 @pytest.mark.parametrize("action", ["restart-safe", "restart-force"])
-@pytest.mark.parametrize("capabilities", [[], ["configuration_read", "configuration_write"]])
-async def test_federation_backend_restart_requires_original_admin_before_controller(
-    workspace_runtime_controller_case, paired_deletion_http_application, process_boundary, action, capabilities,
+async def test_federation_backend_restart_rejects_unpaired_peer_before_controller(
+    workspace_runtime_controller_case, unpaired_deletion_http_application, process_boundary, action,
 ) -> None:
     case = workspace_runtime_controller_case
-    app, headers = paired_deletion_http_application
+    app, headers = unpaired_deletion_http_application
     app.dependency_overrides.pop(verify_gateway_access)
-    app.state.federation_policy_store.publish({"rules": [
-        {"capability": capability, "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")}
-        for capability in capabilities
-    ]})
     process = case.graph.owner.process
     contract = case.graph.owner.contract
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://target") as client:
@@ -2176,45 +2134,6 @@ async def test_federation_backend_restart_requires_original_admin_before_control
             f"/api/gateway/workspaces/{UUID_A}/runtime/{action}", headers=headers,
             json=case.graph.group_request.model_dump(mode="json"),
         )
-    assert response.status_code == 403 and "managed_workspace_admin" in response.json()["detail"]
-    assert case.graph.owner.process is process and case.graph.owner.contract is contract and not process.closed
-    assert not case.runtime_actions and not process_boundary.starts
-
-
-@pytest.mark.parametrize("action", ["restart-safe", "restart-force"])
-@pytest.mark.parametrize("recovery", [False, True])
-async def test_pending_candidate_write_is_checked_in_original_status_chain_before_retry_or_drain(
-    workspace_runtime_controller_case, paired_deletion_http_application, process_boundary, monkeypatch, action, recovery,
-) -> None:
-    case = workspace_runtime_controller_case
-    app, headers = paired_deletion_http_application
-    app.dependency_overrides.pop(verify_gateway_access)
-    controller = case.controller
-    monkeypatch.setattr(controller, "_prepare_config_restart", GatewayWorkspaceRuntimeController._prepare_config_restart.__get__(controller))
-    app.state.federation_policy_store.publish({"rules": [
-        {"capability": "managed_workspace_admin", "effect": "allow", "principal_ref": principal_ref_for_gateway("peer")},
-    ]})
-    requests: list[httpx.Request] = []
-    client_type = httpx.AsyncClient
-
-    def backend_response(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        assert request.url.path == f"/api/internal/workspaces/{UUID_A}/config/managed-restart"
-        prepared = ConfigRestartCandidateDTO(candidate_ref="candidate", pending_revision=1, target_generation="generation",
-            state="recovery_required" if recovery else "pending_restart")
-        return httpx.Response(200, json={"data": {"candidate": prepared.model_dump(mode="json")}})
-
-    monkeypatch.setattr(runtime_controller_module.httpx, "AsyncClient", lambda **options: client_type(
-        **options, transport=httpx.MockTransport(backend_response),
-    ))
-    process = case.graph.owner.process
-    contract = case.graph.owner.contract
-    async with client_type(transport=httpx.ASGITransport(app=app), base_url="http://target") as client:
-        response = await client.post(
-            f"/api/gateway/workspaces/{UUID_A}/runtime/{action}", headers=headers,
-            json=case.graph.group_request.model_dump(mode="json"),
-        )
-    assert response.status_code == 403 and "configuration_write" in response.json()["detail"]
-    assert [(request.method, request.url.path) for request in requests] == [("GET", f"/api/internal/workspaces/{UUID_A}/config/managed-restart")]
+    assert response.status_code == 401
     assert case.graph.owner.process is process and case.graph.owner.contract is contract and not process.closed
     assert not case.runtime_actions and not process_boundary.starts

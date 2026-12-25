@@ -140,7 +140,7 @@ async def test_child_thread_panel_through_real_web_surface(
     backend_url = f"http://127.0.0.1:{integration_backend_port}"
     home = workspace_root.parent / "backyard-home"
     peer = FederationCredentialStore(storage_path=home / "state/gateway/credentials/federation.json").issue(
-        connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer",
+        connection_id="thread-deletion-peer", peer_gateway_id="gateway_thread_deletion_peer", issued_via_ssh_pairing=True,
     ) if scenario == "deletion" else None
     gateway = start_gateway_process(
         workspace_root=workspace_root,

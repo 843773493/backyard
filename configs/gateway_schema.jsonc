@@ -823,19 +823,8 @@
             "federation": {
               "type": "object",
               "additionalProperties": false,
-              "description": "权限按当前 snapshot 原子热发布；已建立 channel 保持连接。",
+              "description": "仅用于经本机访问第三台 Gateway 的显式中继规则。",
               "properties": {
-                "default_effect": {
-                  "enum": [
-                    "allow",
-                    "deny"
-                  ],
-                  "default": "allow"
-                },
-                "hardening_enabled": {
-                  "type": "boolean",
-                  "default": false
-                },
                 "rules": {
                   "type": "array",
                   "default": [],
@@ -847,24 +836,7 @@
                     ],
                     "properties": {
                       "capability": {
-                        "enum": [
-                          "discovery",
-                          "send",
-                          "read",
-                          "wait",
-                          "reply",
-                          "transit",
-                          "fork_source",
-                          "fork_target",
-                          "file_write",
-                          "thread_activity",
-                          "thread_start_or_steer_turn",
-                          "managed_workspace_admin",
-                          "configuration_read",
-                          "configuration_write",
-                          "service_plugin_installation_manage",
-                          "service_plugin_runtime_manage"
-                        ]
+                        "enum": ["transit"]
                       },
                       "effect": {
                         "enum": [

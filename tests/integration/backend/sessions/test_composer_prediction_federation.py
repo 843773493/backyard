@@ -32,7 +32,7 @@ def _prediction_workspace(context: TestRunContext, model_port: int, gateway_port
 
 
 @pytest.mark.parametrize("communication_triad", [{"prepare_workspace": _prediction_workspace}], indirect=True)
-async def test_federated_prediction_disconnect_and_revocation(communication_triad: FederatedCommunicationCase) -> None:
+async def test_federated_prediction_disconnect_and_observer_cleanup(communication_triad: FederatedCommunicationCase) -> None:
     case = communication_triad
     entry, owner = (case.nodes[name] for name in ("a", "b"))
     created = (await owner.client.post("/api/v1/sessions", json={"title": "联邦预测验收"})).raise_for_status().json()["data"]
@@ -168,36 +168,5 @@ async def test_federated_prediction_disconnect_and_revocation(communication_tria
                 abandoned.cancel()
             await asyncio.gather(abandoned, return_exceptions=True)
 
-        third_event = await finish_turn("交付撤权")
-        revoked_prediction, = await case.plan(owner, session, [{"content": "撤权后这句话必须不可见。"}], thread_id=thread)
-        call_ids.append(revoked_prediction)
-        control.arm(revoked_prediction, ready_phase)
-        pending = observe(entry, third_event, "prediction-revoked-observer")
-        try:
-            await asyncio.to_thread(control.acknowledged, revoked_prediction, ready_phase, 12)
-            assert owner.gateway_home is not None
-            config_path = owner.gateway_home / "config/gateway.jsonc"
-            config = commentjson.loads(config_path.read_text(encoding="utf-8"))
-            config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault(
-                "federation", {},
-            )["rules"] = [{"capability": "send", "effect": "deny"}]
-            config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            async with asyncio.timeout(3):
-                while True:
-                    probe = await observe(entry, {"event_id": "0" * 32, "request_key": uuid4().hex, "draft": ""}, "prediction-policy-probe")
-                    if probe.status_code == 403:
-                        break
-                    assert probe.raise_for_status().json()["data"] == {"status": "stale"}
-                    await asyncio.sleep(0.05)
-            control.release(revoked_prediction, ready_phase)
-            denied = await pending
-            recorded["revoked"] = {"status": denied.status_code, "body": denied.json(), "request_id": denied.headers["x-request-id"]}
-            assert denied.status_code == 403
-            assert "撤权后这句话" not in denied.text
-        finally:
-            control.release(revoked_prediction, ready_phase)
-            if not pending.done():
-                pending.cancel()
-            await asyncio.gather(pending, return_exceptions=True)
-    assert len(case.requests()) == len(call_ids) == 7
+    assert len(case.requests()) == len(call_ids) == 5
     (case.artifacts / "prediction-federation.json").write_text(json.dumps(recorded, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

@@ -4,7 +4,7 @@
   - 审计基于 `4fc81fc4b` 及现有工作区。会话目录和创建 intent 由 Thread 创建 owner 管理，入站账本和回执由原通信 owner 管理，实际队列和 Steer 仍归执行 owner，团队工单、资格与状态留在团队 owner。旧发送的消费者包括工具目录与策略、checkpoint 恢复、委派和反向回复义务、Gateway 主 Thread 寻址及 outbox；上下文读取仍有独立的 Session 资源入口。信箱的 Agent 过滤分布在存储索引、消费和 MCP 恢复，须一并迁齐。未查到已验收发布引用，当前边界是根源码候选，未登记可自动迁移的旧发布输入；目标发布提交随最终交付冻结。
 - [x] 1.2 迁齐主 Thread、子 Thread 的创建权限、Session 内目录、精确 URI 和普通委派记录。创建事务保留 fork、seed、初始 intent 与原发起地址，拆除成员登记参数和团队前置修订。保证普通 fork 的空闲语义及 `task` 自动回报。
   - 委派 Fork 正式矩阵通过 7 个用例（`run-1e798f973132`），覆盖子 Thread 再委派、原发起者历史与回报归属。工作区真实联调核对普通 `task` 首轮受理后、标记 bound 前硬退出，恢复继续原 Job，并以原委派身份自动回报（`team-split-real-r5.log`，3 通过）。普通 Thread 发布独立于团队登记，成员启动由团队原派发回执恢复。真实 Gateway、Workspace 和 Provider 验证成员启动不唤醒协调者，退队再加入后旧通知不会改投（`team-split-real-r10.log`，2 通过）。控制库、Thread 创建、派发和旧协议入口定向复验 326 项单测与 70 项集成通过（`team-split-unit-r8.log`、`team-fanout-r8.log`）。
-- [x] 1.3 用统一目标解析迁移发送、查看、等待、撤回和回执读取，更新 Gateway 路由及能力授权。发送目标二选一使用 `target_thread_id` 或 `target_thread_uri`；创建／委派回执返回真实 Thread 地址，同 Session 裸 ID 走权威目录。
+- [x] 1.3 用统一目标解析迁移发送、查看、等待、撤回和回执读取，更新 Gateway 路由、连接准入和 Thread 归属校验。发送目标二选一使用 `target_thread_id` 或 `target_thread_uri`；创建／委派回执返回真实 Thread 地址，同 Session 裸 ID 走权威目录。
   - 真实 Gateway／Workspace 测试使用子 Thread 发出消息，随后仅凭通信 ID 等待、读取回执及尝试撤回，核对收件和持久观察仍属于原目标。该场景及等待工具合同共 9 通过（`thread-wait-original-target.log`）。跨 Gateway 的授权和原目标对账见 4.2，创建精确 URI 及其恢复见 `thread-delegation-uri-recovery-matrix-r2.log`（6 通过）。
 
 ## 2. 通信与实际采用

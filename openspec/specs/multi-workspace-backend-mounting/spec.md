@@ -29,13 +29,9 @@
 
 用户授权的任意外部工作区注册与冷启动 MUST 保留。本机管理请求使用现有本地 managed token；该 token 代表本 Gateway 的管理权限，允许在本机注册、替换或移除 root binding。不得为此另建 RBAC、权限注册表或路径 ACL。
 
-远端工作区目录选择、注册、替换、移除和受管后端重启 MUST 由承载目标的原生 Gateway 使用现有 `FederationPolicyStore` 判定 `managed_workspace_admin`。该 Gateway MUST 从已认证的 federation peer 身份调用 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 派生 `principal_ref`。授权依据为目标 Gateway 自身的凭据签发记录和联邦策略，首次注册无需 `workspace_id`。
+远端工作区目录选择、注册、替换、移除和受管后端重启 MUST 交给目标原生 Gateway。目标根据本机 SSH 签发记录认证正向访问，再由原目录、registry 和 runtime owner 核验与提交，首次注册无需 workspace_id。缺少签发记录的连接可显式重连；Relay 保留目标和原请求身份。
 
-有权访问目标 Gateway 实例身份和凭据库的系统账号通过 SSH 在该实例完成配对时，目标 Gateway MUST 在本地签发记录标记该凭据，并默认授予该凭据的正向 `managed_workspace_admin`。已有凭据缺少签发标记时，拨号端可在升级后显式重新连接取得新凭据。目标 Gateway 匹配的显式规则优先于该默认值。
-
-普通联邦凭据 MUST 命中以认证 peer `principal_ref` 为主体的显式 `effect="allow"` 规则才可使用 `managed_workspace_admin`。`permissions.federation.default_effect` 继续作用于既有通信能力。relay MUST 透明转送，由目标 Gateway 作最终判权。未获授权的远端操作 MUST 在写入前返回 HTTP 403。
-
-注册请求携带用户提供的物理根时，原生 Gateway owner MUST 按上述权限合同核验后才写入唯一 binding；中继 Gateway MUST NOT 保存第二份根绑定或把该根作为联邦资源 projection 的定位依据。物理根 MUST NOT 编码进 URI，也 MUST NOT 由扫描、默认路径、同名路径或其它推测产生。读取/解析资源的权限 MUST NOT 推导创建、替换或移除 root binding 的授权。
+注册请求携带用户提供的物理根时，原生 Gateway owner MUST 按上述权限合同核验后才写入唯一 binding；中继 Gateway MUST NOT 保存第二份根绑定或把该根作为联邦资源 projection 的定位依据。物理根 MUST NOT 编码进 URI，也 MUST NOT 由扫描、默认路径、同名路径或其它推测产生。
 
 workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨 Gateway 资源投影中的资源关联 MUST 使用稳定身份与资源 URI；明确目标机器的参数、展示、正文、诊断及必要原生配置 MAY 包含物理路径，但 MUST NOT 被消费者用作本机资源目标或第二份根绑定。启动或解析时若 binding 缺失、target 对应的 Backend `workspace_id` 不匹配，系统 MUST 显式失败，MUST NOT adopt 部分 mount、回退到其它根或扫描磁盘。
 
@@ -47,7 +43,7 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 #### Scenario: SSH 配对默认开放正向工作区管理
 
 - **WHEN** A 通过有权访问 B 的 Gateway 实例的系统账号完成 SSH 配对，并用 B 签发的凭据浏览添加工作区所用的目录或提交工作区管理操作
-- **THEN** B 默认允许 `managed_workspace_admin`，由 B 执行实际操作；匹配的显式 deny 优先
+- **THEN** 由 B 验证本机签发的凭据并执行实际操作
 
 #### Scenario: 目标 Gateway 没有所选目录的文件系统权限
 
@@ -55,15 +51,10 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 - **THEN** 创建入口返回 HTTP 422 与 `workspace_directory_access_denied`，提示检查目标 Gateway 运行账户的目录权限，并保留原 `request_id`
 - **AND** 入口 Gateway 仅从匹配请求的远端回执识别该错误，响应展示调用方提交的目录或 URI；解析后的系统路径和原始诊断只记录在目标 Gateway 日志
 
-#### Scenario: 普通联邦管理操作由目标 Gateway 的显式 policy 授权
+#### Scenario: 出站凭据不能修改本机工作区
 
-- **WHEN** 已认证的 federation peer 请求注册、替换或移除工作区 root binding，接收该请求的原生 Gateway policy 对 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 显式允许 `managed_workspace_admin`
-- **THEN** 目标 Gateway 按其本地 policy 作最终授权决定并执行唯一 registry 变更；若请求经过 relay，relay 只转送请求，不代替目标作授权
-
-#### Scenario: 普通联邦凭据需要独立的工作区管理授权
-
-- **WHEN** peer 使用普通凭据，且 `default_effect="allow"` 或显式规则允许其 discovery/read，但没有匹配该 peer 的 `managed_workspace_admin` 显式 allow 规则；该 peer 尝试注册、替换或移除 root binding
-- **THEN** 原生目标 Gateway MUST 在写入前返回 HTTP 403
+- **WHEN** 对端以本机保存的出站凭据请求注册、替换或移除本机工作区
+- **THEN** 原生 Gateway 在任何写入之前拒绝请求
 
 #### Scenario: 冷启动只使用登记根绑定
 

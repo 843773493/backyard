@@ -60,12 +60,6 @@ def _service(
         spoke_directory=_SpokeDirectory(spokes),
     )
 
-    def authorize(
-        self: FederationRpcService,
-        **_arguments: object,
-    ) -> None:
-        return None
-
     def channel_to(
         self: FederationRpcService,
         gateway_id: str,
@@ -80,7 +74,6 @@ def _service(
     def sign_grant(self: FederationRpcService, **_arguments: object) -> _EncodedGrant:
         return _EncodedGrant()
 
-    monkeypatch.setattr(FederationRpcService, "_require_current_policy", authorize)
     monkeypatch.setattr(FederationRpcService, "channel_to", channel_to)
     monkeypatch.setattr(FederationRpcService, "_check_channel", check_channel)
     monkeypatch.setattr(FederationRpcService, "_sign_grant", sign_grant)

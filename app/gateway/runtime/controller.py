@@ -145,12 +145,10 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         self, workspace_id: WorkspaceSelector, *, request_id: str,
         group_request: GatewayRuntimeGroupRequest | None = None,
         gateway_connection_id: str | None = None,
-        authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(
             workspace_id, "restart-safe", request_id=request_id,
             group_request=group_request, gateway_connection_id=gateway_connection_id,
-            authorize_configuration_write=authorize_configuration_write,
         )
         await self.reconcile_registry_dependents()
         return result
@@ -159,12 +157,10 @@ class GatewayWorkspaceRuntimeController(ManagedBackendGroupActions):
         self, workspace_id: WorkspaceSelector, *, request_id: str,
         group_request: GatewayRuntimeGroupRequest | None = None,
         gateway_connection_id: str | None = None,
-        authorize_configuration_write: Callable[[], None] | None = None,
     ) -> GatewayRuntimeRestartResultDTO:
         result = await self._managed_group_action(
             workspace_id, "restart-force", request_id=request_id,
             group_request=group_request, gateway_connection_id=gateway_connection_id,
-            authorize_configuration_write=authorize_configuration_write,
         )
         await self.reconcile_registry_dependents()
         return result

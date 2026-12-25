@@ -47,7 +47,6 @@ from app.gateway.federation import (
     FEDERATION_PROTOCOL_VERSION,
     RemoteGatewayConnection,
 )
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.remote_gateway import refresh_remote_gateway_projections
 from app.gateway.runtime.workspace import WorkspaceRuntime
@@ -1520,11 +1519,6 @@ async def test_gateway_federation_reconciles_pending_restart_offline_and_cursor_
         )
         document = remote_config_path.read_text(encoding="utf-8")
         remote_config = commentjson.loads(document)
-        remote_config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {}).setdefault("rules", []).append({
-            "capability": "managed_workspace_admin",
-            "effect": "allow",
-            "principal_ref": principal_ref_for_gateway(credential.peer_gateway_id),
-        })
         _set_gateway_poll_interval(remote_config, 0.75)
         changed_document = json.dumps(remote_config, ensure_ascii=False, indent=2)
         assert changed_document != document

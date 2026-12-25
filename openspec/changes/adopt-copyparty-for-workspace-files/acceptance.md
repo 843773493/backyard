@@ -1,5 +1,7 @@
 # 产品验收记录
 
+这里记录当时的实现。当前跨端文件操作沿[连接级授权](../unify-gateway-connection-authorization/specs/remote-gateway-federation/spec.md)准入，传输和发布资格仍由原 owner 校验。
+
 证据目录为 `out/tests/temp/2026/12/03/adopt-copyparty-implementation/artifacts/`。表中的运行名对应同目录下的 `.command`、`.log` 和 `.exit`。设备、文件身份、回执、WS 帧和截图库使用表中另列的路径。原型证据位于 `out/tests/temp/2026/12/02/adopt-copyparty-for-workspace-files/artifacts/`，用于对照 copyparty 的行为。
 
 | 任务 | 已核实的产品行为 | 原始证据 |

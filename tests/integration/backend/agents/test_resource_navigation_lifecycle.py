@@ -128,19 +128,19 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
     unsupported = await navigate(other, uri, "list", status=409)
     assert unsupported["code"] == "target_not_resolvable"
 
-    config_path = target.gateway_home / "config/gateway.jsonc"
+    config_path = source.gateway_home / "config/gateway.jsonc"
     original = config_path.read_text(encoding="utf-8")
-    before = await target.client.get("/api/gateway/config/reload-status")
+    before = await source.client.get("/api/gateway/config/reload-status")
     assert before.status_code == 200, before.text
     config = commentjson.loads(original)
     config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {}).setdefault("rules", []).append({
-        "capability": "read", "effect": "deny", "origin_gateway_id": other.gateway_id,
+        "capability": "transit", "effect": "deny", "origin_gateway_id": other.gateway_id,
     })
     try:
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         async with asyncio.timeout(15):
             while True:
-                reload = await target.client.get("/api/gateway/config/reload-status")
+                reload = await source.client.get("/api/gateway/config/reload-status")
                 assert reload.status_code == 200, reload.text
                 current = reload.json()["data"]
                 assert current["last_error"] is None, current
@@ -148,7 +148,7 @@ async def test_navigation_keeps_target_across_activation_reconnect_and_read_fail
                     break
                 await asyncio.sleep(0.1)
         revoked = await navigate(other, uri, status=409)
-        assert revoked["code"] == "target_not_resolvable"
+        assert revoked["code"] == "authorization-revoked"
         assert (await navigate(source, uri))["content"] == "c OWNER lifecycle-probe.txt"
         assert len(_channel(other, source.gateway_id)) == 1
     finally:

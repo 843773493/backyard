@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
-from typing import Annotated, cast
+from typing import Annotated
 
 import httpx
 from backyard_plugin_sdk.commands import (
@@ -23,11 +23,8 @@ from jsonschema.exceptions import ValidationError
 from app.core.async_channel import run_channel
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
 )
-from app.gateway.federation.policy import Capability
 from app.gateway.proxy_upstream import (
     UPSTREAM_RESPONSE_HEADERS_TIMEOUT_SECONDS,
     UpstreamResponseBody,
@@ -39,7 +36,7 @@ from app.gateway.runtime.service_plugins.runtime import PluginCommandEndpoint
 from app.gateway.server.service_plugin_proxy import (
     _ServiceResponse,
     _ServiceRoute,
-    _watch_access,
+    _watch_route,
     plugin_events_response,
     plugin_gateway_route,
 )
@@ -67,7 +64,6 @@ Auth = Annotated[GatewayAuthContext, Depends(verify_gateway_access)]
 def command_target(
     request: Request, payload: PluginCommandInstanceRequest, auth: GatewayAuthContext,
 ) -> Iterator[_ServiceRoute | PluginBinding]:
-    authorize_command(request, auth)
     with plugin_gateway_route(request, payload, auth) as remote:
         if remote is not None:
             yield replace(remote, instance_id=payload.instance_id)
@@ -95,28 +91,11 @@ def command_route(request: Request, payload: PluginCommandCancelRequest, auth: G
             payload.instance_id, payload.gateway_id), endpoint
 
 
-def _contribution_access(request: Request, payload: PluginContributionTarget, auth: GatewayAuthContext) -> None:
-    require_federation_capability(request, auth, "read")
+def _contribution_access(request: Request, payload: PluginContributionTarget) -> None:
     if payload.workspace_id is not None:
         target = request.app.state.registry.resolve((payload.gateway_id, payload.workspace_id))
         if target.connection_kind != "local":
             raise LookupError("贡献快照必须由目标 Gateway 的原生工作区解释")
-
-
-def _authorized_snapshot(request: Request, payload: PluginContributionTarget,
-                         auth: GatewayAuthContext) -> PluginCommandSnapshotDTO:
-    snapshot = request.app.state.service_plugins.command_snapshot(payload.workspace_id)
-    publications = []
-    for publication in snapshot.publications:
-        commands = [command for command in publication.commands if all(
-            federation_capability_allowed(request, auth, capability)
-            for capability in cast(list[Capability], ["send", *command.required_capabilities]))]
-        ids = {command.id for command in commands}
-        publications.append(publication.model_copy(update={"commands": commands,
-            "registrations": [entry for entry in publication.registrations if entry.command_id in ids],
-            "menus": [entry for entry in publication.menus if entry.command_id in ids],
-            "keybindings": [entry for entry in publication.keybindings if entry.command_id in ids]}))
-    return snapshot.model_copy(update={"publications": publications})
 
 
 @router.post("/api/gateway/service-plugins/commands/publications")
@@ -124,10 +103,9 @@ async def publications(payload: PluginContributionTarget, request: Request,
                        auth: Auth) -> APIResponse[PluginCommandSnapshotDTO]:
     try:
         with plugin_gateway_route(request, payload, auth) as remote:
-            require_federation_capability(request, auth, "read")
             if remote is None:
-                _contribution_access(request, payload, auth)
-                snapshot = _authorized_snapshot(request, payload, auth)
+                _contribution_access(request, payload)
+                snapshot = request.app.state.service_plugins.command_snapshot(payload.workspace_id)
             else:
                 response = await request.app.state.service_plugins.client.post(remote.url, headers=remote.headers,
                     json=payload.model_dump(mode="json", exclude={"gateway_connection_id"}))
@@ -138,7 +116,6 @@ async def publications(payload: PluginContributionTarget, request: Request,
                     raise LookupError("原贡献快照路由已失效或回执不属于原请求")
             if snapshot is None or (snapshot.gateway_id, snapshot.workspace_id) != (payload.gateway_id, payload.workspace_id):
                 raise ValueError("贡献快照不属于原 Gateway／工作区")
-            require_federation_capability(request, auth, "read")
             return APIResponse(data=snapshot, request_id=get_request_id(request))
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
@@ -156,21 +133,19 @@ async def publication_events(payload: PluginContributionTarget, request: Request
     handed_off = False
     try:
         remote = references.enter_context(plugin_gateway_route(request, payload, auth))
-        require_federation_capability(request, auth, "read")
         if remote is None:
-            _contribution_access(request, payload, auth)
+            _contribution_access(request, payload)
             owner = request.app.state.service_plugins
 
             async def frames() -> AsyncIterator[str]:
                 while True:
                     # 先捕获唤醒对象再读取快照，不在 yield 之间丢掉配置提交。
                     changed = owner.changed
-                    policy_changed = request.app.state.federation_policy_store.changed
-                    if stopped.is_set() or not federation_capability_allowed(request, auth, "read"):
+                    if stopped.is_set():
                         return
-                    snapshot = _authorized_snapshot(request, payload, auth)
+                    snapshot = owner.command_snapshot(payload.workspace_id)
                     yield encode_event('snapshot', snapshot)
-                    await run_channel(changed.wait(), policy_changed.wait())
+                    await changed.wait()
 
             source = stream_events_with_heartbeat(frames(), heartbeat_interval_seconds=EVENT_HEARTBEAT_INTERVAL_SECONDS,
                                                close_source_on_exit=True)
@@ -179,7 +154,7 @@ async def publication_events(payload: PluginContributionTarget, request: Request
 
             def check() -> None:
                 try:
-                    _contribution_access(request, payload, auth)
+                    _contribution_access(request, payload)
                 except (HTTPException, LookupError):
                     stopped.set()
 
@@ -199,8 +174,8 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                 or response.headers.get("content-type", "").split(";", 1)[0] != "application/x-ndjson"):
                 raise ValueError("贡献事件流回执的请求身份或协议不符")
             source, stopped = forward_realtime_body(body), remote.stopped
-        result = plugin_events_response(source, request=request, auth=auth, stopped=stopped,
-            close=references.close, body=body, capabilities=("read",))
+        result = plugin_events_response(source, stopped=stopped,
+            close=references.close, body=body)
         handed_off = True
         return result
     except LookupError as error:
@@ -216,16 +191,6 @@ async def publication_events(payload: PluginContributionTarget, request: Request
                     await body.aclose()
             finally:
                 references.close()
-
-
-def authorize_command(request: Request, auth: GatewayAuthContext,
-                      endpoint: PluginCommandEndpoint | None = None) -> tuple[Capability, ...]:
-    required: tuple[Capability, ...] = ("send", "read")
-    if endpoint is not None:
-        required = tuple(dict.fromkeys((*required, *endpoint.required_capabilities)))
-    for capability in required:
-        require_federation_capability(request, auth, capability)
-    return required
 
 
 class _CommandBody(UpstreamResponseBody):
@@ -276,7 +241,6 @@ async def registrations(payload: PluginCommandInstanceRequest, request: Request,
                     raise ValueError("远端没有返回命令注册")
                 if data.instance_id != payload.instance_id:
                     raise ValueError("远端命令注册不属于原实例")
-            authorize_command(request, auth)
             return APIResponse(data=data, request_id=get_request_id(request))
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
@@ -292,8 +256,7 @@ async def registrations(payload: PluginCommandInstanceRequest, request: Request,
 async def cancel(payload: PluginCommandCancelRequest, request: Request,
                  auth: Auth) -> APIResponse[PluginCommandCancelDTO]:
     try:
-        with command_route(request, payload, auth, cancel=True) as (route, endpoint):
-            authorize_command(request, auth, endpoint)
+        with command_route(request, payload, auth, cancel=True) as (route, _):
             body = payload.model_dump(mode="json", exclude={"gateway_connection_id"})
             response = await request.app.state.service_plugins.client.post(route.url, json=body, headers=route.headers)
             response.raise_for_status()
@@ -310,7 +273,6 @@ async def cancel(payload: PluginCommandCancelRequest, request: Request,
                 raise ValueError("远端没有返回命令取消回执")
             if (data.instance_id, data.call_id) != (payload.instance_id, payload.call_id):
                 raise ValueError("取消回执不属于原调用")
-            authorize_command(request, auth, endpoint)
             return APIResponse(data=data, request_id=get_request_id(request))
     except LookupError as error:
         raise HTTPException(409, str(error)) from error
@@ -334,7 +296,6 @@ async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) 
     handed_off = False
     try:
         route, endpoint = routes.__enter__()
-        required = authorize_command(request, auth, endpoint)
         validator = None
         if endpoint is not None:
             endpoint.arguments_validator.validate(payload.arguments)
@@ -356,13 +317,12 @@ async def call(payload: PluginCommandCallRequest, request: Request, auth: Auth) 
             response = await send_upstream_request(client, upstream, response_headers_timeout_seconds=remaining_ms / 1000)
             body = _CommandBody(response, release_route)
 
-        await run_channel(open_response(), _watch_access(request, auth, route.stopped, required))
+        await run_channel(open_response(), _watch_route(route.stopped))
         assert response is not None and body is not None
         if response.is_error:
             await response.aread()
             raise HTTPException(response.status_code, response.json().get("detail"))
-        authorize_command(request, auth, endpoint)
-        result = _ServiceResponse(body, request=request, auth=auth, route=route, response=response, capabilities=required)
+        result = _ServiceResponse(body, request=request, route=route, response=response)
         result.body_iterator = body.events(payload, get_request_id(request), deadline, validator)
         handed_off = True
         return result

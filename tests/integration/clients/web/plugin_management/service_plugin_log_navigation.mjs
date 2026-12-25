@@ -460,41 +460,6 @@ try {
   result.replacement = { original_log_id: targetB.log_id, replacement: await verifyRead(replacementResponse, replacementTarget),
     restart_request_id: restarted.request_id, historic_request_id: historic.request_id, historic_reference: historic.data.reference };
 
-  result.phase = 'revoke-remote-log-read';
-  const historicalTarget = { ...targetB, gateway_connection_id: secondConnection, location: coordinateLocation };
-  await command('backyard.output.openLog', historicalTarget);
-  await copySelection(coordinateQuery);
-  const historicalFrame = (await readResponse(historicalTarget)).log;
-  let authorizedStatus, releaseAuthorizedLocate;
-  const releaseAuthorized = new Promise(resolve => { releaseAuthorizedLocate = resolve; });
-  await page.route('**/api/gateway/diagnostics/locate?*', async route => {
-    const response = await route.fetch();
-    authorizedStatus = response.status();
-    await releaseAuthorized;
-    await route.fulfill({ response });
-  }, { times: 1 });
-  const pendingLocation = rejectedNavigation(historicalTarget);
-  try {
-    await expect.poll(() => authorizedStatus).toBe(200);
-    const revoked = await fetch(input.revokeRead.url, { method: 'PUT', headers: {
-      'X-Local-Token': input.revokeRead.token, 'Content-Type': 'application/json',
-    }, body: JSON.stringify(input.revokeRead.body) });
-    const savedPolicy = await revoked.json();
-    assert.equal(revoked.status, 200, JSON.stringify(savedPolicy.detail));
-    assert.equal(savedPolicy.data.edit.state, 'active');
-    const refusedPage = await api(`/api/gateway/diagnostics/logs/history?gateway_connection_id=${secondConnection}`, {
-      method: 'POST', body: { log_id: historicalTarget.log_id, direction: 'before', cursor: historicalFrame.position.range.start_cursor },
-    }, input.gatewayB, 403);
-    const refusedCatalog = await api(`/api/gateway/diagnostics/logs?gateway_connection_id=${secondConnection}&log_id=${encodeURIComponent(historicalTarget.log_id)}`,
-      {}, input.gatewayB, 403);
-    await expect.poll(() => deniedStreams.get(historicalTarget.log_id)?.status, { timeout: 22_000 }).toBe(403);
-    result.revocation = { stream_status: deniedStreams.get(historicalTarget.log_id).status,
-      history_request_id: refusedPage.request_id, catalog_request_id: refusedCatalog.request_id };
-  } finally { releaseAuthorizedLocate(); }
-  assert.equal((await pendingLocation).ok, false, '迟到的已授权旧定位不得恢复正文');
-  await expect(output.locator('.view-lines')).toHaveText('');
-  result.revocation.late_locate_rejected = true;
-
   result.phase = 'local-window-log';
   await outputChannel.selectOption({ label: '窗口' });
   await expect(outputChannel).toHaveValue('窗口');

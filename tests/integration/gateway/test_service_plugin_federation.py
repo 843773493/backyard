@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-import concurrent.futures
 import gzip
 import json
 
-import commentjson
 import httpx
 import pytest
-from websockets.exceptions import ConnectionClosed, InvalidStatus
+from websockets.exceptions import InvalidStatus
 from websockets.sync.client import connect
 
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.ports import principal_ref_for_gateway
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.support.service_plugin_stream_probe import (
     OBSERVATION_BASE,
@@ -25,7 +22,7 @@ from tests.support.service_plugin_stream_probe import (
 from tests.support.target_gateway_network import TargetGatewayNetwork
 
 
-def test_federated_services_use_native_instance_and_revoke_idle_streams(
+def test_federated_services_use_native_instance_for_http_and_streams(
     target_gateway_network: TargetGatewayNetwork,
 ) -> None:
     network = target_gateway_network
@@ -53,10 +50,6 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
         assert response.headers["X-Request-ID"] == request_id
         assert not {"x-local-token", "x-backyard-federation-token", "x-backyard-target-gateway-id",
             "x-backyard-gateway-connection-id", "set-cookie", "content-encoding"} & set(response.headers)
-    # 普通业务只核 send/read；安装和运行管理权限未授权，不能借服务访问获得管理权。
-    for operation in ("inventory", "status"):
-        denied = local.post("/api/gateway/service-plugins/" + operation, json={"gateway_id": gateway_b})
-        assert denied.status_code == 403, denied.text
     assert local.post("/api/gateway/service-plugins/inventory", json={"gateway_id": gateway_a}).raise_for_status().json()["data"]["packages"] == []
     # 复用原配对产生的凭据模拟联邦入站；它不能把 B 再当成到 A 的中继。
     credential = FederationCredentialStore(storage_path=network.gateway_homes[0] /
@@ -74,19 +67,6 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
         denied = local.get(OBSERVATION_BASE + suffix, headers=headers)
         assert denied.status_code == expected, denied.text
 
-    def revoke() -> None:
-        source_path = "/api/gateway/config/sources/gateway_mutable_override"
-        source = native.get(source_path).raise_for_status().json()["data"]
-        document = commentjson.loads(source["jsonc"])
-        document.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {})["federation"] = {"default_effect": "allow", "rules": [{
-            "capability": "read", "effect": "deny", "principal_ref": principal_ref_for_gateway(gateway_a)}]}
-        updated = native.put(source_path, json={"gateway_id": gateway_b, "source_key": "gateway_mutable_override",
-            "jsonc": json.dumps(document), "base_file_digest": source["file_digest"],
-            "base_layer_revision": source["layer_revision"], "base_layer_digest": source["layer_digest"],
-            "expected_active_revision": source["active_revision"], "expected_active_digest": source["active_digest"],
-            "idempotency_key": "revoke-federated-plugin-read"}).raise_for_status()
-        assert updated.json()["data"]["edit"]["state"] == "active"
-
     alternate = local.post("/api/gateway/remote-gateways", json={
         "name": "插件原生目标 B 的第二条连接", "host": "127.0.0.1", "port": 22, "username": "plugin-alternate",
         "private_key_path": topology["private_key"], "remote_gateway_port": topology["ports"][3],
@@ -99,8 +79,7 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
             headers={"X-Request-ID": "plugin-rejected-route"})
         assert rejected.status_code == 409 and "明确 gateway_connection_id" in rejected.text, rejected.text
         assert rejected.headers["X-Request-ID"] == "plugin-rejected-route"
-    denied = local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": second_connection})
-    assert denied.status_code == 403, denied.text
+    assert local.post(inventory, json={"gateway_id": gateway_b, "gateway_connection_id": second_connection}).status_code == 200
     socket_url = str(local.base_url).replace("http:", "ws:").rstrip("/") + base + "/socket/echo?package_version=1.0.0&marker=relay"
     socket_headers = {TARGET_GATEWAY_ID_HEADER: gateway_b, "X-Local-Token": local.headers["X-Local-Token"],
         "X-Request-ID": "plugin-relay-stream"}
@@ -140,31 +119,11 @@ def test_federated_services_use_native_instance_and_revoke_idle_streams(
             assert json.loads(next(lines).removeprefix("data: ")) == {
                 "instance_id": instance_id, "request_id": "plugin-relay-sse"}
             assert next(lines) == ""
-            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                publication = pool.submit(revoke)
-                with pytest.raises(ConnectionClosed):
-                    socket.recv(timeout=10)
-                with pytest.raises(StopIteration):
-                    next(lines)
-                publication.result(timeout=20)
-                revoked = [receive_observation(observation), receive_observation(observation)]
-                assert {frame["subscription_id"] for frame in revoked} == {1, 2}
-                assert all(frame["type"] == "error" and frame["status"] == 403 for frame in revoked)
-                subscribe_plugin_observation(observation, 3, "/state/events", headers)
-                assert receive_observation(observation)["status"] == 403
-    denied = local.post(path, headers=headers, content=b"revoked")
-    assert denied.status_code == 403 and "read" in denied.text
-    with pytest.raises(InvalidStatus) as handshake:
-        connect(socket_url, additional_headers=socket_headers, open_timeout=5)
-    assert handshake.value.response.status_code == 403
-    assert "read" in json.loads(handshake.value.response.body)["detail"]
     current, = native.post("/api/gateway/service-plugins/status", json={"gateway_id": gateway_b}).raise_for_status().json()["data"]["plugins"]
     assert current["state"] == "ready" and current["instance"]["instance_id"] == instance_id
     (network.context.artifacts_dir / "federated-plugin-streams.json").write_text(json.dumps({
         "gateway_ids": [gateway_a, gateway_b], "instance_id": instance_id,
-        "websocket": receipt, "revoked_http_status": denied.status_code,
-        "observation_baseline": baseline, "revoked_observations": revoked,
-        "revoked_handshake_status": handshake.value.response.status_code,
+        "websocket": receipt, "observation_baseline": baseline,
         "native_instance_unchanged": True, "local_installation_empty": True,
         "transport_boundary": topology["transport_boundary"],
     }, ensure_ascii=False, indent=2), encoding="utf-8")

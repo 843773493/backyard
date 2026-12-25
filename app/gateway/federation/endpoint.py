@@ -114,7 +114,7 @@ def _authenticate(
             FEDERATION_MISSING_CREDENTIAL, "channel 握手缺少联邦凭据"
         )
     try:
-        return credential_store.verify(token)
+        return credential_store.verify_inbound(token)
     except PermissionError as error:
         raise FederationError(
             FEDERATION_INVALID_CREDENTIAL, f"channel 联邦凭据校验失败: {error}"

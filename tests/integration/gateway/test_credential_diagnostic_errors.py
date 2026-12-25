@@ -65,7 +65,7 @@ async def test_federation_credential_and_log_failures_keep_http_classification_a
         path = context.backyard_home / "state/gateway/credentials/federation.json"
         # 使用原签发入口生成授权；磁盘改动仅制造外部损坏，不代产品执行认证。
         store = FederationCredentialStore(storage_path=path)
-        credential = store.issue(connection_id="rgw_diagnostic", peer_gateway_id="gateway_peer")
+        credential = store.issue(connection_id="rgw_diagnostic", peer_gateway_id="gateway_peer", issued_via_ssh_pairing=True)
         original = path.read_bytes()
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}",

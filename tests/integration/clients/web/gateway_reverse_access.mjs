@@ -25,7 +25,7 @@ try {
     assert.equal(response.status, status, JSON.stringify(value));
     return value;
   };
-  const prompt = page.locator('.notification-toast').filter({ hasText: 'C3 b' });
+  const prompt = page.locator('.notification-toast').filter({ hasText: 'C3 rgw_c3_b' });
   assert.equal((await discovery(fixture.localTarget, 409)).detail.detail.reason, 'reverse_access_confirmation_required');
   await expect(prompt).toHaveCount(1);
   await expect(prompt).toBeVisible();
@@ -54,7 +54,7 @@ try {
 
   await page.evaluate(() => globalThis.workbench.commands.executeCommand('backyard.gateway.connections'));
   const settings = page.locator('[data-management-page="connections"]');
-  await settings.getByRole('button').filter({ has: page.getByText('C3 b', { exact: true }) }).click();
+  await settings.getByRole('button').filter({ has: page.getByText('C3 rgw_c3_b', { exact: true }) }).click();
   const revoked = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().endsWith('/reverse-access'));
   await settings.getByRole('button', { name: /撤销反向访问|Revoke reverse access/ }).click();
   assert.equal((await revoked).status(), 200);

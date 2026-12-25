@@ -311,10 +311,6 @@ try {
     await hostAction('change-file');
     result.conflict = await save(409);
     await expect(text(1)).toContainText('UNSAVED DRAFT');
-    await phase('revoke-file-write');
-    result.revocation = await hostAction('revoke-file-write');
-    expect((await api('/api/v1/workspace', { ...b, connectionId: second })).workspace_id).toBe(b.workspaceId);
-    result.denial = await save(403);
     await expect(text(0)).toContainText('UNSAVED DRAFT');
     await expect(text(1)).toContainText('UNSAVED DRAFT');
     await expect(page.locator('.tab.dirty').filter({ hasText: 'same-uri.txt' })).toHaveCount(2);

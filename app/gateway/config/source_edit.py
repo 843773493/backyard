@@ -138,6 +138,10 @@ class GatewaySourceEditMixin:
                     source_saved=intent.get("stage") == "imported" or file.digest == intent["file_digest"],
                     layer_imported=intent.get("stage") == "imported" or (record is not None and record.layer_digest == intent["file_digest"]),
                 )
+        effective = project_plugin_versions(service.config.payload, "runtime", "workspace_defaults")
+        plugins = effective.get("plugins")
+        if isinstance(plugins, dict):
+            effective = {**effective, "plugins": {key: value for key, value in plugins.items() if key != "configuration"}}
         return GatewayConfigSourceDocumentDTO(
             gateway_id=service._gateway_id, source_key=source_key, layer=details[source_key].layer,
             writable=source_key != "inline:0", jsonc=redact_source_text(text), file_presence=file.presence, file_digest=file.digest,
@@ -145,7 +149,7 @@ class GatewaySourceEditMixin:
             source_generation=record.source_generation if record else None,
             active_revision=active.active_revision if active else None, active_digest=active.effective_digest if active else None,
             json_schema=schema,
-            effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(service.config.payload, "runtime", "workspace_defaults"))),
+            effective=cast(dict[str, object], redact_source_payload(effective)),
             source_effective=cast(dict[str, object], redact_source_payload(project_plugin_versions(source_payload, "runtime", "workspace_defaults"))),
             source_inherited=cast(dict[str, object], redact_source_payload(inherited_payload)),
             nodes=inspect_config_nodes(source_config.graph, source_config.graph.nodes),
@@ -317,8 +321,8 @@ class GatewaySourceEditMixin:
         return None
 
     async def save_source_edit(
-        self, *, source_key: str, request: GatewayConfigSourceEditRequest, before_write: Callable[[], None] | None = None,
-        authorize_candidate: Callable[[GatewayConfig], None] | None = None,
+        self, *, source_key: str, request: GatewayConfigSourceEditRequest,
+        validate_candidate: Callable[[GatewayConfig], None] | None = None,
     ) -> GatewayConfigSourceDocumentDTO:
         service = cast("GatewayConfigReloadService", self)
         path, store = self._source_path(source_key), service._state_store
@@ -350,8 +354,6 @@ class GatewaySourceEditMixin:
         assert intent is not None
 
         def save() -> bool:
-            if before_write is not None:
-                before_write()
             with portalocker.Lock(str(path) + ".lock", mode="a", flags=portalocker.LOCK_EX | portalocker.LOCK_NB):
                 accepted = store.get_pending_config_candidate(config_domain=service._CONFIG_DOMAIN, idempotency_key=request.idempotency_key)
                 claim = store.get_config_apply_claim(config_domain=service._CONFIG_DOMAIN)
@@ -365,14 +367,12 @@ class GatewaySourceEditMixin:
                 file = self._check_source_edit(source_key, request, accepted)
                 self._verify_source_dependencies(candidate)
                 # 已持有原 reload 准入；包卸载不能插入候选校验与提交之间。
-                if authorize_candidate is not None:
-                    authorize_candidate(candidate)
+                if validate_candidate is not None:
+                    validate_candidate(candidate)
                 if accepted is None:
                     self._prepare_candidate(candidate, idempotency_key=request.idempotency_key, source_edit=intent)
                 verify_stable_config_file(file)
                 if file.digest != intent["file_digest"]:
-                    if before_write is not None:
-                        before_write()
                     self._verify_source_dependencies(candidate)
                     atomic_write(file.path, text.encode())
                 if has_private_inputs and remove_released_inputs is not None:

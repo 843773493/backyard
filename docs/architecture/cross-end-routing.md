@@ -18,12 +18,13 @@
 - Workspace HTTP 和业务实时订阅复用同一组路由头。浏览器原生 WebSocket 或页面导航无法设置业务请求头时，用对应端点已有的查询参数或由 Gateway 建立的交接记录。入口 Gateway 消费连接选择，转发时保留稳定业务身份和原 `request_id`。
 - 路由归属、可用性、授权和多连接歧义由入口 Gateway 判断。对显式选择的连接，界面可展示投影状态，但仍须交原路由入口处理。入口拒绝时呈现原错误，已断开的显式连接也不改投同一目标的另一条连接。
 - 多条认证连接可以指向同一 Gateway。联邦 RPC 按对端及连接区分 channel，替换或关闭一条连接只影响对应 channel。透明代理、实时观察和签名 RPC 各沿原有传输与授权入口。
-- SSH 目标 Gateway 根据本机凭据签发记录，默认允许拨号端选择目录、注册或移除工作区、重启受管 Backend。目标的显式规则优先。配置和插件管理沿各自能力判定。已有连接的旧凭据可在升级后通过「重新连接」换发。[凭据签发](../../app/gateway/federation_pairing.py) · [工作区管理授权](../../openspec/specs/multi-workspace-backend-mounting/spec.md)
-- SSH 拨号端的联邦 RPC 准入先检查本机连接登记中的反向授权。首次尝试由原管理目录事件推送到 Workbench，通知和连接页共享这个状态。批准只开放该连接的反向请求准入，实际操作仍消费原能力规则；中继需要显式策略授权。[联邦准入](../../app/gateway/federation/rpc.py) · [连接授权](../../app/gateway/registry/remote.py)
+- 正向使用目标 Gateway 经 SSH 签发的入站凭据，Gateway 及 Workspace 分别按自身的原 owner 规则处理请求。[凭据签发](../../app/gateway/federation_pairing.py)
+- 外部设备使用配发信息中的联邦清单和工作区目录，设备凭据与 Gateway SSH 配对凭据分别校验。
+- 反向使用拨号端登记的连接授权，通知和连接页共享同一允许与撤销决定。只有通过本机访问第三台时需要额外的显式中继授权。[联邦准入](../../app/gateway/federation/rpc.py) · [连接授权](../../app/gateway/registry/remote.py)
 
 ## Thread 通信
 
-通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点按精确 Thread 校验操作权限，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)
+通用通信以同一 Session 的 Thread ID 或精确 Thread URI 寻址。Workspace 通信服务冻结发件方、收件方、操作身份和实际投递结果。跨 Gateway 时由联邦端点校验连接、原发件方及精确 Thread 归属，回执对账继续使用原收件事实。委派结果沿原发起 Thread 返回。[Workspace 通信服务](../../app/services/orchestration/communication/service.py) · [联邦 Workspace 端口](../../app/gateway/federation/workspace_port.py)
 
 普通 Thread 依靠会话目录、执行准入和按 Thread 存放的信箱运行。团队贡献由 Workspace 从已核验的随附制品装配，负责成员资格、工作项和派发回执，向通用准入提交已核验的条件，并为具备资格的 Thread 发布 CSM 来源。[Workspace 生命周期](../../app/workspace_lifecycle.py) · [团队操作](../../plugins/team/service.py) · [Thread 通信合同](../../openspec/changes/decouple-team-and-unify-thread-messaging/specs/thread-collaboration/spec.md)
 

@@ -72,14 +72,13 @@ class PluginSkillContribution(_message.Message):
     def __init__(self, id: _Optional[str] = ..., path: _Optional[str] = ..., tool_bindings: _Optional[_Iterable[_Union[PluginToolBinding, _Mapping]]] = ...) -> None: ...
 
 class PluginCommandContribution(_message.Message):
-    __slots__ = ("id", "title", "category", "handler", "arguments_schema", "result_schema", "required_capabilities", "enablement")
+    __slots__ = ("id", "title", "category", "handler", "arguments_schema", "result_schema", "enablement")
     ID_FIELD_NUMBER: _ClassVar[int]
     TITLE_FIELD_NUMBER: _ClassVar[int]
     CATEGORY_FIELD_NUMBER: _ClassVar[int]
     HANDLER_FIELD_NUMBER: _ClassVar[int]
     ARGUMENTS_SCHEMA_FIELD_NUMBER: _ClassVar[int]
     RESULT_SCHEMA_FIELD_NUMBER: _ClassVar[int]
-    REQUIRED_CAPABILITIES_FIELD_NUMBER: _ClassVar[int]
     ENABLEMENT_FIELD_NUMBER: _ClassVar[int]
     id: str
     title: str
@@ -87,9 +86,8 @@ class PluginCommandContribution(_message.Message):
     handler: str
     arguments_schema: _struct_pb2.Struct
     result_schema: _struct_pb2.Struct
-    required_capabilities: _containers.RepeatedScalarFieldContainer[str]
     enablement: str
-    def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., category: _Optional[str] = ..., handler: _Optional[str] = ..., arguments_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., required_capabilities: _Optional[_Iterable[str]] = ..., enablement: _Optional[str] = ...) -> None: ...
+    def __init__(self, id: _Optional[str] = ..., title: _Optional[str] = ..., category: _Optional[str] = ..., handler: _Optional[str] = ..., arguments_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., result_schema: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., enablement: _Optional[str] = ...) -> None: ...
 
 class PluginCommandDescriptor(_message.Message):
     __slots__ = ("id", "handler", "arguments_schema", "result_schema")

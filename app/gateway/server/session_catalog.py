@@ -9,7 +9,6 @@ from fastapi.responses import JSONResponse
 
 from app.gateway.auth import (
     GatewayAuthContext,
-    require_federation_capability,
     verify_gateway_access,
 )
 from app.gateway.control.catalog_search import GatewaySessionCatalogSearchService
@@ -27,7 +26,6 @@ async def read_session_catalog(
     request: Request, catalog_path: str,
     auth: Annotated[GatewayAuthContext, Depends(verify_gateway_access)], workspace_id: str | None = None,
 ) -> Response:
-    require_federation_capability(request, auth, "read")
     catalog = getattr(request.app.state, "session_catalog_search_service", None)
     segments = catalog_path.split("/")
     supports_mirror = segments in (["children"], ["roots"], ["export"]) or (

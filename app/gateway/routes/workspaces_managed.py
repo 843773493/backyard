@@ -110,7 +110,7 @@ async def _inbound_gateway_access_list(
             credential_expires_at=credential.expires_at.isoformat(),
         )
         for credential in credentials
-        if credential.peer_gateway_id != gateway_id
+        if credential.issued_via_ssh_pairing and credential.peer_gateway_id != gateway_id
     ]
     workspaces = [
         GatewayInboundWorkspaceDTO(

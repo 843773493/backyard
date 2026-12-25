@@ -70,12 +70,10 @@ from app.gateway.runtime.process_ports import allocate_local_port_in_range
 from app.protocol.federation import (
     CLOSE_CODE_POLICY_VIOLATION,
     CLOSE_CODE_PROTOCOL_ERROR,
-    FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CHANNEL_CLOSED,
     FEDERATION_GRANT_EXPIRED,
     FEDERATION_GRANT_INVALID_SIGNATURE,
     FEDERATION_GRANT_REPLAY,
-    FEDERATION_HARDENING_ACTIVE,
     FEDERATION_TRANSIT_LIMIT_EXCEEDED,
     FederationError,
 )
@@ -104,7 +102,7 @@ async def test_hello_disconnect_does_not_send_a_second_asgi_close(
         storage_path=tmp_path / "credentials.json"
     )
     credential = credential_store.issue(
-        connection_id="connection_hub", peer_gateway_id="gateway_hub"
+        connection_id="connection_hub", peer_gateway_id="gateway_hub", issued_via_ssh_pairing=True
     )
     incoming = iter(
         [
@@ -375,7 +373,7 @@ async def _open_raw(
 
 def _issue(spoke: _Gateway, *, hub: FederationPeerIdentity) -> str:
     return spoke.credential_store.issue(
-        connection_id=hub.connection_id, peer_gateway_id=hub.gateway_id
+        connection_id=hub.connection_id, peer_gateway_id=hub.gateway_id, issued_via_ssh_pairing=True
     ).token
 
 
@@ -1038,77 +1036,6 @@ async def test_grant_replay_is_rejected(tmp_path: Path) -> None:
             )
             error = await client.recv_error()
             assert error["code"] == FEDERATION_GRANT_REPLAY
-
-
-@pytest.mark.asyncio
-async def test_hardening_without_rules_denies_core_capability(tmp_path: Path) -> None:
-    async with _spoke_with_hub(
-        tmp_path,
-        session_main=_SessionMain(
-            {
-                (
-                    "gateway_spoke",
-                    "22222222-2222-4222-8222-222222222222",
-                    "ses_019b9dffc29a779e8564d196f78bb0a6",
-                ): TARGET_THREAD
-            }
-        ),
-        role="spoke",
-        policy_payload={"hardening_enabled": True, "rules": []},
-    ) as (spoke, hub, hub_root):
-        client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
-        async with client:
-            await client.send(
-                FRAME_REQUEST,
-                {
-                    "correlation_id": "cor_hard",
-                    "method": METHOD_DISCOVERY,
-                    "request": _discovery_request(
-                        signer_root=hub_root,
-                        origin="gateway_origin",
-                        audience="gateway_spoke",
-                        transit_path=CHAIN,
-                    ),
-                },
-            )
-            error = await client.recv_error()
-            assert error["code"] == FEDERATION_HARDENING_ACTIVE
-
-
-@pytest.mark.asyncio
-async def test_deny_rule_returns_authorization_revoked(tmp_path: Path) -> None:
-    async with _spoke_with_hub(
-        tmp_path,
-        session_main=_SessionMain(
-            {
-                (
-                    "gateway_spoke",
-                    "22222222-2222-4222-8222-222222222222",
-                    "ses_019b9dffc29a779e8564d196f78bb0a6",
-                ): TARGET_THREAD
-            }
-        ),
-        role="spoke",
-        policy_payload={"rules": [{"capability": "discovery", "effect": "deny"}]},
-    ) as (spoke, hub, hub_root):
-        client = await _open_raw(gateway=spoke, hub=hub, token=_issue(spoke, hub=hub))
-        async with client:
-            await client.send(
-                FRAME_REQUEST,
-                {
-                    "correlation_id": "cor_rev",
-                    "method": METHOD_DISCOVERY,
-                    "request": _discovery_request(
-                        signer_root=hub_root,
-                        origin="gateway_origin",
-                        audience="gateway_spoke",
-                        transit_path=CHAIN,
-                    ),
-                },
-            )
-            error = await client.recv_error()
-            assert error["code"] == FEDERATION_AUTHORIZATION_REVOKED
-            assert error["detail"]["capability"] == "discovery"
 
 
 @pytest.mark.asyncio

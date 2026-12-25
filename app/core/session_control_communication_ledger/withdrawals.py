@@ -21,9 +21,7 @@ def begin_withdrawal(connection: sqlite3.Connection, operation_id: str, scope: d
     row = connection.execute(
         "SELECT scope_json FROM communication_withdrawals WHERE operation_id=?", (operation_id,),
     ).fetchone()
-    frozen = json.loads(row[0])
-    del frozen["message_scopes"]
-    if frozen != {key: value for key, value in scope.items() if key != "message_scopes"}:
+    if json.loads(row[0]) != scope:
         raise ValueError("撤回操作的来源、目标、团队登记或方式与原提交不一致")
 
 
@@ -37,27 +35,24 @@ def withdrawal_operation(connection: sqlite3.Connection, operation_id: str) -> s
 
 
 def withdrawal_results(
-    connection: sqlite3.Connection, operation_id: str, *, message_scopes: tuple[str, ...], before: int | None = None,
+    connection: sqlite3.Connection, operation_id: str, *, before: int | None = None,
 ) -> dict[str, object]:
     row = withdrawal_operation(connection, operation_id)
     through, completed = row["through_sequence"], row["completed"]
     results = connection.execute(
-        """SELECT r.acceptance_sequence,r.result_json,i.kind FROM communication_withdrawal_results r
-           CROSS JOIN communication_inbox i ON i.communication_id=r.communication_id
-           WHERE r.operation_id=? AND r.acceptance_sequence<?
-           ORDER BY r.acceptance_sequence DESC LIMIT ?""",
+        """SELECT acceptance_sequence,result_json FROM communication_withdrawal_results
+           WHERE operation_id=? AND acceptance_sequence<?
+           ORDER BY acceptance_sequence DESC LIMIT ?""",
         (operation_id, before if before is not None else through + 1, _BATCH_SIZE + 1),
     ).fetchall()
     return {"operation_id": operation_id, "completed": bool(completed), "through_sequence": through,
-            "results": [entry for _, raw, kind in results[:_BATCH_SIZE]
-                        if raw is not None and ("reply" if kind == "reply" else "send") in message_scopes
-                        and (entry := json.loads(raw))["outcome"] != "not_authorized"],
+            "results": [json.loads(raw) for _, raw in results[:_BATCH_SIZE] if raw is not None],
             "next_before": results[_BATCH_SIZE - 1][0] if len(results) > _BATCH_SIZE else None}
 
 
 def select_withdrawal_candidates(
-    connection: sqlite3.Connection, operation_id: str, rollout_index: Path, message_scopes: tuple[str, ...],
-) -> list[tuple[int, str, str]]:
+    connection: sqlite3.Connection, operation_id: str, rollout_index: Path,
+) -> list[tuple[int, str]]:
     before, completed, encoded_scope = connection.execute(
         "SELECT before_sequence,completed,scope_json FROM communication_withdrawals WHERE operation_id=?",
         (operation_id,),
@@ -65,30 +60,27 @@ def select_withdrawal_candidates(
     if completed:
         return []
     previous = connection.execute(
-        """SELECT r.acceptance_sequence,r.communication_id,i.kind FROM communication_withdrawal_results r
-           CROSS JOIN communication_inbox i ON i.communication_id=r.communication_id
-           WHERE r.operation_id=? AND r.result_json IS NULL ORDER BY r.acceptance_sequence DESC LIMIT ?""",
+        """SELECT acceptance_sequence,communication_id FROM communication_withdrawal_results
+           WHERE operation_id=? AND result_json IS NULL ORDER BY acceptance_sequence DESC LIMIT ?""",
         (operation_id, _BATCH_SIZE),
     ).fetchall()
     if previous:
         return [tuple(row) for row in previous]
 
     scope = json.loads(encoded_scope)
-    authorized = set(scope["message_scopes"]).intersection(message_scopes)
     binding = (
         *scope["source"], scope["target_thread_id"], scope["team_id"], scope["source_revision"],
-        int("reply" in authorized), int("send" in authorized), before,
+        before,
     )
     where = """i.source_gateway_id=? AND i.source_workspace_id=? AND i.source_session_id=? AND i.source_thread_id=?
                AND i.target_thread_id=? AND json_extract(i.collaboration_json,'$.team.team_id') IS ?
                AND json_extract(i.collaboration_json,'$.team.source_revision') IS ?
                AND json_extract(i.collaboration_json,'$.team.sender') IS NULL
-               AND (CASE WHEN i.kind='reply' THEN ? = 1 ELSE ? = 1 END)
                AND i.acceptance_sequence < ?"""
     # 绑定后的候选从原 live queue / active Steer 出发，不比较每一条已结算历史。
     # 使用只读 attach；任何写入及领取/封存竞争仍走原 owner。
     has_rollout = rollout_index.is_file()
-    sql = ("SELECT i.acceptance_sequence, i.communication_id, i.kind FROM communication_inbox i "
+    sql = ("SELECT i.acceptance_sequence, i.communication_id FROM communication_inbox i "
            "WHERE i.state='target_accepted' "
            "AND (json_extract(i.collaboration_json,'$.mailbox') IS NOT 1 OR i.admission_claim_owner IS NULL) AND " + where)
     if has_rollout:
@@ -103,7 +95,7 @@ def select_withdrawal_candidates(
             SELECT 1 FROM execution_owner.execution_queue q
             WHERE q.checkpoint_ns='' AND q.composer_operation_id=i.admission_id AND q.phase<>'queued'
         )
-        UNION ALL SELECT i.acceptance_sequence, i.communication_id, i.kind
+        UNION ALL SELECT i.acceptance_sequence, i.communication_id
         FROM execution_owner.execution_queue q CROSS JOIN communication_inbox i ON i.job_id=q.job_id
         WHERE q.checkpoint_ns='' AND q.phase='queued' AND i.state='execution_bound' AND """ + where + """
         """
@@ -119,14 +111,14 @@ def select_withdrawal_candidates(
     return [tuple(row) for row in rows]
 
 
-def record_withdrawal_batch(connection: sqlite3.Connection, operation_id: str, selected: list[tuple[int, str, str]]) -> None:
+def record_withdrawal_batch(connection: sqlite3.Connection, operation_id: str, selected: list[tuple[int, str]]) -> None:
     if not selected:
         connection.execute("UPDATE communication_withdrawals SET completed=1 WHERE operation_id=?", (operation_id,))
         return
     connection.executemany(
         "INSERT INTO communication_withdrawal_results(operation_id,acceptance_sequence,communication_id) VALUES (?,?,?) "
         "ON CONFLICT(operation_id,acceptance_sequence) DO NOTHING",
-        [(operation_id, sequence, communication) for sequence, communication, _ in selected],
+        [(operation_id, sequence, communication) for sequence, communication in selected],
     )
 
 
@@ -153,10 +145,10 @@ class WithdrawalsMixin:
             begin_withdrawal(connection, operation_id, scope)
 
     def next_communication_withdrawal_batch(
-        self, operation_id: str, index_path: Path, message_scopes: tuple[str, ...],
-    ) -> list[tuple[int, str, str]]:
+        self, operation_id: str, index_path: Path,
+    ) -> list[tuple[int, str]]:
         self._ensure_open()
-        selected = select_withdrawal_candidates(self._connection, operation_id, index_path, message_scopes)
+        selected = select_withdrawal_candidates(self._connection, operation_id, index_path)
         with self._write_transaction() as connection:
             record_withdrawal_batch(connection, operation_id, selected)
         return selected
@@ -170,7 +162,7 @@ class WithdrawalsMixin:
         return json.loads(withdrawal_operation(self._connection, operation_id)["scope_json"])
 
     def communication_withdrawal_results(
-        self, operation_id: str, *, message_scopes: tuple[str, ...], before: int | None = None,
+        self, operation_id: str, *, before: int | None = None,
     ) -> dict[str, object]:
         self._ensure_open()
-        return withdrawal_results(self._connection, operation_id, message_scopes=message_scopes, before=before)
+        return withdrawal_results(self._connection, operation_id, before=before)

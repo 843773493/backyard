@@ -39,7 +39,7 @@ const globalTitles = () => m.MenuRegistry.getMenuItems(m.MenuId.CommandPalette)
 function publication(target, global, title) {
   return { binding: { package_id: 'proof.subscriptions', package_version: '1.0.0', plugin_id: global ? 'global' : 'workspace',
     ...(global ? {} : { workspace_id: target.workspace_id }), enabled: true }, revision: title, state: 'ready', instance_id: title,
-    commands: [{ id: 'run', title, handler: 'run', arguments_schema: {}, result_schema: {}, required_capabilities: [] }],
+    commands: [{ id: 'run', title, handler: 'run', arguments_schema: {}, result_schema: {} }],
     registrations: [{ command_id: 'run', handler: 'run', registration_id: title }], menus: [], keybindings: [] };
 }
 function snapshot(target, title = 'Gateway current') {

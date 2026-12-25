@@ -73,11 +73,11 @@ def _canonical_results(database: Path, call: str) -> list[tuple[object, ...]]:
 
 
 @pytest.mark.asyncio
-async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
+async def test_read_cursor_rechecks_transit_and_keeps_original_snapshot(
     communication_triad: FederatedCommunicationCase,
 ) -> None:
     case = communication_triad
-    source, target = case.nodes["b"], case.nodes["c"]
+    hub, source, target = (case.nodes[name] for name in ("a", "b", "c"))
     source_session = await create_session(source.client, "分页撤权来源")
     target_session = await create_session(target.client, "分页撤权目标")
     await case.plan(target, target_session, [{"content": "policy-frozen-answer"}])
@@ -96,8 +96,8 @@ async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
     tool_phase, send_phase = "test.tool_result.committed", "observation.source.before_request"
     control.arm(first_call, tool_phase)
     second_operation = None
-    assert target.gateway_home is not None
-    config_path = target.gateway_home / "config/gateway.jsonc"
+    assert hub.gateway_home is not None
+    config_path = hub.gateway_home / "config/gateway.jsonc"
     original_config = config_path.read_text(encoding="utf-8")
     try:
         dispatch = await _message(source, source_session, "分页读取目标的冻结历史")
@@ -146,13 +146,13 @@ async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
         ) / "rollout/index.sqlite"
         assert _canonical_results(database, second_call) == []
         channels_before = {name: _channels(node) for name, node in case.nodes.items()}
-        before = await _policy_status(target)
+        before = await _policy_status(hub)
         config = commentjson.loads(original_config)
         config.setdefault("settings", {}).setdefault("gateway", {}).setdefault("permissions", {}).setdefault("federation", {})["rules"] = [
-            {"capability": "read", "effect": "deny"},
+            {"capability": "transit", "effect": "deny"},
         ]
         config_path.write_text(json.dumps(config, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        revoked = await _policy_status(target, after=before["active_revision"])
+        revoked = await _policy_status(hub, after=before["active_revision"])
 
         # 重试产品已冻结的原 envelope；不手工构造页身份，也不替产品推进账本。
         denied = await source.client.post("/api/gateway/federation/relay", json={
@@ -161,7 +161,7 @@ async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
         assert denied.status_code == 403, denied.text
         denial = denied.json()["detail"]
         assert denial["code"] == FEDERATION_AUTHORIZATION_REVOKED
-        assert denial["detail"]["capability"] == "read"
+        assert denial["detail"]["capability"] == "transit"
         assert all(secret not in denied.text for secret in ("policy-frozen-question", "policy-frozen-answer", "policy-new-answer"))
         with closing(SessionControlStore(target_node / CONTROL_DATABASE_NAME)) as store:
             assert store.get_remote_observation(original.observation_id, side="target") == frozen
@@ -172,7 +172,7 @@ async def test_read_cursor_rechecks_target_policy_and_keeps_original_snapshot(
         assert _canonical_results(database, second_call) == []
         assert not (case.replay.artifacts / (final + ".json")).exists()
         config_path.write_text(original_config, encoding="utf-8")
-        restored = await _policy_status(target, after=revoked["active_revision"])
+        restored = await _policy_status(hub, after=revoked["active_revision"])
         control.release(second_operation, send_phase)
         job = await _completed(source.client, dispatch["job_id"])
     finally:

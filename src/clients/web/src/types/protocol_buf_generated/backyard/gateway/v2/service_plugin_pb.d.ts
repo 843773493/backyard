@@ -216,11 +216,6 @@ export declare type PluginCommandContribution = Message<"backyard.gateway.v2.Plu
   resultSchema?: JsonObject | undefined;
 
   /**
-   * @generated from field: repeated string required_capabilities = 7;
-   */
-  requiredCapabilities: string[];
-
-  /**
    * @generated from field: optional string enablement = 8;
    */
   enablement?: string | undefined;

@@ -33,13 +33,7 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 from app.core.async_channel import close_channel, run_channel
 from app.gateway.auth import (
     GatewayAuthContext,
-    federation_capability_allowed,
-    require_federation_capability,
     verify_gateway_access,
-)
-from app.gateway.federation.policy import (
-    Capability,
-    FederationPolicyStore,
 )
 from app.gateway.proxy_upstream import (
     GATEWAY_PROXY_DROPPED_HEADERS,
@@ -89,7 +83,6 @@ _RESOURCE_STREAM_READY_TIMEOUT_SECONDS = 15
 
 @dataclass(frozen=True, slots=True)
 class PluginServiceProxyPolicy:
-    capabilities: tuple[Capability, ...] = ("send", "read")
     resource_stream: bool = False
     native_headers: Callable[[HTTPConnection, GatewayAuthContext], dict[str, str]] | None = None
 
@@ -235,40 +228,20 @@ async def _route(references: ExitStack, connection: HTTPConnection, auth: Gatewa
         endpoint.instance_id, gateway_id, package_digest=endpoint.package_digest, debug_ready=debug_ready)
 
 
-async def _watch_access(connection: HTTPConnection, auth: GatewayAuthContext, stopped: asyncio.Event,
-                        capabilities: tuple[Capability, ...] = ("send", "read")) -> None:
-    """每次策略发布核准入；帧转发只传字节，不新增逐帧网络检查。"""
-    async def retired() -> None:
-        await stopped.wait()
-
-    async def policy() -> None:
-        store: FederationPolicyStore = connection.app.state.federation_policy_store
-        while True:
-            changed = store.changed
-            for capability in capabilities:
-                require_federation_capability(connection, auth, capability)
-            await changed.wait()
-
-    if auth.kind == "local":
-        await retired()
-    else:
-        await run_channel(retired(), policy())
+async def _watch_route(stopped: asyncio.Event) -> None:
+    await stopped.wait()
     raise LookupError("插件原实例或 Gateway 路由已退役")
 
 
 def plugin_events_response(
-    source: AsyncIterable[bytes | str], *, request: Request, auth: GatewayAuthContext,
+    source: AsyncIterable[bytes | str], *,
     stopped: asyncio.Event, close: Callable[[], None], body: UpstreamResponseBody | None,
-    capabilities: tuple[Capability, ...],
 ) -> ProxyStreamingResponse:
     async def invalidated() -> bytes:
-        try:
-            await _watch_access(request, auth, stopped, capabilities)
-        except LookupError as error:
-            data = {"status": 503, "message": str(error)}
-        except HTTPException as error:
-            data = {"status": error.status_code, "message": str(error.detail)}
-        return encode_event(REALTIME_ERROR_EVENT, data).encode()
+        await stopped.wait()
+        return encode_event(REALTIME_ERROR_EVENT, {
+            "status": 503, "message": "插件原实例或 Gateway 路由已退役",
+        }).encode()
 
     async def release() -> None:
         try:
@@ -328,9 +301,8 @@ def _service_response_headers(response: httpx.Response) -> dict[str, str]:
 class _ServiceResponse(StreamingResponse):
     """整个 HTTP 响应随原实例／授权退役，空闲事件流 也能立即结束。"""
 
-    def __init__(self, body: UpstreamResponseBody, *, request: Request, auth: GatewayAuthContext,
+    def __init__(self, body: UpstreamResponseBody, *, request: Request,
                  route: _ServiceRoute, response: httpx.Response,
-                 capabilities: tuple[Capability, ...] = ("send", "read"),
                  observation_stream: bool = False, resource_stream: bool = False) -> None:
         if observation_stream:
             source = _observation_events(body, route)
@@ -354,19 +326,12 @@ class _ServiceResponse(StreamingResponse):
             self.headers["X-Backyard-Plugin-Gateway-Id"] = route.gateway_id
             if route.package_digest is not None:
                 self.headers["X-Backyard-Plugin-Package-Digest"] = route.package_digest
-        self.request, self.auth, self.route, self.body = request, auth, route, body
-        self.capabilities = capabilities
+        self.request, self.route, self.body = request, route, body
         self.bounded_stream = observation_stream or resource_stream
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         started, completed = False, False
         revoked: HTTPException | None = None
-        policy: FederationPolicyStore | None = (
-            self.request.app.state.federation_policy_store
-            if self.bounded_stream and self.auth.kind == "federation" else None
-        )
-        policy_changed: asyncio.Event | None = None
-
         async def write(message: Message) -> None:
             if self.bounded_stream:
                 async with asyncio.timeout(REALTIME_STALL_SECONDS):
@@ -375,16 +340,10 @@ class _ServiceResponse(StreamingResponse):
                 await send(message)
 
         async def forward(message: Message) -> None:
-            nonlocal started, completed, policy_changed
-            if self.bounded_stream:
-                # 策略和新数据可能同轮就绪。由原监听结清流，退役帧不得进入待写窗口。
-                if self.route.stopped.is_set():
-                    await asyncio.Future()
-                if policy is not None and policy_changed is not policy.changed:
-                    if any(not federation_capability_allowed(self.request, self.auth, capability)
-                           for capability in self.capabilities):
-                        await asyncio.Future()
-                    policy_changed = policy.changed
+            nonlocal started, completed
+            if self.bounded_stream and self.route.stopped.is_set():
+                # 由退役监听结清流，退役后的帧不能进入待写窗口。
+                await asyncio.Future()
             if message["type"] == "http.response.start":
                 started = True
             elif message["type"] == "http.response.body" and not message.get("more_body", False):
@@ -394,11 +353,9 @@ class _ServiceResponse(StreamingResponse):
         async def watch() -> None:
             nonlocal revoked
             try:
-                await _watch_access(self.request, self.auth, self.route.stopped, self.capabilities)
+                await _watch_route(self.route.stopped)
             except LookupError as error:
                 revoked = HTTPException(409, str(error))
-            except HTTPException as error:
-                revoked = error
 
         try:
             await run_channel(super().__call__(scope, receive, forward), watch())
@@ -449,9 +406,6 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
     resolve_policy = request.app.state.plugin_service_proxy_policies.get((package_id, plugin_id))
     policy = _DEFAULT_POLICY if resolve_policy is None else resolve_policy(service_id, request.method, path)
     bounded_stream = observation_id is not None or policy.resource_stream
-    capabilities: tuple[Capability, ...] = ("read",) if observation_id is not None else policy.capabilities
-    for capability in capabilities:
-        require_federation_capability(request, auth, capability)
     # 路由引用一直留到响应体完成；不能在返回 StreamingResponse 时提前归还。
     routes = ExitStack()
     body: UpstreamResponseBody | None = None
@@ -497,15 +451,13 @@ async def service_request(package_id: str, plugin_id: str, service_id: str,
 
         # 原租约覆盖打开上游和后续流；撤权或退役会取消在途读取。
         await run_channel(open_bounded_stream() if bounded_stream else open_response(),
-                          _watch_access(request, auth, route.stopped, capabilities))
+                          _watch_route(route.stopped))
         assert response is not None and body is not None
-        for capability in capabilities:
-            require_federation_capability(request, auth, capability)
         if bounded_stream and not response.is_success:
             return Response(response.content, status_code=response.status_code,
                             headers=_service_response_headers(response))
-        result = _ServiceResponse(body, request=request, auth=auth, route=route, response=response,
-            capabilities=capabilities, observation_stream=observation_id is not None, resource_stream=policy.resource_stream)
+        result = _ServiceResponse(body, request=request, route=route, response=response,
+             observation_stream=observation_id is not None, resource_stream=policy.resource_stream)
         handed_off = True
         return result
     except ExceptionGroup as error:
@@ -542,8 +494,6 @@ async def service_websocket(websocket: WebSocket, package_id: str, plugin_id: st
         auth = verify_gateway_access(
             x_local_token=websocket.headers.get("x-local-token") or websocket.query_params.get("token"),
             x_backyard_federation_token=websocket.headers.get("x-backyard-federation-token"))
-        require_federation_capability(websocket, auth, "send")
-        require_federation_capability(websocket, auth, "read")
         with ExitStack() as routes:
             route = await _route(routes, websocket, auth, package_id=package_id, plugin_id=plugin_id, workspace_id=workspace_id,
                     package_version=package_version, instance_id=instance_id, service_id=service_id,
@@ -559,7 +509,7 @@ async def service_websocket(websocket: WebSocket, package_id: str, plugin_id: st
                     await run_channel(relay_websocket_client_to_upstream(websocket, upstream),
                         relay_websocket_upstream_to_client(websocket, upstream))
 
-            await run_channel(relay(), _watch_access(websocket, auth, route.stopped))
+            await run_channel(relay(), _watch_route(route.stopped))
     except PermissionError as error:
         await websocket.send_denial_response(JSONResponse(status_code=403,
             content={"detail": str(error), "request_id": get_request_id(websocket)}))
@@ -615,8 +565,6 @@ async def debug_runtime_websocket(
         )
         if auth.kind != "local":
             raise PermissionError("调试运行控制只接受本机 Workspace Backend")
-        require_federation_capability(websocket, auth, "send")
-        require_federation_capability(websocket, auth, "read")
         with ExitStack() as routes:
             route = await _route(routes, websocket, auth, package_id=package_id, plugin_id=plugin_id,
                 workspace_id=workspace_id, package_version=package_version, instance_id=instance_id,
@@ -638,7 +586,7 @@ async def debug_runtime_websocket(
                         relay_websocket_upstream_to_client(websocket, upstream),
                     )
 
-            await run_channel(relay_debug_runtime(), _watch_access(websocket, auth, route.stopped))
+            await run_channel(relay_debug_runtime(), _watch_route(route.stopped))
     except PermissionError as error:
         await websocket.send_denial_response(JSONResponse(status_code=403,
             content={"detail": str(error), "request_id": get_request_id(websocket)}))

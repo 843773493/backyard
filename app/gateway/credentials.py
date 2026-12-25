@@ -13,6 +13,8 @@ from app.core.filesystem import atomic_write_private, open_private_file
 from app.core.gateway_credentials import credential_file_error
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 
+DEVICE_PEER_PREFIX = "device:"
+
 
 @dataclass(frozen=True, slots=True)
 class FederationCredential:
@@ -71,6 +73,14 @@ class FederationCredentialStore:
             ):
                 return credential
         raise PermissionError("无效或已过期的 Gateway 联邦凭据")
+
+    def verify_inbound(self, token: str, *, device_discovery: bool = False) -> FederationCredential:
+        credential = self.verify(token)
+        if device_discovery and credential.peer_gateway_id.startswith(DEVICE_PEER_PREFIX):
+            return credential
+        if not credential.issued_via_ssh_pairing:
+            raise PermissionError("Gateway 缺少当前方向的 SSH 签发记录，请重新连接")
+        return credential
 
     def list_valid(self) -> tuple[FederationCredential, ...]:
         now = datetime.now(UTC)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -14,6 +15,8 @@ import httpx
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed
 
 from app.core.path_utils import get_gateway_root
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -21,6 +24,7 @@ from app.gateway.federation import FEDERATION_PROTOCOL_VERSION, RemoteGatewayCon
 from app.gateway.lifespan import lifespan
 from app.gateway.registry import WorkspaceTarget
 from app.gateway.runtime.workspace import WorkspaceRuntime
+from app.protocol.federation import FEDERATION_INVALID_CREDENTIAL
 from app.protocol.gateway_http import TARGET_GATEWAY_ID_HEADER
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file
@@ -295,7 +299,7 @@ async def test_native_directory_permission_failure_logs_original_and_retries_sam
         )
         processes.callback(close_gateway_process, gateway)
         store = FederationCredentialStore(storage_path=context.backyard_home / "state/gateway/credentials/federation.json")
-        credential = store.issue(connection_id="rgw_directory_read", peer_gateway_id="gateway_peer")
+        credential = store.issue(connection_id="rgw_directory_read", peer_gateway_id="gateway_peer", issued_via_ssh_pairing=True)
         cases = [
             ("local-directories", LOCAL_TOKEN_HEADERS),
             ("federation/directories", {"X-Backyard-Federation-Token": credential.token}),
@@ -559,7 +563,7 @@ async def test_federation_credential_permission_failure_keeps_request_identity_a
         processes.callback(close_gateway_process, gateway)
         # 仅通过原凭据owner签发认证前置；HTTP认证、清单与失败重试均走独立Gateway。
         store = FederationCredentialStore(storage_path=credential_path)
-        credential = store.issue(connection_id="rgw_permission_read", peer_gateway_id="gateway_peer")
+        credential = store.issue(connection_id="rgw_permission_read", peer_gateway_id="gateway_peer", issued_via_ssh_pairing=True)
         original = credential_path.read_bytes()
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20) as client:
             headers = {"X-Backyard-Federation-Token": credential.token, "X-Request-ID": "req_credential_reject"}
@@ -614,7 +618,7 @@ async def test_gateway_identity_failure_keeps_original_identity_and_request_unti
         gateway_id = json.loads(original)["gateway_id"]
         credential_path = identity_path.parent / "credentials/federation.json"
         store = FederationCredentialStore(storage_path=credential_path)
-        credential = store.issue(connection_id="rgw_identity_read", peer_gateway_id=gateway_id)
+        credential = store.issue(connection_id="rgw_identity_read", peer_gateway_id=gateway_id, issued_via_ssh_pairing=True)
         credential_bytes = credential_path.read_bytes()
         async with httpx.AsyncClient(base_url=f"http://127.0.0.1:{port}", timeout=20) as client:
             for kind, damaged, stage in (
@@ -693,7 +697,27 @@ async def test_device_credential_publish_failure_keeps_authorization_until_expli
             created = await client.post("/api/gateway/device-connections", json=body)
             assert created.status_code == 200, created.text
             original_connection = created.json()["data"]["connection"]
-            original_token = created.json()["data"]["connection_info"]["federation_token"]
+            info = created.json()["data"]["connection_info"]
+            original_token = info["federation_token"]
+            device_headers = {"X-Local-Token": "", "X-Backyard-Federation-Token": original_token}
+            for endpoint in (info["manifest_url"], info["workspaces_url"]):
+                discovered = await client.get(endpoint, headers=device_headers)
+                assert discovered.status_code == 200, discovered.text
+            for method, path in (
+                ("GET", "/api/gateway/config/sources"),
+                ("GET", "/api/gateway/federation/managed-workspaces"),
+                ("POST", "/api/gateway/service-plugins/inventory"),
+            ):
+                rejected = await client.request(method, path, headers=device_headers, json={} if method == "POST" else None)
+                assert rejected.status_code == 401, rejected.text
+            async with connect(
+                f"ws://127.0.0.1:{port}/api/gateway/federation/channel",
+                additional_headers=device_headers,
+            ) as channel:
+                with pytest.raises(ConnectionClosed) as error:
+                    await asyncio.wait_for(channel.recv(), timeout=5)
+                assert error.value.rcvd is not None
+                assert (error.value.rcvd.code, error.value.rcvd.reason) == (1008, FEDERATION_INVALID_CREDENTIAL)
             original = credential_path.read_bytes()
             mode = credential_path.parent.stat().st_mode & 0o777
             credential_path.parent.chmod(0o500)
@@ -706,7 +730,7 @@ async def test_device_credential_publish_failure_keeps_authorization_until_expli
                     failed = await client.request(method, endpoint, json=payload, headers={"X-Request-ID": request_id})
                     assert failed.status_code == 500, failed.text
                     assert failed.json()["request_id"] == failed.headers["X-Request-ID"] == request_id
-                    assert failed.json()["message"] == "请求处理失败: stage=http_request, error=PermissionError, errno=13"
+                    assert failed.json()["message"].startswith("请求处理失败: stage=http_request, error=PermissionError, errno=13")
                     diagnostics = (context.artifacts_dir / "gateway.stderr.log").read_text()
                     assert "artifact=federation_credentials, stage=create_temp, error=PermissionError" in diagnostics
                     assert f"request_id={request_id}" in diagnostics

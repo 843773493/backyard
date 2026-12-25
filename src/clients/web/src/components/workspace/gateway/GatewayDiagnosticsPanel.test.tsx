@@ -245,7 +245,7 @@ test("存储位置只展示原诊断归属，设置失败显示简短原因", as
   act(() => { renderer = create(<GatewayDiagnosticsPanel onOpenLog={async () => {}} apiPort={8035}
     onOpenRetention={async target => {
       targets.push(target);
-      throw new HttpRequestError(403, "Forbidden", "configuration_read", "/api/gateway/config/sources", "req_retention_denied");
+      throw new HttpRequestError(403, "Forbidden", "当前连接不可用", "/api/gateway/config/sources", "req_retention_denied");
     }} />); });
   await flush();
   act(() => renderer.root.findAllByType("button").find(item => item.props["aria-label"] === "存储位置与保留")!.props.onClick());
@@ -253,7 +253,7 @@ test("存储位置只展示原诊断归属，设置失败显示简短原因", as
   const open = renderer.root.findAllByType("button").find(button => button.children.includes("打开 Gateway 日志保留设置"));
   await act(async () => { open!.props.onClick(); await Promise.resolve(); });
   expect(targets).toEqual([{ gateway_id: snapshot.gateway_id, gateway_connection_id: undefined }]);
-  expect(JSON.stringify(renderer.toJSON())).toContain("configuration_read");
+  expect(JSON.stringify(renderer.toJSON())).toContain("当前连接不可用");
   expect(JSON.stringify(renderer.toJSON())).not.toContain("req_retention_denied");
   let copied = "";
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
@@ -263,7 +263,7 @@ test("存储位置只展示原诊断归属，设置失败显示简短原因", as
   await act(async () => { copy!.props.onClick(); await Promise.resolve(); });
   expect(copied).toContain("req_retention_denied");
   expect(copied).toContain("/api/gateway/config/sources");
-  expect(copied).toContain("configuration_read");
+  expect(copied).toContain("当前连接不可用");
   renderer.unmount();
 });
 

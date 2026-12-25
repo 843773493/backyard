@@ -16,13 +16,13 @@ federation/
 ├── rpc.py                         channel 绑定、discovery/transit、operation 执行与授权
 ├── protocol.py + messages.py      帧合同、载荷校验、hop/deadline 预算
 ├── identity.py + grants.py        peer 身份、签名授权和 grant 校验
-├── policy.py                      federation capability 策略快照
+├── policy.py                      第三台 Gateway 中继策略快照
 ├── ports.py + workspace_port.py   RPC 依赖协议及本地工作区查询/执行端口
 ├── skill_sources.py               通过已登记 channel 读取 Workspace Skill owner
 └── store.py + schema.sql          replay registry、channel、route hint 持久化
 ```
 
-稳定联邦错误码与关闭码使用 `app/protocol/federation.py`。HTTP 边界通过 [Gateway 鉴权](../auth.py)读取请求身份并校验联邦能力，`policy.py` 维护并匹配策略快照。Backend 客户端不导入联邦运行时。
+稳定联邦错误码与关闭码使用 `app/protocol/federation.py`。HTTP 边界通过 [Gateway 鉴权](../auth.py)校验目标本机经 SSH 签发的入站凭据，`policy.py` 维护显式中继策略。Backend 客户端不导入联邦运行时。
 
 `rpc.py` 是共享 channel 与授权状态的协调 owner；hub/spoke 的路径差异留在同一
 dispatch 流程中，纯帧、载荷、grant 和策略规则分别归上面的专用模块。不要按
@@ -42,7 +42,7 @@ hub/spoke 按连接方向解释；A、C 可各自通过 SSH 访问 B，同一 B 
 - 复用现有 registry 的 SSH 隧道、凭据及 peer/channel 生命周期，在 Gateway 组合根接通 hub/spoke 目录与长期 channel；工作区请求仍透明转发给目标 backend 的业务 owner。
 - grant 签发/校验、transit 上限、first-use replay registry、channel 注册表与
   短 TTL route hint。
-- `permissions.federation` 默认值与原子热发布快照。
+- `permissions.federation` 的显式中继规则与原子热发布快照。
 
 ## 不可修改内容
 

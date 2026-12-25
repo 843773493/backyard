@@ -271,7 +271,7 @@ async def test_proxy_consumes_navigation_body_within_deadline_and_releases_route
 @pytest.fixture
 def federation_headers(navigation_proxy) -> dict[str, str]:
     credential = FederationCredentialStore(storage_path=get_gateway_root() / "credentials/federation.json").issue(
-        connection_id="peer", peer_gateway_id="gateway_" + "b" * 32,
+        connection_id="peer", peer_gateway_id="gateway_" + "b" * 32, issued_via_ssh_pairing=True,
     )
     return {"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token}
 
@@ -675,19 +675,21 @@ async def test_navigation_invalid_remote_frame_is_sanitized_at_http_boundary(nav
     assert "target-secret" not in response.text
 
 
-async def test_navigation_policy_denial_and_missing_resource_are_indistinguishable(navigation_proxy, navigation_relay: _NavigationRelay) -> None:
+async def test_navigation_distinguishes_revoked_transit_from_missing_resource(navigation_proxy, navigation_relay: _NavigationRelay) -> None:
     client, _, _ = navigation_proxy
     uri = f"backyard://{REMOTE_GATEWAY_ID}/workspace/{WORKSPACE_ID}/resources/files/root"
     details = []
     for error in (
-        FederationError("authorization-revoked", "策略不允许访问", detail={"capability": "read", "policy_revision": "rev-123"}),
+        FederationError("authorization-revoked", "策略不允许访问", detail={"capability": "transit", "policy_revision": 123}),
         FederationError("target_not_resolvable", "不存在的目标"),
     ):
         navigation_relay.error = error
         response = await client.post("/api/v1/resources/navigation", json={"uri": uri, "operation": "list"})
         assert response.status_code == 409
         details.append(response.json()["detail"])
-    assert details[0] == details[1] == {"code": "target_not_resolvable", "message": "导航资源未共享或不存在", "detail": {}}
+    assert details[0]["code"] == "authorization-revoked"
+    assert details[0]["detail"] == {"capability": "transit", "policy_revision": 123}
+    assert details[1]["code"] == "target_not_resolvable"
 
 
 async def test_navigation_preserves_only_explicit_owner_missing_as_not_found(navigation_proxy, navigation_relay: _NavigationRelay) -> None:

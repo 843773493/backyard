@@ -26,7 +26,6 @@ from app.protocol.federation import (
     FEDERATION_AUTHORIZATION_REVOKED,
     FEDERATION_CAPABILITY_DENIED,
     FEDERATION_ERROR_CODES,
-    FEDERATION_HARDENING_ACTIVE,
     FEDERATION_TARGET_OWNER_REJECTED,
     WAIT_RELAY_DEADLINE_HEADER,
     WAIT_RELAY_MARGIN_SECONDS,
@@ -158,7 +157,7 @@ class GatewayCommunicationClient:
                     proof = detail.get("detail") if isinstance(detail, dict) else None
                     unconfirmed = isinstance(proof, dict) and proof.get("delivery") == "unconfirmed"
                     if path.endswith("/relay") and isinstance(code, str) and (
-                        unconfirmed or code in {FEDERATION_AUTHORIZATION_REVOKED, FEDERATION_CAPABILITY_DENIED, FEDERATION_HARDENING_ACTIVE}
+                        unconfirmed or code in {FEDERATION_AUTHORIZATION_REVOKED, FEDERATION_CAPABILITY_DENIED}
                     ):
                         raise CommunicationRelayRefused(
                             code, message, unconfirmed=unconfirmed,

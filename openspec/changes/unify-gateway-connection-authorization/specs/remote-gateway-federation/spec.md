@@ -27,3 +27,20 @@ A SHALL 默认阻止 B 通过该连接主动发起的反向业务，按现有 re
 #### Scenario: 外部设备发现
 - **WHEN** 外部设备提交本机签发的有效设备凭据
 - **THEN** 可读取配发信息列出的联邦清单和工作区目录；设备凭据不能用于 Gateway 配对通道或管理入口
+
+## ADDED Requirements
+
+### Requirement: 旧版 Gateway 直连配置自动升级
+
+从 Insiders 1.0.21 升级时，系统 SHALL 沿原配置维护流程转换 Gateway v6 的 JSONC 与 SQLite 配置，在停写后备份原件并在恢复服务前校验候选。转换 SHALL 保留中继规则和各来源层的覆盖顺序。直连 allow 仅在规则精确绑定对端 Gateway 和认证主体且本机持有该对端有效的入站 SSH 签发记录时才能自动移除。
+
+#### Scenario: 已授权规则由 SSH 连接接管
+
+- **WHEN** 旧层只声明了可核实的直连 allow、旧默认值或中继规则
+- **THEN** 自动备份并移除这些直连 allow 和显式旧默认值，保留中继规则
+- **AND** 再次启动无需重复迁移
+
+#### Scenario: 旧直连限制需要用户决定
+
+- **WHEN** 旧配置存在直连 deny、非默认策略或无法确认 SSH 授权归属的直连 allow
+- **THEN** 只读预检说明需要用户决定的规则位置并保留原件

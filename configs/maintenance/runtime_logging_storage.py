@@ -117,9 +117,9 @@ def migrated_payload(
             return transfer_bundled_skill_source(payload, groups=_FROZEN_0_0_65_SKILL_DEFAULT)
         return payload
     if domain == "gateway" and payload.get("config_version") == 6:
-        # TODO: 移出 0.0.76 支持窗口后删除 v6 同版退役。现行 loader 始终只接受目标字段。
         result = migrate_gateway_v6_jsonc(
             payload, source=source_key or "Gateway 来源", transfer_legacy_skills=plan.transfer_legacy_skills,
+            ssh_peers=plan.ssh_peers,
         )
         if plan.settings is not None:
             result = dict(result)
@@ -179,6 +179,7 @@ def migrated_active_payload(
             raise ValueError("Gateway v6 active/pending 已冻结；日志取舍需重新生成来源快照，保留原件")
         return migrate_gateway_v6_snapshot_payload(
             payload, source="Gateway active/pending", baseline=baseline, transfer_legacy_skills=plan.transfer_legacy_skills,
+            ssh_peers=plan.ssh_peers,
         )
     require_current_workspace_config(payload)
     return payload
@@ -325,8 +326,8 @@ def migrate_database(
     old = dict(row)
     payload = json.loads(str(old["payload_json"]))
     gateway_upgrade = domain == "gateway" and old["schema_version"] == 5
-    retiring_gateway_defaults = domain == "gateway" and any(
-        item.path == source_path and item.kind == "active" and item.retires_gateway_defaults for item in plan.inputs
+    retiring_gateway_fields = domain == "gateway" and any(
+        item.path == source_path and item.kind == "active" and item.retires_gateway_fields for item in plan.inputs
     )
     if gateway_upgrade:
         active_input = next(item for item in plan.inputs if item.path == source_path and item.kind == "active")
@@ -345,7 +346,7 @@ def migrate_database(
         has_dev_request_log_snapshot(baseline) or has_legacy_team_snapshot(payload, baseline)
         or has_legacy_naming_snapshot(payload, baseline)
     )
-    if (not converting_workspace and not converting_v7 and not retiring_gateway_defaults and payload == changed and not references
+    if (not converting_workspace and not converting_v7 and not retiring_gateway_fields and payload == changed and not references
             and old["schema_version"] == TARGET_CONFIG_VERSIONS[domain]
             and old["effective_digest"] == effective_digest):
         _migrate_pending(connection, domain, plan, references, file_digests,
@@ -367,10 +368,10 @@ def migrate_database(
     if convert_v7_snapshot is not None and converting_v7:
         changed, baseline, effective_digest = convert_v7_snapshot(payload, baseline)
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
-    if retiring_gateway_defaults:
+    if retiring_gateway_fields:
         migrate_gateway_v6_baseline(
             baseline, project_root=project_root, file_digests=dict(file_digests.values()),
-            transfer_legacy_skills=plan.transfer_legacy_skills,
+            transfer_legacy_skills=plan.transfer_legacy_skills, ssh_peers=plan.ssh_peers,
         )
         digests.update({key: detail["layer_digest"] for key, detail in baseline.items() if isinstance(detail, dict)})
     allocator = connection.execute(
@@ -442,7 +443,7 @@ def _migrate_pending(
         if domain == "gateway" and original.get("config_version") == 6:
             migrate_gateway_v6_baseline(
                 baseline, project_root=project_root, file_digests=dict(file_digests.values()),
-                transfer_legacy_skills=plan.transfer_legacy_skills,
+                transfer_legacy_skills=plan.transfer_legacy_skills, ssh_peers=plan.ssh_peers,
             )
         source_edit = json.loads(row["source_edit_json"]) if row["source_edit_json"] is not None else None
         if source_edit is not None:

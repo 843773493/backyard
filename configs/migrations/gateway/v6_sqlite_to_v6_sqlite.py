@@ -1,4 +1,4 @@
-"""转换 0.0.76 Gateway v6 快照的正文及冻结来源。"""
+"""转换 Gateway v6 快照的正文及冻结来源。"""
 
 from pathlib import Path
 
@@ -43,12 +43,13 @@ def _snapshot_skill_default(baseline: dict[str, object]) -> list[str]:
 
 def migrate_gateway_v6_snapshot_payload(
     payload: dict, *, source: str, baseline: dict[str, object], transfer_legacy_skills: bool = False,
+    ssh_peers: frozenset[str] = frozenset(),
 ) -> dict:
     if not has_retired_gateway_v6_fields(payload, document=False):
         return payload
     return retire_default_values(
         payload, source=source, skill_default=_SKILL_DEFAULT if transfer_legacy_skills else _snapshot_skill_default(baseline),
-        transfer_legacy_skills=transfer_legacy_skills,
+        transfer_legacy_skills=transfer_legacy_skills, ssh_peers=ssh_peers,
     )
 
 
@@ -56,6 +57,7 @@ def migrate_gateway_v6_baseline(
     baseline: dict[str, object], *, project_root: Path | None,
     file_digests: dict[str | None, str | None] | None = None,
     transfer_legacy_skills: bool = False,
+    ssh_peers: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     skill_default = _SKILL_DEFAULT if transfer_legacy_skills else _snapshot_skill_default(baseline)
     for key, source in baseline.items():
@@ -63,6 +65,7 @@ def migrate_gateway_v6_baseline(
             continue
         converted = migrate_v6_jsonc_to_v6_jsonc(
             document, source=key, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills,
+            ssh_peers=ssh_peers,
         )
         if converted is document:
             continue

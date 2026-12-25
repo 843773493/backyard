@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -23,6 +23,7 @@ from app.core.config_sources import (
     read_stable_config_file,
 )
 from app.gateway.config.connection_ids import _CONNECTION_ID_RECORD_VERSION
+from app.gateway.credentials import FederationCredentialStore
 from app.services.infrastructure.config.recovery import plan_stopped_config_recovery
 from app.services.infrastructure.config.source_owner import WorkspaceSourceOwner
 from app.services.infrastructure.config.state import CONFIG_LIFECYCLE_STATES
@@ -32,6 +33,7 @@ from configs.migrations.gateway.v6_jsonc_to_v6_jsonc import (
     RETIRED_GATEWAY_V6_PATHS,
     _gateway_nodes,
     _skill_groups,
+    has_legacy_federation,
     has_retired_gateway_v6_fields,
 )
 from configs.migrations.workspace.v7_jsonc_to_v7_jsonc import (
@@ -99,17 +101,19 @@ class LoggingMigrationInput:
     def target_version(self) -> int:
         return _CONNECTION_ID_RECORD_VERSION if self.kind == "connection_identity" else TARGET_CONFIG_VERSIONS[self.domain]
 
-    @property
-    def retires_gateway_defaults(self) -> bool:
+    def gateway_v6_contents(self) -> Iterator[tuple[dict[str, object], bool]]:
         if self.domain != "gateway" or self.config_version != 6:
-            return False
-        if self.kind in {"file", "source_layer"}:
-            return self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=True)
-        return (self.payload is not None and has_retired_gateway_v6_fields(self.payload, document=False)) or any(
-            isinstance(detail, dict) and isinstance(document := detail.get("document"), dict)
-            and has_retired_gateway_v6_fields(document, document=True)
-            for detail in (self.source_baseline or {}).values()
-        )
+            return
+        if self.payload is not None:
+            yield self.payload, self.kind in {"file", "source_layer"}
+        for detail in (self.source_baseline or {}).values():
+            if isinstance(detail, dict) and isinstance(document := detail.get("document"), dict):
+                yield document, True
+
+    @property
+    def retires_gateway_fields(self) -> bool:
+        return any(has_retired_gateway_v6_fields(payload, document=document)
+                   for payload, document in self.gateway_v6_contents())
 
     @property
     def upgrades_dev_request_logs(self) -> bool:
@@ -213,13 +217,14 @@ class RuntimeLoggingMigrationPlan:
     source_settlements: tuple[tuple[str, int, str], ...] = ()
     transfer_legacy_skills: bool = False
     retained_model_files: dict[Path, dict[str, object]] = field(default_factory=dict)
+    ssh_peers: frozenset[str] = frozenset()
 
     @property
     def requires_upgrade(self) -> bool:
         return self.settings is not None or bool(self.retained_model_files) or any(
             (item.payload is not None or item.kind == "source_layer") and (
                 item.config_version != item.target_version
-                or item.retires_gateway_defaults
+                or item.retires_gateway_fields
                 or item.upgrades_dev_request_logs
                 or item.retires_workspace_team
                 or item.retires_workspace_naming
@@ -710,6 +715,13 @@ def preview_runtime_logging_migration(
         inputs.extend(stored)
         unsettled.extend(pending)
         recoveries.extend(recovery)
+    ssh_peers = frozenset()
+    if any(has_legacy_federation(payload, document=document)
+           for item in inputs for payload, document in item.gateway_v6_contents()):
+        gateway_database = databases[0][1]
+        store = FederationCredentialStore(storage_path=gateway_database.parent / "credentials/federation.json")
+        ssh_peers = frozenset(credential.peer_gateway_id for credential in store.list_valid()
+                              if credential.issued_via_ssh_pairing)
     retained_model_files = _retained_workspace_model_files(inputs, home=home, project_root=project_root)
     candidate_inputs = [replace(item, payload=retained_model_files[item.path])
                         if item.kind == "file" and item.path in retained_model_files else item for item in inputs]
@@ -787,4 +799,5 @@ def preview_runtime_logging_migration(
         settlements,
         transfer_legacy_skills,
         retained_model_files,
+        ssh_peers,
     )

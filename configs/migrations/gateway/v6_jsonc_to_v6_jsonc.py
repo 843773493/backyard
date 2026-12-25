@@ -1,7 +1,9 @@
-"""退休 0.0.76 Gateway v6 中由 Workspace 接管的默认配置。"""
+"""退休 Gateway v6 中由新 owner 接管的配置。"""
 
 from collections.abc import Iterator
 from copy import deepcopy
+
+from app.gateway.federation.ports import principal_ref_for_gateway
 
 _HISTORY_DEFAULT = {"loading": {"progressive": {
     "initial": {"turns": 5, "include": ["user", "metadata", "thinking", "tool_summary", "final_response", "internal"]},
@@ -14,6 +16,64 @@ RETIRED_GATEWAY_V6_PATHS = (
     "/features/session_history",
     "/runtime/workspace/default_skill_groups",
 )
+
+_DIRECT_CAPABILITIES = frozenset({
+    "discovery", "send", "read", "wait", "reply", "fork_source", "fork_target", "file_write",
+    "thread_activity", "thread_start_or_steer_turn", "managed_workspace_admin",
+    "configuration_read", "configuration_write", "service_plugin_installation_manage",
+    "service_plugin_runtime_manage",
+})
+
+
+def _legacy_federation(gateway: dict) -> dict | None:
+    permissions = gateway.get("permissions")
+    policy = permissions.get("federation") if isinstance(permissions, dict) else None
+    if isinstance(policy, dict) and (
+        "default_effect" in policy or "hardening_enabled" in policy or (
+            isinstance(rules := policy.get("rules"), list)
+            and any(isinstance(rule, dict) and rule.get("capability") != "transit" for rule in rules)
+        )
+    ):
+        return policy
+    return None
+
+
+def has_legacy_federation(payload: dict, *, document: bool) -> bool:
+    return any(_legacy_federation(gateway) is not None for gateway in (
+        _gateway_nodes(payload) if document else (payload,)
+    ))
+
+
+def _retire_federation(gateway: dict, *, source: str, ssh_peers: frozenset[str]) -> None:
+    # TODO: 1.0.21（3a05ea393）移出发布支持窗口后，复核并删除此同版转换。
+    policy = _legacy_federation(gateway)
+    if policy is None:
+        return
+    location = f"{source}/permissions/federation"
+    if policy.get("default_effect", "allow") != "allow" or policy.get("hardening_enabled", False) is not False:
+        raise ValueError(f"旧联邦默认策略存在自定义限制，需要用户决定，保留原件: {location}")
+    if "rules" in policy:
+        rules = policy["rules"]
+        if not isinstance(rules, list):
+            raise ValueError(f"旧联邦规则格式未知，需要用户决定，保留原件: {location}/rules")
+        transit = []
+        for index, rule in enumerate(rules):
+            if isinstance(rule, dict):
+                capability = rule.get("capability")
+                if capability == "transit":
+                    transit.append(rule)
+                    continue
+                peer = rule.get("origin_gateway_id")
+                if (isinstance(capability, str) and capability in _DIRECT_CAPABILITIES
+                        and rule.get("effect") == "allow" and isinstance(peer, str) and peer in ssh_peers
+                        and rule.get("principal_ref") == principal_ref_for_gateway(peer)
+                        and rule.keys() <= {"capability", "effect", "origin_gateway_id", "principal_ref"}):
+                    continue
+            raise ValueError(f"旧联邦直连规则无法由 SSH 授权接管，需要用户决定，保留原件: {location}/rules/{index}")
+        # 数组整体覆盖父节点，空数组也需要保留。
+        policy["rules"] = transit
+    policy.pop("default_effect", None)
+    policy.pop("hardening_enabled", None)
 
 
 def _retired_value_is_default(value: object, default: object) -> bool:
@@ -70,27 +130,30 @@ def has_retired_gateway_v6_fields(payload: dict, *, document: bool) -> bool:
         features, runtime = gateway.get("features"), gateway.get("runtime")
         workspace = runtime.get("workspace") if isinstance(runtime, dict) else None
         if (isinstance(features, dict) and "session_history" in features
-                or isinstance(workspace, dict) and "default_skill_groups" in workspace):
+                or isinstance(workspace, dict) and "default_skill_groups" in workspace
+                or _legacy_federation(gateway) is not None):
             return True
     return False
 
 
 def migrate_v6_jsonc_to_v6_jsonc(
     payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
-    transfer_legacy_skills: bool = False,
+    transfer_legacy_skills: bool = False, ssh_peers: frozenset[str] = frozenset(),
 ) -> dict:
     if not has_retired_gateway_v6_fields(payload, document=True):
         return payload
     result = deepcopy(payload)
     for gateway in _gateway_nodes(result):
         _retire(gateway, source=source, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills)
+        _retire_federation(gateway, source=source, ssh_peers=ssh_peers)
     return result
 
 
 def retire_default_values(
     payload: dict, *, source: str, skill_default: list[str] = _SKILL_DEFAULT,
-    transfer_legacy_skills: bool = False,
+    transfer_legacy_skills: bool = False, ssh_peers: frozenset[str] = frozenset(),
 ) -> dict:
     result = deepcopy(payload)
     _retire(result, source=source, skill_default=skill_default, transfer_legacy_skills=transfer_legacy_skills)
+    _retire_federation(result, source=source, ssh_peers=ssh_peers)
     return result

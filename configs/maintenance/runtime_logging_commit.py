@@ -302,10 +302,10 @@ def validate_runtime_logging_plan(
                 validate_config_payload(candidate, schema=schemas["workspace"])
             else:
                 validate_config_payload(candidate, schema=schemas["gateway"])
-                if item.retires_gateway_defaults:
+                if item.retires_gateway_fields:
                     baseline = migrate_gateway_v6_baseline(
                         deepcopy(item.source_baseline or {}), project_root=project_root,
-                        transfer_legacy_skills=plan.transfer_legacy_skills,
+                        transfer_legacy_skills=plan.transfer_legacy_skills, ssh_peers=plan.ssh_peers,
                     )
                     for detail in baseline.values():
                         if isinstance(detail, dict) and isinstance(document := detail.get("document"), dict):

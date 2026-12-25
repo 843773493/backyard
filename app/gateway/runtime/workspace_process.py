@@ -19,7 +19,11 @@ from backyard_process_runtime import (
 
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.mounted_workspaces import MountedWorkspace, MountedWorkspaceRegistry
-from app.core.workspace_identity import validate_workspace_id
+from app.core.workspace_identity import (
+    WORKSPACE_IDENTITY_PERMISSION_EXIT_CODE,
+    WorkspaceIdentityAccessDenied,
+    validate_workspace_id,
+)
 from app.gateway.runtime.process_lifecycle import ManagedProcess, _spawn_logged_process
 from app.gateway.runtime.process_logs import ProcessLogStore
 
@@ -144,6 +148,8 @@ def _query_backend_workspace_ids(
     try:
         if code != 0:
             operation = "Workspace 新挂载预检" if check_mount_access else "Workspace backend UUID CLI 执行"
+            if code == WORKSPACE_IDENTITY_PERMISSION_EXIT_CODE:
+                raise WorkspaceIdentityAccessDenied(f"{operation}遇到文件系统权限拒绝")
             raise RuntimeError(f"{operation}失败: exit={code}")
         if diagnostics:
             raise RuntimeError(

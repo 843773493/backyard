@@ -17,9 +17,12 @@ from starlette.requests import HTTPConnection
 
 from app.core.exceptions import ForbiddenError
 from app.core.failures import (
+    HttpFailureContext,
     failure_detail,
+    mark_http_failure,
     mark_public_failure,
     public_failure_message,
+    report_failure,
 )
 from app.core.filesystem import logical_drive_roots
 from app.core.path_utils import (
@@ -33,6 +36,7 @@ from app.core.resource_uri import (
     parse_resource_uri,
     resource_display_uri,
 )
+from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.config import GatewayConfigReloadService
 from app.gateway.control.navigation import WorkspaceNavigationStore
 from app.gateway.credentials import load_or_create_gateway_id
@@ -49,6 +53,7 @@ from app.schemas.gateway.directory import (
 from app.schemas.gateway.workspaces import GatewayManagedWorkspaceListDTO
 
 _DIRECTORY_FULL_SORT_THRESHOLD = 1024
+WORKSPACE_DIRECTORY_ACCESS_DENIED = "workspace_directory_access_denied"
 
 
 def require_installation_origin(request: Request) -> None:
@@ -69,6 +74,21 @@ def require_installation_origin(request: Request) -> None:
 
 def _gateway_root() -> Path:
     return get_gateway_root()
+
+
+def workspace_creation_access_error(
+    error: Exception, directory_reference: str, *, remote_gateway_id: str | None = None,
+) -> HTTPException:
+    # 仅展示调用方自己选择的路径或 URI，真实解析位置及系统诊断留给目标 Gateway。
+    message = report_failure(error, detail=(
+        f"工作区创建失败：目标 Gateway 无法访问所选目录或写入 .bkyd（{directory_reference}）。"
+        "请检查目标机器上 Gateway 运行用户的目录权限。"
+    ))
+    context: HttpFailureContext = {"stage": "workspace_create", "error_type": WorkspaceIdentityAccessDenied.__name__}
+    if remote_gateway_id is not None:
+        context["source"] = {"component": "gateway", "gateway_id": remote_gateway_id}
+    mark_http_failure(error, context)
+    return HTTPException(422, detail={"code": WORKSPACE_DIRECTORY_ACCESS_DENIED, "message": message})
 
 
 def resolve_management_directory(

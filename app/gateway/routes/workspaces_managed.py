@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from typing import Annotated
 from urllib.parse import quote
 
@@ -19,6 +20,7 @@ from fastapi import (
 from app.core.env import get_project_root
 from app.core.failures import failure_detail, public_failure_message
 from app.core.logging_layout import get_runtime_log_root
+from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.auth import verify_gateway_token
 from app.gateway.credentials import (
     FederationCredential,
@@ -38,12 +40,14 @@ from app.gateway.remote_gateway import (
     refresh_remote_gateway_projections,
 )
 from app.gateway.routes._shared import (
+    WORKSPACE_DIRECTORY_ACCESS_DENIED,
     _gateway_root,
     _managed_workspace_list,
     get_registry,
     get_workspace_navigation_store,
     get_workspace_runtime_controller,
     resolve_management_directory,
+    workspace_creation_access_error,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.gateway.runtime.port_forwarding import PortForwardManager
@@ -202,6 +206,7 @@ async def create_gateway_managed_workspace(
 ):
     connection_id = payload.gateway_connection_id
     parent_node_id = payload.navigation_parent_node_id
+    remote_gateway_id = None
     try:
         if parent_node_id is not None:
             get_workspace_navigation_store(request).require_folder(parent_node_id)
@@ -221,6 +226,7 @@ async def create_gateway_managed_workspace(
                 update={"created_workspace_id": target.workspace_id},
             )
         else:
+            remote_gateway_id = registry.remote_gateway_connection(connection_id).remote_gateway_id
             remote_data = await request_remote_gateway_management(
                 gateway_url=registry.remote_gateway_url(connection_id),
                 credential=_remote_gateway_credential(connection_id),
@@ -238,6 +244,8 @@ async def create_gateway_managed_workspace(
                 connection_id=connection_id,
             )
             result = _remote_managed_workspace_list(registry, connection_id, remote_data)
+    except WorkspaceIdentityAccessDenied as error:
+        raise workspace_creation_access_error(error, payload.root_path) from error
     except LookupError as error:
         raise HTTPException(status_code=404, detail=failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     except (FileNotFoundError, ValueError) as error:
@@ -245,6 +253,17 @@ async def create_gateway_managed_workspace(
             or failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error
     except httpx.HTTPStatusError as error:
         status_code = error.response.status_code
+        if (connection_id is not None and status_code == 422
+                and error.response.headers.get("X-Request-ID") == request_id):
+            body = None
+            with suppress(ValueError):
+                body = error.response.json()
+            if isinstance(body, dict) and body.get("request_id") == request_id:
+                detail = body.get("detail")
+                if isinstance(detail, dict) and detail.get("code") == WORKSPACE_DIRECTORY_ACCESS_DENIED:
+                    raise workspace_creation_access_error(
+                        error, payload.root_path, remote_gateway_id=remote_gateway_id,
+                    ) from error
         raise HTTPException(
             status_code=status_code if 400 <= status_code < 500 else 502,
             detail=failure_detail(error, stage="workspace_create", label="工作区创建失败"),

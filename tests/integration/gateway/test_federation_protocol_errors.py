@@ -60,7 +60,7 @@ async def stub_management(request: Request) -> JSONResponse:
     with control.with_suffix(".requests.jsonl").open("a") as log:
         log.write(json.dumps({"path": request.url.path, "request_id": request.headers["X-Request-ID"],
                               "target_gateway_id": request.headers.get(TARGET_GATEWAY_ID_HEADER)}) + "\n")
-    return JSONResponse(content=response["body"], status_code=response["status"])
+    return JSONResponse(content=response["body"], status_code=response["status"], headers=response.get("headers"))
 
 
 @asynccontextmanager
@@ -172,6 +172,54 @@ async def test_remote_management_preserves_http_rejection_without_copying_remote
     assert [request["request_id"] for request in requests] == [f"req_remote_{operation}_{status}" for status in (400, 404, 503)]
     (context.artifacts_dir / f"{operation}-error-receipts.json").write_text(
         json.dumps({"responses": evidence, "remote_requests": requests}, ensure_ascii=False, indent=2) + "\n",
+    )
+
+
+@pytest.mark.asyncio
+async def test_remote_workspace_create_relays_only_correlated_directory_permission_failure(
+    remote_stub: tuple[TestRunContext, Path, int, int],
+) -> None:
+    context, control, remote_port, gateway_port = remote_stub
+    reset_gateway_persistent_state(workspace_root=context.workspace_root)
+    evidence = {}
+    with ExitStack() as processes:
+        gateway = start_gateway_process(
+            workspace_root=context.workspace_root, default_backend_url=None,
+            port=gateway_port, artifacts_dir=context.artifacts_dir,
+            asgi_app=f"{__name__}:create_gateway_app",
+            extra_env={"BACKYARD_TEST_FEDERATION_PORT": str(remote_port)},
+        )
+        processes.callback(close_gateway_process, gateway)
+        async with httpx.AsyncClient(
+            base_url=f"http://127.0.0.1:{gateway_port}", headers=LOCAL_TOKEN_HEADERS, timeout=20,
+        ) as client:
+            for body_id_matches in (True, False):
+                request_id = f"req_create_directory_denied_{body_id_matches}"
+                control.write_text(json.dumps({
+                    "status": 422, "headers": {"X-Request-ID": request_id},
+                    "body": {"request_id": request_id if body_id_matches else "other_request", "detail": {
+                        "code": "workspace_directory_access_denied", "message": "/private/remote-directory",
+                    }},
+                }))
+                response = await client.post(
+                    "/api/gateway/managed-workspaces", headers={"X-Request-ID": request_id},
+                    json={"gateway_connection_id": CONNECTION_ID, "root_path": "/selected"},
+                )
+                assert response.status_code == 422, response.text
+                body = response.json()
+                assert body["request_id"] == response.headers["X-Request-ID"] == request_id
+                assert "remote-directory" not in response.text
+                if body_id_matches:
+                    assert body["detail"]["code"] == "workspace_directory_access_denied"
+                    assert "/selected" in body["detail"]["message"] and "写入 .bkyd" in body["detail"]["message"]
+                    assert json.loads(response.headers["X-Backyard-Error-Context"])["source"] == {
+                        "component": "gateway", "gateway_id": REMOTE_GATEWAY_ID,
+                    }
+                else:
+                    assert isinstance(body["detail"], str) and "/selected" not in body["detail"]
+                evidence[request_id] = body
+    (context.artifacts_dir / "create-access-error-receipts.json").write_text(
+        json.dumps(evidence, ensure_ascii=False, indent=2) + "\n",
     )
 
 

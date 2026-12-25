@@ -49,6 +49,12 @@ workspace runtime API、普通 Workspace DTO、解析结果、模型载荷和跨
 - **WHEN** A 通过有权访问 B 的 Gateway 实例的系统账号完成 SSH 配对，并用 B 签发的凭据浏览添加工作区所用的目录或提交工作区管理操作
 - **THEN** B 默认允许 `managed_workspace_admin`，由 B 执行实际操作；匹配的显式 deny 优先
 
+#### Scenario: 目标 Gateway 没有所选目录的文件系统权限
+
+- **WHEN** 已授权的调用方创建受管工作区，目标系统拒绝创建所选目录或访问其工作区身份数据
+- **THEN** 创建入口返回 HTTP 422 与 `workspace_directory_access_denied`，提示检查目标 Gateway 运行账户的目录权限，并保留原 `request_id`
+- **AND** 入口 Gateway 仅从匹配请求的远端回执识别该错误，响应展示调用方提交的目录或 URI；解析后的系统路径和原始诊断只记录在目标 Gateway 日志
+
 #### Scenario: 普通联邦管理操作由目标 Gateway 的显式 policy 授权
 
 - **WHEN** 已认证的 federation peer 请求注册、替换或移除工作区 root binding，接收该请求的原生 Gateway policy 对 `principal_ref_for_gateway(authenticated_peer.gateway_id)` 显式允许 `managed_workspace_admin`

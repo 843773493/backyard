@@ -17,6 +17,7 @@ import pytest
 from backyard_plugin_sdk.logging_contract import load_runtime_log_contract
 
 from app.core.workspace_identity import read_workspace_id
+from app.gateway.credentials import FederationCredentialStore
 from tests.harness.python.run_context import TestRunContext
 from tests.support.ports import integration_ports_for_file
 from tests.support.processes.gateway import (
@@ -109,6 +110,10 @@ async def test_managed_startup_access_failure_keeps_root_out_of_public_and_persi
             return gateway
 
         gateway = start_gateway()
+        credential = FederationCredentialStore(storage_path=state_path.parent / "credentials/federation.json").issue(
+            connection_id="rgw_test_directory_permission", peer_gateway_id="gateway_test_directory_permission",
+            issued_via_ssh_pairing=True,
+        )
         async with httpx.AsyncClient(
             base_url=f"http://127.0.0.1:{gateway.port}", headers=LOCAL_TOKEN_HEADERS, timeout=60,
         ) as client:
@@ -119,6 +124,20 @@ async def test_managed_startup_access_failure_keeps_root_out_of_public_and_persi
             initial_registry = persisted_state()
             evidence["initial_registry"] = initial_registry
             for scope, workspace in denied_workspace_roots:
+                for route, endpoint, headers in (
+                    ("local", "/api/gateway/managed-workspaces", LOCAL_TOKEN_HEADERS),
+                    ("federation", "/api/gateway/federation/managed-workspaces",
+                     {"X-Local-Token": "", "X-Backyard-Federation-Token": credential.token}),
+                ):
+                    managed_create = await client.post(endpoint, json={"root_path": str(workspace)}, headers=headers)
+                    assert managed_create.status_code == 422, managed_create.text
+                    managed_body = managed_create.json()
+                    assert managed_body["detail"]["code"] == "workspace_directory_access_denied"
+                    assert str(workspace) in managed_body["detail"]["message"]
+                    assert "写入 .bkyd" in managed_body["detail"]["message"]
+                    assert managed_body["request_id"] == managed_create.headers["X-Request-ID"]
+                    assert "Traceback" not in managed_create.text
+                    evidence[f"managed-create-{scope}-{route}"] = managed_body
                 response = await client.post(
                     "/api/gateway/workspaces/local", json={"root_path": str(workspace), "name": scope},
                 )

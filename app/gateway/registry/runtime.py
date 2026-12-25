@@ -12,6 +12,7 @@ from app.core.mounted_workspaces import (
     mounted_workspace_manifest_digest,
 )
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.runtime.consumer_protocol import GatewayRuntimeHealthProof
 from app.gateway.runtime.managed_backend import (
     ManagedBackendContract,
@@ -107,7 +108,10 @@ class RegistryRuntimeMixin:
                 prepare_new()
         if workspace_id is None:
             if not bindings and create_directory:
-                root.mkdir(parents=True, exist_ok=True)
+                try:
+                    root.mkdir(parents=True, exist_ok=True)
+                except PermissionError as error:
+                    raise WorkspaceIdentityAccessDenied("无法创建工作区目录") from error
             workspace_id = resolve_backend_workspace_id(project_root, root, initialize=not bindings)
         for target in bindings:
             if target.workspace_id != workspace_id:

@@ -18,6 +18,7 @@ from fastapi import (
 from app.core.env import get_project_root
 from app.core.failures import failure_detail, public_failure_message
 from app.core.shielded_cleanup import run_sync_shielded
+from app.core.workspace_identity import WorkspaceIdentityAccessDenied
 from app.gateway.auth import (
     GatewayAuthContext,
     federation_capability_allowed,
@@ -42,6 +43,7 @@ from app.gateway.routes._shared import (
     get_registry,
     get_workspace_runtime_controller,
     resolve_management_directory,
+    workspace_creation_access_error,
 )
 from app.gateway.runtime.controller import GatewayWorkspaceRuntimeController
 from app.schemas.gateway.diagnostics import GatewayDiagnosticsDTO
@@ -229,6 +231,8 @@ async def create_federation_managed_workspace(
             config=request.app.state.gateway_config_reload,
             plugins=request.app.state.service_plugins,
         )
+    except WorkspaceIdentityAccessDenied as error:
+        raise workspace_creation_access_error(error, payload.root_path) from error
     except (FileNotFoundError, ValueError) as error:
         raise HTTPException(status_code=400, detail=public_failure_message(error)
             or failure_detail(error, stage="workspace_create", label="工作区创建失败")) from error

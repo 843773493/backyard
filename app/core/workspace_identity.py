@@ -18,7 +18,12 @@ from app.core.filesystem import fsync_directory, native_io_path
 from app.core.identifier import create_uuid_hex
 
 WORKSPACE_IDENTITY_FILE_NAME = "workspace-identity.json"
+WORKSPACE_IDENTITY_PERMISSION_EXIT_CODE = 10
 logger = logging.getLogger(__name__)
+
+
+class WorkspaceIdentityAccessDenied(RuntimeError):
+    """所选工作区或其身份数据的文件系统权限拒绝。"""
 
 
 def check_workspace_mount_access(workspace_root: Path) -> None:
@@ -291,4 +296,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        exit_code = main()
+    except PermissionError as error:
+        report_failure(error, detail="Workspace 身份命令遇到文件系统权限拒绝", diagnostic_logger=logger)
+        exit_code = WORKSPACE_IDENTITY_PERMISSION_EXIT_CODE
+    raise SystemExit(exit_code)

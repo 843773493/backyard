@@ -556,7 +556,7 @@ async def test_take_pending_rejects_missing_attachment_before_queue_mutation():
         persist_terminal_status=AsyncMock(), input_owner=SimpleNamespace(verify_attachment_references=verify),
         execution_queue=queue, guard=None,
     )
-    with pytest.raises(RuntimeError, match="附件无法取回，消息留在原队列"):
+    with pytest.raises(RuntimeError, match="附件无法取回，原消息已保留：附件文件不存在"):
         await service.withdraw("session", "thread", ("message",), for_edit=True)
     queue.editable_attachments.assert_awaited_once_with("session", "thread", "message")
     withdraw.assert_not_awaited()

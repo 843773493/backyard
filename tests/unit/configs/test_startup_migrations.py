@@ -57,6 +57,7 @@ from app.services.infrastructure.session_trace.trace_database import (
 )
 from app.services.infrastructure.workspace_state_store import (
     _WORKSPACE_MIGRATIONS,
+    WORKSPACE_SCHEMA_VERSION,
     WorkspaceStateStore,
 )
 from configs import WORKSPACE_CONFIG_VERSION
@@ -119,7 +120,7 @@ def test_startup_previews_legacy_task_action_without_changing_source(tmp_path: P
 
     if strategy == "after_execution":
         assert preview()["sqlite"] == {"state": "migration_required", "databases": [{
-            "path": str(database), "current_schema_version": 34, "target_schema_version": 35,
+            "path": str(database), "current_schema_version": 34, "target_schema_version": WORKSPACE_SCHEMA_VERSION,
         }]}
     else:
         with pytest.raises(ValueError, match="持久任务动作仍使用旧投递策略.*task-example"):

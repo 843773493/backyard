@@ -38,7 +38,7 @@ def steering_web_assets(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
 
 @pytest.mark.parametrize("metadata_case", [{"gateway_app": "tests.support.e2e_control.gateway_app:app"}], indirect=True)
 @pytest.mark.parametrize("scenario", [
-    "transcript", "steering", "goal-control", "thread-pause", "thread-interrupt", "mixed-queue", "queue-pagination",
+    "transcript", "steering", "goal-control", "thread-pause", "thread-interrupt", "recoverable-steering", "mixed-queue", "queue-pagination",
     "waiting-attachments", "waiting-attachments-recovery", "task-mailbox", "task-model-edit", "queue-history-short", "queue-history-long",
 ])
 async def test_two_clients_observe_thread_steering_and_reconnect(

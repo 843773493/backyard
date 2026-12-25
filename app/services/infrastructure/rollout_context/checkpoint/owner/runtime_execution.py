@@ -108,6 +108,9 @@ if TYPE_CHECKING:
 
 
 class RuntimeExecutionOwnerMixin:
+    def pending_steering_for_model_replacement(self, admission: ExecutionAdmission) -> str | None:
+        return self._storage.executions.pending_steering_for_model_replacement(admission)
+
     def bind_collaboration_adoption(self, adoption: CollaborationAdoption) -> None:
         self._storage.executions.collaboration_adoption = adoption
 
@@ -459,7 +462,8 @@ class RuntimeExecutionOwnerMixin:
                     pending = connection.execute(
                         "SELECT composer_received_commit_id FROM execution_queue "
                         "WHERE checkpoint_ns='' AND composer_message_id=? "
-                        "AND (composer_result IS NULL OR steering_stopped_by IS NOT NULL)",
+                        "AND (composer_result IS NULL OR (steering_stopped_by IS NOT NULL AND EXISTS("
+                        "SELECT 1 FROM composer_input_payloads WHERE received_commit_id=composer_received_commit_id)))",
                         (message_id,),
                     ).fetchone()
                     if pending is None:
@@ -864,10 +868,10 @@ class RuntimeExecutionOwnerMixin:
     def cold_execution_observations(self, session_id: str, thread_id: str, *, job_ids: list[str] | None = None, turn_id: str | None = None) -> list[dict[str, str]]:
         return self._storage.executions.cold_execution_observations(session_id, thread_id, job_ids=job_ids, turn_id=turn_id)
 
-    def historical_input_settlement(
+    def read_legacy_execution_steering_settlement(
         self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
     ) -> tuple[Literal["applied", "not_applied"], str] | None:
-        return self._storage.executions.historical_input_settlement(
+        return self._storage.executions.read_legacy_execution_steering_settlement(
             session_id, thread_id, execution_id=execution_id, operation_id=operation_id,
         )
 

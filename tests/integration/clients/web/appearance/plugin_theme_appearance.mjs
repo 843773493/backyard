@@ -641,6 +641,51 @@ try {
   await expect(firstReply).toHaveCSS('border-width', '0px');
   await expect(firstReply).toHaveCSS('backdrop-filter', 'none');
   await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  {
+    const openAppearance = () => page.evaluate(() => globalThis.workbench.commands.executeCommand("backyard.appearance.open"));
+    const closeThemeSettings = () => page.evaluate(() => globalThis.workbench.commands.executeCommand("workbench.action.closeModalEditor"));
+    await openAppearance();
+    const appearance = page.locator(".appearance-settings:visible");
+    const display = appearance.getByText("显示参数", { exact: true });
+    if (await display.locator("..").getAttribute("open") === null) await display.click();
+    const applyDisplay = appearance.getByRole("button", { name: "应用显示参数", exact: true });
+    const wallpaperBlur = appearance.getByRole('slider', { name: '背景模糊', exact: true });
+    const readingBlur = appearance.getByRole('slider', { name: '会话阅读毛玻璃', exact: true });
+    const preview = appearance.locator('.appearance-background-preview');
+    const setBlur = async (slider, value) => {
+      await slider.focus();
+      await slider.press('Home');
+      for (let step = 0; step < value; step++) await slider.press('ArrowRight');
+      await expect(slider).toHaveValue(String(value));
+    };
+    await setBlur(wallpaperBlur, 4);
+    await setBlur(readingBlur, 8);
+    await expect.poll(() => preview.evaluate(node => getComputedStyle(node, '::before').filter)).toBe('blur(4px)');
+    await expect(preview.getByText('会话正文预览')).toHaveCSS('backdrop-filter', 'blur(8px)');
+    await expect(root).not.toHaveClass(/backyard-theme-background-blur/);
+    await applyDisplay.click();
+    await expect(root).toHaveClass(/backyard-theme-background-blur/);
+    await expect(root).toHaveClass(/backyard-theme-reading-blur/);
+    await expect.poll(() => root.evaluate(node => getComputedStyle(node, '::before').filter)).toBe('blur(4px)');
+    await scanContrast('appearance-reading-glass', '.settings-editor.backyard-settings .backyard-react-surface >> .appearance-display');
+    await appearance.locator('.appearance-section[data-appearance-anchor="display"]').screenshot({
+      path: path.join(input.artifacts, 'appearance-reading-glass.png'),
+    });
+    await closeThemeSettings();
+    await previewTab.click();
+    const editorContent = page.locator('.part.editor > .content').first();
+    await expect.poll(() => editorContent.evaluate(node => getComputedStyle(node, '::before').backdropFilter)).toBe('blur(8px)');
+    await openAppearance();
+    if (await display.locator('..').getAttribute('open') === null) await display.click();
+    await expect(readingBlur).toHaveValue('8');
+    await setBlur(wallpaperBlur, 0);
+    await setBlur(readingBlur, 0);
+    await applyDisplay.click();
+    await expect(root).not.toHaveClass(/backyard-theme-(background|reading)-blur/);
+    await closeThemeSettings();
+    await expect(thread).toBeVisible();
+    result.readingGlass = "preview, apply, shared editor filter, restore";
+  }
   const threadBackdrop = (await colorsAt(thread.locator('.native-thread-picker'))).backgrounds[0];
   assert.equal(threadBackdrop.backgroundImage, active.background, '会话标题与壁纸之间不应有额外的遮挡底面');
   const activityColors = await colorsAt(thread.locator('.chat-activity-summary').first());

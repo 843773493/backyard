@@ -1,5 +1,5 @@
 import type { DisclosureOverrides } from "../../state/timeline/transcriptNodes";
-import { TranscriptInsertionContext, TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
+import { TranscriptLayoutContext, TranscriptViewContext, useTranscriptView } from "../chat/TranscriptViewContext";
 import { InternalExecutionActivity } from "../chat/turn/TurnActivitySummary";
 import { t } from "../../../../shared/core/i18n/index.js";
 import type { LoadAroundTurn, LoadDirectionalTurnPage, TurnNavigationTarget } from "../../api/session/sessionTurnHistory";
@@ -274,7 +274,7 @@ export default function ChatPanel({
   const {
     bindScroller,
     firstItemIndex,
-    captureContextInsertion,
+    captureTranscriptLayout,
     handleTranscriptClickCapture,
     handleAtBottomChange,
     handleStartReached,
@@ -426,7 +426,7 @@ export default function ChatPanel({
           <div className="chat-stream-blank" aria-hidden="true" />
         )
       ) : (
-      <TranscriptInsertionContext.Provider value={captureContextInsertion}><Virtuoso
+      <TranscriptLayoutContext.Provider value={captureTranscriptLayout}><Virtuoso
         key={scopeKey}
         ref={streamRef}
         scrollerRef={bindScroller}
@@ -442,7 +442,7 @@ export default function ChatPanel({
         totalListHeightChanged={handleListHeightChanged}
         components={CHAT_PANEL_VIRTUOSO_COMPONENTS}
         itemContent={renderChatPanelItem}
-      /></TranscriptInsertionContext.Provider>
+      /></TranscriptLayoutContext.Provider>
       )}
       </section>
       {showJumpToLatest ? (

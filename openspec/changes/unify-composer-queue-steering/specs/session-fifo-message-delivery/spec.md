@@ -1,4 +1,4 @@
-> 本变更记载前置合同。队首补充、投递策略修改和等待打断由后继合同退役。 [现行 Thread 输入合同](../../../separate-thread-steering-from-message-queue/specs/session-fifo-message-delivery/spec.md)
+> 本变更记载前置合同。队首补充、投递策略修改和等待打断由后继合同退役。 [现行 Thread 输入合同](../../../../specs/session-fifo-message-delivery/spec.md)
 
 ## MODIFIED Requirements
 

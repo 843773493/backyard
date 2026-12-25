@@ -7605,6 +7605,13 @@ export declare type PendingRequestListDTO = Message<"backyard.workspace.v2.Pendi
    * @generated from field: optional int64 next_after_commit = 8;
    */
   nextAfterCommit?: bigint | undefined;
+
+  /**
+   * 停止后仍可取回的用户引导，只随首屏返回，不参与调度。
+   *
+   * @generated from field: repeated backyard.workspace.v2.PendingRequestDTO recoverable_inputs = 9;
+   */
+  recoverableInputs: PendingRequestDTO[];
 };
 
 /**
@@ -19823,6 +19830,16 @@ export declare type PersistentTaskDTO = Message<"backyard.workspace.v2.Persisten
    * @generated from field: int64 sync_version = 18;
    */
   syncVersion: bigint;
+
+  /**
+   * @generated from field: optional bool keep_visible = 19;
+   */
+  keepVisible?: boolean | undefined;
+
+  /**
+   * @generated from field: optional bool terminal_pending = 20;
+   */
+  terminalPending?: boolean | undefined;
 };
 
 /**
@@ -20261,6 +20278,11 @@ export declare type PersistentTaskControlRequest = Message<"backyard.workspace.v
    * @generated from field: string action = 2;
    */
   action: string;
+
+  /**
+   * @generated from field: optional int64 expected_sync_version = 3;
+   */
+  expectedSyncVersion?: bigint | undefined;
 };
 
 /**
@@ -20374,6 +20396,11 @@ export declare type PersistentTaskListDTO = Message<"backyard.workspace.v2.Persi
    * @generated from field: optional bool history_invalidated = 5;
    */
   historyInvalidated?: boolean | undefined;
+
+  /**
+   * @generated from field: optional string next_before = 6;
+   */
+  nextBefore?: string | undefined;
 };
 
 /**

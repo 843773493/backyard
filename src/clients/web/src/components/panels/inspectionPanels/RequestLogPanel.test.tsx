@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act, create, type ReactTestRenderer } from "react-test-renderer";
+import * as api from "../../../api/session/sessionMessages";
 import {
   buildRequestLogKeyFlow,
   buildRequestLogKeyFlowFromOrderedLogs,
@@ -48,7 +50,7 @@ describe("RequestLogPanel", () => {
 
     expect(html).toContain("加载更早的请求");
     expect(html.indexOf("12.0 KiB")).toBeLessThan(html.indexOf("1.0 KiB"));
-    expect(html).toContain("展开读取正文");
+    expect(html).toContain('aria-expanded="false"');
   });
 
   test("加载失败时给出可见错误与重试入口，而不是只留一句失败文案", () => {
@@ -69,5 +71,49 @@ describe("RequestLogPanel", () => {
     expect(html).toContain('role="alert"');
     expect(html).toContain("请求超时");
     expect(html).toContain('aria-label="重试"');
+  });
+
+  test("隐藏时优先保留最近打开且预算内的正文，恢复时只补读已释放正文", async () => {
+    const logs = [1.25, 1.25, 3, 0.5].map((size, index) => ({
+      session_id: "ses_requests", recorded_at: index, size_bytes: size * 1024 * 1024,
+      file_name: `request-${index}.json`,
+    }));
+    const read = spyOn(api, "getLLMRequestLog").mockImplementation(async (_port, _session, name) =>
+      requestLogRecordFixture({ file_name: name, response: { result: [{ content: `模型回复 ${name}` }] } }));
+    const panel = (active: boolean, scopeKey = "gw_demo:ses_requests", loadedAt: string | null = null) => <RequestLogPanel
+      apiPort={8011} workspaceId="workspace-test" logs={logs} loading={false} error={null} loadedAt={loadedAt}
+      sessionId="ses_requests" scopeKey={scopeKey} active={active} onRetryRequestLogs={() => {}} />;
+    let renderer: ReactTestRenderer | undefined;
+    try {
+      await act(async () => { renderer = create(panel(true)); });
+      const rows = () => renderer!.root.findAllByType("button")
+        .filter((item) => item.props.className?.startsWith("request-log-card-summary"));
+      for (let index = 0; index < logs.length; index++) {
+        await act(async () => rows()[index].props.onClick());
+      }
+      expect(read).toHaveBeenCalledTimes(4);
+      await act(async () => renderer!.root.findByProps({ className: "request-log-collapse-summary request-log-chain-action" }).props.onClick());
+      expect(read).toHaveBeenCalledTimes(8);
+      read.mockClear();
+      const bodies = () => renderer!.root.findAllByProps({ className: "request-log-card-body" }).length;
+      await act(async () => renderer!.update(panel(false)));
+      expect(bodies()).toBe(2);
+      expect(renderer!.root.findAllByProps({ className: "request-log-key-flow-list" })).toHaveLength(1);
+      expect(read).not.toHaveBeenCalled();
+      await act(async () => renderer!.update(panel(true)));
+      expect(read.mock.calls.map(([, , name]) => name)).toEqual(["request-0.json", "request-2.json"]);
+      expect(bodies()).toBe(4);
+      await act(async () => renderer!.update(panel(true, "gw_demo:ses_requests", "2026-12-25T00:00:00Z")));
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(bodies()).toBe(4);
+      expect(renderer!.root.findAllByProps({ className: "request-log-key-flow-list" })).toHaveLength(1);
+      await act(async () => rows()[1].props.onClick());
+      expect(bodies()).toBe(3);
+      await act(async () => renderer!.update(panel(true, "another-owner")));
+      expect(bodies()).toBe(0);
+    } finally {
+      act(() => renderer?.unmount());
+      read.mockRestore();
+    }
   });
 });

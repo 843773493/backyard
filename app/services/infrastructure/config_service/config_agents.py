@@ -66,7 +66,7 @@ def _derived_task_config_error(
         return ("session_naming", "instruction"), "会话命名提示词超过 2048 字节"
     for path, settings, requires_plan in (
         (("session_naming", "suggestion"), naming.get("suggestion", {}), False),
-        (("session_naming", "automatic"), naming.get("automatic", {}), True),
+        (("session_naming", "automatic"), naming.get("automatic", {}), False),
         (("context_compaction", "idle"), tasks.get("context_compaction", {}).get("idle", {}), True),
         (("composer_predictions",), tasks.get("composer_predictions", {}), False),
     ):

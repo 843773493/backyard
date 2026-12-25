@@ -19,6 +19,7 @@ from tests.support.attachment_uploads import upload
 from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
+    _tool,
 )
 from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414 — 显式注册共享 pytest fixture
@@ -261,17 +262,20 @@ async def test_interrupt_paused_execution_continues_queued_input(communication_c
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("for_edit", [True, False], ids=["recover", "discard"])
 async def test_stopped_steering_recovers_original_input_and_attachment(
-    communication_case: CommunicationCase,
+    communication_case: CommunicationCase, for_edit: bool,
 ) -> None:
     case = communication_case
     session = await create_session(case.client, "停止后取回原引导")
-    call, = await case.plan(session, [{"content": "仍在传输的本轮回复"}])
+    call, = await case.plan(session, [_tool("read_file", {"path": "README.md"}, "hold-before-stop")])
     replay = case.replay.control
-    replay.arm(call, "model.response_ready")
+    tool = f"{call}:tool-call:hold-before-stop"
+    phase = "canonical.tool_result.before_commit"
+    replay.arm(tool, phase)
     try:
         first = await _send(case, session, "原始用户输入")
-        await asyncio.to_thread(replay.acknowledged, call, "model.response_ready", 25)
+        await asyncio.to_thread(replay.acknowledged, tool, phase, 25)
         thread = first["thread_id"]
         query = {"session_id": session, "thread_id": thread}
         state = (await case.client.get("/api/v1/jobs/control", params=query)).raise_for_status().json()["data"]
@@ -304,8 +308,16 @@ async def test_stopped_steering_recovers_original_input_and_attachment(
         assert changed.status_code == 409, changed.text
         pending, = (await case.client.get(queue_path)).raise_for_status().json()["data"]["requests"]
         assert pending["pending_steering"] and pending["attachments"]
-        stopped = await case.client.post("/api/v1/jobs/control", params=query,
-            json={"action": "interrupt", "operation_id": uuid4().hex})
+        async with asyncio.TaskGroup() as interrupt:
+            stopping = interrupt.create_task(case.client.post("/api/v1/jobs/control", params=query,
+                json={"action": "interrupt", "operation_id": uuid4().hex}))
+            try:
+                async with asyncio.timeout(10):
+                    while (await case.client.get(f"/api/v1/jobs/{state['job_id']}")).raise_for_status().json()["data"]["status"] != "cancelling":
+                        await asyncio.sleep(0.05)
+            finally:
+                replay.release(tool, phase)
+        stopped = stopping.result()
         assert stopped.status_code == 200, stopped.text
         async with asyncio.timeout(15):
             while (settled := await current_receipt())["disposition"] != "not_applied":
@@ -315,18 +327,34 @@ async def test_stopped_steering_recovers_original_input_and_attachment(
         assert settled["revision"] > accepted["revision"]
         await case.hard_restart()
         assert await current_receipt() == settled
-        recovered, = (await case.client.get(queue_path)).raise_for_status().json()["data"]["requests"]
+        snapshot = (await case.client.get(queue_path)).raise_for_status().json()["data"]
+        assert snapshot["requests"] == [] and snapshot["request_count"] == 0
+        recovered, = snapshot["recoverable_inputs"]
         assert recovered["steering_not_applied"] and not recovered["pending_steering"]
         assert recovered["content"] == payload["message"]["content"]
         assert recovered["attachments"] == pending["attachments"]
-        withdrawn = (await case.client.post(f"{target}/pending-requests/withdraw", params={"for_edit": True},
-            json={"message_ids": [accepted["message_id"]]})).raise_for_status().json()["data"]
+        withdrawal_path = f"{target}/pending-requests/withdraw"
+        selection = {"message_ids": [accepted["message_id"]]}
+        async def withdraw(edit: bool):
+            return await case.client.post(withdrawal_path, params={"for_edit": edit}, json=selection)
+
+        if for_edit:
+            response, other = sorted(await asyncio.gather(withdraw(True), withdraw(True)), key=lambda item: item.status_code)
+            assert other.status_code == 409, other.text
+        else:
+            response = await withdraw(False)
+        withdrawn = response.raise_for_status().json()["data"]
         assert withdrawn["outcomes"] == {accepted["message_id"]: "withdrawn"}
         assert withdrawn["snapshot"]["requests"] == []
-        assert (await current_receipt())["disposition"] == "withdrawn"
+        assert withdrawn["snapshot"]["recoverable_inputs"] == []
+        assert (await current_receipt())["disposition"] == "not_applied"
+        retry = await withdraw(True)
+        assert retry.status_code == 409, retry.text
+        submitted_again = await case.client.post(f"{target}/messages", json=payload)
+        assert submitted_again.raise_for_status().json()["data"]["disposition"] == "not_applied"
         case.record("steering-stopped-and-recovered", {"accepted": accepted, "settled": settled, "request_id": response.headers["X-Request-ID"]})
     finally:
-        replay.release(call, "model.response_ready")
+        replay.release(tool, phase)
 
 
 @pytest.mark.asyncio

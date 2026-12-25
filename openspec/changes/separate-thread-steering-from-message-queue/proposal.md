@@ -4,7 +4,7 @@
 
 ## What Changes
 
-- **BREAKING** 退役普通队列的 `supplement` 策略及绑 execution 的独立 steer API、工具参数、抢占行为与待采用通道。同时删除 `after_execution_interrupt`、仍可接收的 `interrupt_then_send` 残留、策略下拉及对应设置。Composer 待发项直接显示「引导」按钮。显式停止继续由现有执行控制负责。
+- **BREAKING** 退役普通队列的 `supplement` 策略及绑定 execution 的独立 steer API、工具参数与待采用通道。同时删除 `after_execution_interrupt`、仍可接收的 `interrupt_then_send` 残留、策略下拉及对应设置。Composer 待发项直接显示「引导」按钮。显式用户引导可替换正在响应的模型请求，已准入工具批次完整收尾。显式停止继续由现有执行控制负责。
 - 「引导」以 Thread 为收件目标。共用 `start_or_steer_turn` 语义，由后端在可采用的边界决定加入活动轮或开启新轮。引导有独立的待投递顺序，复用 Thread owner、现有模型准备、持久化和实时通道。
 - Composer 草稿及未领取待发项、授权的 Thread 协作消息和确有继续执行意图的后台消息使用同一引导操作。普通排队、执行停止与恢复、只发布上下文和仅收件各由原 owner 受理。已结算历史和可核实升级证据按原身份读取。
 - 待发项转引导与领取、重排和撤回原子裁决。复用正文、附件、原消息身份及权威回执，按实际采用边界显示历史。
@@ -26,7 +26,7 @@
 - `itemized-rollout-context` 执行准入、活动视图与待采用输入的归属。
 - `rollout-checkpoint-storage` 首次封存、历史归属及崩溃恢复。
 - `context-injection-lifecycle` 按实际消费冻结上下文。
-- `turn-message-stream` 退役旧抢占事件与输入命令，保持独立执行控制。
+- `turn-message-stream` 按原模型调用身份局部闭合，执行控制仍独立。
 - `checkpoint-context-branching` 按实际采用区分引导、继续执行及派生历史。
 - `session-turn-history` 与 `checkpoint-history-loading` 以实际采用和封存事实投影历史中的引导输入。
 - `conversation-process-presentation` 同轮采用和开轮使用实际归属，同步不依赖旧执行控制。

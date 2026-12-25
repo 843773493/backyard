@@ -306,7 +306,7 @@ class ExecutionQueueService:
         })
 
     def _project_composer(self, entry: ComposerPendingRecord, *, position: int, version: int,
-                          waiting_reason: str | None, paused: bool) -> PendingRequestDTO:
+                          waiting_reason: str | None = None, paused: bool = False) -> PendingRequestDTO:
         frozen = entry.projection_input
         assert frozen is not None  # 只有完整展示快照读取待发正文。
         payload = frozen.payload
@@ -346,7 +346,7 @@ class ExecutionQueueService:
 
     @staticmethod
     def _pending(entry: ExecutionQueueRecord | ComposerPendingRecord) -> bool:
-        return not entry.steering_not_applied if isinstance(entry, ComposerPendingRecord) else entry.phase == "queued"
+        return isinstance(entry, ComposerPendingRecord) or entry.phase == "queued"
 
     async def load(self, session_id: str, *, include_composer_payloads: bool = False) -> ExecutionQueueLoad:
         version, snapshots = await run_sync_shielded(
@@ -403,6 +403,7 @@ class ExecutionQueueService:
         if thread_id is None:
             version, snapshots = await run_sync_shielded(self._read_scope, session_id, include_composer_payloads=True)
             entries = tuple(entry for _owner, snapshot in snapshots for entry in snapshot.entries)
+            recoverable = tuple(entry for _owner, snapshot in snapshots for entry in snapshot.recoverable_inputs)
             paused_threads = frozenset(owner.thread_id for owner, snapshot in snapshots if snapshot.pause is not None)
             revision = None
             active_job_id = self._active_job(entries)
@@ -413,6 +414,7 @@ class ExecutionQueueService:
                     after_commit=after_commit, expected_revision=expected_revision,
                 )
             entries = page.snapshot.entries
+            recoverable = page.snapshot.recoverable_inputs
             version = revision = page.snapshot.revision
             paused_threads = frozenset({thread_id} if page.snapshot.pause is not None else ())
             active_job_id = page.active_job_id
@@ -422,12 +424,11 @@ class ExecutionQueueService:
         }
         queued_threads = {thread_id} if thread_id is not None and after_commit is not None else set()
         requests = []
-        visible = (entry for entry in entries if isinstance(entry, ComposerPendingRecord) or self._pending(entry))
+        visible = (entry for entry in entries if self._pending(entry))
         for position, entry in enumerate(visible):
             if isinstance(entry, ComposerPendingRecord):
                 paused = entry.thread_id in paused_threads
-                reason = ("执行已停止，原输入可取回" if entry.steering_not_applied else
-                          "Thread 已暂停" if paused else
+                reason = ("Thread 已暂停" if paused else
                           "等待可用的请求准备点" if entry.pending_steering and entry.thread_id in active else
                           "等待前方队首" if entry.thread_id in queued_threads else
                           "等待当前执行结清" if entry.thread_id in active else None)
@@ -440,6 +441,10 @@ class ExecutionQueueService:
             session_id=session_id, thread_id=thread_id, thread_revision=revision, snapshot_version=version,
             active_job_id=active_job_id,
             requests=requests,
+            recoverable_inputs=[
+                self._project_composer(entry, position=position, version=version)
+                for position, entry in enumerate(recoverable)
+            ],
             request_count=page.pending_count if page is not None else None,
             next_after_commit=page.next_after_commit if page is not None else None,
         )

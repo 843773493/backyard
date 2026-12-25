@@ -149,7 +149,7 @@ class RolloutTurnsMixin:
                 "WHERE s.operation_id=? AND e.session_id=? AND e.thread_id=?",
                 (admission_idempotency_key, session_id, owner_thread_id),
             ).fetchone() is not None:
-                raise MessageSubmissionConflictError("operation_id 已用于补充当前执行")
+                raise MessageSubmissionConflictError("operation_id 已被旧版执行绑定引导使用")
             if queue_input is not None and queue_input.submission_hash is not None:
                 existing_submission = connection.execute(
                     "SELECT job_id FROM executions WHERE session_id=? AND thread_id=? "

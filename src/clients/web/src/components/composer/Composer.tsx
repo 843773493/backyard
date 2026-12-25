@@ -112,7 +112,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const viewMenuRef = useRef<HTMLDivElement | null>(null);
   // 按输入身份禁止重复发送，生成期间仍可提交新的草稿版本。
   const sending = useRef(new Map<string, string>());
-  const [deferredSubmissionId, setDeferredSubmissionId] = useState<string>();
+  const [startingSubmissionId, setStartingSubmissionId] = useState<string>();
   const currentSessionId = state.currentSession?.session_id ?? null;
   const currentWorkspaceId =
     state.currentSessionWorkspaceId ?? state.activeGatewayWorkspaceId;
@@ -568,15 +568,30 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
   const waitingSend = useRef<string>();
   const [waitingSending, setWaitingSending] = useState(false);
   const [waitingFailure, setWaitingFailure] = useState<{ operationId: string; message: string }>();
+  const markStartingSubmission = useCallback((operationId: string) => {
+    const execution = executionControls.snapshot;
+    if ((!execution || execution.state === "idle" && !execution.advancement_paused)
+      && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
+      && !queuedThreadMessages(observedConversations ?? []).length) {
+      setStartingSubmissionId(operationId);
+    }
+  }, [executionControls.snapshot, observedConversations]);
+  const showSubmission = useCallback((operationId: string) => {
+    setStartingSubmissionId(id => id === operationId ? undefined : id);
+  }, []);
   useEffect(() => {
     const operationId = waitingInput?.operationId;
     if (!draft.ready || !inputHistory.ready || !draftScopeKey || !waitingInput?.waitingClientId || !operationId
       || backendBlocked || submitBlocked || selection.blocked || readOnly || accessDenied || historyReadBlocked
       || status?.active === false || waitingSend.current || waitingFailure?.operationId === operationId) return;
+    markStartingSubmission(operationId);
     waitingSend.current = operationId;
     setWaitingSending(true);
     void sendMessage(waitingInput.content, waitingInput.attachments.map(composerAttachmentInput), "after_execution",
-      waitingInput.skills.map(skill => skill.id), operationId, draftScopeKey, undefined, waitingInput.waitingClientId).catch(error => {
+      waitingInput.skills.map(skill => skill.id), operationId, draftScopeKey, undefined, waitingInput.waitingClientId).then(receipt => {
+      if (receipt?.disposition === "queued") showSubmission(operationId);
+    }).catch(error => {
+      showSubmission(operationId);
       if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) return;
       if (currentScopeKeyRef.current === currentThreadScopeKey) setWaitingFailure({ operationId, message: errorMessage(error) });
     }).finally(() => {
@@ -584,7 +599,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       setWaitingSending(false);
     });
   }, [draft.ready, inputHistory.ready, draftScopeKey, waitingInput, waitingFailure, backendBlocked, submitBlocked,
-    selection.blocked, readOnly, accessDenied, historyReadBlocked, status?.active, currentThreadScopeKey, sendMessage, waitingSending]);
+    selection.blocked, readOnly, accessDenied, historyReadBlocked, status?.active, currentThreadScopeKey, sendMessage, waitingSending,
+    markStartingSubmission, showSubmission]);
 
   const withdrawWaitingInput = async (id: string) => {
     let removed: ComposerInputEntry | undefined;
@@ -645,12 +661,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
     if (sending.current.has(key)) return;
     prediction.close();
     const operationId = `op_${crypto.randomUUID().replaceAll("-", "")}`;
-    const execution = executionControls.snapshot;
-    if (!waiting && delivery !== "start_or_steer_turn" && execution?.state === "idle" && !execution.advancement_paused
-      && !sending.current.size && !observedConversations?.some(item => item.pending && item.pendingSubmissionId)
-      && !queuedThreadMessages(observedConversations ?? []).length) {
-      setDeferredSubmissionId(operationId);
-    }
+    if (!waiting && delivery === "after_execution" && !waitingSend.current) markStartingSubmission(operationId);
     sending.current.set(key, operationId);
     setQueueReveal({ scope: currentThreadScopeKey, operationId });
     const submitted: ComposerInputEntry = {
@@ -676,8 +687,11 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
           if (entry) inputHistory.leave(entry.id);
           else if (revision) draft.forgetFrozen(revision);
         });
+    }).then(receipt => {
+      // 若回执确认等待、队列镜像还没到，本地冻结输入仍然可见。
+      if (receipt?.disposition === "queued") showSubmission(operationId);
     }).catch((error: unknown) => {
-      setDeferredSubmissionId(id => id === operationId ? undefined : id);
+      showSubmission(operationId);
       if (error instanceof MessageSubmissionUnknownError || error instanceof MessageSubmissionRejectedError) return;
       if (currentScopeKeyRef.current === currentThreadScopeKey) setSendFailure({ scope: currentThreadScopeKey,
         notice: { id: `send-failure-${++sendFailureSequence.current}`, kind: "submission", message: errorMessage(error) } });
@@ -762,7 +776,7 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
       <footer className="composer">
         <MessageSubmissionRecovery port={state.apiPort ?? DEFAULT_BACKEND_PORT} backendBlocked={submitBlocked} requireWrite={threadWrite?.requireSubmit}
           received={received}
-          deferredSubmissionId={deferredSubmissionId} selectionRevision={state.threadSelection?.revision}
+          startingSubmissionId={startingSubmissionId} selectionRevision={state.threadSelection?.revision}
           owner={currentWorkspaceId && currentSessionId && (threadId ?? state.currentSession?.thread_id)
             ? { workspaceKey: currentWorkspaceId, sessionId: currentSessionId, threadId: (threadId ?? state.currentSession!.thread_id)! } : null}
           onAccepted={refreshTurnHistory} render={submission => {
@@ -795,6 +809,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
             const historyOnly = Boolean(status?.timeline?.restoredFromCache || status?.availability?.kind === "cached" || accessDenied);
             const viewOnly = Boolean(readOnly) || historyOnly;
             const statusBlocked = backendBlocked || viewOnly;
+            const visibleWaitingInputs = waitingInputs.filter(item => !item.operationId
+              || (!received.has(item.operationId) && !submission.operationIds.has(item.operationId)));
             return <ThreadStatusBar key={currentThreadScopeKey} {...(viewOnly ? undefined : status)}
               conversations={historyOnly ? [] : readOnly ? conversations.filter(item => !item.pending) : conversations}
               timeline={historyOnly ? null : status?.timeline ?? null}
@@ -806,8 +822,8 @@ function Composer({ threadId, onDraftReady, onReplayTurn, status, accessDenied, 
                 ? { run: editQueuedMessage, unavailable: queueEditUnavailable } : undefined}
               revealQueueOperationId={!viewOnly && queueReveal?.scope === currentThreadScopeKey ? queueReveal.operationId : undefined}
               waitingUploads={viewOnly ? undefined : {
-                operationIds: waitingInputs.flatMap(item => item.operationId ? [item.operationId] : []),
-                rows: waitingInputs.map(item => {
+                operationIds: visibleWaitingInputs.flatMap(item => item.operationId ? [item.operationId] : []),
+                rows: visibleWaitingInputs.map(item => {
                   const failed = waitingFailure?.operationId === item.operationId ? waitingFailure : undefined;
                   const waiting = item.attachments.filter(file => file.uploadState || file.transfer);
                   const blocked = waiting.filter(file => file.uploadState === "paused" || file.uploadState === "failed");

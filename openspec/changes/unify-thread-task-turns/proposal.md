@@ -1,4 +1,4 @@
-> 本文档涉及的旧精确输入规则由后继变更退役。新引导的 Turn 与 execution 归属在实际采用时确定。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本文档涉及的旧精确输入规则由后继变更退役。新引导的 Turn 与 execution 归属在实际采用时确定。 [后继规范](../../specs/execution-steering/spec.md)
 
 ## Why
 

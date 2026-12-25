@@ -11,13 +11,13 @@ export interface RequestLogNavigation {
   error?: string;
 }
 
-/** 定位只持有本次原记录；切换 owner／命中时取消请求并释放旧正文。 */
+/** 定位只持有本次原记录；隐藏或切换定位目标时释放正文。 */
 export function useRequestLogNavigation(apiPort: number, workspaceId: string, sessionId: string,
-  match: LLMRequestLogMatchDTO | undefined): RequestLogNavigation | undefined {
+  match: LLMRequestLogMatchDTO | undefined, visible = true): RequestLogNavigation | undefined {
   const [state, setState] = useState<RequestLogNavigation>();
   useEffect(() => {
     setState(undefined);
-    if (!match) return;
+    if (!match || !visible) return;
     const controller = new AbortController();
     const load = async () => {
       if (!match.reference || match.reference.session_id !== sessionId) throw new Error(t("inspection.navigation.requestOwner"));
@@ -28,6 +28,6 @@ export function useRequestLogNavigation(apiPort: number, workspaceId: string, se
       if (!controller.signal.aborted) setState({ match, error: errorMessage(error) });
     });
     return () => controller.abort();
-  }, [apiPort, workspaceId, sessionId, match]);
-  return match ? state?.match === match ? state : { match } : undefined;
+  }, [apiPort, workspaceId, sessionId, match, visible]);
+  return match ? visible && state?.match === match ? state : { match } : undefined;
 }

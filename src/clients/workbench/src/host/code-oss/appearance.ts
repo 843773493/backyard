@@ -44,6 +44,11 @@ export function paintCodeOssAppearance(container: HTMLElement, accessible: boole
   container.classList.toggle('backyard-accessible-colors', accessible);
   applyBackground(background, container);
   if (background.image) container.classList.add('backyard-theme-background');
+  for (const [role, radius] of [['background', background.blur], ['reading', background.readingBlur]] as const) {
+    if (!background.image || !radius) continue;
+    container.classList.add(`backyard-theme-${role}-blur`);
+    container.style.setProperty(`--backyard-theme-${role}-blur`, `blur(${radius}px)`);
+  }
   if (!active) {
     container.style.removeProperty('--bkyd-surface-background-images');
     return;

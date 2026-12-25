@@ -123,6 +123,8 @@ jobs:
       - name: 发布固定组件、平台渠道和 npm 入口
         env:
           GH_TOKEN: ${{ github.token }}
+          UPDATE_GH_TOKEN: ${{ secrets.BACKYARD_UPDATES_TOKEN }}
+          UPDATE_REPOSITORY: 843773493/backyard-updates
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           SIGNING_KEY: ${{ secrets.BOXTEAM_COMPONENT_SIGNING_KEY }}
           PUBLIC_KEY: ${{ vars.BOXTEAM_COMPONENT_PUBLIC_KEY }}
@@ -135,7 +137,7 @@ jobs:
           LINUX_CHANNEL_EXPIRES_AT: ${{ inputs.linux-expires-at }}
         run: |
           set -euo pipefail
-          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}"
+          : "${NODE_AUTH_TOKEN:?}" "${SIGNING_KEY:?}" "${PUBLIC_KEY:?}" "${UPDATE_GH_TOKEN:?}"
           [[ "$RELEASE_TAG" == "v$(jq -r .version package.json)" ]]
           release_commit="$(git rev-parse HEAD)"
           [[ "$release_commit" == "$RELEASE_COMMIT" ]]
@@ -171,10 +173,13 @@ jobs:
           storage="$staging/storage"
           attachments="$staging/attachments"
           mkdir -p "$storage/channels/linux-x64" "$attachments"
-          latest="$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          updates_gh() {
+            GH_TOKEN="$UPDATE_GH_TOKEN" gh "$@" --repo "$UPDATE_REPOSITORY"
+          }
+          latest="$(updates_gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
           if [[ -n "$latest" ]]; then
             bun -e 'import { compareReleaseVersions } from "./packages/launcher/src/configuration/component-manifest.mjs"; if (compareReleaseVersions(process.argv[1].slice(1), process.argv[2].slice(1)) < 0) process.exit(1)' "$RELEASE_TAG" "$latest"
-            gh release download "$latest" --pattern channels--stable.json --output "$storage/channels/stable.json"
+            updates_gh release download "$latest" --pattern channels--stable.json --output "$storage/channels/stable.json"
           fi
           if npm_latest="$(npm view backyard-ai@latest version 2>"$staging/npm-view.log")"; then
             if [[ -n "$npm_latest" ]]; then
@@ -216,9 +221,8 @@ jobs:
             [[ -e "$attachments/$name" ]] || ln "$storage/$object" "$attachments/$name"
           done < <(jq -r '.github_assets[] | [.object, .name] | @tsv' "$windows/component-release/publication.json")
 
-          mapfile -t assets < <(find "$windows" -type f \( -name '*.exe.sha256' -o -name '*-setup.exe' -o -path '*/standalone/*.zip' \) | sort)
-          [[ "${#assets[@]}" == 3 ]]
-          assets+=("$attachments"/*)
+          mapfile -t standalone < <(find "$windows" -type f -path '*/standalone/*.zip' | sort)
+          [[ "${#standalone[@]}" == 1 ]]
           tag="refs/tags/$RELEASE_TAG"
           git fetch origin --tags
           if git show-ref --verify --quiet "$tag"; then
@@ -227,22 +231,34 @@ jobs:
             git push --force-with-lease="$tag:" origin "$release_commit:$tag"
           fi
           if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Backyard $RELEASE_TAG" --generate-notes
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Backyard $RELEASE_TAG" --generate-notes \
+              --notes "SHA-256 和更新组件：https://github.com/$UPDATE_REPOSITORY/releases/tag/$RELEASE_TAG"
           fi
-          release_details="$(gh release view "$RELEASE_TAG" --json isDraft,assets)"
-          for asset in "${assets[@]}"; do
-            name="${asset##*/}"
-            if jq -e --arg name "$name" '.assets | any(.name == $name)' <<< "$release_details" >/dev/null; then
-              actual="$(gh release download "$RELEASE_TAG" --pattern "$name" --output - | sha256sum | cut -d ' ' -f 1)"
-              [[ "$actual" == "$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
-            else
-              jq -e '.isDraft' <<< "$release_details" >/dev/null
-              gh release upload "$RELEASE_TAG" "$asset"
-            fi
-          done
+          if ! updates_gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            updates_gh release create "$RELEASE_TAG" --draft --title "Backyard $RELEASE_TAG 更新附件" \
+              --notes "候选：$release_commit"
+          fi
+          upload_assets() {
+            local command=$1 details asset name actual
+            shift
+            details="$("$command" release view "$RELEASE_TAG" --json isDraft,assets)"
+            for asset; do
+              name="${asset##*/}"
+              if jq -e --arg name "$name" '.assets | any(.name == $name)' <<< "$details" >/dev/null; then
+                actual="$("$command" release download "$RELEASE_TAG" --pattern "$name" --output - | sha256sum | cut -d ' ' -f 1)"
+                [[ "$actual" == "$(sha256sum "$asset" | cut -d ' ' -f 1)" ]]
+              else
+                jq -e '.isDraft' <<< "$details" >/dev/null
+                "$command" release upload "$RELEASE_TAG" "$asset"
+              fi
+            done
+          }
+          upload_assets gh "$windows/releases/$installer"
+          upload_assets updates_gh "$windows/releases/$installer.sha256" "${standalone[@]}" "$attachments"/*
           bun scripts/release/internal/publish-npm.mjs --edition stable --version "${RELEASE_TAG#v}" \
             --launcher "$linux/tarballs/backyard-ai-${RELEASE_TAG#v}.tgz" \
             --publication "$windows/runtime/component-release/publication.json" \
             --publication "$linux/component-release/publication.json"
+          updates_gh release edit "$RELEASE_TAG" --draft=false --latest
           gh release edit "$RELEASE_TAG" --verify-tag --draft=false --latest
           printf 'Publish the Windows stable index to Pages with [Publish Windows update feed](https://github.com/843773493/backyard-updates/actions/workflows/publish-windows-insiders.yml). Select `stable` and tag `%s`.\n' "$RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"

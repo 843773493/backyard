@@ -1325,11 +1325,20 @@ def _build_app_container(
         saver=checkpointer, session_service=session_service, job_service=job_service, restore_wakeup=restore_wakeup,
     )
     mcp_connection_wait_handler.bind_dispatcher(runtime_source_dispatcher)
+
+    def wake_model_for_steering(session_id: str, thread_id: str) -> None:
+        admission = job_service.active_thread_execution_admission(session_id, thread_id)
+        if admission is not None and (scope := agent_execution_service.execution_scope_registry.execution_scope(
+            session_id, thread_id, admission.execution_id,
+        )) is not None:
+            scope.steering_input_available.set()
+
     session_orchestrator = SessionMessageOrchestrator(
         attachment_holder=attachment_blob_store.deletion_holder,
         message_service=message_service,
         session_service=session_service,
         job_service=job_service,
+        wake_model_for_steering=wake_model_for_steering,
     )
     dependency_provider.set_runtime_source_dispatcher(runtime_source_dispatcher)
     async def require_memory_tool(tool_id: str, agent_id: str) -> None:

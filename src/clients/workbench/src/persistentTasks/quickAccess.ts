@@ -87,7 +87,7 @@ export class PersistentTasksQuickAccess extends PickerQuickAccessProvider<TaskPi
           ? { ...owner, gatewayConnectionId: route.gateway_connection_id } : owner;
         const target = requireGatewayWorkspaceRequestTarget(routes.items, requested);
         if (!target.gateway_connection_id && !target.starting && target.status !== 'ready') throw new Error(t('quickAccess.sources.workspaceUnavailable', target.name, target.status));
-        const snapshot = await listPersistentTasks(0, target, controller.signal);
+        const snapshot = await listPersistentTasks(0, target, controller.signal, undefined, 'all');
         return snapshot.items.flatMap(task => {
           if (task.workspace_id !== owner.workspaceId) throw new Error(t('quickAccess.persistentTasks.ownerMismatch'));
           const label = taskName(task), highlights = matchesFuzzy(filter, label);

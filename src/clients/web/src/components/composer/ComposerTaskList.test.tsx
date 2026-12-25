@@ -41,7 +41,7 @@ test("更多操作保留历史、编辑、检查及终止，Goal 只进入其原
   act(() => { renderer = create(<ComposerTaskList {...base} />); });
   act(() => button(renderer, "scheduled", "更多操作").props.onClick({ currentTarget: null }));
   expect(renderer.root.findAllByProps({ role: "menuitem" }).map(control => control.children.join("")))
-    .toEqual(["查看运行历史", "编辑任务", "立即检查", "检查试运行", "终止任务"]);
+    .toEqual(["查看运行历史", "编辑任务", "立即检查并按条件执行", "仅检查条件", "终止任务"]);
   act(() => button(renderer, "goal", "更多操作").props.onClick({ currentTarget: null }));
   expect(renderer.root.findAllByProps({ role: "menuitem" }).map(control => control.children.join(""))).toEqual(["查看运行历史"]);
   act(() => renderer.unmount());

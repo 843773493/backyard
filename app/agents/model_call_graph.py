@@ -30,6 +30,7 @@ from app.agents.model_call_execution import (
     DerivedModelRequest,
     DerivedModelResult,
     ModelCallExecution,
+    ReplaceModelRequestForSteering,
 )
 from app.agents.model_capability_routing import (
     ProviderModelCandidate,
@@ -136,12 +137,16 @@ def create_model_call_agent(
         request = request_for(state, runtime)
         chain = asynchronous["awrap_model_call_handler"]
         with execution.graph_request_scope() as adopted:
-            if chain is None:
-                response, extra = await execute_model(request), None
-            else:
-                result = await chain(request, execute_model)
-                response, extra = result.model_response, result.commands
-            return build_commands(response, extra, adopted())
+            while True:
+                try:
+                    if chain is None:
+                        response, extra = await execute_model(request), None
+                    else:
+                        result = await chain(request, execute_model)
+                        response, extra = result.model_response, result.commands
+                    return build_commands(response, extra, adopted())
+                except ReplaceModelRequestForSteering:
+                    continue
 
     graph.builder.nodes["model"] = replace(
         node, runnable=RunnableCallable(model_node, amodel_node, trace=False),

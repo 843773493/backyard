@@ -336,7 +336,7 @@ describe("语义节点导航与虚拟列表", () => {
       getBoundingClientRect: () => ({height: 166}),
     } as unknown as HTMLElement;
     const before = older.getBoundingClientRect().top;
-    const restore = h.state().captureContextInsertion(row);
+    const restore = h.state().captureTranscriptLayout(row, "leading-context");
     expect(restore).toBeDefined();
     // 列表布局补齐 8px，虚线仅在气泡上方另占 16px。
     olderTop += 8;

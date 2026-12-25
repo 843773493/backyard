@@ -73,7 +73,7 @@ export function pendingSnapshotToConversations(
   if (!snapshot.thread_id) {
     throw new Error("主视图待处理快照缺少精确 thread 范围");
   }
-  const pendingRequests = snapshot.requests ?? [];
+  const pendingRequests = [...(snapshot.requests ?? []), ...(snapshot.recoverable_inputs ?? [])];
   if (pendingRequests.some((request) =>
     request.session_id !== snapshot.session_id || request.thread_id !== snapshot.thread_id
   )) {
@@ -136,12 +136,13 @@ export function pendingSnapshotToConversations(
       queueWithdrawable: request.withdrawable,
       queueEditable: request.editable,
       queueSteerable: request.steerable,
-      pendingPosition: request.position,
+      pendingPosition: request.steering_not_applied ? undefined : request.position,
       source: "pending",
     });
   }
-  if (conversations.length && snapshot.next_after_commit != null && snapshot.request_count != null) {
-    conversations[0].queuePage = { count: snapshot.request_count, nextAfterCommit: snapshot.next_after_commit };
+  const head = conversations.find(conversation => conversation.pendingPosition !== undefined);
+  if (head && snapshot.next_after_commit != null && snapshot.request_count != null) {
+    head.queuePage = { count: snapshot.request_count, nextAfterCommit: snapshot.next_after_commit };
   }
   return conversations;
 }
@@ -268,7 +269,7 @@ export function writePendingSnapshot(
       retainedConversationKeys.add(key);
     }
   }
-  const receivedOperations = new Set((snapshot.requests ?? []).map(request => request.operation_id));
+  const receivedOperations = new Set(incomingConversations.map(conversation => conversation.queueOperationId));
   for (const conversation of existingPending) {
     if (conversation.pendingSubmissionId && !conversation.jobId
       && !receivedOperations.has(conversation.pendingSubmissionId)) retainIfUnmatched(conversation);

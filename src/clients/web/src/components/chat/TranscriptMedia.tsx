@@ -91,14 +91,14 @@ export function TranscriptMedia({ kind = "image", source, name, title, onError, 
     return actions ? actions().then(items => [...mediaActions, ...items]) : mediaActions;
   });
   return <>
-    {kind === "image" ? <span className="transcript-media-image-frame"><img {...menu} src={source} alt={name} title={title} loading="lazy" onError={onError}
+    {kind === "image" ? <img {...menu} src={source} alt={name} title={title} loading="lazy" onError={onError}
       className="transcript-preview-image" role="button" tabIndex={0} aria-label={label}
       onClick={event => { event.preventDefault(); event.stopPropagation(); preview(); }}
       onKeyDown={event => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault(); event.stopPropagation(); preview();
         } else menu.onKeyDown?.(event);
-      }} /></span> : kind === "video" ? <video {...menu} ref={element => { player.current = element; }}
+      }} /> : kind === "video" ? <video {...menu} ref={element => { player.current = element; }}
       src={source} controls preload="metadata" aria-label={name} onError={onError} />
       : <audio {...menu} ref={element => { player.current = element; }}
         src={source} controls preload="none" aria-label={name} onError={onError} />}

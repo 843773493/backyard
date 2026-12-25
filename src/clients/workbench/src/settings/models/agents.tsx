@@ -269,7 +269,7 @@ export function AgentSettings(props: Props) {
           <details className="configuration-definition-details">
             <summary>{t('configuration.derivedTasks.title')}</summary>
             {taskModel([...namingPath, 'suggestion'], t('configuration.derivedTasks.namingSuggestion'), true)}
-            {taskModel([...namingPath, 'automatic'], t('configuration.derivedTasks.automaticNaming'))}
+            {taskModel([...namingPath, 'automatic'], t('configuration.derivedTasks.automaticNaming'), true)}
             {pickerField(t('configuration.naming.inputScope'), choose(t('configuration.naming.inputScope'), [
               { id: 'latest_user_message', label: t('configuration.naming.latest') },
               { id: 'recent_context', label: t('configuration.naming.recent') },

@@ -12,7 +12,11 @@ from langgraph.types import Command, StateSnapshot
 from app.agents.model_capability_routing import MODEL_FAILED_CUSTOM_EVENT
 from app.agents.providers.stream_normalization import message_chunk_has_semantic_delta
 from app.core.execution_pause import ExecutionPause, current_execution_pause
-from app.core.turn_execution_scope import CancellationSignal, ScopeCancelledError
+from app.core.turn_execution_scope import (
+    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
+    CancellationSignal,
+    ScopeCancelledError,
+)
 from app.services.orchestration.event_stream.contracts import (
     AgentEventSource,
     AgentEventStreamTimeoutError,
@@ -25,6 +29,7 @@ if TYPE_CHECKING:
 DEFAULT_INITIAL_EVENT_TIMEOUT_SECONDS = 180.0
 DEFAULT_MODEL_IDLE_TIMEOUT_SECONDS = 60.0
 DEFAULT_TOOL_DISPATCH_TIMEOUT_SECONDS = 30.0
+_MODEL_CALL_END_CUSTOM_EVENTS = (MODEL_FAILED_CUSTOM_EVENT, MODEL_CALL_ENDED_FOR_STEERING_EVENT)
 
 
 def _is_progress_event(event: dict[str, Any]) -> bool:
@@ -39,7 +44,7 @@ def _is_progress_event(event: dict[str, Any]) -> bool:
     ):
         return True
     return event_type in {"on_tool_start", "on_tool_end", "on_tool_error"} or (
-        event_type == "on_custom_event" and name == MODEL_FAILED_CUSTOM_EVENT
+        event_type == "on_custom_event" and name in _MODEL_CALL_END_CUSTOM_EVENTS
     )
 
 
@@ -62,7 +67,7 @@ def _is_model_end_event(event: dict[str, Any]) -> bool:
         event.get("event") == "on_chat_model_end"
         and isinstance(event.get("name"), str)
         and is_chat_model_run_name(event["name"])
-    ) or (event.get("event") == "on_custom_event" and event.get("name") == MODEL_FAILED_CUSTOM_EVENT)
+    ) or (event.get("event") == "on_custom_event" and event.get("name") in _MODEL_CALL_END_CUSTOM_EVENTS)
 
 
 def resolve_event_timeouts(

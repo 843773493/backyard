@@ -1,4 +1,4 @@
-> 本前置变更的队首补充、策略下拉及等待打断由后继变更退役。新引导复用统一 Thread 入参和独立待采用顺序。 [后继规范](../separate-thread-steering-from-message-queue/specs/session-fifo-message-delivery/spec.md)
+> 本前置变更的队首补充、策略下拉及等待打断由后继变更退役。新引导复用统一 Thread 入参和独立待采用顺序。 [后继规范](../../specs/session-fifo-message-delivery/spec.md)
 
 ## Why
 

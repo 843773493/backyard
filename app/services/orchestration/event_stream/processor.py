@@ -25,6 +25,7 @@ from app.core.model_delta_context import (
 )
 from app.core.session_interrupt_state import SessionInterruptState
 from app.core.turn_execution_scope import (
+    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
     CancellationSignal,
     ScopeCancelledError,
     TurnExecutionScope,
@@ -344,12 +345,12 @@ async def process_agent_event_stream(
                 and event_type.startswith("on_chat_model_")
                 and is_chat_model_run_name(name)
             )
-            is_model_failed_event = (
-                event_type == "on_custom_event" and name == MODEL_FAILED_CUSTOM_EVENT
-            )
+            is_model_failed_event = event_type == "on_custom_event" and name == MODEL_FAILED_CUSTOM_EVENT
+            is_model_steering_end = event_type == "on_custom_event" and name == MODEL_CALL_ENDED_FOR_STEERING_EVENT
             if (
                 is_model_event
                 or is_model_failed_event
+                or is_model_steering_end
                 or event_type in {"on_tool_start", "on_tool_end", "on_tool_error"}
             ):
                 validate_stream_event_identity(
@@ -363,12 +364,29 @@ async def process_agent_event_stream(
             if progress_reporter is not None:
                 if event_type == "on_chat_model_start" and is_model_event:
                     progress_reporter("model_request_started")
-                if is_model_event:
+                if is_model_event or is_model_steering_end:
                     progress_reporter("model")
                 elif is_model_failed_event:
                     progress_reporter("model_failed")
                 elif event_type in {"on_tool_start", "on_tool_end", "on_tool_error"}:
                     progress_reporter(f"tool:{name or 'unknown'}")
+
+            if is_model_steering_end:
+                if not isinstance(data, dict) or not isinstance(model_run_id := data.get("model_call_id"), str):
+                    raise TypeError("引导收尾事件缺少原 model_call_id")
+                boundary = execution_scope.model_response_boundary if execution_scope is not None else None
+                if boundary is None or boundary.model_call_id != model_run_id:
+                    raise RuntimeError("引导收尾缺少原模型响应边界")
+                if boundary.started and message_stream_runtime is not None:
+                    await message_stream_runtime.finalize_model_call_replaced_by_steering(model_run_id)
+                await close_model_scope(model_run_id)
+                latest_model_part_ids_in_order.clear()
+                latest_model_parts_by_id.clear()
+                collected_text_parts.clear()
+                latest_model_output_seen = latest_model_reasoning_seen = False
+                final_message_id = None
+                boundary.settled.set_result(None)
+                continue
 
             if is_model_failed_event:
                 if not isinstance(data, dict):

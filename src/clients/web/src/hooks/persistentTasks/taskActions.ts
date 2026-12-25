@@ -7,6 +7,7 @@ export const taskActionMessageKeys = {
   details: "tasks.action.details", history: "tasks.action.history", edit: "tasks.action.edit",
   pause: "tasks.action.pause", resume: "tasks.action.resume", check: "tasks.action.check", checkOnly: "tasks.action.checkOnly",
   terminate: "tasks.action.terminate", update: "tasks.action.update",
+  archive: "tasks.action.archive", keep_visible: "tasks.action.keepVisible",
 } as const;
 export type PersistentTaskAction = keyof typeof taskActionMessageKeys;
 export const taskActionLabels = Object.fromEntries(Object.entries(taskActionMessageKeys)
@@ -22,9 +23,15 @@ export interface PersistentTaskActionSource {
 export type DispatchPersistentTaskAction = (action: PersistentTaskAction, source: PersistentTaskActionSource,
   configuration?: api.PersistentTaskConfigurationDTO) => Promise<boolean>;
 
+export const isTerminalTask = (task: api.PersistentTaskDTO) => task.lifecycle === "terminated" || task.lifecycle === "complete";
+export const isSettledTask = (task: api.PersistentTaskDTO) => task.application_type === "persistent_task" && isTerminalTask(task) && !task.terminal_pending;
+export const inCurrentTaskList = (task: api.PersistentTaskDTO) => !isSettledTask(task) || Boolean(task.keep_visible);
+
 export function availableTaskActions(task: api.PersistentTaskDTO): PersistentTaskAction[] {
   const actions: PersistentTaskAction[] = ["details", "history"];
-  if (task.application_type !== "persistent_task" || !task.configuration || task.lifecycle === "terminated" || task.lifecycle === "complete") return actions;
+  if (task.application_type !== "persistent_task" || !task.configuration) return actions;
+  if (isSettledTask(task)) return [...actions, task.keep_visible ? "archive" : "keep_visible"];
+  if (isTerminalTask(task)) return actions;
   return [...actions, task.lifecycle === "active" ? "pause" : "resume", "edit",
     ...(task.lifecycle === "active" ? ["check" as const] : []), "checkOnly", "terminate"];
 }

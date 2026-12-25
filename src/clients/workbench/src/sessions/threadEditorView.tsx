@@ -116,9 +116,10 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
     if (workspaceKey !== requestKey || session.workspace_id !== owner.workspaceId || !session.thread_id) throw new Error(t('thread.host.newSessionOwnerMismatch'));
     await editors.openEditor(new ThreadInput({ ...owner, sessionId: session.session_id, threadId: session.thread_id, title: session.title }), threadOpenOptions(owner.gatewayConnectionId, { pinned: true, sourceGroup: groupId }));
   }, [owner, requestKey, editors, groupId]);
-  const requestNavigation = useRequestLogNavigation(0, requestKey, owner.sessionId, requestLogNavigation);
-  const traceLocation = useTraceNavigation(0, requestKey, owner.sessionId, owner.threadId, traceNavigation);
   const [outlinePreview, setOutlinePreview] = useState(false);
+  const requestViewVisible = active && !maximizingBrowser && !outlinePreview && !messageNavigation;
+  const requestNavigation = useRequestLogNavigation(0, requestKey, owner.sessionId, requestLogNavigation, requestViewVisible);
+  const traceLocation = useTraceNavigation(0, requestKey, owner.sessionId, owner.threadId, traceNavigation);
   const viewOverride = outlinePreview || messageNavigation ? 'default' : traceLocation ? 'events' : requestNavigation ? 'requests' : undefined;
   const readInitialAnchor = useCallback(() => {
     const position = readViewportPosition();
@@ -337,6 +338,7 @@ function ThreadConversation({ input, initialDisclosures, initialProcessAnchors, 
         agentStateLoadedAt={state.agentStateLoadedAt} agentStateLoading={state.agentStateLoading} agentStateError={state.agentStateError}
         receivedEvents={runtime.receivedEvents} activeTraceHistory={runtime.traceHistory}
         onLoadOlderTraceHistory={runtime.traces.loadOlder} onRetryTraceHistory={runtime.traces.refresh}
+        requestViewVisible={requestViewVisible}
         requestLogs={state.llmRequestLogs} requestLogsLoading={state.llmRequestLogsLoading}
         requestLogsError={state.llmRequestLogsError} requestLogsLoadedAt={state.llmRequestLogsLoadedAt}
         traceNavigation={traceLocation && { ...traceLocation, recordOnly: navigation?.kind === 'trace' && navigation.recordOnly }} onCloseTraceNavigation={onCloseNavigation}

@@ -152,12 +152,13 @@ async def test_state_publication_and_wakeup_survive_accepted_before_record_hard_
     case.control.arm_match("state-before-record", "task.action.accepted_before_record", {"task_id": task["task_id"]})
     run = await _check(case, task)
     barrier = await asyncio.to_thread(case.control.acknowledged_match, "state-before-record")
+    if mode == "queue":
+        # 本场景恢复已执行、未登记任务回执的投递。领取本身不能证明已封存。
+        await _job(case, barrier["details"]["job_id"])
     paused = await _control(case, task, "pause")
     changed = deepcopy(paused["configuration"])
     changed["context"]["content"] = "state-current-definition-must-not-replace-frozen-input"
     await _post_update(case, task, paused["revision"], changed)
-    if mode == "queue":
-        await _job(case, barrier["details"]["job_id"])
     await case.restart(hard=True, while_stopped=lambda: _release_match(case, "state-before-record"))
     actual = await _run(case, task, run)
     assert actual["delivery"]["item_id"] == barrier["details"]["item_id"]

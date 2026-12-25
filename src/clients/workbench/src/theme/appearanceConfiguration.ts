@@ -19,7 +19,7 @@ import { upgradeAppearanceSelection } from '../../../web/src/theme/migrations/v1
 import { ConfigurationTarget, type IConfigurationService } from '../../upstream/src/vs/platform/configuration/common/configuration.js';
 import { DEFAULT_APPEARANCE, readAppearanceSettings, surfaceRoles, ornamentRoles, themeSelectionKeys, localWallpaperKeys, localWallpaperSources, type AppearanceSettings } from '../../../web/src/theme/appearance.js';
 import { assetIdPattern, buttonSlots } from '../../../web/src/theme/buttonTextures.js';
-import { APPEARANCE_SETTING, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
+import { APPEARANCE_SETTING, MAX_BACKGROUND_BLUR, readAppearanceBackground } from '../../../web/src/theme/backgroundImage.js';
 
 const appearanceWrites = new Sequencer();
 
@@ -85,6 +85,8 @@ Registry.as<IConfigurationRegistry>(Extensions.Configuration).registerConfigurat
                 size: { type: 'string', description: t('appearance.sizeDescription') },
                 repeat: { type: 'string', enum: ['no-repeat', 'repeat', 'repeat-x', 'repeat-y', 'space', 'round'] },
                 overlay: { type: 'string', description: t('appearance.overlayDescription') },
+                blur: { type: 'integer', minimum: 0, maximum: MAX_BACKGROUND_BLUR, description: t('appearance.backgroundBlurDescription') },
+                readingBlur: { type: 'integer', minimum: 0, maximum: MAX_BACKGROUND_BLUR, description: t('appearance.readingBlurDescription') },
               },
             },
             surfaces: {

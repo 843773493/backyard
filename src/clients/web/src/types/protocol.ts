@@ -501,12 +501,13 @@ export type PendingRequest = Omit<
   created_at: string;
   updated_at: string;
 };
-export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "active_job_id" | "requests" | "thread_id" | "request_count" | "next_after_commit"> & {
+export type PendingRequestList = Omit<WorkspaceProtocol.PendingRequestListDTO, "active_job_id" | "requests" | "recoverable_inputs" | "thread_id" | "request_count" | "next_after_commit"> & {
   request_count?: number | null;
   next_after_commit?: number | null;
   active_job_id?: string | null;
   thread_id?: string | null;
   requests?: PendingRequest[];
+  recoverable_inputs?: PendingRequest[];
 };
 
 

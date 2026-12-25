@@ -25,7 +25,7 @@
 
 #### Scenario: Job retry keeps the TurnStream
 
-- **WHEN** 同一 execution 内发生模型校验重试、路由回退、steer 或按原 execution 继续恢复
+- **WHEN** 同一 execution 内发生模型校验重试、路由回退、正常工具接续或按原 execution 继续恢复
 - **THEN** 继续使用同一个 `turn_stream_id`；实际重新调用模型时使用新的 `model_call_id`，游标仍在原流内续接
 
 每个实际开始的对话 execution SHALL 沿既有实时入口发布活动身份、可信开始时间、过程事件与权威终态，并在快照保留同一绑定。查询和事件使用精确工作区目标及 SessionThread scope。前端始终以 `turn_id` 聚合任务并沿 canonical Item 保留此前已提交的过程。仅在原 execution 已结算且原 Turn 合法恢复为新 execution 后，新 execution 才取得自己的流与游标；迟到旧终态仅归旧 execution。计时从 Turn 的首次权威开始边界起算。所有触发类型共用既有 WebSocket。
@@ -229,7 +229,7 @@
 
 ### Requirement: [Runtime] AgentLoop receives ordered control messages separately from cancellation
 
-系统 MUST 为每个 Turn 提供类型化、按序、可幂等去重的 `AgentControlInbox`，用于接收 interrupt、steer、approval.result、resume 和资源操作结果等重复控制输入。`CancellationSignal` MUST 只表达一次性取消广播；`AgentControlInbox` MUST 不承载 provider raw chunk、AIMessageChunk 或消息流输出事件。所有 provider delta、工具结果、控制命令和取消信号 MUST 由同一个 AgentLoop 协调器按线性化顺序处理。控制命令的 accepted/consumed/rejected 状态属于控制 API/控制日志；只有 interrupt 的用户可见请求/拒绝事实投影为 `interrupt.requested`/`interrupt.rejected`。Inbox 本身 MUST NOT 作为恢复权威；可接受的控制意图必须先写入可恢复的 Turn 控制检查点/控制日志。
+系统 MUST 为每个活动 execution 提供类型化、按序、可幂等去重的 `AgentControlInbox`，用于接收 interrupt、approval.result、resume 和资源操作结果等重复控制输入。控制输入按精确 `execution_id` 投递，同一 Turn 合法恢复成新 execution 后使用新 inbox。`CancellationSignal` MUST 只表达一次性取消广播；`AgentControlInbox` MUST 不承载 provider raw chunk、AIMessageChunk 或消息流输出事件。所有 provider delta、工具结果、控制命令和取消信号 MUST 由同一个 AgentLoop 协调器按线性化顺序处理。控制命令的 accepted/consumed/rejected 状态属于控制 API/控制日志；只有 interrupt 的用户可见请求/拒绝事实投影为 `interrupt.requested`/`interrupt.rejected`。Inbox 本身 MUST NOT 作为恢复权威；可接受的控制意图必须先提交到其领域的原持久 owner。Thread 引导由 Thread 输入 owner 接收、观察和采用；它不进入执行控制 inbox。
 
 #### Scenario: Interrupt has one linearized cancellation path
 
@@ -238,7 +238,7 @@
 
 #### Scenario: Late controls cannot revive an interrupted stream
 
-- **WHEN** `interrupt.requested` 已提交或 stream 已进入 `interrupting`/terminal，随后到达 steer、resume、approval.result 或业务资源操作结果
+- **WHEN** `interrupt.requested` 已提交或 stream 已进入 `interrupting`/terminal，随后到达针对旧执行的 resume、approval.result 或业务资源操作结果
 - **THEN** 系统返回明确的控制拒绝或清理确认，不能产生新的模型/block/tool 事实，不能重新打开 stream，也不能重新启动已取消的 ToolCall
 
 #### Scenario: Approval is bound to a pending ToolCall
@@ -246,9 +246,9 @@
 - **WHEN** approval.result 到达 AgentLoop
 - **THEN** 只有仍在等待该 approval 的指定 ToolCall 可以消费它；Turn 取消、ToolCall 超时或后端恢复为未知状态后，迟到审批结果必须被拒绝，不得把未知副作用自动重放为成功
 
-#### Scenario: Steer and resume do not rewrite committed deltas
+#### Scenario: Resume does not rewrite committed deltas
 
-- **WHEN** AgentLoop 在允许控制输入的状态收到 steer 或 resume
+- **WHEN** AgentLoop 在允许控制输入的状态收到 resume
 - **THEN** 控制只影响后续模型输入、等待状态或恢复策略，不修改已经持久化的 block.delta，不覆盖已有 event_seq，也不把历史中间 ModelCall 改写成最终答案
 
 #### Scenario: Host shutdown retains an external cancellation reason
@@ -739,3 +739,13 @@ Web 客户端 MUST 以消息流事件更新展示镜像，但不得仅凭本地 
 #### Scenario: 原 owner 确认后续控制修正
 - **WHEN** 原 execution_lost 提交后，owner 按原规则提交 cancelled／interrupted 修正
 - **THEN** 旧快照保留原结果，当前投影显示已确认修正，不报同一提交内容冲突、不重写旧事件，不重复执行或首次完成通知，原 first-end 游标顺序不变
+
+### Requirement: Steer 的模型闭合必须在事件与快照中保持局部范围
+
+显式用户引导结束在途请求时，消息流 SHALL 只闭合该模型调用、打开的 block 和尚未执行的 tool call。闭合使用原 model call 身份。替换请求开始前先完成原调用的局部闭合；Turn 继续运行，后到旧帧不能写入替换调用。
+
+持久流沿既有 `model.failed` 记录 `outcome=interrupted`、`completion_reason=steer`，快照保留相同原因。该事件不会形成 Provider 失败、整轮错误或执行打断。
+
+#### Scenario: 引导后旧流仍有迟到回调
+- **WHEN** 原模型调用因用户引导闭合，随后接到旧调用的回调
+- **THEN** 旧回调不进入替换调用，消息流仍等待当前 Turn 的权威终态

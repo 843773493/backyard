@@ -17,20 +17,19 @@ import type { ObservedSubmission } from "../../state/messageSubmissions/projecti
 
 export interface SubmissionRecoveryView {
   rows: ReactNode[];
+  operationIds: ReadonlySet<string>;
   attention: boolean;
   feedback: ReactNode;
   rejection?: ThreadSystemNotice;
 }
 
-const IDLE_SUBMISSION_DELAY_MS = 500;
-
 /** 失败输入独立编辑，不覆盖用户后来写下的 Composer 草稿。 */
-export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, received, deferredSubmissionId,
+export default function MessageSubmissionRecovery({ owner, port, onAccepted, render, received, startingSubmissionId,
   selectionRevision, backendBlocked, requireWrite }: {
   owner: MessageSubmissionOwner | null; port: number; onAccepted: () => void;
   render?: (state: SubmissionRecoveryView) => ReactNode;
   received?: ReadonlyMap<string, ObservedSubmission>;
-  deferredSubmissionId?: string;
+  startingSubmissionId?: string;
   selectionRevision?: number;
   backendBlocked?: boolean;
   requireWrite?: () => void;
@@ -78,19 +77,10 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
         `operation_id=${record.request.operation_id}: ${errorMessage(error)}`));
     }
   }, [key, loaded, received, report]);
-  const outstanding = loaded?.key === key
-    ? loaded.records.filter(record => !received?.has(record.request.operation_id)) : [];
-  const deferred = deferredSubmissionId ? outstanding.find(record => record.request.operation_id === deferredSubmissionId
-    && record.state === "unconfirmed" && !record.error) : undefined;
-  const deadline = deferred ? Date.parse(deferred.createdAt) + IDLE_SUBMISSION_DELAY_MS : 0;
-  const [elapsedSubmissionId, setElapsedSubmissionId] = useState<string>();
-  const hidden = Boolean(deferred && elapsedSubmissionId !== deferredSubmissionId && Date.now() < deadline);
-  useEffect(() => {
-    if (!hidden) return;
-    const timer = setTimeout(() => setElapsedSubmissionId(deferredSubmissionId), Math.max(0, deadline - Date.now()));
-    return () => clearTimeout(timer);
-  }, [hidden, deferredSubmissionId, deadline]);
-  const records = hidden ? outstanding.filter(record => record !== deferred) : outstanding;
+  const records = loaded?.key === key ? loaded.records.filter(record => {
+    const id = record.request.operation_id;
+    return !received?.has(id) && (id !== startingSubmissionId || record.state !== "unconfirmed" || Boolean(record.error));
+  }) : [];
   const menuRecord = records.find(record => record.request.operation_id === menuId);
   useEffect(() => { if (backendBlocked) setMenuId(null); }, [backendBlocked]);
   useEffect(() => {
@@ -193,7 +183,7 @@ export default function MessageSubmissionRecovery({ owner, port, onAccepted, ren
     </AnchoredOverlay>
   );
   const rejected = records.findLast(record => record.state === "rejected" && !record.failureAcknowledged);
-  return render ? <>{render({ rows, attention, feedback,
+  return render ? <>{render({ rows, operationIds: new Set(records.map(record => record.request.operation_id)), attention, feedback,
     rejection: rejected ? { id: rejected.request.operation_id, kind: "submission", message: rejected.error ?? "", onDismiss: () => {
       setLoaded(current => current?.key === key ? { ...current, records: current.records.map(record =>
         record.request.operation_id === rejected.request.operation_id ? { ...record, failureAcknowledged: true } : record) } : current);

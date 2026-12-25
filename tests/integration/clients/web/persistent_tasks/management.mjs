@@ -170,31 +170,35 @@ try {
   await panel.getByText("更多操作", { exact: true }).click();
   await panel.getByRole("button", { name: "终止任务", exact: true }).click();
   await page.getByRole("dialog").getByRole("button", { name: "终止任务", exact: true }).click();
-  await panel.getByRole("button", { name: "终止任务", exact: true }).waitFor({ state: "visible" });
-  await expect(panel.getByRole("button", { name: "终止任务", exact: true })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "保留在当前列表", exact: true })).toBeVisible();
   await page.evaluate(() => globalThis.backyardWorkbenchLifecycle.prepareToClose());
   await page.reload({ waitUntil: "domcontentloaded" });
   // 不重新执行打开面板命令，验证原版存储恢复当前工作区的持久任务入口。
   panel = page.locator('.native-workspace-panel-content:not([hidden])').getByRole("region", { name: "工作区任务", exact: true });
   await expect(panel).toBeVisible();
+  await panel.getByRole("button", { name: "历史", exact: true }).click();
   await panel.getByRole("button", { name: /另一客户端修改的任务/ }).click();
   assert.match(await panel.innerText(), /已终止/);
+  await panel.getByRole("button", { name: "当前", exact: true }).click();
   await panel.getByRole("button", { name: /同一owner的编辑目标/ }).click();
   await panel.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   linked = await sessionTasks(page, fixture.owner, 0);
+  await linked.getByRole("button", { name: "历史", exact: true }).click();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).click();
   await linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true }).waitFor();
   // 切换会话重建原owner镜像；读取失败不能显示成“没有任务”。
   linked = await sessionTasks(page, fixture.otherOwner, 0);
-  await linked.getByText("当前会话暂无其他任务", { exact: true }).waitFor();
+  await linked.getByText("没有符合条件的当前任务", { exact: true }).waitFor();
   assert.equal(await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).count(), 0);
   linked = await sessionTasks(page, fixture.owner, 0);
+  await linked.getByRole("button", { name: "返回任务列表", exact: true }).click();
+  await linked.getByRole("button", { name: "历史", exact: true }).click();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).waitFor();
   await page.route(url => url.pathname === "/api/v1/persistent-tasks" && url.searchParams.get("session_id") === fixture.owner.sessionId,
     route => route.abort("failed"), { times: 1 });
   await linked.getByRole("button", { name: "刷新任务", exact: true }).click();
   await linked.getByRole("alert").waitFor();
-  assert.equal(await linked.getByText("当前会话暂无其他任务", { exact: true }).count(), 0);
+  assert.equal(await linked.getByText("没有符合条件的已结束任务", { exact: true }).count(), 0);
   await linked.getByRole("button", { name: "刷新任务", exact: true }).click();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).waitFor();
   await linked.getByRole("button", { name: "另一客户端修改的任务", exact: true }).click();
@@ -207,7 +211,7 @@ try {
   await right.getByRole("region", { name: "当前会话目标", exact: true }).getByText("同一owner的编辑目标", { exact: true }).waitFor();
   await expect(linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true })).toBeVisible();
   right = await sessionTasks(page, fixture.otherOwner, 1);
-  await right.getByText("当前会话暂无其他任务", { exact: true }).waitFor();
+  await right.getByText("没有符合条件的当前任务", { exact: true }).waitFor();
   await expect(right.getByRole("button", { name: "另一客户端修改的任务", exact: true })).toHaveCount(0);
   await expect(linked.getByRole("heading", { name: "另一客户端修改的任务", exact: true })).toBeVisible();
   const splitOwners = { primary: fixture.owner, other: fixture.otherOwner };

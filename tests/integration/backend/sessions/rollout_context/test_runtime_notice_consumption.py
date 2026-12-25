@@ -350,7 +350,7 @@ def test_next_user_extends_a_dispatched_prefix_in_the_same_epoch(
     abandoned, _ = case.internal("abandoned")
     unsent = case.prepare(abandoned, "prior-unsent", register_call=False)
     abandoned_item, = set(_wire_ids(unsent)) - set(_wire_ids(prior_seal))
-    case.saver._storage.assemblies.interrupt_unsent_context(unsent)
+    case.saver._storage.assemblies.close_unsent_assembly(unsent)
     earlier, reminder_owner = case.user("interrupted")
     submit_execution_interruption_reminder(
         checkpointer=case.saver, session_id=case.session, thread_id=case.thread,

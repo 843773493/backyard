@@ -56,7 +56,7 @@ def _assert_one_row(cursor, *, context: str) -> None:
 
 
 class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
-    def interrupt_unsent_context(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
+    def close_unsent_assembly(self, snapshot: ContextAssemblySnapshot, *, checkpoint_ns: str = "") -> None:
         """尚未登记实际模型调用的封存请求只结算 assembly，不伪造 Provider 事实。"""
         with self._storage.write_connection(snapshot.session_id, snapshot.thread_id, checkpoint_ns, history_prune=True) as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -69,7 +69,7 @@ class ContextAssemblySealMixin(ContextAssemblyManifestMixin):
                  snapshot.assembly_id, snapshot.model_call_id, snapshot.assembly_id),
             )
             if updated.rowcount != 1:
-                raise ValueError("未发送请求的 assembly 已改变或已登记模型调用，不能抢占准备结果")
+                raise ValueError("未发送请求的 assembly 已变化或已有模型调用，无法单独收尾")
             connection.commit()
 
     def seal_context_assembly(

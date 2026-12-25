@@ -273,21 +273,53 @@ function UpstreamExchangeCard({ log }: { log: LLMRequestLogRecord }) {
   );
 }
 
-const RequestLogCard = React.memo(function RequestLogCard({
-  log,
-  chronologicalIndex,
-  initiallyOpen = false,
-  onClose,
+export default function RequestLogCard({
+  title,
+  timestamp,
+  sizeBytes,
+  open,
+  onToggle,
+  buttonRef,
+  children,
 }: {
-  log: LLMRequestLogRecord;
-  chronologicalIndex?: number;
-  initiallyOpen?: boolean;
-  onClose?: () => void;
+  title: string;
+  timestamp: number;
+  sizeBytes?: number;
+  open: boolean;
+  onToggle: () => void;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+  children: React.ReactNode;
 }) {
-  const [open, setOpen] = useState(initiallyOpen);
+  const dateTime = new Date(timestamp).toISOString();
+  return (
+    <article className={`panel-card request-log-card${open ? " is-open" : ""}`}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="request-log-card-summary request-log-collapse-summary"
+        aria-expanded={open}
+        onClick={onToggle}
+      >
+        <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
+        <span className="panel-index">{title}</span>
+        <time dateTime={dateTime}>{formatDateTime(dateTime)}</time>
+        {sizeBytes !== undefined && (
+          <span className="request-log-card-size">{t("inspection.request.size", formatNumber(sizeBytes / 1024, {
+            minimumFractionDigits: 1, maximumFractionDigits: 1,
+          }))}</span>
+        )}
+      </button>
+      {open && children}
+    </article>
+  );
+}
+
+export const RequestLogBody = React.memo(function RequestLogBody({ log, showTimestamp = true }: {
+  log: LLMRequestLogRecord;
+  showTimestamp?: boolean;
+}) {
   const display = useMemo(() => buildRequestLogDisplay(log), [log]);
   const replay = useMemo(() => buildRequestReplayDisplay(log), [log]);
-  const timestamp = formatDateTime(new Date(log.timestamp).toISOString());
   const responseMessages: unknown[] = Array.isArray(log.response?.result) ? log.response.result : [];
   const usage = responseMessages.flatMap(message => isRecord(message) && isRecord(message.usage_metadata)
     ? [message.usage_metadata] : []).at(-1);
@@ -296,60 +328,41 @@ const RequestLogCard = React.memo(function RequestLogCard({
     typeof cached === "number" ? cached : null);
 
   return (
-    <article
-      className={`panel-card request-log-card${open ? " is-open" : ""}`}
-    >
-      <button
-        type="button"
-        className="request-log-card-summary request-log-collapse-summary"
-        aria-expanded={open}
-        onClick={() => { if (open && onClose) onClose(); else setOpen(!open); }}
-      >
-        <span className="request-log-card-heading">
-          <span className="panel-index">{chronologicalIndex === undefined ? log.file_name : t("inspection.request.ordinal", formatNumber(chronologicalIndex + 1))}</span>
-          <span className="panel-type">{display.model}</span>
-          {timestamp ? <span>{timestamp}</span> : null}
-        </span>
-        <span className="request-log-card-stats">
-          <span>{t(`inspection.request.phase.${display.phase}`)}</span>
-          <span>{t("inspection.request.messages", formatNumber(replay.messageCount))}</span>
-          <span>{t("inspection.request.promptSegments", formatNumber(replay.promptComponents.length))}</span>
-          <span>{t("inspection.request.tools", formatNumber(display.toolNames.length))}</span>
-          <span>{t("inspection.request.calls", formatNumber(display.calledToolNames.length))}</span>
-        </span>
-      </button>
+    <div className="request-log-card-body">
+      <div className="panel-meta">
+        <span className="panel-type">{display.model}</span>
+        {showTimestamp && <span>{formatDateTime(new Date(log.timestamp).toISOString())}</span>}
+      </div>
+      <div className="request-log-card-stats">
+        <span>{t(`inspection.request.phase.${display.phase}`)}</span>
+        <span>{t("inspection.request.messages", formatNumber(replay.messageCount))}</span>
+        <span>{t("inspection.request.promptSegments", formatNumber(replay.promptComponents.length))}</span>
+        <span>{t("inspection.request.tools", formatNumber(display.toolNames.length))}</span>
+        <span>{t("inspection.request.calls", formatNumber(display.calledToolNames.length))}</span>
+      </div>
+      <div className="panel-meta">
+        {log.job_id ? <span>job: {log.job_id}</span> : null}
+        <span>file: {log.file_name}</span>
+        <span>{t("inspection.request.responseMessages", formatNumber(display.responseMessageCount))}</span>
+        <span className="request-log-cache">{cache}</span>
+      </div>
 
-      {open ? (
-        <div className="request-log-card-body">
-          <div className="panel-meta">
-            {log.job_id ? <span>job: {log.job_id}</span> : null}
-            <span>file: {log.file_name}</span>
-            <span>{t("inspection.request.responseMessages", formatNumber(display.responseMessageCount))}</span>
-            <span className="request-log-cache">{cache}</span>
-          </div>
-
-          <div className="request-log-summary">
-            <div className="request-log-summary-label">{t("inspection.request.preview")}</div>
-            <div
-              aria-label={
-                display.responseText ? t("inspection.request.previewAria", display.responseText) : undefined
-              }
-            >
-              {display.responseText ||
-                (display.phase === "tool_call"
-                  ? t("inspection.request.toolCallEmpty")
-                  : t("inspection.request.intermediateEmpty"))}
-            </div>
-          </div>
-
-          <RequestCalledToolSummary toolNames={display.calledToolNames} />
-          <RequestReplayCard replay={replay} />
-          <UpstreamExchangeCard log={log} />
-          <LazyFullLogJson log={log} />
+      <div className="request-log-summary">
+        <div className="request-log-summary-label">{t("inspection.request.preview")}</div>
+        <div
+          aria-label={display.responseText ? t("inspection.request.previewAria", display.responseText) : undefined}
+        >
+          {display.responseText ||
+            (display.phase === "tool_call"
+              ? t("inspection.request.toolCallEmpty")
+              : t("inspection.request.intermediateEmpty"))}
         </div>
-      ) : null}
-    </article>
+      </div>
+
+      <RequestCalledToolSummary toolNames={display.calledToolNames} />
+      <RequestReplayCard replay={replay} />
+      <UpstreamExchangeCard log={log} />
+      <LazyFullLogJson log={log} />
+    </div>
   );
 });
-
-export default RequestLogCard;

@@ -2,32 +2,24 @@ import ListFeedback from '../../feedback/ListFeedback.js';
 import PanelFeedback from '../../feedback/PanelFeedback.js';
 import { failureSummary } from "../../../../../shared/core/failurePresentation";
 import { t, formatNumber } from "../../../../../shared/core/i18n/index.js";
-import React, { useMemo, useState, useLayoutEffect, useRef } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useLayoutEffect, useRef } from "react";
+import { REQUEST_LOG_PAGE_SIZE } from "../../../api/session/sessionMessages";
 import type { RequestLogNavigation } from "../../../hooks/runtime/useRequestLogNavigation";
 import { formatDateTime } from "../../../utils/format";
 import type { RequestLogKeyFlow } from "../../../state/requestLogDisplay/index";
 import type { LLMRequestLogSummaryDTO } from "../../../types/backend";
 import { useRequestLogDetail, useRequestLogChain } from "../../../hooks/runtime/useRequestLogLoader";
-import RequestLogCard from "./RequestLogCard";
+import RequestLogCard, { RequestLogBody } from "./RequestLogCard";
 
-const RequestLogKeyFlowSummary = React.memo(function RequestLogKeyFlowSummary({
+const HIDDEN_LOG_BUDGET_BYTES = 2 * 1024 * 1024;
+
+function RequestLogKeyFlowList({
   acceptedSkillLoads,
   customInvokerNames,
   customToolNames,
   customToolResults,
   finalText,
 }: RequestLogKeyFlow) {
-  const [open, setOpen] = useState(true);
-  if (
-    acceptedSkillLoads.length === 0 &&
-    customInvokerNames.length === 0 &&
-    customToolNames.length === 0 &&
-    customToolResults.length === 0 &&
-    !finalText
-  ) {
-    return null;
-  }
-
   const flowItems = [
     {
       label: t("inspection.request.skillLoads"),
@@ -60,35 +52,19 @@ const RequestLogKeyFlowSummary = React.memo(function RequestLogKeyFlowSummary({
   ];
 
   return (
-    <section
-      className={`panel-card request-log-key-flow${open ? " is-open" : ""}`}
-      aria-label={t("inspection.request.chain")}
-    >
-      <button
-        type="button"
-        className="request-log-collapse-summary"
-        aria-expanded={open}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <span className="request-log-summary-title">{t("inspection.request.chain")}</span>
-        <span className="panel-pill">{t("inspection.request.stages", formatNumber(flowItems.length))}</span>
-      </button>
-      {open ? (
-        <ol className="request-log-key-flow-list">
-          {flowItems.map((item, index) => (
-            <li key={item.label}>
-              <span className="request-log-flow-index">{formatNumber(index + 1)}</span>
-              <div>
-                <span>{item.label}</span>
-                <strong>{item.value}</strong>
-              </div>
-            </li>
-          ))}
-        </ol>
-      ) : null}
-    </section>
+    <ol className="request-log-key-flow-list">
+      {flowItems.map((item, index) => (
+        <li key={item.label}>
+          <span className="request-log-flow-index">{formatNumber(index + 1)}</span>
+          <div>
+            <span>{item.label}</span>
+            <strong>{item.value}</strong>
+          </div>
+        </li>
+      ))}
+    </ol>
   );
-});
+}
 
 export default function RequestLogPanel({
   apiPort, workspaceId,
@@ -127,7 +103,8 @@ export default function RequestLogPanel({
       <div className="panel-header">
         <div className="panel-title">{t("inspection.request.title")}</div>
         <div className="panel-header-meta">
-          {error && logs.length > 0 && <PanelFeedback message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} />}
+          {error && logs.length > 0 && <PanelFeedback message={t("inspection.request.loadFailed") + " · " + error}
+            retry={onLoadOlderRequestLogs ?? onRetryRequestLogs} retrying={loading} />}
           <span>{t("inspection.request.logs", formatNumber(logs.length))}</span>
           <span>{t("inspection.request.order")}</span>
           <span>{sessionId || t("inspection.request.noSession")}</span>
@@ -138,23 +115,8 @@ export default function RequestLogPanel({
 
       {error && !logs.length ? <ListFeedback kind="error" message={t("inspection.request.loadFailed") + " · " + error} retry={onRetryRequestLogs} retrying={loading} /> : null}
       {logs.length > 0 ? (
-        <div className="panel-list" key={scopeKey}>
-          <RequestLogChain key={loadedAt} logs={logs} apiPort={apiPort} workspaceId={workspaceId} active={active} />
-          {logs.map((log, index) => (
-            <RequestLogEntry
-              key={`${log.file_name}-${loadedAt}`}
-              summary={log} apiPort={apiPort} workspaceId={workspaceId} active={active}
-              chronologicalIndex={index}
-            />
-          ))}
-          {onLoadOlderRequestLogs && (
-            <div className="request-log-load-older">
-              <button type="button" className="bkyd-button" disabled={loading} onClick={onLoadOlderRequestLogs}>
-                {t("inspection.request.loadEarlier")}
-              </button>
-            </div>
-          )}
-        </div>
+        <RequestLogList key={scopeKey} logs={logs} apiPort={apiPort} workspaceId={workspaceId} active={active}
+          loading={loading} error={error} onLoadOlder={onLoadOlderRequestLogs} onRetry={onRetryRequestLogs} />
       ) : null}
 
       {!loading && !error && logs.length === 0 ? (
@@ -168,43 +130,106 @@ export default function RequestLogPanel({
 }
 
 
-function RequestLogEntry({ summary, apiPort, workspaceId, active, chronologicalIndex }: {
-  summary: LLMRequestLogSummaryDTO; apiPort: number; workspaceId: string | null;
-  active: boolean; chronologicalIndex: number;
+function RequestLogList({ logs, apiPort, workspaceId, active, loading, error, onLoadOlder, onRetry }: {
+  logs: LLMRequestLogSummaryDTO[]; apiPort: number; workspaceId: string | null; active: boolean;
+  loading: boolean; error: string | null; onLoadOlder?: () => void; onRetry: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const { log, error } = useRequestLogDetail(apiPort, workspaceId, summary.session_id, summary.file_name, open, active);
-  if (open && log) return <RequestLogCard log={log} chronologicalIndex={chronologicalIndex}
-    initiallyOpen onClose={() => setOpen(false)} />;
-  return <article className={`panel-card request-log-card${open ? " is-open" : ""}`}>
-    <button type="button" className="request-log-card-summary request-log-collapse-summary"
-      aria-expanded={open} onClick={() => setOpen(!open)}>
-      <span className="request-log-card-heading"><span className="panel-index">{t("inspection.request.ordinal", formatNumber(chronologicalIndex + 1))}</span>
-        <span>{formatDateTime(new Date(summary.recorded_at).toISOString())}</span></span>
-      <span>{t("inspection.request.expandSize", formatNumber(summary.size_bytes / 1024, { minimumFractionDigits: 1, maximumFractionDigits: 1 }))}</span>
-    </button>
-    {open && error ? <div className="bkyd-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
-      <button type="button" className="bkyd-error-action" onClick={() => setOpen(false)}>{t("inspection.request.closeRetry")}</button></div>
-      : open ? <div role="status">{t("inspection.request.loadingOne")}</div> : null}
-  </article>;
+  const [expanded, setExpanded] = useState<string[]>([]);
+  const [pageStart, setPageStart] = useState<number | null>(null);
+  const pageButton = useRef<HTMLButtonElement>(null);
+  const nextEntry = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    if (pageStart === null || loading) return;
+    if (!error && pageButton.current?.matches(":focus")) nextEntry.current?.focus();
+    setPageStart(null);
+  }, [error, loading, pageStart]);
+  useEffect(() => {
+    setExpanded((previous) => {
+      if (!previous.length) return previous;
+      const names = new Set(logs.map((log) => log.file_name));
+      const visible = previous.filter((name) => names.has(name));
+      return visible.length === previous.length ? previous : visible;
+    });
+  }, [logs]);
+  const setOpen = useCallback((name: string, next: boolean) => {
+    setExpanded((previous) => next ? [name, ...previous.filter((entry) => entry !== name)]
+      : previous.filter((entry) => entry !== name));
+  }, []);
+  const open = new Set(expanded);
+  const retained = new Set<string>();
+  if (!active && expanded.length) {
+    const sizes = new Map(logs.map((log) => [log.file_name, log.size_bytes]));
+    let remaining = HIDDEN_LOG_BUDGET_BYTES;
+    for (const name of expanded) {
+      const size = sizes.get(name);
+      if (size === undefined || size > remaining) continue;
+      retained.add(name);
+      remaining -= size;
+    }
+  }
+  const focusIndex = pageStart === null ? -1 : Math.min(pageStart, logs.length - 1);
+  return <div className="panel-list">
+    <RequestLogChain key={JSON.stringify(logs.slice(0, REQUEST_LOG_PAGE_SIZE).map((log) => log.file_name))}
+      logs={logs} apiPort={apiPort} workspaceId={workspaceId} active={active} />
+    {logs.map((log, index) => (
+      <RequestLogEntry key={log.file_name} summary={log} apiPort={apiPort} workspaceId={workspaceId}
+        active={active} retainWhileHidden={retained.has(log.file_name)} chronologicalIndex={index}
+        open={open.has(log.file_name)} setOpen={setOpen} buttonRef={index === focusIndex ? nextEntry : undefined} />
+    ))}
+    {(onLoadOlder || error || pageStart !== null) && <div className="request-log-load-older">
+      <button ref={pageButton} type="button" aria-disabled={loading}
+        onClick={() => {
+          if (loading || pageStart !== null) return;
+          setPageStart(onLoadOlder ? logs.length : 0);
+          (onLoadOlder ?? onRetry)();
+        }}>
+        {t(onLoadOlder || (pageStart ?? 0) > 0 ? "inspection.request.loadEarlier" : "listFeedback.retry")}
+      </button>
+    </div>}
+  </div>;
 }
+
+const RequestLogEntry = React.memo(function RequestLogEntry({ summary, apiPort, workspaceId, active, retainWhileHidden, chronologicalIndex, open, setOpen, buttonRef }: {
+  summary: LLMRequestLogSummaryDTO; apiPort: number; workspaceId: string | null;
+  active: boolean; retainWhileHidden: boolean; chronologicalIndex: number; open: boolean; setOpen: (name: string, open: boolean) => void;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+}) {
+  const { log, error } = useRequestLogDetail(apiPort, workspaceId, summary.session_id, summary.file_name, open, active, retainWhileHidden);
+  return <RequestLogCard title={t("inspection.request.ordinal", formatNumber(chronologicalIndex + 1))}
+    timestamp={summary.recorded_at} sizeBytes={summary.size_bytes} open={open} buttonRef={buttonRef}
+    onToggle={() => setOpen(summary.file_name, !open)}>
+    {log ? <RequestLogBody log={log} />
+      : error ? <div className="bkyd-error-notice" role="alert"><span className="failure-summary">{failureSummary(t("inspection.request.readFailed", error))}</span>
+      <button type="button" className="bkyd-error-action" onClick={() => setOpen(summary.file_name, false)}>{t("inspection.request.closeRetry")}</button></div>
+      : open && <div className="request-log-load-status" role="status">{t("inspection.request.loadingOne")}</div>}
+  </RequestLogCard>;
+});
 
 function RequestLogChain({ logs, apiPort, workspaceId, active }: {
   logs: LLMRequestLogSummaryDTO[]; apiPort: number; workspaceId: string | null; active: boolean;
 }) {
   const { count, loading, load, flow, error } = useRequestLogChain(logs, apiPort, workspaceId, active);
-  if (flow) return <RequestLogKeyFlowSummary {...flow} />;
-  return <section className="panel-card request-log-key-flow">
-    <button type="button" className="request-log-collapse-summary request-log-chain-action" disabled={loading} onClick={load}>
-      {loading ? t("inspection.request.loadingChain") : t("inspection.request.loadChain", formatNumber(count))}
+  const [open, setOpen] = useState(true);
+  const expanded = Boolean(flow && open);
+  return <section className={`panel-card request-log-key-flow${expanded ? " is-open" : ""}`}
+    aria-label={t("inspection.request.chain")}>
+    <button type="button" className="request-log-collapse-summary request-log-chain-action"
+      aria-expanded={expanded} aria-disabled={loading}
+      onClick={() => { if (flow) setOpen(!open); else if (!loading) load(); }}>
+      <span className={`codicon codicon-chevron-${expanded ? "down" : "right"}`} aria-hidden="true" />
+      <span>{flow ? t("inspection.request.chain") : t("inspection.request.loadChain", formatNumber(count))}</span>
     </button>
+    {loading && <div className="request-log-load-status" role="status">{t("inspection.request.loadingChain")}</div>}
     {error ? <div className="failure-summary bkyd-error-notice" role="alert">{failureSummary(t("inspection.request.chainFailed", error))}</div> : null}
+    {flow && open && <RequestLogKeyFlowList {...flow} />}
   </section>;
 }
 
 function LocatedRequestLog({ navigation, onClose }: { navigation: RequestLogNavigation; onClose?: () => void }) {
   const mark = useRef<HTMLElement>(null);
+  const [open, setOpen] = useState(true);
   const location = navigation.location;
+  const record = location?.record;
   useLayoutEffect(() => { mark.current?.scrollIntoView({ block: "center" }); }, [location]);
   const source = useMemo(() => {
     if (!location?.reference || navigation.recordOnly) return null;
@@ -221,7 +246,10 @@ function LocatedRequestLog({ navigation, onClose }: { navigation: RequestLogNavi
       : location ? <div className="panel-list">
         {source && <section aria-label={t("inspection.request.originalAria")}><p>{t("inspection.match.original", formatNumber(location.reference!.start_codepoint), formatNumber(location.reference!.end_codepoint))}</p>
           <pre>{source.hasBefore ? "…" : ""}{source.before}<mark ref={mark}>{source.match}</mark>{source.after}{source.hasAfter ? "…" : ""}</pre></section>}
-        <RequestLogCard key={location.record!.file_name} log={location.record!} initiallyOpen />
+        {record && <RequestLogCard title={record.file_name} timestamp={record.timestamp}
+          open={open} onToggle={() => setOpen(!open)}>
+          <RequestLogBody log={record} showTimestamp={false} />
+        </RequestLogCard>}
       </div> : <div className="empty-state" role="status">{t("inspection.request.locating")}</div>}
   </section>;
 }

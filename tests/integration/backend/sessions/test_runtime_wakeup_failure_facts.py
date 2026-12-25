@@ -100,9 +100,12 @@ async def test_wakeup_failure_retains_original_admission_and_recovers_once(
                 session_id, thread_id, wakeup.job_id, wakeup.execution_id, wakeup.admission_idempotency_key,
             )) and "dispatch_generation=1" in detail
             failure = detail
-            assert any(record.name == "app.core.failures" and record.exc_info is not None
-                       and record.exc_info[1] is raw_error for record in caplog.records)
-            assert all(location in caplog.text for location in native_locations)
+            assert any(
+                record.name == "app.core.failures"
+                and f"stage={stage}" in (diagnostic := record.getMessage())
+                and str(raw_error) in diagnostic
+                for record in caplog.records
+            )
             original_job = jobs._jobs.get(wakeup.job_id)
             if stage == "job-dispatch":
                 assert original_job is None
@@ -145,8 +148,9 @@ async def test_wakeup_failure_retains_original_admission_and_recovers_once(
     assert len(await jobs.list(session_id=session_id)) == 1
     assert case.sql(session_id, thread_id,
         "SELECT execution_id,job_id,admission_idempotency_key,admission_payload_hash FROM executions") == [admissions[0][:-1]]
+    # 普通唤醒把冻结正文作为执行根提交。runtime_notice 属于边界内采用。
     assert case.sql(session_id, thread_id,
-        "SELECT COUNT(*) FROM item_catalog WHERE semantic_kind='runtime_notice'") == [(1,)]
+        "SELECT execution_id FROM item_catalog WHERE semantic_kind='task_input'") == [(wakeup.execution_id,)]
     assert len(case.requests()) == 1
     trace = [event.type for event in case.container.trace_event_store.read_events(session_id) if event.job_id == wakeup.job_id]
     assert trace.count("job_created") == trace.count("job_started") == 1

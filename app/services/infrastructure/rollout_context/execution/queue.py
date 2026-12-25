@@ -380,7 +380,7 @@ class RolloutExecutionQueueMixin:
             ))
         if row[1] != cursor.commit_id or sha256_jcs(payload) != row[3]:
             raise RuntimeError(f"执行队列输入与准入游标/hash 不一致: job_id={job_id}")
-        queue_input = ExecutionQueueInput.from_dict(payload)
+        queue_input = ExecutionQueueInput.from_frozen_record(payload)
         self._validate_execution_queue_input(connection, admission, queue_input)
         if admission.job_id != job_id:
             raise RuntimeError("执行队列与 admission Job identity 不一致")
@@ -489,7 +489,7 @@ class RolloutExecutionQueueMixin:
     def _read_queue_snapshot(self, connection: sqlite3.Connection, session_id: str, thread_id: str,
                              checkpoint_ns: str, *, include_composer_payloads: bool = False) -> ExecutionQueueSnapshot:
         pause = self._read_queue_pause(connection, session_id, thread_id, checkpoint_ns)
-        entries = list(self._project_queue_rows(
+        entries = tuple(self._project_queue_rows(
             connection, session_id, thread_id, checkpoint_ns,
             connection.execute(
                 "SELECT job_id,result_batch IS NOT NULL,steering_commit_id IS NOT NULL,composer_source,"
@@ -500,9 +500,11 @@ class RolloutExecutionQueueMixin:
             ),
             pause=pause, include_composer_payloads=include_composer_payloads,
         ))
-        if include_composer_payloads and checkpoint_ns == "":
-            entries.extend(self._stopped_steering_rows(connection, session_id, thread_id))
-        return ExecutionQueueSnapshot(tuple(entries), self._read_queue_revision(connection), pause)
+        recoverable = (
+            tuple(self._recoverable_inputs(connection, session_id, thread_id))
+            if include_composer_payloads and checkpoint_ns == "" else ()
+        )
+        return ExecutionQueueSnapshot(entries, self._read_queue_revision(connection), pause, recoverable)
 
     def _project_queue_rows(
         self, connection: sqlite3.Connection, session_id: str, thread_id: str, checkpoint_ns: str,
@@ -531,13 +533,14 @@ class RolloutExecutionQueueMixin:
                     source_steerable=steerable,
                 )
 
-    def _stopped_steering_rows(
+    def _recoverable_inputs(
         self, connection: sqlite3.Connection, session_id: str, thread_id: str,
     ) -> Iterator[ComposerPendingRecord]:
         for row in connection.execute(
             "SELECT composer_operation_id,composer_message_id,composer_received_commit_id,"
             "queue_dispatch_policy,created_at,updated_at FROM execution_queue "
             "WHERE checkpoint_ns='' AND steering_stopped_by IS NOT NULL AND composer_source='user' "
+            "AND EXISTS(SELECT 1 FROM composer_input_payloads WHERE received_commit_id=composer_received_commit_id) "
             "ORDER BY steering_stopped_by DESC,steering_commit_id DESC LIMIT 32",
         ):
             yield ComposerPendingRecord(
@@ -568,13 +571,12 @@ class RolloutExecutionQueueMixin:
                 count = connection.execute(
                     "SELECT count(*) FROM execution_queue WHERE checkpoint_ns='' AND phase<>'terminal' AND dispatch_phase=1",
                 ).fetchone()[0]
-                entries = list(self._project_queue_rows(
+                entries = tuple(self._project_queue_rows(
                     connection, session_id, thread_id, "", rows[:limit], pause=pause, include_composer_payloads=True,
                 ))
-                if after_commit is None:
-                    entries.extend(self._stopped_steering_rows(connection, session_id, thread_id))
+                recoverable = tuple(self._recoverable_inputs(connection, session_id, thread_id)) if after_commit is None else ()
                 return ComposerQueuePage(
-                    ExecutionQueueSnapshot(tuple(entries), revision, pause), active[0] if active is not None else None,
+                    ExecutionQueueSnapshot(entries, revision, pause, recoverable), active[0] if active is not None else None,
                     count, rows[limit - 1][-1] if len(rows) > limit else None,
                 )
         except RolloutNotMaterializedError:

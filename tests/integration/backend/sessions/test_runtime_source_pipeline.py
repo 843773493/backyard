@@ -447,12 +447,12 @@ async def source_case(
         config = commentjson.loads(config_path.read_text(encoding="utf-8"))
         workspace_settings = config["settings"]["workspace"]
         agent = workspace_settings["agents"]["default"]
+        llm = workspace_settings["llm"]
+        llm["model_plans"]["naming"] = {"name": "命名", "primary": {"provider_id": "backup_1", "model_id": "default"}}
+        llm["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-naming-model"
         if naming is True:
-            naming = {purpose: {"enabled": True, "model_plan_id": "default"} for purpose in ("suggestion", "automatic")}
+            naming = {purpose: {"enabled": True} for purpose in ("suggestion", "automatic")}
         else:
-            llm = workspace_settings["llm"]
-            llm["model_plans"]["naming"] = {"name": "命名", "primary": {"provider_id": "backup_1", "model_id": "default"}}
-            llm["providers"]["backup_1"]["models"]["default"]["model"] = "e2e-naming-model"
             naming = {purpose: {"enabled": purpose == naming, "model_plan_id": "naming"}
                       for purpose in ("suggestion", "automatic")}
         agent["derived_tasks"] = {"session_naming": naming}
@@ -716,11 +716,11 @@ async def test_cold_continuation_replaces_retired_filesystem_rule_before_provide
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["sealed", "finalizing"])
-async def test_thread_steering_does_not_replace_sealed_model_request(
+async def test_thread_steering_replaces_sealed_request_until_response_is_accepted(
     source_case: RuntimeSourceCase, stage: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     case = source_case
-    session_id = await create_session(case.client, "引导保留已封存的请求")
+    session_id = await create_session(case.client, "引导替换待发送请求或在响应采用后开轮")
     thread_id = await case.container.session_service.resolve_main_thread(session_id)
     first, followup = await case.plan(session_id, [{"content": "原回复完整保留"}, {"content": "处理新引导"}])
     entered, release = asyncio.Event(), asyncio.Event()
@@ -762,7 +762,7 @@ async def test_thread_steering_does_not_replace_sealed_model_request(
             assert not (case.model.artifacts / (first + ".json")).exists()
         target = f"/api/v1/sessions/{session_id}/threads/{thread_id}"
         response = await case.client.post(f"{target}/messages", json={
-            "operation_id": "after-sealed", "message": {"content": "另一次准备才采用"},
+            "operation_id": "after-sealed", "message": {"content": "改按这条要求执行"},
             "run": {"delivery": "start_or_steer_turn"},
         })
         accepted = response.raise_for_status().json()["data"]
@@ -780,11 +780,16 @@ async def test_thread_steering_does_not_replace_sealed_model_request(
                 if receipt["job_id"] is not None:
                     break
                 await asyncio.sleep(0.05)
-        assert receipt["disposition"] == "opened" and receipt["turn_id"] != original["turn_id"]
+        if stage == "sealed":
+            assert receipt["disposition"] == "applied" and receipt["turn_id"] == original["turn_id"]
+            assert not (case.model.artifacts / (first + ".json")).exists()
+        else:
+            assert receipt["disposition"] == "opened" and receipt["turn_id"] != original["turn_id"]
+            assert "改按这条要求执行" not in _wire_text(case.request(first)["messages"])
         await _job(case, receipt["job_id"], "completed")
-        assert "另一次准备才采用" not in _wire_text(case.request(first)["messages"])
-        assert "另一次准备才采用" in _wire_text(case.request(followup)["messages"])
-        assert "原回复完整保留" in _wire_text(case.request(followup)["messages"])
+        replacement_wire = _wire_text(case.request(followup)["messages"])
+        assert "改按这条要求执行" in replacement_wire
+        assert ("原回复完整保留" in replacement_wire) == (stage == "finalizing")
         case.write_actual(f"thread-steering-preserves-{stage}", {"accepted": accepted, "receipt": receipt})
     finally:
         release.set()
@@ -871,14 +876,16 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
         return row[0] if row else None
 
     case.control.arm(fast_tool, "test.tool_result.committed")
+    case.control.arm(slow_tool, "agent.tool.before_invoke")
     case.control.arm(slow_tool, "canonical.tool_result.before_commit")
     if control_action == "pause":
         case.control.arm(following, "model.response_ready")
     accepted = await _send(case, session_id, "并发读取两次文件")
     try:
         await asyncio.to_thread(case.control.acknowledged, fast_tool, "test.tool_result.committed", 20)
-        await asyncio.to_thread(case.control.acknowledged, slow_tool, "canonical.tool_result.before_commit", 20)
         case.control.release(fast_tool, "test.tool_result.committed")
+        case.control.release(slow_tool, "agent.tool.before_invoke")
+        await asyncio.to_thread(case.control.acknowledged, slow_tool, "canonical.tool_result.before_commit", 20)
         params = {"session_id": session_id, "thread_id": thread_id}
         response = await case.client.get("/api/v1/jobs/control", params=params)
         assert response.status_code == 200, response.text
@@ -975,6 +982,7 @@ async def test_thread_steering_waits_for_entire_tool_batch(source_case: RuntimeS
         case.write_actual(f"execution-steer-batch-{control_action}", {"accepted": accepted, "receipt": final})
     finally:
         case.control.release(fast_tool, "test.tool_result.committed")
+        case.control.release(slow_tool, "agent.tool.before_invoke")
         case.control.release(slow_tool, "canonical.tool_result.before_commit")
         if control_action == "pause":
             case.control.release(following, "model.response_ready")
@@ -1018,18 +1026,23 @@ async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: Ru
     case = source_case
     created = (await case.client.post("/api/v1/sessions", json={})).raise_for_status().json()["data"]
     session, thread = created["session_id"], created["thread_id"]
-    automatic, chat = await case.plan(session, [{"content": "安排版本检查"}, {"content": "已记录。"}])
+    update = await case.client.put("/api/v1/agents/default/workspace-default-model-plan", json={"model_plan_id": "naming"})
+    assert update.is_success, update.text
+    automatic, chat = await case.plan(session, [{"content": "安排版本检查"}, {"content": "已记录。"}],
+                                      provider_ids=("backup_1", "primary"))
     await _composer_job(case, await _send(case, session, "请记录版本检查安排。"))
     catalog = case.container.session_catalog_service
     await _wait_until(lambda: catalog.operations.node_revision(session) > 1)
     named = (await case.client.get(f"/api/v1/sessions/{session}")).raise_for_status().json()["data"]
     assert named["title"] == "安排版本检查"
+    assert case.request(automatic)["model"] == "e2e-naming-model"
+    assert case.request(chat)["model"] == "e2e-stub-model"
     policy = (await case.client.get(f"/api/v1/sessions/{session}/name-suggestion")).raise_for_status().json()["data"]
     assert policy == {"enabled": True, "revision": catalog.operations.node_revision(session)}
 
     by_call = f"/api/v1/sessions/{session}/threads/{thread}/llm-request-logs/by-model-call"
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 200
-    suggestion, = await case.plan(session, [{"content": "版本检查记录"}])
+    suggestion, = await case.plan(session, [{"content": "版本检查记录"}], provider_ids=("backup_1",))
     request_body = {
         "operation_id": f"op_{uuid4().hex}", "expected_revision": catalog.operations.node_revision(session),
     }
@@ -1042,7 +1055,7 @@ async def test_automatic_name_and_suggestion_share_one_log_quota(source_case: Ru
     assert (await case.client.get(f"{by_call}/{automatic}")).status_code == 404
     assert (await case.client.get(f"{by_call}/{chat}")).status_code == 200
     over_limit = "中" * 15 + "a" * 11
-    long_suggestion, = await case.plan(session, [{"content": over_limit}])
+    long_suggestion, = await case.plan(session, [{"content": over_limit}], provider_ids=("backup_1",))
     rejected = await case.client.post(f"/api/v1/sessions/{session}/name-suggestion", json={
         "operation_id": f"op_{uuid4().hex}", "expected_revision": policy["revision"],
     })

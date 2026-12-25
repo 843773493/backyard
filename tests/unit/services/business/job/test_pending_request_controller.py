@@ -186,7 +186,7 @@ async def test_pending_reorder_and_remove_preserve_original_admissions(job_servi
 
 
 @pytest.mark.asyncio
-async def test_job_service_selects_interruptible_execution_by_exact_active_slot(
+async def test_job_service_reads_admission_from_exact_thread_active_slot(
     job_service_factory, monkeypatch, session_lifecycle_guard,
 ):
     service = _service(monkeypatch, session_lifecycle_guard=session_lifecycle_guard, job_service_factory=job_service_factory)
@@ -201,13 +201,13 @@ async def test_job_service_selects_interruptible_execution_by_exact_active_slot(
             message_created_at="2026-07-17T00:00:00+00:00", message_metadata=_MODEL_PLAN_METADATA,
         ))
     original, successor, neighbor = jobs
-    assert service.interruptible_execution(session_id, main).job_id == original.job_id
-    assert service.interruptible_execution(session_id, sibling).job_id == neighbor.job_id
-    assert service.interruptible_execution("other_session", main) is None
+    assert service.active_thread_execution_admission(session_id, main).job_id == original.job_id
+    assert service.active_thread_execution_admission(session_id, sibling).job_id == neighbor.job_id
+    assert service.active_thread_execution_admission("other_session", main) is None
 
     service._jobs[original.job_id].status = JobStatus.interrupt_pending
-    assert service.interruptible_execution(session_id, main) is None
-    assert service.interruptible_execution(session_id, sibling).job_id == neighbor.job_id
+    assert service.active_thread_execution_admission(session_id, main) is None
+    assert service.active_thread_execution_admission(session_id, sibling).job_id == neighbor.job_id
     assert service._jobs[successor.job_id].status == JobStatus.queued
 
 

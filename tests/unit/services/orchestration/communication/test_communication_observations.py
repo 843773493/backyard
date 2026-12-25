@@ -157,7 +157,7 @@ class _Saver:
             assert self.composer_receipt.operation_id == operation_id
         return self.composer_receipt
 
-    def historical_input_settlement(self, session_id, thread_id, *, execution_id, operation_id):
+    def read_legacy_execution_steering_settlement(self, session_id, thread_id, *, execution_id, operation_id):
         assert (session_id, thread_id, execution_id) == (TARGET_SESSION, TARGET_THREAD, "execution_original")
         return self.historical_receipt
 

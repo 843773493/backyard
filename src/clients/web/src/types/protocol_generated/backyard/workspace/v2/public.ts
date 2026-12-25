@@ -1753,7 +1753,11 @@ export interface PendingRequestListDTO {
   thread_id?: string | undefined;
   thread_revision?: number | undefined;
   request_count?: number | undefined;
-  next_after_commit?: number | undefined;
+  next_after_commit?:
+    | number
+    | undefined;
+  /** 停止后仍可取回的用户引导，只随首屏返回，不参与调度。 */
+  recoverable_inputs: PendingRequestDTO[];
 }
 
 export interface PendingRequestReorderRequest {
@@ -4673,6 +4677,8 @@ export interface PersistentTaskDTO {
   tokens_used: number;
   time_used_seconds: number;
   sync_version: number;
+  keep_visible?: boolean | undefined;
+  terminal_pending?: boolean | undefined;
 }
 
 export interface TaskDecisionDTO {
@@ -4772,6 +4778,7 @@ export interface PersistentTaskUpdateRequest {
 export interface PersistentTaskControlRequest {
   expected_revision: number;
   action: string;
+  expected_sync_version?: number | undefined;
 }
 
 export interface PersistentTaskCheckRequest {
@@ -4801,6 +4808,7 @@ export interface PersistentTaskListDTO {
     | undefined;
   /** 首次连接和事件缺口需补读历史；单纯 Goal 状态通知不使运行历史失效。 */
   history_invalidated?: boolean | undefined;
+  next_before?: string | undefined;
 }
 
 export interface PersistentTaskRunListDTO {
@@ -16629,6 +16637,7 @@ function createBasePendingRequestListDTO(): PendingRequestListDTO {
     thread_revision: undefined,
     request_count: undefined,
     next_after_commit: undefined,
+    recoverable_inputs: [],
   };
 }
 
@@ -16645,6 +16654,9 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
       thread_revision: isSet(object.thread_revision) ? globalThis.Number(object.thread_revision) : undefined,
       request_count: isSet(object.request_count) ? globalThis.Number(object.request_count) : undefined,
       next_after_commit: isSet(object.next_after_commit) ? globalThis.Number(object.next_after_commit) : undefined,
+      recoverable_inputs: globalThis.Array.isArray(object?.recoverable_inputs)
+        ? object.recoverable_inputs.map((e: any) => PendingRequestDTO.fromJSON(e))
+        : [],
     };
   },
 
@@ -16674,6 +16686,9 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     if (message.next_after_commit !== undefined) {
       obj.next_after_commit = Math.round(message.next_after_commit);
     }
+    if (message.recoverable_inputs?.length) {
+      obj.recoverable_inputs = message.recoverable_inputs.map((e) => PendingRequestDTO.toJSON(e));
+    }
     return obj;
   },
 
@@ -16690,6 +16705,7 @@ export const PendingRequestListDTO: MessageFns<PendingRequestListDTO> = {
     message.thread_revision = object.thread_revision ?? undefined;
     message.request_count = object.request_count ?? undefined;
     message.next_after_commit = object.next_after_commit ?? undefined;
+    message.recoverable_inputs = object.recoverable_inputs?.map((e) => PendingRequestDTO.fromPartial(e)) || [];
     return message;
   },
 };
@@ -34614,6 +34630,8 @@ function createBasePersistentTaskDTO(): PersistentTaskDTO {
     tokens_used: 0,
     time_used_seconds: 0,
     sync_version: 0,
+    keep_visible: undefined,
+    terminal_pending: undefined,
   };
 }
 
@@ -34640,6 +34658,8 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
       tokens_used: isSet(object.tokens_used) ? globalThis.Number(object.tokens_used) : 0,
       time_used_seconds: isSet(object.time_used_seconds) ? globalThis.Number(object.time_used_seconds) : 0,
       sync_version: isSet(object.sync_version) ? globalThis.Number(object.sync_version) : 0,
+      keep_visible: isSet(object.keep_visible) ? globalThis.Boolean(object.keep_visible) : undefined,
+      terminal_pending: isSet(object.terminal_pending) ? globalThis.Boolean(object.terminal_pending) : undefined,
     };
   },
 
@@ -34699,6 +34719,12 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
     if (message.sync_version !== 0) {
       obj.sync_version = Math.round(message.sync_version);
     }
+    if (message.keep_visible !== undefined) {
+      obj.keep_visible = message.keep_visible;
+    }
+    if (message.terminal_pending !== undefined) {
+      obj.terminal_pending = message.terminal_pending;
+    }
     return obj;
   },
 
@@ -34729,6 +34755,8 @@ export const PersistentTaskDTO: MessageFns<PersistentTaskDTO> = {
     message.tokens_used = object.tokens_used ?? 0;
     message.time_used_seconds = object.time_used_seconds ?? 0;
     message.sync_version = object.sync_version ?? 0;
+    message.keep_visible = object.keep_visible ?? undefined;
+    message.terminal_pending = object.terminal_pending ?? undefined;
     return message;
   },
 };
@@ -35362,7 +35390,7 @@ export const PersistentTaskUpdateRequest: MessageFns<PersistentTaskUpdateRequest
 };
 
 function createBasePersistentTaskControlRequest(): PersistentTaskControlRequest {
-  return { expected_revision: 0, action: "" };
+  return { expected_revision: 0, action: "", expected_sync_version: undefined };
 }
 
 export const PersistentTaskControlRequest: MessageFns<PersistentTaskControlRequest> = {
@@ -35370,6 +35398,9 @@ export const PersistentTaskControlRequest: MessageFns<PersistentTaskControlReque
     return {
       expected_revision: isSet(object.expected_revision) ? globalThis.Number(object.expected_revision) : 0,
       action: isSet(object.action) ? globalThis.String(object.action) : "",
+      expected_sync_version: isSet(object.expected_sync_version)
+        ? globalThis.Number(object.expected_sync_version)
+        : undefined,
     };
   },
 
@@ -35381,6 +35412,9 @@ export const PersistentTaskControlRequest: MessageFns<PersistentTaskControlReque
     if (message.action !== "") {
       obj.action = message.action;
     }
+    if (message.expected_sync_version !== undefined) {
+      obj.expected_sync_version = Math.round(message.expected_sync_version);
+    }
     return obj;
   },
 
@@ -35391,6 +35425,7 @@ export const PersistentTaskControlRequest: MessageFns<PersistentTaskControlReque
     const message = createBasePersistentTaskControlRequest();
     message.expected_revision = object.expected_revision ?? 0;
     message.action = object.action ?? "";
+    message.expected_sync_version = object.expected_sync_version ?? undefined;
     return message;
   },
 };
@@ -35512,7 +35547,14 @@ export const TaskRuntimeStatusDTO: MessageFns<TaskRuntimeStatusDTO> = {
 };
 
 function createBasePersistentTaskListDTO(): PersistentTaskListDTO {
-  return { items: [], runtime: undefined, active_runs: [], session_goal: undefined, history_invalidated: undefined };
+  return {
+    items: [],
+    runtime: undefined,
+    active_runs: [],
+    session_goal: undefined,
+    history_invalidated: undefined,
+    next_before: undefined,
+  };
 }
 
 export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
@@ -35527,6 +35569,7 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
       history_invalidated: isSet(object.history_invalidated)
         ? globalThis.Boolean(object.history_invalidated)
         : undefined,
+      next_before: isSet(object.next_before) ? globalThis.String(object.next_before) : undefined,
     };
   },
 
@@ -35547,6 +35590,9 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
     if (message.history_invalidated !== undefined) {
       obj.history_invalidated = message.history_invalidated;
     }
+    if (message.next_before !== undefined) {
+      obj.next_before = message.next_before;
+    }
     return obj;
   },
 
@@ -35564,6 +35610,7 @@ export const PersistentTaskListDTO: MessageFns<PersistentTaskListDTO> = {
       ? SessionGoalSnapshotDTO.fromPartial(object.session_goal)
       : undefined;
     message.history_invalidated = object.history_invalidated ?? undefined;
+    message.next_before = object.next_before ?? undefined;
     return message;
   },
 };

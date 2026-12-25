@@ -291,24 +291,15 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   width: fit-content;
 }
 
-.chat-output-content:has(> .transcript-media-image-frame) {
-  inline-size: min(100%, 440px);
-}
-
-.transcript-media-image-frame {
-  display: block;
-  position: relative;
-  inline-size: min(100%, 440px);
-  block-size: clamp(120px, 35vh, 280px);
-  min-inline-size: 0;
+.chat-output-content:has(> .transcript-preview-image) {
+  min-block-size: 1lh;
 }
 
 .transcript-preview-image {
-  position: absolute;
-  inset: 0;
   display: block;
-  inline-size: 100%;
-  block-size: 100%;
+  max-inline-size: min(100%, 440px);
+  max-block-size: min(45vh, 280px);
+  block-size: auto;
   object-fit: contain;
   cursor: zoom-in;
 }
@@ -323,7 +314,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   max-inline-size: 100%;
 }
 
-.chat-read-images-strip:not([hidden]) {
+.chat-read-images-strip {
   display: flex;
   gap: 8px;
   box-sizing: border-box;
@@ -346,14 +337,11 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   border-radius: 6px;
 }
 
-.chat-read-image .transcript-media-image-frame {
-  display: contents;
-}
-
 .chat-read-image .transcript-preview-image {
-  position: static;
   inline-size: auto;
   block-size: calc(var(--chat-read-image-height) - 2px);
+  max-inline-size: none;
+  max-block-size: none;
   border-radius: inherit;
 }
 
@@ -374,7 +362,7 @@ button.chat-context-heading:is(:hover, :focus-visible) {
   outline-offset: 2px;
 }
 
-.chat-output-content :is(img, video, audio) {
+.chat-output-content :is(img:not(.transcript-preview-image), video, audio) {
   display: block;
   max-width: 100%;
 }

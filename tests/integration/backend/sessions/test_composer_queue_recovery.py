@@ -19,6 +19,7 @@ from tests.support.api_helpers import create_session
 from tests.support.communication.cases import (
     CommunicationCase,
     _completed,
+    _tool,
 )
 from tests.support.communication.cases import (
     communication_case as communication_case,  # noqa: PLC0414
@@ -410,9 +411,11 @@ async def test_converted_queue_input_recovers_after_lost_response(communication_
 
     root, queue, thread = await target(session)
     unrelated, other_queue, other_thread = await target(other_session)
-    active, = await case.plan(session, [{"content": "在原执行中等待"}], thread_id=thread)
+    active, = await case.plan(session, [_tool("read_file", {"path": "README.md"}, "hold-conversion")], thread_id=thread)
     replay = case.replay.control
-    replay.arm(active, "model.response_ready")
+    tool = f"{active}:tool-call:hold-conversion"
+    phase = "canonical.tool_result.before_commit"
+    replay.arm(tool, phase)
 
     async def submit(owner: str, operation: str) -> dict[str, object]:
         return (await case.client.post(f"{owner}/messages", json={
@@ -421,7 +424,7 @@ async def test_converted_queue_input_recovers_after_lost_response(communication_
 
     try:
         await submit(root, "active")
-        await asyncio.to_thread(replay.acknowledged, active, "model.response_ready", 25)
+        await asyncio.to_thread(replay.acknowledged, tool, phase, 25)
         control = f"/api/v1/jobs/control?session_id={other_session}&thread_id={other_thread}"
         (await case.client.post(control, json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status()
         foreign = await submit(unrelated, "unrelated-pending")
@@ -436,6 +439,9 @@ async def test_converted_queue_input_recovers_after_lost_response(communication_
         assert (await case.client.get(queue)).raise_for_status().json()["data"] == current
         converted = await case.client.post(route, json=action)
         converted.raise_for_status()
+        # 工具结果仍在提交边界，暂停阻止重启时领取尚未采用的输入。
+        target_control = f"/api/v1/jobs/control?session_id={session}&thread_id={thread}"
+        (await case.client.post(target_control, json={"action": "pause", "operation_id": uuid4().hex})).raise_for_status()
         # 请求端只知道操作身份，重启后先查原输入再沿原动作重试。
         await case.hard_restart()
         receipt = (await case.client.get(f"{root}/message-submissions/to-convert")).raise_for_status().json()["data"]["accepted"]
@@ -452,21 +458,21 @@ async def test_converted_queue_input_recovers_after_lost_response(communication_
         case.record("converted-queue-input-cold", {"before": original, "after": receipt, "foreign": other,
                                                  "request_id": converted.headers["X-Request-ID"], "provider_receives": provider_receives})
     finally:
-        replay.release(active, "model.response_ready")
+        replay.release(tool, phase)
 
 
-async def test_steering_keeps_inflight_request_and_bypasses_ordinary_queue(communication_case: CommunicationCase) -> None:
+@pytest.mark.parametrize("phase", ["model.response_ready", "model.response_frame/1"])
+async def test_steering_replaces_inflight_request_and_bypasses_ordinary_queue(
+    communication_case: CommunicationCase, phase: str,
+) -> None:
     case = communication_case
-    session = await create_session(case.client, "引导不抢占在途请求")
+    session = await create_session(case.client, "引导替换在途请求")
     root = f"/api/v1/sessions/{session}"
     thread = (await case.client.get(f"{root}/main-thread")).raise_for_status().json()["data"]["thread_id"]
     target = f"{root}/threads/{thread}"
     queue = f"{root}/pending-requests?thread_id={thread}"
     first, followup, next_turn = await case.plan(session, [
-        {"content": "", "tool_calls": [
-            {"index": 0, "id": "steering-glob", "type": "function",
-             "function": {"name": "glob", "arguments": '{"path":".","pattern":"*"}'}},
-        ]},
+        {"content": "原流输出不得进入替换请求"},
         {"content": "引导在同一轮采用"}, {"content": "普通消息另开一轮"},
     ])
     replay = case.replay.control
@@ -481,13 +487,13 @@ async def test_steering_keeps_inflight_request_and_bypasses_ordinary_queue(commu
         response = await case.client.get(f"{target}/message-submissions/{operation}")
         return response.raise_for_status().json()["data"]["accepted"]
 
-    replay.arm(first, "model.response_ready")
+    replay.arm(first, phase)
     replay.arm(followup, "model.response_ready")
     replay.arm(next_turn, "model.response_ready")
     try:
         running = await submit("A")
-        await asyncio.to_thread(replay.acknowledged, first, "model.response_ready", 25)
-        normal = await submit("B")
+        await asyncio.to_thread(replay.acknowledged, first, phase, 25)
+        assert (await submit("B"))["disposition"] == "queued"
         will_steer = await submit("C")
         snapshot = (await case.client.get(queue)).raise_for_status().json()["data"]
         action = {"operation_id": "steer-C", "expected_thread_revision": snapshot["thread_revision"]}
@@ -496,40 +502,33 @@ async def test_steering_keeps_inflight_request_and_bypasses_ordinary_queue(commu
         response = await case.client.post(route, json=action)
         transfer_ms = (perf_counter() - started) * 1000
         transferred = response.raise_for_status().json()["data"]
-        assert (transferred["operation_id"], transferred["message_id"], transferred["disposition"]) == (
-            "C", will_steer["message_id"], "pending_steering",
-        )
+        assert (transferred["operation_id"], transferred["message_id"]) == ("C", will_steer["message_id"])
+        assert transferred["disposition"] in {"pending_steering", "applied"}
         assert transferred["delivery"] == "start_or_steer_turn"
-        assert await receipt("C") == transferred
-        assert (await case.client.post(route, json=action)).raise_for_status().json()["data"] == transferred
-        draft = await submit("D", "start_or_steer_turn")
-        assert draft["disposition"] == "pending_steering"
-        observed = (await case.client.get(queue)).raise_for_status().json()["data"]["requests"]
-        assert {row["message_id"]: row["pending_steering"] for row in observed} == {
-            normal["message_id"]: False, transferred["message_id"]: True, draft["message_id"]: True,
-        }
-        assert not (case.replay.artifacts / f"{followup}.json").exists()
-        replay.release(first, "model.response_ready")
+        # 原流始终关在屏障前。下一请求抵达证明引导没有等待原流结束。
         await asyncio.to_thread(replay.acknowledged, followup, "model.response_ready", 25)
         wire = case.request(followup)["messages"]
-        assert [msg["content"] for msg in wire if msg["role"] == "user" and msg["content"] in {"A", "B", "C", "D"}] == [
-            "A", "C", "D",
-        ]
-        assert any(msg["role"] == "tool" for msg in wire)
-        for operation in ("C", "D"):
-            applied = await receipt(operation)
-            assert applied["delivery"] == "start_or_steer_turn"
-            assert (applied["disposition"], applied["job_id"], applied["execution_id"], applied["turn_id"]) == (
-                "applied", running["job_id"], running["execution_id"], running["turn_id"],
-            )
+        assert [msg["content"] for msg in wire if msg["role"] == "user"][-2:] == ["A", "C"]
+        assert "原流输出不得进入替换请求" not in str(wire)
+        stream = (await case.client.get(
+            f"{root}/turns/{running['turn_id']}/message-stream/snapshot", params={"thread_id": thread},
+        )).raise_for_status().json()["data"]
+        original_call = next(call for call in stream["model_calls"] if call["model_call_id"] == first)
+        assert (original_call["outcome"], original_call["completion_reason"]) == ("interrupted", "steer")
+        assert stream["stream_status"] == "open" and stream.get("failure") is None
+        applied = await receipt("C")
+        assert (applied["disposition"], applied["job_id"], applied["execution_id"], applied["turn_id"]) == (
+            "applied", running["job_id"], running["execution_id"], running["turn_id"],
+        )
+        repeated = (await case.client.post(route, json=action)).raise_for_status().json()["data"]
+        assert repeated["assembly_id"] == applied["assembly_id"]
         assert (await receipt("B"))["disposition"] == "queued"
         replay.release(followup, "model.response_ready")
         await _completed(case.client, running["job_id"])
-        for operation in ("C", "D"):
-            complete = await receipt(operation)
-            assert complete["model_call_id"] == followup
-            assert complete["model_dispatch_state"] == "completed"
-            assert complete["execution_outcome"] == "completed"
+        complete = await receipt("C")
+        assert complete["model_call_id"] == followup
+        assert complete["model_dispatch_state"] == "completed"
+        assert complete["execution_outcome"] == "completed"
         await asyncio.to_thread(replay.acknowledged, next_turn, "model.response_ready", 25)
         opened = await receipt("B")
         assert opened["disposition"] == "opened" and opened["turn_id"] != running["turn_id"]
@@ -537,11 +536,14 @@ async def test_steering_keeps_inflight_request_and_bypasses_ordinary_queue(commu
         assert case.request(next_turn)["messages"][-1]["content"] == "B"
         replay.release(next_turn, "model.response_ready")
         await _completed(case.client, opened["job_id"])
+        assert [event["operation_id"] for event in replay.events if event["phase"] == "model.request_received"] == [
+            first, followup, next_turn,
+        ]
         case.record("thread-steering-boundary", {
             "transfer_ms": transfer_ms, "request_id": response.headers["X-Request-ID"],
-            "running": running, "transferred": transferred, "draft": draft, "normal": opened,
+            "running": running, "transferred": transferred, "applied": applied, "normal": opened,
         })
     finally:
-        replay.release(first, "model.response_ready")
+        replay.release(first, phase)
         replay.release(followup, "model.response_ready")
         replay.release(next_turn, "model.response_ready")

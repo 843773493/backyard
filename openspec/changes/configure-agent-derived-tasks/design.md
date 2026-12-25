@@ -21,7 +21,7 @@ Job 和持久任务先一起结算立即续跑，再由 Job 发布 Thread 收敛
 {
   "session_naming": {
     "suggestion": { "enabled": true },
-    "automatic": { "enabled": true, "model_plan_id": "title_fast" },
+    "automatic": { "enabled": true },
     "input_scope": "latest_user_message"
   },
   "context_compaction": {
@@ -39,7 +39,7 @@ Job 和持久任务先一起结算立即续跑，再由 Job 发布 Thread 收敛
 | 用途 | 新建 Agent 的默认行为 | 模型选择 |
 | --- | --- | --- |
 | 改名弹窗生成建议 | 关闭 | 未指定时跟随所属 Agent 的有效默认方案。可选独立 `suggestion.model_plan_id`。 |
-| 后台命名 | 关闭 | 开启必须显式指定 `automatic.model_plan_id`，可以选当前默认所引用的实际方案。 |
+| 后台命名 | 关闭 | 未指定时跟随所属 Agent 的有效默认方案。可选独立 `automatic.model_plan_id`。 |
 | 普通容量／手动摘要 | 沿既有容量与手动开关 | 界面动作使用 Thread 当前方案。执行中的预算、工具与阻断摘要使用执行首次冻结的 Thread 方案。 |
 | 静默摘要 | 关闭 | 开启必须显式指定 `idle.model_plan_id`，两种触发均用该方案的首选模型。 |
 | Composer 预测 | 关闭 | 缺省跟随有效 Agent 默认，可选 `model_plan_id`。只消费该有效方案的首选模型。 |

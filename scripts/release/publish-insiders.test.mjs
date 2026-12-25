@@ -5,7 +5,7 @@ import { copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promi
 import path from "node:path";
 import { buildComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packComponentNpmPackage, packLocalRuntimeNpmPackages } from "../../packaging/runtime/component-npm.mjs";
-import { COMPONENT_PROTOCOL, componentChannelObject, GITHUB_UPDATE_REPOSITORY, manifestObject, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { COMPONENT_PROTOCOL, componentChannelObject, GITHUB_PRODUCT_REPOSITORY, GITHUB_UPDATE_REPOSITORY, manifestObject, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
 import { createWorktree } from "../launch/worktree/lifecycle.mjs";
 import { git, repositoryContext } from "../launch/worktree/repository.mjs";
@@ -99,7 +99,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
   if (process.platform !== "win32") {
     await mkdir(bin);
     await writeFile(path.join(bin, "gh"), `#!/usr/bin/env bun
-      import { writeFile } from "node:fs/promises";
+      import { appendFile } from "node:fs/promises";
       import { basename } from "node:path";
       const args = process.argv.slice(2);
       if (args[0] === "api") {
@@ -109,8 +109,8 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
         const assets = args.filter(arg => arg.startsWith("/"));
         const files = Object.fromEntries(await Promise.all(assets.map(async file => [basename(file),
           new Bun.CryptoHasher("sha256").update(await Bun.file(file).arrayBuffer()).digest("hex")])));
-        await writeFile(${JSON.stringify(githubReceipt)}, JSON.stringify({ args: args.filter(arg => !assets.includes(arg)), files }));
-        console.log("https://github.com/example/backyard/releases/tag/v${version}-insiders");
+        await appendFile(${JSON.stringify(githubReceipt)}, JSON.stringify({ args: args.filter(arg => !assets.includes(arg)), files }) + "\\n");
+        console.log("https://github.com/" + args[args.indexOf("--repo") + 1] + "/releases/tag/v${version}-insiders");
       }
     `, { mode: 0o755 });
   }
@@ -165,7 +165,7 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
     expect(published.stderr).not.toContain("失败");
     expect(published.status).toBe(0);
     expect(JSON.parse(published.stdout).githubRelease).toBe(`https://github.com/example/backyard/releases/tag/v${version}-insiders`);
-    const { args: githubArgs, files } = JSON.parse(await readFile(githubReceipt, "utf8"));
+    const [{ args: githubArgs, files }] = (await readFile(githubReceipt, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(githubArgs.slice(0, 8)).toEqual(["release", "create", `v${version}-insiders`, "--repo", "example/backyard",
       "--verify-tag", "--prerelease", "--latest=false"]);
     expect(files).toEqual(Object.fromEntries(await Promise.all([
@@ -175,10 +175,14 @@ test("Insiders 本地签发可重试，显式授权时可将相同产物发布�
     ].map(async ({ object, name }) => [name, sha256(await readFile(path.join(destination, object)))]))));
     const split = run("--signing-key", signingKey, "--linux", linux, "--publish-github", GITHUB_UPDATE_REPOSITORY);
     expect(split.status).toBe(0);
-    const splitRelease = JSON.parse(await readFile(githubReceipt, "utf8"));
+    const [, splitRelease, productRelease] = (await readFile(githubReceipt, "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(splitRelease.args.slice(0, 7)).toEqual(["release", "create", `v${version}-insiders`, "--repo", GITHUB_UPDATE_REPOSITORY,
       "--prerelease", "--latest=false"]);
-    expect(splitRelease.files).toEqual(Object.fromEntries(result.desktop.github_assets.map(({ name }) => [name, files[name]])));
+    expect(splitRelease.files).toEqual(Object.fromEntries([...result.desktop.github_assets.map(({ name }) => name),
+      installerName + ".sha256"].map(name => [name, files[name]])));
+    expect(productRelease.args.slice(0, 8)).toEqual(["release", "create", `v${version}-insiders`, "--repo", GITHUB_PRODUCT_REPOSITORY,
+      "--verify-tag", "--prerelease", "--latest=false"]);
+    expect(productRelease.files).toEqual({ [installerName]: files[installerName] });
   }
   const windowsIndex = componentChannelObject(desktopTarget, edition.id);
   const regular = readComponentChannel(await readFile(path.join(destination, windowsIndex)), {

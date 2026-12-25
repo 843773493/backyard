@@ -31,6 +31,9 @@ try {
   const contexts = await Promise.all([0, 1].map(index => browser.newContext(transcript
     ? { viewport: { width: 1400, height: 990 } }
     : { hasTouch: index === 1 && process.env.BACKYARD_STEERING_SCENARIO === 'steering' })));
+  if (process.env.BACKYARD_STEERING_SCENARIO === 'recoverable-steering') {
+    await contexts[1].addInitScript(() => localStorage.setItem('vscode.nls.locale', 'en'));
+  }
   const pages = await Promise.all(contexts.map(context => context.newPage()));
   const controlEvents = [], goalEvents = [];
   const pendingEvents = [];
@@ -143,6 +146,13 @@ try {
   };
   const waitFrame = operation_id => testControl({ action: 'acknowledged', ...phase(operation_id) });
   const releaseFrame = operation_id => testControl({ action: 'release', ...phase(operation_id) });
+  const holdToolResult = async (call, tool) => {
+    const barrier = { operation_id: call + ':tool-call:' + tool, phase: 'canonical.tool_result.before_commit' };
+    const release = () => testControl({ action: 'release', ...barrier });
+    await testControl({ action: 'arm', ...barrier });
+    run.addCleanup('release-' + barrier.operation_id, release);
+    return { wait: () => testControl({ action: 'acknowledged', ...barrier }), release };
+  };
   const uri = `backyard://${result.owner.gateway_id}/workspace/${result.owner.workspace_id}/resources/session/${session.session_id}/threads/${thread}`;
   const section = target => target.locator(`section.backyard-thread[data-session-id="${session.session_id}"][data-thread-id="${thread}"]`);
   const composer = target => section(target).locator('[data-testid="composer-input"]');
@@ -214,9 +224,7 @@ try {
       { label: 'after-steering', reasoning: '已收到引导，只总结 README 中的启动步骤。', text: '先安装依赖，再启动开发服务。' },
       { label: 'boundary-root', text: '验证时先确认服务健康，再打开工作台。' },
     ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
-    const barrier = { operation_id: first + ':tool-call:read-doc', phase: 'canonical.tool_result.before_commit' };
-    await testControl({ action: 'arm', ...barrier });
-    run.addCleanup('release-transcript-batch', () => testControl({ action: 'release', ...barrier }));
+    const batch = await holdToolResult(first, 'read-doc');
     await hold(followup);
     const send = async (text, key) => {
       await composer(page).fill(text);
@@ -231,11 +239,11 @@ try {
     const atBoundary = '下一步，请说明怎样验证服务已启动。';
     result.phase = 'transcript-active-batch';
     const root = await send(original, 'Enter');
-    await testControl({ action: 'acknowledged', ...barrier });
+    await batch.wait();
     const queued = await send(inTurn, 'Control+Enter');
     expect(queued).toMatchObject({ delivery: 'start_or_steer_turn', disposition: 'pending_steering', turn_id: null });
     await expect(turnFor(page, root)).not.toContainText(inTurn);
-    await testControl({ action: 'release', ...barrier });
+    await batch.release();
     await waitFrame(followup);
     const applied = (await api(operationPath(queued))).accepted;
     expect(applied).toMatchObject({ disposition: 'applied', turn_id: root.turn_id, execution_id: root.execution_id });
@@ -258,9 +266,9 @@ try {
     const inputIndex = wire.findIndex(message => message.role === 'user' && JSON.stringify(message.content).includes(inTurn));
     expect(wire.slice(0, inputIndex).filter(message => message.role === 'tool').map(message => message.tool_call_id).sort())
       .toEqual(['read-config', 'read-doc']);
-    const boundary = await send(atBoundary, 'Control+Enter');
-    expect(boundary).toMatchObject({ disposition: 'pending_steering', turn_id: null });
     await releaseFrame(followup);
+    await expect.poll(async () => (await api(control)).state, { timeout: 30_000 }).toBe('idle');
+    const boundary = await send(atBoundary, 'Control+Enter');
     result.phase = 'transcript-new-turn';
     await expect.poll(async () => (await api(operationPath(boundary))).accepted.disposition).toBe('opened');
     const opened = (await api(operationPath(boundary))).accepted;
@@ -317,6 +325,126 @@ try {
     await steerBubble(page, supplementItem).scrollIntoViewIfNeeded();
     await expect(steerBubble(page, supplementItem)).toBeInViewport();
     await page.screenshot({ path: artifact('transcript-expanded-light-narrow.png') });
+  } else if (process.env.BACKYARD_STEERING_SCENARIO === 'recoverable-steering') {
+    result.phase = 'steering-stop-and-recover';
+    const text = '只总结 README 里的启动步骤。';
+    const discardText = '不用继续查看其他配置。';
+    const [first, next] = await planChatCalls(session.session_id, thread, [
+      { label: 'tool-before-stop', calls: [{ id: 'read-doc', name: 'read_file', arguments: { path: 'README.md' } }] },
+      { label: 'recovered-input', text: '已收到重新发送的消息。' },
+    ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
+    const batch = await holdToolResult(first, 'read-doc');
+    const send = (content, delivery) => api(`${threadRoot}/messages`, {
+      operation_id: crypto.randomUUID(), message: { content }, run: { delivery },
+    });
+    await send('先读取项目说明。', 'after_execution');
+    await batch.wait();
+    const recover = await send(text, 'start_or_steer_turn');
+    const discard = await send(discardText, 'start_or_steer_turn');
+    expect([recover.disposition, discard.disposition]).toEqual(['pending_steering', 'pending_steering']);
+    const active = await api(control);
+    const stopping = api(control, { action: 'interrupt', operation_id: crypto.randomUUID().replaceAll('-', '') });
+    try {
+      await expect.poll(async () => (await api(`/api/v1/jobs/${active.job_id}`)).status).toBe('cancelling');
+    } finally {
+      await batch.release();
+      await stopping;
+    }
+    await expect.poll(async () => (await api(operationPath(recover))).accepted.disposition).toBe('not_applied');
+    const stopped = await queuedSnapshot();
+    expect(stopped.requests).toEqual([]);
+    expect(stopped.recoverable_inputs.map(item => item.operation_id)).toEqual([discard.operation_id, recover.operation_id]);
+    const trigger = target => section(target).locator('[data-status-section="queue"]');
+    const panel = target => section(target).locator('[data-status-panel="queue"]');
+    const list = target => panel(target).getByRole('list');
+    const row = (target, message) => list(target).getByRole('listitem').filter({ hasText: message });
+    const status = (target, message) => row(target, message).locator('.chat-pending-state-label');
+    const queueName = target => target === page ? '队列' : 'Queue';
+    const notUsed = target => target === page ? '未生效' : 'Not used';
+    for (const target of pages) {
+      await expect(trigger(target)).toHaveAccessibleName(queueName(target));
+      await trigger(target).click();
+      await expect(list(target).getByRole('listitem')).toHaveCount(2);
+      await expect(status(target, text)).toHaveText(notUsed(target));
+      await expect(status(target, discardText)).toHaveText(notUsed(target));
+    }
+    await page.screenshot({ path: artifact('recoverable-steering-only.png') });
+    await expect.poll(async () => (await api(control)).state).toBe('idle');
+    await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll('-', '') });
+    const queued = [
+      await send('列出本地开发所需的依赖。', 'after_execution'),
+      await send('再说明如何运行测试。', 'after_execution'),
+    ];
+    expect(queued.map(item => item.disposition)).toEqual(['queued', 'queued']);
+    for (const target of pages) {
+      await expect(trigger(target)).toHaveAccessibleName(`${queueName(target)} 2`);
+      await expect(list(target)).toHaveCount(1);
+      const queuedStatus = target === page ? '已排队' : 'Queued';
+      await expect(list(target).locator(':scope > [role="listitem"] .chat-pending-state-label'))
+        .toHaveText([queuedStatus, queuedStatus, notUsed(target), notUsed(target)]);
+      await expect(panel(target).getByRole('heading')).toHaveCount(0);
+    }
+    await page.evaluate(() => {
+      const url = new URL(location.href);
+      url.searchParams.set('theme-contrast-probe', 'recoverable-steering');
+      history.replaceState(history.state, '', url);
+    });
+    for (const [name, scheme, theme] of [['Dark Modern', 'vs-dark', 'dark'], ['Light Modern', 'vs', 'light']]) {
+      await selectTheme(name, scheme);
+      await expect(status(page, text)).toBeVisible();
+      await writeFile(artifact(`recoverable-steering-contrast-${scheme}.log`), execFileSync('bun', [
+        'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`,
+        '--selector', '.backyard-react-surface >> [data-status-panel="queue"], [data-status-section="queue"]',
+      ], { timeout: 25_000, encoding: 'utf8' }));
+      await page.screenshot({ path: artifact(`recoverable-steering-${theme}.png`) });
+    }
+    await page.setViewportSize({ width: 650, height: 900 });
+    await expect(status(page, text)).toBeVisible();
+    await page.screenshot({ path: artifact('recoverable-steering-light-narrow.png') });
+    await pages[1].setViewportSize({ width: 650, height: 900 });
+    await expect(status(pages[1], text)).toBeVisible();
+    await pages[1].screenshot({ path: artifact('recoverable-steering-en-narrow.png') });
+    const recoverAction = row(page, text).getByRole('button', { name: '取回', exact: true });
+    const moreAction = row(page, discardText).getByRole('button', { name: '更多操作', exact: true });
+    await expect(recoverAction).toHaveText('');
+    await expect(moreAction).toHaveText('');
+    for (const [action, hint] of [
+      [status(page, text), '打断时，模型还没收到引导。'],
+      [moreAction, '更多操作'],
+      [recoverAction, '取回后可重新引导。'],
+    ]) {
+      await action.hover();
+      await expect(page.getByRole('tooltip').filter({ hasText: hint })).toBeVisible();
+    }
+    await page.screenshot({ path: artifact('recoverable-steering-hover.png') });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    const messageIds = queued.map(item => item.message_id);
+    const withdrawn = await api(`${threadRoot}/pending-requests/withdraw`, { message_ids: messageIds });
+    expect(withdrawn.outcomes).toEqual(Object.fromEntries(messageIds.map(id => [id, 'withdrawn'])));
+    await api(control, { action: 'resume', expected_execution_id: null });
+    for (const target of pages) await expect(trigger(target)).toHaveAccessibleName(queueName(target));
+    await moreAction.click();
+    const discardAction = page.getByRole('menuitem', { name: '丢弃', exact: true });
+    await expect(discardAction).toBeVisible();
+    await page.screenshot({ path: artifact('recoverable-steering-menu.png') });
+    await discardAction.click();
+    await expect(row(pages[1], discardText)).toHaveCount(0);
+    await expect(row(pages[1], text)).toBeVisible();
+    await recoverAction.click();
+    await expect(composer(page)).toHaveValue(text);
+    await expect(trigger(pages[1])).toHaveCount(0);
+    await expect(composer(pages[1])).toHaveValue('');
+    const submitted = page.waitForResponse(messageResponse);
+    await composer(page).press('Control+Enter');
+    const resent = (await (await submitted).json()).data;
+    expect(resent.delivery).toBe('start_or_steer_turn');
+    expect(resent.operation_id).not.toBe(recover.operation_id);
+    await expect(section(pages[1])).toContainText('已收到重新发送的消息。');
+    expect((await modelRequest(next)).messages.at(-1).content).toContain(text);
+    for (const original of [recover, discard]) {
+      expect((await api(operationPath(original))).accepted.disposition).toBe('not_applied');
+    }
+    result.recoverableSteering = { stopped, resent };
   } else if (['thread-pause', 'thread-interrupt'].includes(process.env.BACKYARD_STEERING_SCENARIO)) {
     const interrupt = process.env.BACKYARD_STEERING_SCENARIO === 'thread-interrupt';
     result.phase = 'thread-control-across-executions';
@@ -681,16 +809,18 @@ try {
     expect(warmMs).toBeLessThanOrEqual(2000);
   } else if (process.env.BACKYARD_STEERING_SCENARIO === 'mixed-queue') {
     result.phase = 'mixed-queue';
-    const [active, user] = await planChatCalls(session.session_id, thread, [
-      { label: 'held', text: '当前模型请求完成。' },
+    const [active, final, user] = await planChatCalls(session.session_id, thread, [
+      { label: 'held', calls: [{ id: 'hold-queue', name: 'read_file', arguments: { path: 'README.md' } }] },
+      { label: 'finished', text: '当前模型请求完成。' },
       { label: 'user-next', text: '处理排队用户输入。' },
     ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
-    for (const call of [active, user]) await hold(call);
+    const activeTool = await holdToolResult(active, 'hold-queue');
+    await hold(user);
     const submit = content => api(`${threadRoot}/messages`, {
       operation_id: crypto.randomUUID(), message: { content }, run: { delivery: 'after_execution' },
     });
     const opened = await submit('暂时保留这一轮的执行槽');
-    await waitFrame(active);
+    await activeTool.wait();
     const tasks = '/api/v1/persistent-tasks';
     const taskText = '只在状态栏预览的排队任务';
     const task = await api(tasks, {
@@ -813,8 +943,9 @@ try {
     for (const messageId of expectedOrder)
       await expect(section(pages[1]).locator(`.chat-pending-composer-item[data-message-id="${messageId}"]`)).toHaveCount(0);
     await contexts[1].close();
-    await releaseFrame(active);
+    await activeTool.release();
     await waitFrame(user);
+    expect((await modelRequest(final)).messages.some(message => message.role === 'tool')).toBe(true);
     expect((await modelRequest(user)).messages.at(-1).content).toBe(arrival);
     await releaseFrame(user);
     await expect(trigger(page)).toHaveCount(0);
@@ -837,11 +968,13 @@ try {
     const completing = new Promise(resolve => { reachedCompletion = resolve; });
     const finishUpload = new Promise(resolve => { releaseUpload = resolve; });
     run.addCleanup('release-attachment-upload', () => releaseUpload());
-    await page.route(/\/workspace\/files\/transfers\/op_[^/]+\/complete$/, async route => {
+    const uploadURL = /\/workspace\/files\/transfers\/op_[^/]+\/complete$/;
+    const failFirstUpload = async route => {
       reachedCompletion();
       await finishUpload;
       await route.abort();
-    }, { times: 1 });
+    };
+    await page.route(uploadURL, failFirstUpload);
     const authoritativeText = '上传期间先入队的普通消息';
     const attachmentText = '等待上传的本机消息';
     await section(page).locator('input.composer-file-input').setInputFiles({
@@ -860,6 +993,11 @@ try {
     expect(operationId).toMatch(/^op_/);
     expect((await queuedSnapshot()).requests).toEqual([]);
     await expect(section(pages[1]).getByText(attachmentText, { exact: true })).toHaveCount(0);
+    const localQueue = section(page).locator('[data-status-section="queue"]');
+    const queueStatus = section(page).locator('.thread-status');
+    await expect(localQueue).toHaveAttribute('aria-label', '队列 1');
+    await expect(localRow).toContainText('等待附件上传');
+    await queueStatus.screenshot({ path: artifact('queue-attachment.png') });
 
     const plainResponse = page.waitForResponse(messageResponse);
     await composer(page).fill(authoritativeText);
@@ -867,7 +1005,10 @@ try {
     expect((await (await plainResponse).json()).data.disposition).toBe('queued');
     await expect(section(page).locator('.chat-pending-composer-item')).toHaveCount(2);
     await expect(section(page).locator('.chat-pending-composer-item').first()).toContainText(authoritativeText);
+    await expect(localQueue).toHaveAttribute('aria-label', '队列 2');
+    await queueStatus.screenshot({ path: artifact('queue-with-attachment.png') });
     const otherQueue = section(pages[1]).locator('[data-status-section="queue"]');
+    await expect(otherQueue).toHaveAttribute('aria-label', '队列 1');
     await expect(otherQueue).toHaveAttribute('aria-expanded', 'false');
     await otherQueue.click();
     await expect(section(pages[1]).locator('.chat-pending-composer-item')).toHaveCount(1);
@@ -876,12 +1017,87 @@ try {
       await expect(localRow).toBeVisible();
       await writeFile(artifact(`waiting-attachments-contrast-${theme}.log`), execFileSync('bun', [
         'run', 'check:theme-contrast', '--', page.url(), '--cdp', `http://127.0.0.1:${cdpPort}`, '--selector',
-        '.backyard-react-surface >> .chat-pending-composer-item',
+        '.backyard-react-surface >> .thread-status',
       ], { timeout: 30_000, encoding: 'utf8' }));
     }
+    const messageURL = new RegExp(`${threadRoot}/messages$`);
+    const unconfirmedText = '提交结果待确认的本机消息';
+    const overtakingText = '后发但先入队的普通消息';
+    const earlierRequest = Promise.withResolvers();
+    run.addCleanup('放行暂缓送达的普通消息', () => earlierRequest.resolve());
+    const delayEarlier = async route => {
+      if (route.request().postDataJSON().message.content === unconfirmedText) await earlierRequest.promise;
+      await route.continue();
+    };
+    await page.route(messageURL, delayEarlier);
+    await composer(page).fill(unconfirmedText);
+    await composer(page).press('Enter');
+    const unconfirmedRow = section(page).getByRole('listitem').filter({ hasText: unconfirmedText });
+    await expect(unconfirmedRow).toBeVisible();
+    await expect(localQueue).toHaveAttribute('aria-label', '队列 3');
+    const queueList = queueStatus.locator('[data-status-panel="queue"] [role="list"]');
+    const rows = queueList.getByRole('listitem');
+    const dragHandles = queueList.locator('button[draggable="true"]');
+    const boundary = queueList.locator('[data-message-id] + .composer-submission-row');
+    await expect(rows).toHaveText([/上传期间先入队/, /等待上传的本机/, /提交结果待确认/]);
+    await expect(boundary).toContainText(attachmentText);
+    await expect(boundary).toHaveCSS('box-shadow', /0px 2px 0px 0px/);
+    await expect(dragHandles).toHaveCount(0);
+    await expect(otherQueue).toHaveAttribute('aria-label', '队列 1');
+    await queueStatus.screenshot({ path: artifact('queue-all-states.png') });
     await page.setViewportSize({ width: 650, height: 850 });
     await page.screenshot({ path: artifact('waiting-attachments-light-narrow.png') });
-    const messageURL = new RegExp(`${threadRoot}/messages$`);
+
+    const overtakingResponse = page.waitForResponse(messageResponse);
+    await composer(page).fill(overtakingText);
+    await composer(page).press('Enter');
+    const overtaking = (await (await overtakingResponse).json()).data;
+    expect(overtaking.disposition).toBe('queued');
+    expect((await queuedSnapshot()).requests.map(item => item.content)).toEqual([authoritativeText, overtakingText]);
+    await expect(rows).toHaveText([/上传期间先入队/, /后发但先入队/, /等待上传的本机/, /提交结果待确认/]);
+    await expect(dragHandles).toHaveCount(2);
+    const unconfirmedId = await unconfirmedRow.getAttribute('data-operation-id');
+    await queueList.evaluate((list, id) => {
+      const row = list.querySelector(`[data-operation-id="${id}"]`);
+      const status = list.closest('.thread-status');
+      const trigger = status.querySelector('[data-status-section="queue"]');
+      const heights = row => [status.offsetHeight, trigger.offsetHeight, row.offsetHeight];
+      const before = heights(row);
+      globalThis.queueHandoff = new Promise(resolve => {
+        const observer = new MutationObserver(() => {
+          const accepted = list.querySelector(`[data-operation-id="${id}"][data-message-id]`);
+          if (!accepted) return;
+          observer.disconnect();
+          const movements = accepted.getAnimations().flatMap(animation => animation.effect.getKeyframes().map(frame => frame.transform));
+          resolve({ before, after: heights(accepted), movements });
+        });
+        observer.observe(list, { childList: true, subtree: true });
+      });
+    }, unconfirmedId);
+    const earlierResponse = page.waitForResponse(messageResponse);
+    earlierRequest.resolve();
+    const earlier = (await (await earlierResponse).json()).data;
+    expect(earlier.disposition).toBe('queued');
+    await expect(rows).toHaveText([/上传期间先入队/, /后发但先入队/, /提交结果待确认/, /等待上传的本机/]);
+    const handoff = await page.evaluate(() => globalThis.queueHandoff);
+    expect(handoff.after).toEqual(handoff.before);
+    expect(handoff.movements).toEqual([`translateY(${handoff.before[2]}px)`, 'translateY(0px)']);
+    await expect(dragHandles).toHaveCount(3);
+    await expect(boundary).toContainText(attachmentText);
+    await page.unroute(messageURL, delayEarlier);
+    const earlierRow = queueList.locator(`[data-message-id="${earlier.message_id}"]`);
+    await earlierRow.locator('button[draggable="true"]').dragTo(localRow);
+    expect((await queuedSnapshot()).requests.map(item => item.content))
+      .toEqual([authoritativeText, overtakingText, unconfirmedText]);
+    await earlierRow.locator('button[draggable="true"]').dragTo(rows.first());
+    await expect.poll(async () => (await queuedSnapshot()).requests.map(item => item.content))
+      .toEqual([unconfirmedText, authoritativeText, overtakingText]);
+    await earlierRow.locator('button[draggable="true"]').dragTo(queueList.locator(`[data-message-id="${overtaking.message_id}"]`));
+    await expect.poll(async () => (await queuedSnapshot()).requests.map(item => item.content))
+      .toEqual([authoritativeText, overtakingText, unconfirmedText]);
+    await api(`${threadRoot}/pending-requests/withdraw`, { message_ids: [overtaking.message_id, earlier.message_id] });
+    await expect(rows).toHaveText([/上传期间先入队/, /等待上传的本机/]);
+
     let submissionRequests = 0;
     let finishSubmission;
     const submission = new Promise(resolve => { finishSubmission = resolve; });
@@ -894,7 +1110,10 @@ try {
       await route.abort();
     });
     releaseUpload();
-    await localRow.getByRole('button', { name: '重新上传附件', exact: true }).click({ timeout: 20_000 });
+    const retryUpload = localRow.getByRole('button', { name: '重新上传附件', exact: true });
+    await expect(retryUpload).toBeVisible({ timeout: 20_000 });
+    await page.unroute(uploadURL, failFirstUpload);
+    await retryUpload.click();
     const { request, response } = await submission;
     expect(response.data.disposition).toBe('queued');
     expect(request.message.attachments).toHaveLength(1);
@@ -905,13 +1124,15 @@ try {
     expect(snapshot.requests.map(item => item.content)).toEqual([authoritativeText, attachmentText]);
     await expect.poll(async () => (await api(operationPath({ operation_id: operationId }))).accepted.disposition).toBe('queued');
     await expect(section(page).locator(`.chat-pending-composer-item[data-message-id="${response.data.message_id}"]`)).toHaveCount(1);
+    await expect(boundary).toHaveCount(0);
     expect(submissionRequests).toBe(1);
     await page.unroute(messageURL);
     await releaseFrame(current);
     await waitFrame(attached);
     expect((await modelRequest(plain)).messages.at(-1).content).toContain(authoritativeText);
     await releaseFrame(attached);
-    result.waitingAttachments = { operationId, submissionRequests, retriedUpload: true, lostBrowserResponse: true, attachment: request.message.attachments[0],
+    result.waitingAttachments = { operationId, submissionRequests, retriedUpload: true, lostBrowserResponse: true, handoff,
+      attachment: request.message.attachments[0],
       order: snapshot.requests.map(item => item.message_id) };
   } else if (process.env.BACKYARD_STEERING_SCENARIO === 'waiting-attachments-recovery') {
     result.phase = 'waiting-attachments-recovery';
@@ -1082,7 +1303,7 @@ try {
       await expect(defaults).toBeHidden();
       const idleBox = await primaryBox();
       const [original, followup] = await planChatCalls(session.session_id, thread,
-        [{ label: 'goal-before-steer', calls: [{ id: 'call_goal_read', name: 'read_file', arguments: { path: 'README.md' } }] },
+        [{ label: 'goal-before-steer', reasoning: '先检查工作区。', text: '这段不会进入替换请求。' },
           { label: 'goal-controlled', text: '显式控制不会中断这一轮' }],
         'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
       for (const operation_id of [original, followup]) {
@@ -1132,13 +1353,16 @@ try {
       const steerHttp = await steerResponse;
       expect(steerHttp.status()).toBe(200);
       const steer = (await steerHttp.json()).data;
-      expect(steer).toMatchObject({ disposition: 'pending_steering', delivery: 'start_or_steer_turn', job_id: null });
+      expect(steer.delivery).toBe('start_or_steer_turn');
       const receiptPath = operationPath(steer);
       expect((await api(control)).execution_id).toBe(active.execution_id);
-      await releaseFrame(original);
       await waitFrame(followup);
+      const replacementWire = JSON.stringify((await modelRequest(followup)).messages);
+      expect(replacementWire).toContain(steeringText);
+      expect(replacementWire).not.toContain('先检查工作区。');
+      await releaseFrame(original);
       const settledSteer = (await api(receiptPath)).accepted;
-      expect(settledSteer).toMatchObject({ disposition: 'applied', execution_id: active.execution_id, job_id: null });
+      expect(settledSteer).toMatchObject({ disposition: 'applied', execution_id: active.execution_id, job_id: active.job_id });
       result.handoffs.push({ scenario: 'steer-to-applied-and-next-model-frame', elapsedMs: performance.now() - steerStarted });
 
       result.phase = 'goal-explicit-write';
@@ -1198,9 +1422,11 @@ try {
       result.goalExplicitControl = { active, queued, steer, paused, cleared, contextLabels: await goals.allTextContents(),
         observed: goalEvents.filter(event => event.client === 1) };
       result.phase = 'warm-receipts';
+      const completedSteer = (await api(receiptPath)).accepted;
+      expect(completedSteer).toMatchObject({ assembly_id: settledSteer.assembly_id, execution_outcome: 'completed' });
       await measureWarmReceipts(receiptPath, ({ accepted }) => {
-        expect(accepted.revision).toBeGreaterThanOrEqual(settledSteer.revision);
-        expect(accepted).toEqual({ ...settledSteer, revision: accepted.revision });
+        expect(accepted.revision).toBeGreaterThanOrEqual(completedSteer.revision);
+        expect(accepted).toEqual({ ...completedSteer, revision: accepted.revision });
       });
       result.phase = 'composer-resume';
       expect((await api(control, { action: 'pause', operation_id: crypto.randomUUID().replaceAll("-", "") })).state).toBe('paused');
@@ -1247,7 +1473,7 @@ try {
       await testControl({ action: 'release', ...batchBarrier });
       await waitFrame(pauseCall);
       const applied = (await api(operationPath(waiting))).accepted;
-      expect(applied).toMatchObject({ disposition: 'applied', execution_id: running.execution_id, job_id: null });
+      expect(applied).toMatchObject({ disposition: 'applied', execution_id: running.execution_id, job_id: running.job_id });
       expect((await api(goalPath)).goal.status).toBe('active');
       await releaseFrame(pauseCall);
       await expect.poll(async () => (await api(goalPath)).goal.status).toBe('paused');
@@ -1269,7 +1495,8 @@ try {
     { label: 'after-guidance', text: '引导已经采用。' },
     { label: 'ordinary', text: '普通消息另开一轮。' },
   ], 'big-pickle', required('BACKYARD_STEER_MODEL_ENDPOINT') + '/chat/completions');
-  for (const id of [first, next, ordinary]) await hold(id);
+  const currentBatch = await holdToolResult(first, 'read-doc');
+  for (const id of [next, ordinary]) await hold(id);
   const send = async (text, key = 'Enter', delivery = 'after_execution') => {
     await composer(page).fill(text);
     const accepted = page.waitForResponse(messageResponse);
@@ -1293,7 +1520,7 @@ try {
   result.phase = 'active';
   await composer(pages[1]).fill('观察端独立草稿');
   const root = await send('A 当前执行');
-  await waitFrame(first);
+  await currentBatch.wait();
   const normal = await send('B 普通发送');
   const attachment = page.waitForResponse(response => response.request().method() === 'GET'
     && new URL(response.url()).pathname.startsWith('/api/v1/workspace/files/transfers/op_')
@@ -1381,7 +1608,7 @@ try {
   }));
   result.phase = 'same-turn-boundary';
   await contexts[1].setOffline(true);
-  await releaseFrame(first);
+  await currentBatch.release();
   await waitFrame(next);
   const applied = await waitDisposition(transfer, 'applied');
   expect(applied).toMatchObject({ turn_id: root.turn_id, execution_id: root.execution_id });
@@ -1397,16 +1624,17 @@ try {
   const opened = await waitDisposition(normal, 'opened');
   expect(opened.turn_id).not.toBe(root.turn_id);
   await releaseFrame(ordinary);
+  await expect.poll(async () => (await api(control)).state, { timeout: 30_000 }).toBe('idle');
   await contexts[1].setOffline(false);
   const input = { ...applied, item_id: `item-${applied.message_id}` };
   for (const target of pages) {
+    // 先等重连端补齐已完成的下一轮，再操作上一轮的历史折叠标题。
+    await expect(turnFor(target, opened)).toContainText('普通消息另开一轮。', { timeout: 30_000 });
     await expect(turnFor(target, root)).toContainText('引导已经采用。', { timeout: 30_000 });
     await openProcess(target, input);
     await expect(steerBubble(target, input)).toContainText('引导附件.txt');
-    await expect(turnFor(target, opened)).toContainText('普通消息另开一轮。');
   }
   await expect(composer(pages[1])).toHaveValue('观察端独立草稿');
-  await expect.poll(async () => (await api(control)).state).toBe('idle');
   await expect.poll(() => [...pendingBusiness].map(request =>
     `${request.method()} ${new URL(request.url()).pathname}`)).toEqual([]);
   result.phase = 'idle';

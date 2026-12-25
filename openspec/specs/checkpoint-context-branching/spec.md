@@ -85,17 +85,17 @@
 
 ### Requirement: Continue 和 resume 从当前 view 追加
 
-系统 SHALL 从精确 SessionThread 的当前 execution active view 继续执行。继续同一未完成任务的 continue/resume 仅在 Turn 状态合同允许时复用原 Turn/root 并创建新的 execution/model-call identity；普通发送的新用户输入必须创建新的 acceptance 和 Turn；显式 steer 仅按 execution-steering 合同向符合资格的当前任务执行追加非 root 输入，保留原 Turn/root/acceptance/execution。没有 rewind、compaction 或其它上下文切换时，不创建新的 branch。
+系统 SHALL 从精确 SessionThread 的当前 execution active view 继续执行。继续同一未完成任务的 continue/resume 仅在 Turn 状态合同允许时复用原 Turn/root 并创建新的 execution/model-call identity；普通发送的新用户输入必须创建新的 acceptance 和 Turn；引导按 execution-steering 合同由 Thread owner 决定轮次，实际同轮采用时保留原 Turn/root/acceptance/execution。没有 rewind、compaction 或其它上下文切换时，不创建新的 branch。
 
 #### Scenario: 当前 view 继续对话
 
 - **WHEN** 用户从当前 active view 发送新用户输入或恢复允许继续的未完成执行
 - **THEN** 系统追加相应 canonical item 并更新当前 thread 的 active view/checkpoint；新输入与 resume 分别遵守其 Turn identity 合同，已提交旧 item 和其它 thread 的 view 保持不变
 
-#### Scenario: 补充当前执行不走恢复或新 Turn 准入
+#### Scenario: 同轮采用引导保留当前任务身份
 
-- **WHEN** 用户对符合 steer 资格的活动任务执行 E 显式提交补充输入，随后继续模型请求
-- **THEN** 沿 E 的原 active view 和原 Turn 追加并按首次封存关系采用输入，不调用 continue/resume、不创建新的 acceptance 或 execution；普通发送仍创建独立 Turn，暂停或不可恢复的历史执行不因 steer 被唤醒
+- **WHEN** 活动任务执行 E 在合法准备点封存已接收的 Thread 引导
+- **THEN** 沿 E 的原 active view 和原 Turn 追加并按首次封存关系采用输入，不调用 continue/resume，也不另建 acceptance。没有活动执行可采用时按 Thread 准入决定是否开轮。未恢复的暂停与不可运行的历史执行维持原状态
 
 ### Requirement: Fork 支持三种独立模式
 

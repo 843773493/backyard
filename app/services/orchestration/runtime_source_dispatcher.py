@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import asdict
 from typing import Literal, cast
 
+from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from backyard_plugin_sdk.request_context import (
     get_current_request_id,
     reset_current_request_id,
@@ -154,33 +156,66 @@ class RuntimeSourceDispatcher:
         submission_hash: str, delivery: ComposerAdmissionDelivery,
         authorize: Callable[[], None] | None = None,
     ) -> ComposerQueueReceipt:
+        """幂等受理 Thread 输入，释放写准入后通知调度，并返回同一操作的回执。"""
         validate_internal_message(message.content, message.metadata)
 
-        async with self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False):
-            receipt = await run_sync_shielded(self._saver.composer_queue_receipt, session_id, thread_id, operation_id)
-            first_received = receipt is None
-            if receipt is not None:
-                if receipt.submission_hash != submission_hash:
-                    raise MessageSubmissionConflictError("来源操作身份与原接收不一致")
-            else:
-                selection = await self._sessions.resolve_thread_input_selection(session_id, thread_id)
-                async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
-                    self._sessions.assert_new_work(session_id, thread_id)
-                    self._jobs.assert_session_control_open(session_id, thread_id)
-                    if authorize is not None:
-                        authorize()
-                    receipt = await run_sync_shielded(
-                        self._saver.enqueue_source_input, session_id, thread_id,
-                        operation_id=operation_id, message_id=message_id, message=message,
-                        submission_hash=submission_hash, source_id=source_id, agent_id=selection.agent_id,
-                        model_plan_id=selection.model_plan_id,
-                        gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
-                        delivery=delivery, source=source,
-                    )
-        if source == "collaboration" and first_received:
-            await observe_phase(source_id, "communication.inbox.input_received")
-        if source == "collaboration" and receipt.disposition in {"queued", "pending_steering"}:
+        accepted: ComposerQueueReceipt | None = None
+        try:
+            async with self._jobs.thread_input_admission(session_id, thread_id, require_open_admission=False):
+                receipt = await run_sync_shielded(self._saver.composer_queue_receipt, session_id, thread_id, operation_id)
+                first_received = receipt is None
+                if receipt is not None:
+                    if receipt.submission_hash != submission_hash:
+                        raise MessageSubmissionConflictError("来源操作身份与原接收不一致")
+                    accepted = receipt
+                else:
+                    selection = await self._sessions.resolve_thread_input_selection(session_id, thread_id)
+                    async with self._sessions.session_write_admission(session_id, thread_id=thread_id):
+                        self._sessions.assert_new_work(session_id, thread_id)
+                        self._jobs.assert_session_control_open(session_id, thread_id)
+                        if authorize is not None:
+                            authorize()
+
+                        def persist() -> None:
+                            nonlocal accepted
+                            accepted = self._saver.enqueue_source_input(
+                                session_id, thread_id, operation_id=operation_id, message_id=message_id,
+                                message=message, submission_hash=submission_hash, source_id=source_id,
+                                agent_id=selection.agent_id, model_plan_id=selection.model_plan_id,
+                                gateway_id=get_current_gateway_id(), request_id=get_current_request_id(),
+                                delivery=delivery, source=source,
+                            )
+
+                        await run_sync_shielded(persist)
+            if source == "collaboration" and first_received:
+                await observe_phase(source_id, "communication.inbox.input_received")
+        except asyncio.CancelledError:
+            if accepted is not None and accepted.disposition in {"queued", "pending_steering"}:
+                # 同步写已提交时，即使调用方取消也须在写准入释放后交给调度。
+                await run_cleanup_shielded(lambda: self._jobs.dispatch_composer_input(session_id, thread_id))
+            raise
+        assert accepted is not None
+        return await self._dispatch_source_input(session_id, thread_id, accepted)
+
+    async def recover_source_input(
+        self, session_id: str, thread_id: str, *, operation_id: str,
+    ) -> ComposerQueueReceipt | None:
+        """恢复已受理的输入；原正文和当前授权仅在首次提交时使用。"""
+        receipt = await run_sync_shielded(self._saver.composer_queue_receipt, session_id, thread_id, operation_id)
+        if receipt is None:
+            return None
+        return await self._dispatch_source_input(session_id, thread_id, receipt)
+
+    async def _dispatch_source_input(
+        self, session_id: str, thread_id: str, receipt: ComposerQueueReceipt,
+    ) -> ComposerQueueReceipt:
+        if receipt.disposition in {"queued", "pending_steering"}:
             await self._jobs.dispatch_composer_input(session_id, thread_id)
+            current = await run_sync_shielded(
+                self._saver.composer_queue_receipt, session_id, thread_id, receipt.operation_id,
+            )
+            if current is not None:
+                return current
         return receipt
 
     async def resume_execution(self, pause: ExecutionQueuePause) -> str:
@@ -530,6 +565,8 @@ class RuntimeSourceDispatcher:
                 if terminal_only:
                     raise RuntimeError(f"原唤醒缺少执行终态: {wakeup.execution_id}")
                 stage = "job-dispatch"
+                if wakeup.queue_dispatch_policy != "after_execution":
+                    raise RuntimeError(f"旧运行时唤醒须由原版本结算，保留原件: {wakeup.admission_idempotency_key}")
                 message = self._saver.runtime_wakeup_message(wakeup)
                 if message.id != message_id:
                     raise RuntimeError("runtime wakeup canonical input 与原队列消息身份不一致")
@@ -539,7 +576,7 @@ class RuntimeSourceDispatcher:
                     agent_id=wakeup.agent_id, message_id=message_id,
                     message_created_at=wakeup.message_created_at,
                     message_metadata=dict(message.response_metadata),
-                    queue_dispatch_policy=cast(QueueDispatchPolicy, wakeup.queue_dispatch_policy),
+                    queue_dispatch_policy=wakeup.queue_dispatch_policy,
                 )
             accepted = MessageRunAccepted(message_id=message_id, job_id=wakeup.job_id, turn_id=turn_id,
                                           status=dispatch.job_status, dispatch=dispatch, thread_id=wakeup.thread_id)
@@ -548,8 +585,9 @@ class RuntimeSourceDispatcher:
                                             receipt=accepted.model_dump(mode="json"))
             return accepted
         except Exception as error:
+            # 恢复账本只保存派发阶段和原准入身份，异常正文由同一诊断出口记录。
             self._saver.finish_runtime_wakeup(wakeup, dispatch_generation=generation,
-                error=failure_detail(error, stage=stage, label=(
+                error=failure_detail(error, stage=stage, include_reason=False, label=(
                     f"runtime wakeup 派发失败: session_id={wakeup.session_id}, thread_id={wakeup.thread_id}, "
                     f"job_id={wakeup.job_id}, execution_id={wakeup.execution_id}, "
                     f"admission_idempotency_key={wakeup.admission_idempotency_key}, dispatch_generation={generation}"

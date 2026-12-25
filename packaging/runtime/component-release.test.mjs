@@ -10,7 +10,7 @@ import { c as createTar, t as listTar } from "tar";
 import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { extractComponent, fetchReleaseDocument, inspectComponent, writeVerifiedComponentArchive } from "../../packages/launcher/src/configuration/component-files.mjs";
-import { componentAssetUrl, componentChannelObject, componentObject, GITHUB_LATEST_RELEASE_ORIGIN, GITHUB_UPDATE_ORIGIN, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
+import { componentAssetUrl, componentChannelObject, componentObject, GITHUB_LATEST_RELEASE_ORIGIN, GITHUB_PRODUCT_REPOSITORY, GITHUB_UPDATE_ORIGIN, GITHUB_UPDATE_REPOSITORY, githubReleaseAssetName, pinnedComponentOrigin, readComponentChannel, readSignedObject, sha256 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { cleanWindowsVersions, verifyWindowsVersion } from "../../packages/launcher/src/configuration/windows-installation.mjs";
 import { publishWindowsRoot } from "../../packages/launcher/src/configuration/component-roots.mjs";
 import { acceptNpmUpdate, verifyNpmGeneration, cleanRuntimeInstallations, enabledNpmRelease, enableNpmRelease, prepareRuntimeGeneration } from "../../packages/launcher/src/configuration/component-installation.mjs";
@@ -40,16 +40,17 @@ test("GitHub Latest 只用于发现，发行对象固定到签名版本", () => 
 });
 
 test.each([
-  ["stable", "843773493/backyard", ""],
-  ["insiders", "843773493/backyard-updates", "-insiders"],
-])("固定 Pages 地址按 %s 索引从认证后的 Release 取得增量组件", async (channel, repository, suffix) => {
+  ["stable", ""],
+  ["insiders", "-insiders"],
+])("固定 Pages 地址按 %s 索引从更新仓库取得组件，镜像从主仓库取得完整包", async (channel, suffix) => {
   const workspace = path.resolve("out/tests/packaging/runtime/component-release/workspace", randomUUID());
   const root = path.join(workspace, "installed");
   const source = path.join(workspace, "candidate");
   const target = "windows-x64";
   const origin = new URL(GITHUB_UPDATE_ORIGIN);
   const index = channel === "stable" ? "channels/stable.json" : "channels/windows-x64/insiders.json";
-  const release = new URL(`https://github.com/${repository}/releases/download/v1.0.16${suffix}/`);
+  const release = new URL(`https://github.com/${GITHUB_UPDATE_REPOSITORY}/releases/download/v1.0.16${suffix}/`);
+  const productRelease = new URL(`https://github.com/${GITHUB_PRODUCT_REPOSITORY}/releases/download/v1.0.16${suffix}/`);
   const key = generateKeyPairSync("ed25519");
   const archive = Buffer.from("已构建归档");
   const digest = sha256(archive);
@@ -77,8 +78,19 @@ test.each([
   const latestUrl = new URL("channels--stable.json", GITHUB_LATEST_RELEASE_ORIGIN).href;
   const manifestUrl = new URL(signed.object.replaceAll("/", "--"), release).href;
   const archiveUrl = new URL(component.archive.replaceAll("/", "--"), release).href;
-  const fixtures = new Map([[indexUrl, index], [manifestUrl, signed.object], [archiveUrl, component.archive]]);
-  if (channel === "stable") fixtures.set(latestUrl, index);
+  const oldManifestUrl = new URL(githubReleaseAssetName(signed.object), productRelease).href;
+  const installerName = desktopInstallerFilename(candidate.version, productEdition(channel));
+  const checksumName = installerName + ".sha256";
+  const installerUrl = new URL(installerName, productRelease).href;
+  const checksumUrl = new URL(checksumName, release).href;
+  const fixtures = new Map([[indexUrl, index], [manifestUrl, signed.object], [archiveUrl, component.archive],
+    [checksumUrl, checksumName], [installerUrl, installerName]]);
+  if (channel === "stable") {
+    fixtures.set(latestUrl, index);
+    fixtures.set(oldManifestUrl, signed.object);
+  }
+  await writeFile(path.join(storage, installerName), "完整安装包");
+  await writeFile(path.join(storage, checksumName), `${sha256("完整安装包")}  ${installerName}\n`);
   const envelope = await Bun.file(path.join(storage, index)).json();
   const wrongChannel = channel === "stable" ? "insiders" : "stable";
   const otherPayload = Buffer.from(JSON.stringify({
@@ -100,6 +112,7 @@ test.each([
     expect(options.agent).toBeDefined();
     return http.get(local, { ...options, agent: undefined }, callback);
   });
+  let mirror;
   try {
     await writeTrust(generateKeyPairSync("ed25519").publicKey.export({ format: "pem", type: "spki" }));
     await expect(checkWindowsUpdate(root)).rejects.toThrow("发行签名无效");
@@ -119,9 +132,15 @@ test.each([
       requests.length = 0;
       const firstHop = await checkWindowsUpdate(root, { source: new URL(GITHUB_LATEST_RELEASE_ORIGIN) });
       expect(firstHop).toMatchObject({ status: "available", manifest: candidate });
-      expect(requests).toEqual([latestUrl, manifestUrl]);
+      expect(requests).toEqual([latestUrl, oldManifestUrl]);
     }
+    requests.length = 0;
+    mirror = await serveUpdateMirror({ root: path.join(workspace, "mirror"), publicKey: signed.publicKey,
+      channel, host: "127.0.0.1", port: 0 });
+    expect((await fetchReleaseDocument(mirror.url, "installers/latest.exe")).toString()).toBe("完整安装包");
+    expect(requests).toEqual([indexUrl, manifestUrl, archiveUrl, checksumUrl, installerUrl]);
   } finally {
+    await mirror?.stop();
     get.mockRestore();
     await server.stop(true);
   }

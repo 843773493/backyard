@@ -36,7 +36,7 @@ export default function MermaidDiagram({ source }: { source: string }) {
     </div>;
   }
   return <div className="workspace-markdown-mermaid" aria-busy={pending}>
-    {pending && <div className="workspace-markdown-mermaid-loading" role="status">{t("workspace.markdown.mermaid.rendering")}</div>}
-    {result && "svg" in result && <div dangerouslySetInnerHTML={{ __html: result.svg }} />}
+    {result && "svg" in result ? <div dangerouslySetInnerHTML={{ __html: result.svg }} />
+      : <div className="workspace-markdown-mermaid-loading" role="status">{t("workspace.markdown.mermaid.rendering")}</div>}
   </div>;
 }

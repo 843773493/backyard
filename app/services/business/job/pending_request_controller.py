@@ -252,14 +252,14 @@ class JobPendingRequestController:
                 message_id = message_ids[0]
                 attachments = await self._execution_queue.editable_attachments(session_id, thread_id, message_id)
                 if attachments is None:
-                    raise RuntimeError("消息已不在可编辑的排队状态")
+                    raise RuntimeError("消息已无法取回编辑")
                 if attachments:
                     if self._input_owner is None:
                         raise RuntimeError("取回编辑缺少消息附件校验入口")
                     try:
                         await run_sync_shielded(self._input_owner.verify_attachment_references, attachments)
                     except (OSError, ValueError, RuntimeError) as error:
-                        raise RuntimeError(f"附件无法取回，消息留在原队列：{error}") from error
+                        raise RuntimeError(f"附件无法取回，原消息已保留：{error}") from error
             withdrawal = (
                 await self._execution_queue.withdraw_composer_inputs(
                     session_id, thread_id, message_ids, for_edit=for_edit, scope="composer",

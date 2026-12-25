@@ -770,6 +770,7 @@ class PersistentTaskRuntime:
         source_id = f"persistent-task:{run.task_id}"
         message = None if isinstance(action, HistoryMemoryActionDTO) else action_context(configuration, run)
         context_mode = configuration.context.mode
+        input_receipt = None
         async with self.locks.lock_for(run.task_id):
             if self.store.run(run.task_id, run.run_id).phase != "delivering":
                 return
@@ -834,6 +835,7 @@ class PersistentTaskRuntime:
                         return
                 gateway_token = set_current_gateway_id(resource.gateway_authority)
                 request_token = set_current_request_id(run.request_id)
+                input_operation_id = None
                 try:
                     # 同一任务管理操作与 source 准入串行；不等待工作模型完成。
                     if isinstance(action, HistoryMemoryActionDTO):
@@ -864,6 +866,7 @@ class PersistentTaskRuntime:
                         assert message is not None
                         metadata = {**message.metadata, "task_run_id": run.run_id}
                         queued = PreparedInternalMessage(message.content, metadata)
+                        publication = None
                         if context_mode == "state":
                             publication = await self._dispatcher.publish_context(
                                 session_id, thread_id, message, source_id=source_id,
@@ -882,16 +885,19 @@ class PersistentTaskRuntime:
                                           "task_revision": run.task_revision, "task_run_id": run.run_id},
                             )
                         digest = runtime_source_operation_digest(session_id, thread_id, run.run_id)
-                        await self._dispatcher.submit_source_input(
+                        input_operation_id = f"task:{digest}"
+                        input_receipt = await self._dispatcher.submit_source_input(
                             session_id, thread_id, queued, source="persistent_task", source_id=source_id,
-                            operation_id=f"task:{digest}", message_id=f"rmsg_{digest}",
+                            operation_id=input_operation_id, message_id=f"rmsg_{digest}",
                             submission_hash=sha256_jcs({"content": queued.content, "metadata": queued.metadata,
                                                         "delivery": action.delivery_mode}),
                             delivery="after_execution" if action.delivery_mode == "queue" else "start_or_steer_turn",
                         )
-                        delivery = await self._delivery_receipt(run, configuration, session_id, thread_id, message)
-                        if delivery is None:
-                            raise RuntimeError("持久任务输入接受后缺少原回执")
+                        delivery = TaskDeliveryDTO(
+                            state="accepted", source_id=source_id, input_operation_id=input_receipt.operation_id,
+                            item_id=publication.item_id if publication is not None else None,
+                            source_revision=publication.revision if publication is not None else None,
+                        )
                 except SessionArchiveConflictError as error:
                     if error.code != "thread_deleted":
                         raise
@@ -904,6 +910,11 @@ class PersistentTaskRuntime:
                     self._wait_for_history_connection(run, error)
                     return
                 except (NotFoundError, PermissionError, TaskCheckError, ValueError) as error:
+                    # 已受理后的派发故障保留原 Run 供对账，不能结算为准入失败。
+                    if input_operation_id is not None and self._saver.composer_queue_receipt(
+                        session_id, thread_id, input_operation_id,
+                    ) is not None:
+                        raise
                     stage = (
                         "history-memory-publication" if isinstance(action, HistoryMemoryActionDTO)
                         else "mailbox-admission" if action.delivery_mode == "mailbox"
@@ -933,10 +944,10 @@ class PersistentTaskRuntime:
                 finally:
                     reset_current_gateway_id(gateway_token)
                     reset_current_request_id(request_token)
-        input_receipt = None
-        if delivery.input_operation_id is not None:
-            await self.jobs.dispatch_composer_input(session_id, thread_id)
-            input_receipt = self._saver.composer_queue_receipt(session_id, thread_id, delivery.input_operation_id)
+        if input_receipt is None and delivery.input_operation_id is not None:
+            input_receipt = await self._dispatcher.recover_source_input(
+                session_id, thread_id, operation_id=delivery.input_operation_id,
+            )
         await observe_phase(run.run_id, "task.action.accepted_before_record", details={
             "task_id": run.task_id, "delivery_state": delivery.state, "item_id": delivery.item_id,
             "input_operation_id": delivery.input_operation_id,

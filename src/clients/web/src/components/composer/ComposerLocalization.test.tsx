@@ -21,7 +21,7 @@ const { default: WarmConfirm } = await import(${JSON.stringify(new URL('../shell
 const { default: TaskEditor } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskEditor.tsx', import.meta.url).href)});
 const { default: TaskHistory } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/TaskRunHistory.tsx', import.meta.url).href)});
 const { taskSchedule, taskLabel } = await import(${JSON.stringify(new URL('../workspace/persistentTasks/taskPresentation.ts', import.meta.url).href)});
-const { default: RequestLog } = await import(${JSON.stringify(new URL('../panels/inspectionPanels/RequestLogCard.tsx', import.meta.url).href)});
+const { RequestLogBody } = await import(${JSON.stringify(new URL('../panels/inspectionPanels/RequestLogCard.tsx', import.meta.url).href)});
 const resourceDisplay = await import(${JSON.stringify(new URL('../../state/display/resourceDisplay.ts', import.meta.url).href)});
 const { default: ChildConversation } = await import(${JSON.stringify(new URL('../panels/sessionPanels/ChildThreadConversation.tsx', import.meta.url).href)});
 const { default: TooltipButton } = await import(${JSON.stringify(new URL('../overlays/TooltipButton.tsx', import.meta.url).href)});
@@ -54,7 +54,7 @@ const history = renderToStaticMarkup(React.createElement(TaskHistory, {apiPort:0
   runs:[{task_id:'task-raw',run_id:'run-raw',trigger_type:'manual',phase:'delivered',created_at:'2026-11-12T18:07:06Z',
     definition_revision:12345,decision:{decision:'proceed',reason:'原始判断原因 {0}'},delivery:{state:'saved',source_id:'source-raw'}}],
   onOpenSession:noop, onOpenThread:noop}));
-const request = renderToStaticMarkup(React.createElement(RequestLog, {initiallyOpen:true,log:{session_id:'session-raw',timestamp:0,
+const request = renderToStaticMarkup(React.createElement(RequestLogBody, {log:{session_id:'session-raw',timestamp:0,
   file_name:'request-original.json',request:{model_name:'模型原名',messages:[]},response:{result:[{role:'assistant',content:'',
     tool_calls:[{id:'raw-call',name:'用户工具',args:{path:'/home/alice/missing.js'}}]}]},upstream:{}}}));
 

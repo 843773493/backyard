@@ -5,7 +5,7 @@ import React from "react";
 import { formatNumber, t } from "../../../../shared/core/i18n/index.js";
 import type { TurnResponseItem } from "../../types/backend";
 import type { ConversationView } from "../../types/frontend";
-import { TranscriptInsertionContext } from "./TranscriptViewContext";
+import { TranscriptLayoutContext } from "./TranscriptViewContext";
 import { ContextNoticeContinuationContext } from "./itemContextMenu";
 import { errorMessage } from "../../utils/errorMessage";
 import { failureSummary } from "../../../../shared/core/failurePresentation";
@@ -73,13 +73,13 @@ interface LeadingContextProps {
 }
 
 class LeadingContextCommit extends React.Component<LeadingContextProps, Record<string, never>, (() => void) | null> {
-  static contextType = TranscriptInsertionContext;
-  declare context: React.ContextType<typeof TranscriptInsertionContext>;
+  static contextType = TranscriptLayoutContext;
+  declare context: React.ContextType<typeof TranscriptLayoutContext>;
 
   getSnapshotBeforeUpdate(previous: LeadingContextProps) {
     const { rowRef, groups } = this.props;
     if (!rowRef?.current || !groups.some(group => !previous.groups.some(old => old.id === group.id))) return null;
-    return this.context?.(rowRef.current) ?? null;
+    return this.context?.(rowRef.current, "leading-context") ?? null;
   }
 
   componentDidUpdate(_previous: LeadingContextProps, _state: unknown, restore: (() => void) | null) {

@@ -23,6 +23,23 @@
 .appearance-background-preview {
   height: clamp(100px, 22vh, 158px); margin: 6px 0 12px; border: 1px solid var(--bkyd-panel-border); border-radius: 4px;
   background-color: var(--bkyd-input-background);
+  display: flex; justify-content: center; align-items: center; position: relative; isolation: isolate; overflow: hidden;
+}
+.appearance-background-preview::before, .appearance-background-preview::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+}
+.appearance-background-preview::before {
+  z-index: -2;
+  background: var(--appearance-preview-image, none) var(--appearance-preview-position, center) /
+    var(--appearance-preview-size, cover) var(--appearance-preview-repeat, no-repeat);
+  filter: var(--appearance-preview-blur);
+}
+.appearance-background-preview::after { z-index: -1; background-image: var(--appearance-preview-overlay); }
+.appearance-background-preview > span {
+  display: grid; place-items: center; width: 52%; height: 60%; border-radius: 4px;
+  backdrop-filter: var(--appearance-preview-reading-blur);
+  background: color-mix(in srgb, var(--bkyd-reading-background) 83%, transparent);
+  color: var(--bkyd-reading-foreground);
 }
 .appearance-section .appearance-preview-accessible,
 :host-context(.backyard-accessible-colors) .appearance-background-preview { display: none; }
@@ -83,7 +100,9 @@
 .appearance-follow-field:disabled { color: var(--bkyd-text-muted); cursor: default; }
 .appearance-overlay-tuning { display: grid; gap: 8px; margin: 2px 0; }
 .appearance-overlay-tuning input[type=color] { width: 40px; padding: 2px 4px; }
-.appearance-overlay-tuning input[type=range] { padding: 0; accent-color: var(--vscode-textLink-foreground); }
+.appearance-section input[type=range] { padding: 0; accent-color: var(--vscode-textLink-foreground); }
+.appearance-blur-fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
+.appearance-blur-fields small { color: var(--bkyd-text-muted); }
 .appearance-settings .appearance-display-apply:enabled {
   color: var(--vscode-button-foreground); background: var(--vscode-button-background);
 }

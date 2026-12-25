@@ -1,4 +1,4 @@
-> 本文记录前置合同。新增引导按实际采用边界选择 Turn。 [现行 Thread 引导](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本文记录前置合同。新增引导按实际采用边界选择 Turn。 [现行 Thread 引导](../../../../specs/execution-steering/spec.md)
 
 ## MODIFIED Requirements
 

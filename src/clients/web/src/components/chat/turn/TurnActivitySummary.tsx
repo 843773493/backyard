@@ -5,7 +5,7 @@ import { activityItemsForConversation, activityItemForGroup, earliestActivityIte
 import type { ConversationView } from "../../../types/frontend";
 import { TERMINAL_TURN_STATUSES } from "../../../state/conversations/conversationMerge";
 import type { RenderGroup, SupplementalInput, WorkItem } from "../../../state/timeline/chatResponseGroups";
-import { buildRenderGroups, turnBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
+import { buildRenderGroups, readImageItemIds, turnBoundaryStatus } from "../../../state/timeline/chatResponseGroups";
 import { responseItemsToTimelineItems } from "../../../state/timeline/responseItems";
 import { executionStatusLabel } from "./executionStatusLabel";
 import type { InternalExecutionRecord } from "../../../state/session/internalExecutionHistory";
@@ -226,7 +226,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
       }));
     });
   }, Boolean(onForkItem) && tools > 1);
-  return <><section ref={focus.root} className="chat-activity-group">
+  return <section ref={focus.root} className="chat-activity-group">
     <button {...menu} ref={focus.header} className="chat-thinking-toggle" type="button" {...nodeAttributes(key, parent)} data-transcript-members={JSON.stringify(group.items.flatMap(workItemMembers))} aria-expanded={open} onClick={() => { if (open && containsTarget) location.close(); setOpen(!open); }}>
       <span className="codicon codicon-list-tree" aria-hidden="true" />
       <span className="chat-activity-summary">{label}</span>
@@ -234,7 +234,7 @@ function ActivityGroup({ group, parent, showRawDetails, load, onForkItem, active
       <span className={`codicon codicon-chevron-${open ? "down" : "right"}`} aria-hidden="true" />
     </button>
     {open ? <div className="chat-thinking-body"><ActivityDetails items={group.items} parent={key} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} /></div> : null}
-  </section><ReadFileGallery items={group.items} /></>;
+  </section>;
 }
 
 function isFinalResponse(group: RenderGroup | undefined): boolean {
@@ -305,6 +305,17 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
   let finalStart = groups.length;
   while (finalStart > 0 && isFinalResponse(groups[finalStart - 1])) finalStart--;
   const processGroups = groups.slice(0, finalStart);
+  const imageGroups = new Map<string, string[]>();
+  let latestImageGroup: string | undefined;
+  if (open) {
+    for (const group of processGroups) {
+      if (group.kind !== "work") continue;
+      const ids = readImageItemIds(group.items);
+      if (!ids.length) continue;
+      imageGroups.set(group.id, ids);
+      latestImageGroup = group.id;
+    }
+  }
   const itemCount = stats?.item_count != null
     ? stats.item_count + processGroups.filter(group => group.kind === "supplemental").length
     : undefined;
@@ -453,10 +464,14 @@ export function ProcessActivity({ process, groups, settled, stats, startedAt, so
           if (group.kind === "supplemental") return renderSupplemental?.(group.input, header);
           if (group.kind === "response") return <ResponsePart item={group.item} parentNode={header} onForkItem={onForkItem} load={load} />;
           const member = settled ? undefined : activityItemForGroup(group, groups, activityItems);
-          return <ActivityGroup group={group} activeItem={member}
+          const images = imageGroups.get(group.id);
+          return <><ActivityGroup group={group} activeItem={member}
             baseline={member && member.id === activeItem?.id ? itemBaseline : undefined}
             itemRunning={itemRunning && !settled} itemStatus={itemStatus} parent={header}
-            showThinkingCount={showThinkingCount} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />;
+            showThinkingCount={showThinkingCount} showRawDetails={showRawDetails} load={load} onForkItem={onForkItem} />
+            {images && <ReadFileGallery group={group} ids={images}
+              defaultOpen={process.kind === "execution" || !outline?.afterCursor && group.id === latestImageGroup} />}
+          </>;
         })}
         {terminalActivities.length > 0 && <ActivityHistory activities={terminalActivities} />}
         {canRead && afterCursor ? <div ref={afterEdge} data-process-history-edge="after" style={{ height: 1 }} aria-hidden="true" /> : null}

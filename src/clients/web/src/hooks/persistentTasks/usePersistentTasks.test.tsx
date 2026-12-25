@@ -59,6 +59,8 @@ test("会话列表保留空Goal槽位及清空版本供详情复用，切换owne
 test("隐藏编辑器停止订阅并保留选中任务，重新显示后读取新快照", async () => {
   await mount();
   await act(async () => { value.select(original.task_id); });
+  const history = spyOn(api, "listPersistentTaskRuns");
+  const readCount = history.mock.calls.length;
   const previous = streams[0];
   await act(async () => { renderer.update(<Probe owner={target} active={false} />); });
   expect(previous.signal.aborted).toBe(true);
@@ -71,6 +73,7 @@ test("隐藏编辑器停止订阅并保留选中任务，重新显示后读取�
   expect(streams).toHaveLength(2);
   expect(streams[1].signal.aborted).toBe(false);
   expect(value.selected).toEqual(records[0]);
+  expect(history.mock.calls.length).toBe(readCount + 1);
 });
 
 test("切换后端工作区后不保留旧详情，旧订阅和动作闭包均不能回写", async () => {
@@ -212,11 +215,16 @@ test("Goal通知保留历史续页游标，断线或缺口快照仍补读最新�
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["older", "latest"]);
   expect(value.history?.nextBefore).toBe("older");
   await act(async () => { streams[0].publish({ ...snapshot(records), history_invalidated: true }); });
-  expect(history.mock.calls.slice(reads).map(call => call[4])).toEqual([undefined, "latest"]);
+  expect(history.mock.calls.slice(reads).map(call => call[4])).toEqual([undefined]);
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["older", "latest"]);
   expect(value.history?.nextBefore).toBe("older");
-  history.mockResolvedValueOnce({ items: [run("new-after-gap", 3)] });
+  history.mockResolvedValueOnce({ items: [run("new-after-gap", 4)], next_before: "new-after-gap" });
   await act(async () => { streams[0].publish({ ...snapshot(records), history_invalidated: true }); });
-  expect(history.mock.calls.length).toBe(reads + 3);
+  expect(history.mock.calls.length).toBe(reads + 2);
+  expect(value.history?.nextBefore).toBe("new-after-gap");
   expect(value.history?.runs.map(item => item.run_id)).toEqual(["new-after-gap"]);
+  history.mockResolvedValueOnce({ items: [run("missing", 3)], next_before: "missing" });
+  await act(async () => { value.loadOlder(); });
+  expect(history.mock.calls.at(-1)?.[4]).toBe("new-after-gap");
+  expect(value.history?.runs.map(item => item.run_id)).toEqual(["missing", "new-after-gap"]);
 });

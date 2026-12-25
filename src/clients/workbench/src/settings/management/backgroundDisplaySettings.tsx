@@ -3,7 +3,7 @@ import { BusyLabel } from '../../../../web/src/components/feedback/ActionButton.
 import { useState, type CSSProperties } from 'react';
 import { formatNumber, t } from '../../../../shared/core/i18n/index.js';
 import TooltipButton, { TooltipText } from '../../../../web/src/components/overlays/TooltipButton.js';
-import type { AppearanceBackground } from '../../../../web/src/theme/backgroundImage.js';
+import { MAX_BACKGROUND_BLUR, type AppearanceBackground } from '../../../../web/src/theme/backgroundImage.js';
 import type { BackgroundOverride } from '../../../../web/src/theme/appearance.js';
 import { errorSummary } from '../../../../web/src/utils/errorMessage.js';
 import { readWorkbenchBackground } from '../../theme/appearanceConfiguration.js';
@@ -26,17 +26,23 @@ const positions = [
 ] as const;
 
 type Display = Omit<AppearanceBackground, 'image'>;
-const fields = ['position', 'size', 'repeat', 'overlay'] as const;
+const blurFields = {
+  blur: ['appearance.backgroundBlur', 'appearance.backgroundBlurDescription'],
+  readingBlur: ['appearance.readingBlur', 'appearance.readingBlurDescription'],
+} as const;
+const fields = ['position', 'size', 'repeat', 'overlay', 'blur', 'readingBlur'] as const;
 const hexColor = /^#[a-f\d]{6}(?:[a-f\d]{2})?$/i;
 const CUSTOM = '__custom__';
 
 function previewStyle(values: AppearanceBackground): CSSProperties {
-  const { image, overlay, size, position, repeat } = readWorkbenchBackground(values);
+  const { image, overlay, size, position, repeat, blur, readingBlur } = readWorkbenchBackground(values);
   return {
-    backgroundImage: `${overlay}, url(${JSON.stringify(image)})`,
-    backgroundSize: `100% 100%, ${size}`, backgroundPosition: `center, ${position}`,
-    backgroundRepeat: `no-repeat, ${repeat}`,
-  };
+    '--appearance-preview-image': `url(${JSON.stringify(image)})`,
+    '--appearance-preview-size': size, '--appearance-preview-position': position,
+    '--appearance-preview-repeat': repeat, '--appearance-preview-overlay': overlay,
+    '--appearance-preview-blur': blur ? `blur(${blur}px)` : 'none',
+    '--appearance-preview-reading-blur': readingBlur ? `blur(${readingBlur}px)` : 'none',
+  } as CSSProperties;
 }
 
 function DisplayValue({ value, display, source }: { value: string; display?: string; source: string }) {
@@ -78,11 +84,11 @@ export function BackgroundDisplaySettings({ resolved, override, busy, previewVis
       return next;
     });
   };
-  const source = (key: keyof Display) => Object.hasOwn(draft, key) && draft[key] !== undefined
+  const source = (key: 'position' | 'size' | 'repeat' | 'overlay') => Object.hasOwn(draft, key) && draft[key] !== undefined
     ? t('appearance.displayDraft') : !Object.hasOwn(draft, key) && override?.[key] !== undefined
       ? t('appearance.displayUser') : key !== 'repeat' && declared?.[key] !== undefined
         ? t('appearance.displayTheme') : t('appearance.displayDefault');
-  const chosen = (key: keyof Display) => Object.hasOwn(draft, key) ? draft[key] : override?.[key];
+  const chosen = <K extends keyof Display>(key: K) => Object.hasOwn(draft, key) ? draft[key] : override?.[key];
   const position = chosen('position');
   const size = chosen('size');
   const overlay = chosen('overlay');
@@ -109,7 +115,9 @@ export function BackgroundDisplaySettings({ resolved, override, busy, previewVis
       <small aria-live="polite">{t(dirty ? 'appearance.displayDraft' : 'appearance.displaySaved')}</small>
     </div>
     <p className="appearance-preview-accessible">{t('appearance.displayHighContrast')}</p>
-    {previewVisible && <div className="appearance-background-preview" style={style} aria-hidden="true" />}
+    {previewVisible && <div className="appearance-background-preview" style={style} aria-hidden="true">
+      {effective.readingBlur > 0 && <span>{t('appearance.readingBlurPreview')}</span>}
+    </div>}
     <div className="appearance-display-fields">
       {!scene && <>
         <div className="appearance-field appearance-position" role="group" aria-label={t('gateway.theme.position')}>
@@ -168,6 +176,17 @@ export function BackgroundDisplaySettings({ resolved, override, busy, previewVis
           </label>
         </div>}
       </div>
+    </div>
+    <div className="appearance-display-fields appearance-blur-fields">
+      {(['blur', 'readingBlur'] as const).map(key => {
+        const [label, description] = blurFields[key];
+        return <label className="appearance-field" key={key}>
+          <span>{t(label)} · {formatNumber(effective[key])} px</span>
+          <input type="range" min="0" max={MAX_BACKGROUND_BLUR} disabled={lock} aria-label={t(label)}
+            value={effective[key]} onChange={event => set(key, event.currentTarget.valueAsNumber || undefined)} />
+          <small>{t(description)}</small>
+        </label>;
+      })}
     </div>
     <div className="appearance-actions">
       <button type="submit" className="button-with-icon appearance-display-apply" disabled={!dirty || lock || Boolean(previewError)}><BusyLabel busy={saving} label={t('appearance.applyDisplay')} progress={t('dialogs.processing')} /></button>

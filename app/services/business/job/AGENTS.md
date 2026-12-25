@@ -16,7 +16,7 @@ Job业务
 └── 待处理消息
     ├── pending_request_service.py     待处理查询、修改与持久执行队列协调
     ├── pending_request_controller.py  DTO投影及队列状态操作
-    └── pending_queue.py               持久调度顺序的内存镜像与投递策略
+    └── pending_queue.py               持久调度顺序的内存镜像
 ```
 
 执行链从 `service.py` 开始，队列状态转换统一经过 `lifecycle.py`；用户控制由
@@ -28,7 +28,7 @@ Job业务
 # 可修改内容
 
 - Job 状态模型与调度规则。
-- 普通用户消息重排、投递策略和取消的业务语义。
+- 普通用户消息重排与取消的业务语义。
 - 待处理请求的持久化协调逻辑。
 
 # 不可修改内容
@@ -42,6 +42,7 @@ Job业务
 - 来源优先级决定新项默认插入位置；领取和展示使用 rollout 保存的普通顺序。显式重排只移动当前版本具备调序资格的项，不抢占活动执行。显式继续丢失的原执行仍先于保留输入。后台请求启动前经注入的任务 owner 核对控制状态；失效时复用取消收尾，不能绕过队列另起执行。
 - 终端完成通知是独立的已接受执行；前序 Job 失败或超时只交还执行槽，不按消息类型批量丢弃通知。显式停止、删除和来源 owner 的控制仍沿各自入口执行。
 - 队列、active 槽、幂等准入和恢复保持精确 thread 归属；会话查询、删除和排空仍聚合该 Session 的全部 thread。
+- `active_thread_execution_admission` 定位精确 Thread 当前仍可接收控制的驻留执行。停止由原 owner 绑定这次操作的执行身份；引导只借该身份唤醒模型，后续采用资格仍由 Thread 输入 owner 裁决。
 - 队列版本由 rollout SQLite owner 发布；Session 聚合版本只用于既有聚合查询，重排必须使用精确 Thread 的 revision CAS。`JobPendingQueue` 只维护镜像；`QueueEntry` 只承载单条消息状态，位置理由只在对应 thread 队首变动时更新。
 - 单次恢复沿用持久队列同次读取的不可变记录与版本；只有未知 Job 经原 canonical reader 读取正文，已有 Job 核对完整身份并复用输入。领取及启动仍由原 owner 校验并提交，提交后才刷新发布版本，不跨请求缓存快照。
 - 持久化能力通过 abstractions 协议注入。

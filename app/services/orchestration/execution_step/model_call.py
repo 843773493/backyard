@@ -284,6 +284,7 @@ class StepModelCallAdapter:
             outcome=outcome,
             dispatch_state=dispatch_state,
             checkpoint_ns=self._checkpoint_ns,
+            **({"exclude_output": True} if completion_reason == "steer" else {}),
         )
         if model_call_id == self._previous_model_call_id:
             self._failed_call_retry_binding_available = outcome == "failed"

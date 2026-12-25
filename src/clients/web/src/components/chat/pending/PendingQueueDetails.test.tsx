@@ -44,6 +44,34 @@ function queuedConversation(
 }
 
 describe("PendingQueueDetails", () => {
+  test("未采用的引导与待发消息同列，行内显示状态、取回和丢弃", async () => {
+    const stopped = { ...queuedConversation("stopped", 1, "待取回正文"), steeringNotApplied: true };
+    const queued = queuedConversation("queued", 2, "待发正文");
+    const recovered: string[] = [];
+    const discarded: string[] = [];
+    let renderer!: ReactTestRenderer;
+    act(() => {
+      renderer = create(<PendingQueueDetails queued={[queued]} recoverable={[stopped]}
+        editAction={{ run: async message => { recovered.push(message.message_id); } }}
+        onDiscard={async target => { discarded.push(target.messageId); }} />);
+    });
+    const list = renderer.root.findByProps({ role: "list" });
+    const rows = list.findAllByProps({ role: "listitem" });
+    expect(rows.map(row => row.props["data-message-id"])).toEqual(["queued", "stopped"]);
+    expect(rows[1].findByProps({ className: "chat-pending-state-label" }).props.children).toBe("未生效");
+    const [recover, more] = rows[1].findAllByType("button");
+    expect(recover?.props["aria-label"]).toBe("取回");
+    expect(more?.props["aria-label"]).toBe("更多操作");
+    await act(async () => { recover!.props.onClick({}); });
+    act(() => { more!.props.onClick({}); });
+    const discard = renderer.root.findAllByType("button").find(button => button.props.role === "menuitem");
+    expect(discard?.children).toContain("丢弃");
+    await act(async () => { discard!.props.onClick({}); });
+    expect(recovered).toEqual(["stopped"]);
+    expect(discarded).toEqual(["stopped"]);
+    act(() => renderer.unmount());
+  });
+
   test("纯附件队列消息可查看文件名，带正文消息仍保留正文", () => {
     const first = queuedConversation("files", 1, "");
     const second = queuedConversation("text", 2, "也请参考附件");
@@ -135,10 +163,7 @@ describe("PendingQueueDetails", () => {
     const hasText = (text: string) => activeRenderer.root.findAll(
       (node) => typeof node.type === "string" && node.children.join("") === text,
     );
-    const queue = activeRenderer.root.findAll(
-      (node) => typeof node.type === "string"
-        && String(node.props["aria-label"] ?? "").startsWith("待处理消息队列"),
-    );
+    const queue = activeRenderer.root.findAllByProps({ className: "chat-pending-composer-bar" });
     expect(queue).toHaveLength(1);
     expect(queue[0]?.props["data-queue-size"]).toBe(2);
     expect(hasText("已经发送")).toHaveLength(0);

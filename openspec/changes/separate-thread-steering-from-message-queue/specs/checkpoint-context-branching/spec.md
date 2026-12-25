@@ -12,7 +12,7 @@
 #### Scenario: 同轮采用引导保留当前任务身份
 
 - **WHEN** 活动任务执行 E 在合法准备点封存已接收的 Thread 引导
-- **THEN** 沿 E 的原 active view 和原 Turn 追加并按首次封存关系采用输入，原执行身份保持，未恢复的暂停与历史执行维持原状态；没有活动执行可采用时，按 Thread 准入决定是否开轮
+- **THEN** 沿 E 的原 active view 和原 Turn 追加并按首次封存关系采用输入，不调用 continue/resume，也不另建 acceptance。没有活动执行可采用时按 Thread 准入决定是否开轮。未恢复的暂停与不可运行的历史执行维持原状态
 
 ### Requirement: task 上下文初始化复用统一 fork 创建流程
 

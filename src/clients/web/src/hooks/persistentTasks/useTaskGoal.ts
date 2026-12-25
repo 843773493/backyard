@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSerialOperationQueue, createSnapshotReadCoordinator, SnapshotReadSupersededError } from "../../../../shared/core/syncState";
 import { clearSessionGoal, getSessionGoalOperation, updateSessionGoal } from "../../api/session/sessionGoals";
 import { listPersistentTasks, watchPersistentTasks, type PersistentTaskSnapshot, type PersistentTaskDTO } from "../../api/persistentTasks";
+import { inCurrentTaskList } from "./taskActions";
 import { workspaceRequestTargetFromKey, type WorkspaceRequestSelection } from "../../api/workspaceIdentity";
 import { assertGoalOwner, parseSessionGoal, parseSessionGoalSnapshot } from "../../protocol/sessionGoal";
 import type { SessionGoalOperationResultDTO, SessionGoalSnapshotDTO, SessionGoalUpdateRequest } from "../../types/backend";
@@ -91,7 +92,7 @@ export function useTaskGoal(port: number, workspaceId: WorkspaceRequestSelection
       void watchPersistentTasks(port, target, reader.signal, publish, event => {
         if (reader.signal.aborted) return;
         scope.reads.invalidate(key);
-        setView(previous => ({ ...previous, items: event.task
+        setView(previous => ({ ...previous, items: event.task && inCurrentTaskList(event.task)
           ? previous.items.some(item => item.task_id === event.task_id)
             ? previous.items.map(item => item.task_id === event.task_id ? event.task! : item)
             : [...previous.items, event.task]

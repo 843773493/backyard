@@ -36,6 +36,8 @@ from app.schemas.internal_v2.persistent_task import (
     TaskDeliveryDTO,
     TaskEvaluationDTO,
     TaskLifecycle,
+    TaskListKind,
+    TaskListView,
     TaskRunPhase,
 )
 from app.schemas.internal_v2.task_usage import TaskUsageStateDTO
@@ -68,6 +70,15 @@ _PENDING_RUNS = (
     "FROM persistent_task_runs INDEXED BY persistent_task_run_pending "
     "WHERE task_id=? AND phase IN ('pending','checking','delivering') ORDER BY run_sequence"
 )
+_TERMINAL = f"t.application_type='{STORED_TASK_APPLICATION_TYPE}' AND t.lifecycle IN ('complete','terminated')"
+_UNSETTLED = (
+    "EXISTS (SELECT 1 FROM persistent_task_runs r WHERE r.task_id=t.task_id "
+    "AND r.phase IN ('pending','checking','delivering')) OR "
+    "EXISTS (SELECT 1 FROM json_each(t.application_json,'$.accounted_jobs') job "
+    "WHERE json_extract(job.value,'$.execution') IS NOT NULL "
+    "AND NOT COALESCE(json_extract(job.value,'$.settled'),0))"
+)
+TASK_HISTORY_PAGE_SIZE = 30
 
 
 class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
@@ -87,7 +98,8 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
 
     def _task(self, connection: sqlite3.Connection, task_id: str) -> PersistentTaskRecordDTO:
         row = connection.execute(
-            "SELECT t.*,d.configuration_json FROM persistent_tasks t LEFT JOIN persistent_task_definitions d "
+            f"SELECT t.*,d.configuration_json,({_TERMINAL} AND ({_UNSETTLED})) AS terminal_pending "
+            "FROM persistent_tasks t LEFT JOIN persistent_task_definitions d "
             "ON d.task_id=t.task_id AND d.definition_revision=t.definition_revision "
             "WHERE t.task_id=? AND t.workspace_id=? AND t.retired_at IS NULL", (task_id, self.workspace_id),
         ).fetchone()
@@ -106,7 +118,8 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
             configuration=PersistentTaskConfigurationDTO.model_validate_json(row["configuration_json"]),
             phase="waiting_trigger" if row["lifecycle"] == "active" else row["lifecycle"],
             reason=row["reason"], created_at=row["created_at"], updated_at=row["updated_at"],
-            next_run_at=schedule[0] if schedule else None,
+            next_run_at=schedule[0] if schedule and row["lifecycle"] not in {"complete", "terminated"} else None,
+            keep_visible=bool(row["keep_visible"]), terminal_pending=bool(row["terminal_pending"]),
             tokens_used=usage.tokens_used, time_used_seconds=usage.time_used_seconds,
             sync_version=row["revision"] + usage.sync_version,
         )
@@ -168,28 +181,59 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
         with closing(self._store.connection()) as connection:
             return self._view(connection, task_id)
 
-    def list(self, session_id: str | None = None) -> list[PersistentTaskDTO]:
+    def list(self, session_id: str | None = None, *, view: TaskListView = "all",
+             before: str | None = None, lifecycle: TaskLifecycle | None = None,
+             kind: TaskListKind | None = None) -> list[PersistentTaskDTO]:
         with closing(self._store.connection()) as connection:
             connection.execute("BEGIN")
+            scope = "t.workspace_id=? AND t.retired_at IS NULL"
+            parameters: list[str | int] = [self.workspace_id]
+            if view == "current":
+                scope += f" AND (NOT ({_TERMINAL}) OR t.keep_visible=1 OR ({_UNSETTLED}))"
+            if view == "history":
+                scope += f" AND ({_TERMINAL}) AND NOT ({_UNSETTLED})"
+            if lifecycle is not None:
+                scope += " AND t.lifecycle=?"
+                parameters.append(lifecycle)
+            if kind == "goal":
+                scope += " AND t.application_type='goal'"
+            if kind is not None and kind != "goal":
+                condition = ("(SELECT json_extract(d.configuration_json,'$.condition.type_id') "
+                             "FROM persistent_task_definitions d WHERE d.task_id=t.task_id "
+                             "AND d.definition_revision=t.definition_revision)")
+                scope += f" AND t.application_type='{STORED_TASK_APPLICATION_TYPE}'"
+                if kind == "task":
+                    scope += f" AND COALESCE({condition},'') NOT IN ('builtin.script','builtin.model')"
+                else:
+                    scope += f" AND {condition}=?"
+                    parameters.append(f"builtin.{kind}")
+            if before is not None:
+                boundary = connection.execute(
+                    "SELECT created_at,task_id FROM persistent_tasks WHERE workspace_id=? AND task_id=?",
+                    (self.workspace_id, before),
+                ).fetchone()
+                if view != "history" or boundary is None:
+                    raise ValueError("持久任务历史续点无效")
+                scope += " AND (t.created_at,t.task_id)<(?,?)"
+                parameters.extend(boundary)
             if session_id is not None:
-                rows = connection.execute(
-                    "SELECT t.task_id,t.application_type,t.owner_session_id FROM ("
-                    "SELECT task_id FROM persistent_task_sessions WHERE session_id=? "
-                    "UNION SELECT task_id FROM persistent_tasks WHERE workspace_id=? AND owner_session_id=? "
-                    "AND application_type='goal' AND retired_at IS NULL) ids "
-                    "JOIN persistent_tasks t USING (task_id) WHERE t.workspace_id=? AND t.retired_at IS NULL "
-                    "ORDER BY t.created_at,t.task_id",
-                    (session_id, self.workspace_id, session_id, self.workspace_id),
-                )
-                # 会话身份由 catalog 确认，读取其自身的发布状态即可。
                 node = self._goal_paths().catalog_store.get_node(session_id)
-                if node.kind == "session" and node.state == "active":
-                    return [self._view(connection, row["task_id"]) for row in rows]
-                raise KeyError(f"持久任务所属会话不可用: {session_id}")
+                if node.kind != "session" or node.state != "active":
+                    raise KeyError(f"持久任务所属会话不可用: {session_id}")
+                scope += (" AND t.task_id IN (SELECT task_id FROM persistent_task_sessions WHERE session_id=? "
+                          "UNION SELECT task_id FROM persistent_tasks WHERE workspace_id=? AND owner_session_id=? "
+                          "AND application_type='goal' AND retired_at IS NULL)")
+                parameters.extend((session_id, self.workspace_id, session_id))
+            order = "t.created_at,t.task_id"
+            if view == "history":
+                order = "t.created_at DESC,t.task_id DESC LIMIT ?"
+                parameters.append(TASK_HISTORY_PAGE_SIZE + 1)
             rows = connection.execute(
-                "SELECT task_id,application_type,owner_session_id FROM persistent_tasks "
-                "WHERE workspace_id=? AND retired_at IS NULL ORDER BY created_at,task_id", (self.workspace_id,),
+                "SELECT t.task_id,t.application_type,t.owner_session_id FROM persistent_tasks t "
+                f"WHERE {scope} ORDER BY {order}", parameters,
             ).fetchall()
+            if session_id is not None:
+                return [self._view(connection, row["task_id"]) for row in rows]
             goal_owners = [row["owner_session_id"] for row in rows if row["application_type"] == "goal"]
             active = set()
             if goal_owners:
@@ -429,6 +473,24 @@ class PersistentTaskStore(TaskGoals, TaskProgress, TaskHistoryState):
             connection.execute("UPDATE persistent_tasks SET revision=revision+1,lifecycle=?,reason=?,updated_at=? WHERE task_id=?",
                                (lifecycle, reason, now.isoformat(), task_id))
             return self._task(connection, task_id)
+
+    def set_keep_visible(self, task_id: str, *, expected_sync_version: int | None, keep_visible: bool) -> None:
+        with self._transaction() as connection:
+            task = self._task(connection, task_id)
+            if task.lifecycle not in {"complete", "terminated"} or task.terminal_pending:
+                raise ClientStateConflictError("任务尚未结清，不能移入历史或保留在当前列表")
+            if task.keep_visible == keep_visible:
+                return
+            if task.sync_version != expected_sync_version:
+                raise ClientStateConflictError(
+                    f"任务同步版本已变化: expected={expected_sync_version}, actual={task.sync_version}"
+                )
+            # 展示变化发布新的同步版本，已经接受的工作仍持有原调度 revision。
+            connection.execute(
+                "UPDATE persistent_tasks SET keep_visible=?,application_json=json_set(COALESCE(application_json,'{}'),"
+                "'$.sync_version',COALESCE(json_extract(application_json,'$.sync_version'),0)+1) WHERE task_id=?",
+                (keep_visible, task_id),
+            )
 
     def _run(self, row: sqlite3.Row) -> PersistentTaskRunDTO:
         return PersistentTaskRunDTO(

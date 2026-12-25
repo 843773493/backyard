@@ -69,10 +69,14 @@
 - **WHEN** 控制命令已经被接受但 AgentLoop 尚未消费，后端在 inbox 入队、消费或结果提交之间崩溃
 - **THEN** 重启流程根据持久化的 command 状态和当前 checkpoint 重新校验该命令；只恢复仍安全且仍适用的等待/控制意图，不能依赖内存 inbox，也不能自动重放可能产生副作用的工具或资源操作
 
-## REMOVED Requirements
+## ADDED Requirements
 
 ### Requirement: Steer 的模型闭合必须在事件与快照中保持局部范围
 
-**Reason** 当前引导不关闭在途请求，停止生成旧的引导抢占闭合事件。
+显式用户引导结束在途请求时，消息流 SHALL 只闭合该模型调用、打开的 block 和尚未执行的 tool call。闭合使用原 model call 身份。替换请求开始前先完成原调用的局部闭合；Turn 继续运行，后到旧帧不能写入替换调用。
 
-**Migration** 已持久化的旧闭合作为原 model call、block 和 tool call 的历史结果读取，保持原局部范围及闭合顺序。当前真正的失败、停止、未执行工具和迟到回调沿所属执行控制与调用身份守卫处理。通道回复继续等待所属 Turn 的权威终态。
+持久流沿既有 `model.failed` 记录 `outcome=interrupted`、`completion_reason=steer`，快照保留相同原因。该事件不会形成 Provider 失败、整轮错误或执行打断。
+
+#### Scenario: 引导后旧流仍有迟到回调
+- **WHEN** 原模型调用因用户引导闭合，随后接到旧调用的回调
+- **THEN** 旧回调不进入替换调用，消息流仍等待当前 Turn 的权威终态

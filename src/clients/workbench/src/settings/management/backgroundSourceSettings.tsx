@@ -28,7 +28,7 @@ export function BackgroundSourceSettings({ gatewayId, settings, inventory, inven
   const [libraryOpen, setLibraryOpen] = useState(() => initialExpanded?.includes('images') ?? false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
-  const { image, position, size, repeat, overlay, scene, playback } = settings.overrides.background ?? {};
+  const { image, position, size, repeat, overlay, blur, readingBlur, scene, playback } = settings.overrides.background ?? {};
   const [scenesOpen, setScenesOpen] = useState(() => initialExpanded?.includes('wallpapers') ?? false);
   const [displayOpen, setDisplayOpen] = useState(() => initialExpanded?.includes('display') ?? false);
   const status = useSyncExternalStore(sceneWallpaperStatus.subscribe, sceneWallpaperStatus.get);
@@ -101,7 +101,7 @@ export function BackgroundSourceSettings({ gatewayId, settings, inventory, inven
       <summary>{t('appearance.display')}</summary>
       {scene && !isScene
         ? <p>{t(sceneStatusLabels[status] ?? 'appearance.sceneLoading')}</p>
-        : <BackgroundDisplaySettings key={JSON.stringify([image, scene, position, size, repeat, overlay])} resolved={resolved}
+        : <BackgroundDisplaySettings key={JSON.stringify([image, scene, position, size, repeat, overlay, blur, readingBlur])} resolved={resolved}
           override={settings.overrides.background} busy={busy} previewVisible={displayOpen} update={update} openJson={openJson} />}
     </details>
     <details className="appearance-section" data-appearance-anchor="wallpapers" open={scenesOpen} onToggle={event => setScenesOpen(event.currentTarget.open)}>

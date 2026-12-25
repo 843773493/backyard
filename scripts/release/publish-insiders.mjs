@@ -4,7 +4,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { COMPONENT_PROTOCOL, componentChannelObject, GITHUB_UPDATE_REPOSITORY,
+import { COMPONENT_PROTOCOL, componentChannelObject, GITHUB_PRODUCT_REPOSITORY, GITHUB_UPDATE_REPOSITORY,
   readComponentManifest } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import { sha256File } from "../../packages/launcher/src/configuration/component-files.mjs";
 import { desktopInstallerFilename, productEdition } from "../../packages/launcher/src/configuration/product-edition.mjs";
@@ -43,13 +43,13 @@ Windows Insiders 使用本地镜像时，在应用的「设置 → 软件更新�
 指定 --publish-npm 时还须构建或提供同一提交的 Windows 独立后台产物，用于公开 npm 发布。
 指定 --publish-github 时发布 Windows 完整包和签名更新附件到 v<版本>-insiders 预发行；
 该 Git 标签需已存在于指定 GitHub 仓库，且指向当前候选。
-指定 ${GITHUB_UPDATE_REPOSITORY} 时只发布签名更新附件，并在产品仓库核对候选标签。`);
+指定官方产品或更新仓库时，完整包发布到产品仓库，校验和及签名附件发布到更新仓库。`);
   process.exit(0);
 }
 const signingKey = values["signing-key"] ?? process.env.BACKYARD_COMPONENT_SIGNING_KEY_FILE?.trim();
 const publishNpm = values["publish-npm"];
 const githubRepository = values["publish-github"];
-const splitGithubFeed = githubRepository?.toLowerCase() === GITHUB_UPDATE_REPOSITORY;
+const splitGithubFeed = [GITHUB_PRODUCT_REPOSITORY, GITHUB_UPDATE_REPOSITORY].includes(githubRepository?.toLowerCase());
 const buildWindows = !values.windows;
 const buildLinux = !values.linux;
 const x64 = process.arch === "x64";
@@ -75,7 +75,7 @@ function github(args) {
 if (githubRepository !== undefined) {
   if (!/^[a-z\d][a-z\d-]*\/[a-z\d_.-]+$/i.test(githubRepository)) throw new Error("--publish-github 需要 GitHub 的 owner/repo");
   const ref = encodeURIComponent(`refs/tags/${githubTag}`);
-  const sourceRepository = splitGithubFeed ? "843773493/backyard" : githubRepository;
+  const sourceRepository = splitGithubFeed ? GITHUB_PRODUCT_REPOSITORY : githubRepository;
   const tagged = github(["api", `repos/${sourceRepository}/commits/${ref}`, "--jq", ".sha"]);
   if (tagged !== commit) throw new Error(`GitHub 标签 ${githubTag} 与选定候选 ${commit} 不一致`);
 }
@@ -208,17 +208,26 @@ try {
     await activateComponentChannel({ destination, target, channel: edition.id, index: signedIndices[index], publicKey: publicPem });
   }
   let githubRelease;
+  let githubUpdatesRelease;
   if (githubRepository) {
     const attachments = path.join(staging, "github-assets");
     await mkdir(attachments);
     await Promise.all(desktop.github_assets.map(({ object, name }) => link(path.join(storage, object), path.join(attachments, name))));
-    githubRelease = github(["release", "create", githubTag, "--repo", githubRepository,
-      ...(splitGithubFeed ? [] : ["--verify-tag"]),
-      "--prerelease", "--latest=false", "--title", `Backyard Insiders ${version}`, "--notes", `Insiders · ${commit}`,
-      ...(splitGithubFeed ? [] : [path.join(storage, name), path.join(storage, name + ".sha256")]),
-      ...desktop.github_assets.map(({ name }) => path.join(attachments, name))]);
+    const releaseArgs = ["--prerelease", "--latest=false", "--title", `Backyard Insiders ${version}`];
+    const installerAsset = path.join(storage, name);
+    const updateAssets = [installerAsset + ".sha256", ...desktop.github_assets.map(({ name }) => path.join(attachments, name))];
+    const notes = `Insiders · ${commit}`;
+    if (splitGithubFeed) {
+      githubUpdatesRelease = github(["release", "create", githubTag, "--repo", GITHUB_UPDATE_REPOSITORY,
+        ...releaseArgs, "--notes", notes, ...updateAssets]);
+      githubRelease = github(["release", "create", githubTag, "--repo", GITHUB_PRODUCT_REPOSITORY, "--verify-tag",
+        ...releaseArgs, "--notes", `${notes}\n\nSHA-256 和更新组件：${githubUpdatesRelease}`, installerAsset]);
+    } else {
+      githubRelease = github(["release", "create", githubTag, "--repo", githubRepository, "--verify-tag",
+        ...releaseArgs, "--notes", notes, installerAsset, ...updateAssets]);
+    }
   }
-  console.log(JSON.stringify({ commit, version, destination, desktop: { ...desktop, destination }, npm, githubRelease }));
+  console.log(JSON.stringify({ commit, version, destination, desktop: { ...desktop, destination }, npm, githubRelease, githubUpdatesRelease }));
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

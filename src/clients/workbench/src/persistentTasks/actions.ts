@@ -72,7 +72,7 @@ async function runTaskAction(accessor: ServicesAccessor, action: PersistentTaskA
     }
     let task = explicit?.task;
     if (!task) {
-      const tasks = await listPersistentTasks(0, target, controller.signal);
+      const tasks = await listPersistentTasks(0, target, controller.signal, undefined, 'all');
       assertAccess();
       task = (await quick.pick(
         tasks.items.filter(item => persistentTaskActions(item).includes(action)).map(item => ({

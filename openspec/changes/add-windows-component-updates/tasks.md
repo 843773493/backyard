@@ -286,7 +286,7 @@
 - [ ] 15.3 打包原生 Windows 过渡版，验收旧客户端的应用内过渡升级，以及新版从同一地址使用独立组件源。
   - 已构建原生 1.0.16 Insiders 安装包。使用真实 1.0.12 安装清单，旧 Launcher 经旧 Pages 路径验签到 1.0.16，序号 19，变更组件合计 210,760,400 字节。当前 Launcher 从同一 Pages 源验签，资产定位到 `backyard-updates` 独立仓库的 `v1.0.16-insiders` Release。实时证据见 `out/tests/temp/2026/12/24/openspec-followthrough/artifacts/` 下的 `windows-legacy-launcher-live-pages.log` 和 `windows-current-launcher-live-pages.log`。
   - hyf_win 的原生覆盖安装回执确认 1.0.16 与提交 `05c4aac02`。旧客户端在应用内完成切换后从原地址发起下一次检查仍待原生验收。覆盖安装回执见 `out/tests/temp/2026/12/24/windows-insiders-116-overwrite/artifacts/hyf-win-install-verification.log`。
-- [x] 15.4 将 Windows x64 普通版及 Insiders 接入同一个默认 Pages 地址。按目标和已安装渠道发现索引，验签后固定到对应仓库与发行标签。保留 GitHub Latest 旧普通版入口、自定义地址和内网镜像。
+- [x] 15.4 将 Windows x64 普通版及 Insiders 接入同一个默认 Pages 地址。按目标和已安装渠道发现索引，验签后固定到更新仓库的发行标签。保留自定义地址和内网镜像。
 - [x] 15.5 更新 Pages 发布工作流，逐渠道保留现行索引和仍有效的 Insiders 过渡目录。隔离签名验证两个渠道轮流部署、拒绝较低序号和过渡索引到期清理。实取 1.0.15 的 Live Insiders 索引、清单和八个组件，按新工作流在本地装配并校验。更新仓库工作流提交为 `81db087e4b719bd2b8c577504b4de36b86bddaf2`。19 项组件和发布回归通过。
-- [ ] 15.6 随下一次正式 Windows 发行发布真实的 Pages stable 索引，并在原生安装版验收从旧 GitHub Latest 升级后继续在同一应用内经 Pages 检查更新。
+- [ ] 15.6 随下一次正式 Windows 发行发布真实的 Pages stable 索引，并在原生安装版验收经 Pages 检查更新、从更新仓库下载组件。
   - 2026-12-24 20:56 UTC 实取公开 Pages，`updates/channels/windows-x64/stable.json` 返回 404，新旧两条 Insiders 路径均为 200。正式渠道的原生升级等待 stable 索引随正式 Windows 发行部署。见 `out/tests/temp/2026/12/24/openspec-followthrough/artifacts/windows-update-feeds-followthrough.log`。

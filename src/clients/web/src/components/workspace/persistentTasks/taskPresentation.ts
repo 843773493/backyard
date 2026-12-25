@@ -5,6 +5,7 @@ import { formatLocalTimestamp } from "../../../utils/format";
 const labels: Record<string, string> = {
   active: t("tasks.state.active"), paused: t("tasks.state.paused"), complete: t("tasks.state.complete"), terminated: t("tasks.state.terminated"), needs_attention: t("tasks.state.needsAttention"),
   waiting_trigger: t("tasks.state.waitingTrigger"), recovering: t("tasks.state.recovering"), pending: t("tasks.state.pending"), checking: t("tasks.state.checking"), delivering: t("tasks.state.delivering"),
+  working: t("tasks.state.working"),
   delivered: t("tasks.state.delivered"), checked: t("tasks.state.checked"), failed: t("tasks.state.failed"), suppressed: t("tasks.state.suppressed"), skipped: t("tasks.state.skipped"),
   wait: t("tasks.state.wait"), proceed: t("tasks.state.proceed"), blocked: t("tasks.state.blocked"), budget_limited: t("tasks.state.budgetLimited"), usage_limited: t("tasks.state.usageLimited"),
   manual: t("tasks.trigger.manual"), interval: t("tasks.trigger.interval"), cron: "Cron", external: t("tasks.trigger.external"), execution_end: t("tasks.trigger.executionEnd"),

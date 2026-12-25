@@ -86,6 +86,7 @@ interface ContentViewSlotsProps extends Pick<
   onCloseTraceNavigation?: () => void;
   requestLogNavigation?: RequestLogNavigation;
   onCloseRequestLogNavigation?: () => void;
+  requestViewVisible: boolean;
   requestLogs: LLMRequestLogSummaryDTO[];
   requestLogsLoading: boolean;
   requestLogsError: string | null;
@@ -166,6 +167,7 @@ export default function ContentViewSlots({
   onCloseTraceNavigation,
   requestLogNavigation,
   onCloseRequestLogNavigation,
+  requestViewVisible,
   requestLogs,
   requestLogsLoading,
   requestLogsError,
@@ -257,7 +259,7 @@ export default function ContentViewSlots({
           loadedAt={requestLogsLoadedAt}
           sessionId={sessionId ?? ""}
           scopeKey={activeSessionCacheKey ?? ""}
-          active={contentView === "requests"}
+          active={requestViewVisible && contentView === "requests"}
           onRetryRequestLogs={onRetryRequestLogs}
           onLoadOlderRequestLogs={onLoadOlderRequestLogs}
         />

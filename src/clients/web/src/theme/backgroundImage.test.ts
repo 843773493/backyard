@@ -65,3 +65,12 @@ test("原生配置支持局部对象，并要求图片有明确 HTTP 目标", ()
   expect(() => readAppearanceBackground({ image: 42 })).toThrow();
   expect(() => readAppearanceBackground({ constructor: "unknown" })).toThrow();
 });
+
+test("整窗壁纸和会话阅读模糊可分别设置，旧配置默认关闭", () => {
+  expect(readAppearanceBackground({ blur: 2, readingBlur: 8 })).toEqual({ ...DEFAULT_BACKGROUND, blur: 2, readingBlur: 8 });
+  expect(readAppearanceBackground({})).toMatchObject({ blur: 0, readingBlur: 0 });
+  for (const value of [-1, 4.5, 25, "8"]) {
+    expect(() => readAppearanceBackground({ blur: value })).toThrow();
+    expect(() => readAppearanceBackground({ readingBlur: value })).toThrow();
+  }
+});

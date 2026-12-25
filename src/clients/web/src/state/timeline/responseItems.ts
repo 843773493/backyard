@@ -41,7 +41,7 @@ export function compareInternalResponseItems(
     || left.id.localeCompare(right.id);
 }
 
-export function modelToolAssociationKey(part: TurnResponseItem): string | undefined {
+export function modelToolAssociationKey(part: Pick<TurnResponseItem, "source" | "tool_call_id">): string | undefined {
   const modelCall = part.source.model_call_id;
   if (!modelCall || !part.tool_call_id) return undefined;
   const prefix = `${modelCall}:tool-call:`;

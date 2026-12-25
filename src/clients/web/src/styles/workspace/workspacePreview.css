@@ -211,24 +211,14 @@
 }
 
 .workspace-markdown-image-frame {
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  block-size: clamp(120px, 35vh, 280px);
+  display: block;
   min-inline-size: 0;
   margin-block: 12px;
-  place-items: center;
 }
 
-.workspace-markdown-image-frame > img {
-  display: block;
-  inline-size: 100%;
-  block-size: 100%;
+.workspace-markdown-preview .workspace-markdown-image-frame > img {
+  max-block-size: 65vh;
   margin: 0;
-  object-fit: contain;
-}
-
-.workspace-markdown-image-frame > .transcript-media-image-frame {
-  block-size: 100%;
 }
 
 .workspace-markdown-preview table {
@@ -267,21 +257,10 @@
   color: var(--bkyd-status-danger);
 }
 
-.workspace-markdown-mermaid > .workspace-markdown-mermaid-loading {
-  position: absolute;
-  inset-inline: 0;
-  inset-block-start: 0;
-  pointer-events: none;
-}
-
 .workspace-markdown-mermaid {
-  position: relative;
-  box-sizing: border-box;
-  block-size: clamp(160px, 35vh, 280px);
-  padding-block-start: 1.5em;
   max-width: 100%;
   margin: 16px 0;
-  overflow: auto;
+  overflow-x: auto;
   text-align: center;
 }
 

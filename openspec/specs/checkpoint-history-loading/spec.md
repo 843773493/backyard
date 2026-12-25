@@ -78,7 +78,7 @@
 
 历史加载必须使用统一的 `Turn.status` 闭合集合 `open | active | completed | completed_empty | interrupted | cancelled | failed | unknown`；其中 `completed_empty` 是唯一的无 canonical output 正常终态名称。普通 `cancelled` 及 fork 导入的全部历史 Turn（无论原 status）只能作为不可运行历史读取，不能由历史加载触发 `resume_turn` 或 `dispatch_replay`；对原 Turn 的这两种请求必须由业务层显式返回 `turn_not_resumable`。导入保留原 status、final item 和业务 hash，以目标本地冻结 namespace binding 核验历史归属，不把原历史批量改成 cancelled，不为此取消 source 执行。若需要重新执行，只能由独立的 `replay_as_new_turn` 创建新的 Turn/root/acceptance/initial execution，在 active view 登记新的 view-local `logical_turn_ordinal`，source history 可以作为上下文前缀但 source Turn/root 不能成为新 Turn 的 root，并记录 `replay_of_turn_id`，不能把新 Turn 创建操作混入原 Turn 的错误响应。
 
-系统 SHALL 以完整 Turn 作为默认加载和分页单位。Turn 必须由 `TurnRecord.root_input_item_id` 表示它已接受的任务输入起点；真实任务根、显式 steer 的独立非 root 输入、工具活动和最终状态 MUST 保持在同一个 Turn 中。历史顺序使用当前 context view 的 `logical_turn_ordinal`，不使用会跨 branch/view 保持不变的全局 `turn_ordinal` 重排；root lookup 必须沿 view fork lineage 解析到同一个 TurnRecord。`pending_next_turn` runtime notice、request-only prompt、缓存保持型 source delta 和其它仅上下文输入不得创建 Turn、占用 root 或把一个 Turn 拆成独立分页项；overlay 正文只通过按需的 assembly/provenance 详情查看；默认历史允许返回不含正文的上下文存在性标记，标记关联实际请求边界且不占用 Turn、用户输入或活动计数。
+系统 SHALL 以完整 Turn 作为默认加载和分页单位。Turn 必须由 `TurnRecord.root_input_item_id` 表示它已接受的任务输入起点；真实任务根、实际在该 Turn 采用的独立非 root 引导输入、工具活动和最终状态 MUST 保持在同一个 Turn 中。历史顺序使用当前 context view 的 `logical_turn_ordinal`，不使用会跨 branch/view 保持不变的全局 `turn_ordinal` 重排；root lookup 必须沿 view fork lineage 解析到同一个 TurnRecord。`pending_next_turn` runtime notice、request-only prompt、缓存保持型 source delta 和其它仅上下文输入不得创建 Turn、占用 root 或把一个 Turn 拆成独立分页项；overlay 正文只通过按需的 assembly/provenance 详情查看；默认历史允许返回不含正文的上下文存在性标记，标记关联实际请求边界且不占用 Turn、用户输入或活动计数。
 
 存在性标记是原历史页的 metadata，展示锚点不占用真实任务根；其因果位置 MUST 遵守 `context-history-markers` 的封存选择和历史视图顺序。请求在任务根前选入的初始来源或打断提醒才显示在该根之前，根之后选入的来源不得前移，首个请求也不例外。历史分页、实时投影、折叠和输出提交不得改变标记相对于原消息的位置。不创建伪 Turn，不因提醒产生于旧 execution 就归回旧轮次；未派发使用的 pending 提醒不冒充已用上下文。
 
@@ -86,10 +86,10 @@
 
 默认分页完整性 SHALL 指真实 Turn envelope 与成员归属不被拆散，不代表一页必须交付该 Turn 的所有正文。过程内部的 activity_outline 和选中 Item 正文可以有界续读，响应明确所覆盖成员与未加载范围；不产生伪 Turn、不以详情片段替换整个 Turn，不影响主时间线分页坐标。
 
-#### Scenario: 多条补充输入属于原 Turn
+#### Scenario: 多条引导属于原 Turn
 
-- **WHEN** 同一活动执行先后接受多条显式 steer
-- **THEN** 历史保持一个原 Turn envelope，保留原 root 和各独立输入的身份、顺序及应用结果，不合并正文或创建额外 Job；未应用正文可供历史阅读，但不因加载或恢复进入 Provider 选集
+- **WHEN** 同一 Thread 接收多条引导，其中部分在当前 Turn 采用，其余仍待采用或由另一轮使用
+- **THEN** 历史保持原 Turn envelope 和 root，包含实际同轮采用的各独立输入；新轮输入按实际归属显示，待采用或未采用从原回执读取。已结算旧史保持原成员身份、顺序及采用结果
 
 #### Scenario: 工具调用中的 Turn
 

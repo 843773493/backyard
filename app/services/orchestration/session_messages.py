@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
@@ -44,11 +45,13 @@ class SessionMessageOrchestrator:
         session_service: SessionService,
         job_service: JobServiceProtocol,
         attachment_holder: OperationHolderGate,
+        wake_model_for_steering: Callable[[str, str], None],
     ) -> None:
         self._message_service = message_service
         self._session_service = session_service
         self._job_service = job_service
         self._attachment_holder = attachment_holder
+        self._wake_model_for_steering = wake_model_for_steering
 
     @staticmethod
     def _reject_internal_metadata_on_user_path(
@@ -111,6 +114,8 @@ class SessionMessageOrchestrator:
             if (known := await run_sync_shielded(
                 self._message_service.composer_receipt, session_id, target, payload.operation_id,
             )) is not None and known.submission_hash == submission_hash and known.disposition in {"queued", "pending_steering"}:
+                if known.disposition == "pending_steering":
+                    self._wake_model_for_steering(session_id, target)
                 await self._job_service.dispatch_composer_input(session_id, target)
 
         try:
@@ -129,6 +134,8 @@ class SessionMessageOrchestrator:
             raise
         else:
             if receipt.disposition in {"queued", "pending_steering"}:
+                if receipt.disposition == "pending_steering":
+                    self._wake_model_for_steering(session_id, target)
                 await self._job_service.dispatch_composer_input(session_id, target)
                 receipt = await original() or receipt
         return ComposerInputAccepted(session_id=session_id, thread_id=target, **asdict(receipt))
@@ -156,6 +163,7 @@ class SessionMessageOrchestrator:
         finally:
             if receipt is not None and receipt.disposition == "pending_steering":
                 # 提交后的断连仍把原输入交给派发 owner。
+                self._wake_model_for_steering(session_id, thread_id)
                 await run_cleanup_shielded(lambda: self._job_service.dispatch_composer_input(session_id, thread_id))
         assert receipt is not None
         receipt = await run_sync_shielded(

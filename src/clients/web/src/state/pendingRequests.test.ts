@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { ConversationView } from "../types/frontend";
 import type { PendingRequestList } from "../types/backend";
+import { queuedThreadMessages } from "./threadStatus";
 
 import {
   appendPendingQueuePage,
@@ -67,12 +68,16 @@ describe("待处理消息状态", () => {
       }],
     });
     const head = page("head", 4, 1);
+    head.recoverable_inputs = [{
+      ...head.requests![0], message_id: "stopped", operation_id: "op_stopped", steering_not_applied: true,
+    }];
     const tail = page("tail", 4, null);
     const read = () => pending.get(mapKey)?.map(item => item.conversationId);
     writePendingSnapshot(pending, jobs, head, mapKey, versions);
     appendPendingQueuePage(pending, mapKey, tail, { afterCommit: 1, revision: 4 });
     writePendingSnapshot(pending, jobs, head, mapKey, versions);
-    expect(read()).toEqual(["head", "tail"]);
+    expect(read()).toEqual(["head", "stopped", "tail"]);
+    expect(queuedThreadMessages(pending.get(mapKey) ?? []).map(item => item.conversationId)).toEqual(["head", "tail"]);
     expect(pending.get(mapKey)?.[0].queuePage).toEqual({ count: 2, nextAfterCommit: undefined });
     writePendingSnapshot(pending, jobs, page("new", 5, 2), mapKey, versions);
     appendPendingQueuePage(pending, mapKey, tail, { afterCommit: 1, revision: 4 });

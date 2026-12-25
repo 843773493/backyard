@@ -11,6 +11,7 @@ import { persistentTranscriptAnchor, type ChatTranscriptItem } from "./transcrip
 import { errorMessage } from "../../utils/errorMessage";
 import { useTranscriptNavigation, type TranscriptViewportPosition, type TranscriptViewportChangeReason } from "./useTranscriptNavigation";
 import { readProcessPage } from "./transcriptHistoryReading";
+import type { CaptureTranscriptLayout } from "./TranscriptViewContext";
 
 const SCROLL_POSITION_CHANGE_TOLERANCE_PX = 0.5;
 const NATIVE_SCROLLBAR_HIT_WIDTH_PX = 24;
@@ -155,7 +156,7 @@ export function useTranscriptVirtualScroller({
   }, []);
   const {
     anchorRef, retainedPosition, viewportAnchored, cancelAnchor, closeMessageNavigation, navigateToTurn, navigateToAnchor, navigation, locatedMessage, locatedTool, locatedItem,
-    preserveViewport, scheduleAnchorAlignment, handleAnchorHeightChanged, scrollToLatest, watchDetailFailure,
+    preserveViewport, alignAnchor, scheduleAnchorAlignment, handleAnchorHeightChanged, scrollToLatest, watchDetailFailure,
   } = useTranscriptNavigation({
     items, scopeKey, streamRef, scrollerRef, followsLatestRef,
     onLoadAroundTurn, onLoadLatestMessages, hasNewerMessages, historyLoading,
@@ -164,13 +165,16 @@ export function useTranscriptVirtualScroller({
       if (!previewRef.current) onViewStateChange?.(position, reason);
     }, onViewStateRestoreStatus,
   });
-  const captureContextInsertion = React.useCallback((row: HTMLElement) => {
+  const captureTranscriptLayout = React.useCallback<CaptureTranscriptLayout>((row, reason) => {
     const scroller = row.closest<HTMLElement>(".chat-transcript");
-    const bubble = row.querySelector<HTMLElement>(".chat-user-row > [data-transcript-node]");
-    if (!scroller || !bubble || nativeScrollbarDragRef.current) return;
+    if (!scroller || nativeScrollbarDragRef.current) return;
+    // 自动收起与测量回调对齐同一个阅读锚点，避免先移到临时位置再移回来。
+    if (reason === "content-resize" && anchorRef.current) return alignAnchor;
+    const bubble = reason === "leading-context" ? row.querySelector<HTMLElement>(".chat-user-row > [data-transcript-node]") : null;
+    if (reason === "leading-context" && !bubble) return;
     const atTail = !viewportState.current.hasNewerMessages
       && scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
-    const bubbleVisible = intersectsTranscriptViewport(scroller, bubble);
+    const bubbleVisible = bubble && intersectsTranscriptViewport(scroller, bubble);
     if (followsLatestRef.current && !bubbleVisible) return;
     const reading = (followsLatestRef.current || atTail) && bubbleVisible ? null : captureReadingAnchor(scroller);
     const element = reading ? findTranscriptNode(scroller, reading.node_key)?.element : bubble;
@@ -179,15 +183,18 @@ export function useTranscriptVirtualScroller({
       ? anchorContentPoint(element, reading.content_position) : element.getBoundingClientRect().top;
     const before = point();
     const align = () => {
-      if (scroller.contains(element)) scroller.scrollTop += point() - before;
+      if (!scroller.contains(element)) return;
+      const delta = point() - before;
+      if (Math.abs(delta) > SCROLL_POSITION_CHANGE_TOLERANCE_PX) scroller.scrollTop += delta;
     };
     return () => {
       align();
+      if (reason !== "leading-context") return;
       // 历史 revision 确认并不代表正文增长；只抑制此次前插引起的跟尾。
       const itemCount = viewportState.current.items.length;
       markerLayout.current = { row, height: row.getBoundingClientRect().height, itemCount, align };
     };
-  }, []);
+  }, [alignAnchor, anchorRef]);
   React.useLayoutEffect(() => { setAtBottom(true); clearMarkerLayout(); }, [scopeKey, clearMarkerLayout]);
   React.useEffect(() => { previewRef.current = false; }, [messageNavigation]);
   const navigateFromUser = React.useCallback((...args: Parameters<typeof navigateToTurn>) => {
@@ -587,7 +594,7 @@ export function useTranscriptVirtualScroller({
     bindScroller,
     firstItemIndex,
     viewportAnchored,
-    captureContextInsertion,
+    captureTranscriptLayout,
     handleTranscriptClickCapture,
     handleAtBottomChange: setAtBottom,
     handleListHeightChanged,

@@ -1,4 +1,4 @@
-> 下述独立执行 Steer 路由及回执命名属于旧链路。后继变更退役该输入控制，原 owner 提供 Thread 引导受理与对账。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 下述独立执行 Steer 路由及回执命名属于旧链路。后继变更退役该输入控制，原 owner 提供 Thread 引导受理与对账。 [后继规范](../../specs/execution-steering/spec.md)
 
 ## Context
 

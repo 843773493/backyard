@@ -119,7 +119,10 @@ const TooltipButton = forwardRef<HTMLButtonElement, Omit<ComponentPropsWithoutRe
 export default TooltipButton;
 
 /** 截断的状态或正文可用鼠标及键盘查看全文。 */
-export function TooltipText({ tooltip, ...text }: Omit<ComponentPropsWithoutRef<"span">, "title"> & { tooltip?: string }) {
-  const { anchor, trigger, overlay } = useTooltip<HTMLSpanElement>(tooltip, text);
+export function TooltipText({ tooltip, tooltipPlacement, ...text }: Omit<ComponentPropsWithoutRef<"span">, "title"> & {
+  tooltip?: string;
+  tooltipPlacement?: AnchoredOverlayProps["placement"];
+}) {
+  const { anchor, trigger, overlay } = useTooltip<HTMLSpanElement>(tooltip, text, tooltipPlacement);
   return <><span tabIndex={tooltip ? 0 : undefined} data-bkyd-tooltip-text={tooltip ? "" : undefined} {...text} {...trigger} ref={anchor} />{overlay}</>;
 }

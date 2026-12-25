@@ -160,12 +160,12 @@ def history_time_candidates(
                   AND relation.target_session_id=history.source_session_id
                   AND relation.target_thread_id=history.source_thread_id
             )) AND (candidate.semantic_kind<>'user_input' OR NOT EXISTS (
-                -- 待采用的 Steer 有可见回执。对话证据从实际封存采用才生效。
-                SELECT 1 FROM execution_steers steer WHERE steer.item_id=candidate.item_id
+                -- 旧执行引导可单独显示回执，只有切点前已封存采用的条目才是对话证据。
+                SELECT 1 FROM execution_steers legacy WHERE legacy.item_id=candidate.item_id
                   AND NOT EXISTS (
                       SELECT 1 FROM storage_commits seal
-                      WHERE seal.commit_kind='assembly_sealed' AND seal.subject_id=steer.assembly_id
-                        AND seal.idempotency_key='assembly:' || steer.assembly_id
+                      WHERE seal.commit_kind='assembly_sealed' AND seal.subject_id=legacy.assembly_id
+                        AND seal.idempotency_key='assembly:' || legacy.assembly_id
                         AND seal.status='committed' AND seal.commit_id<=:commit_upper
                   )
             ))

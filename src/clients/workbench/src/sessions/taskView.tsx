@@ -43,7 +43,8 @@ export function TaskView({ owner, sessionId, goalSessionId = sessionId ?? null, 
 
   return <WarmConfirmProvider><div className="task-view" aria-busy={snapshot.loading}>
     {!target && error && <ListFeedback kind="error" message={t('workbench.persistentTasks.loadFailed', error)} />}
-    {target ? <PersistentTaskPanel apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}
+    {target ? <PersistentTaskPanel key={JSON.stringify([target.gatewayId, owner.workspaceId, target.route.gateway_connection_id, sessionId])}
+      apiPort={0} target={target.route} sessionId={sessionId} goalSessionId={goalSessionId} active={active}
       intent={intent} onAction={async (action, source, configuration) => (await commands.executeCommand(taskActionCommand(action),
         { owner: gatewayWorkspaceOwner(source.target), task: source.task, source, configuration })) === true}
       hostError={error ? t('workbench.persistentTasks.loadFailed', error) : undefined} onOpenSession={openSession} onOpenThread={openThread} /> : null}

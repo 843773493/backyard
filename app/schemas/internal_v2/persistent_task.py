@@ -253,6 +253,8 @@ class PersistentTaskDTO(TaskUsageDTO, frozen=True):
     created_at: datetime
     updated_at: datetime
     next_run_at: datetime | None = None
+    keep_visible: bool = False
+    terminal_pending: bool = False
 
     @model_validator(mode="after")
     def validate_application(self) -> PersistentTaskDTO:
@@ -387,7 +389,14 @@ class PersistentTaskControlRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     expected_revision: int = Field(ge=1)
-    action: Literal["pause", "resume", "terminate"]
+    action: Literal["pause", "resume", "terminate", "archive", "keep_visible"]
+    expected_sync_version: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def require_visibility_version(self) -> PersistentTaskControlRequest:
+        if self.action in {"archive", "keep_visible"} and self.expected_sync_version is None:
+            raise ValueError("任务展示操作需要当前同步版本")
+        return self
 
 
 class PersistentTaskCheckRequest(BaseModel):
@@ -428,12 +437,17 @@ class PersistentTaskRunSummaryDTO(BaseModel):
     error: str | None = None
 
 
+TaskListView = Literal["all", "current", "history"]
+TaskListKind = Literal["goal", "task", "script", "model"]
+
+
 class PersistentTaskListDTO(BaseModel):
     items: list[PersistentTaskDTO]
     runtime: TaskRuntimeStatusDTO
     active_runs: list[PersistentTaskRunSummaryDTO] = Field(default_factory=list)
     session_goal: SessionGoalSnapshotDTO | None = None
     history_invalidated: bool = True
+    next_before: str | None = None
 
 
 class PersistentTaskRunListDTO(BaseModel):

@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readdir, rm, stat, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
 import {
-  COMPONENT_PROTOCOL, compareReleaseVersions, componentChannelObject, componentOrigin, GITHUB_UPDATE_ORIGIN,
+  COMPONENT_PROTOCOL, compareReleaseVersions, componentOrigin, GITHUB_UPDATE_ORIGIN,
   missingComponents, pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject, sha256,
+  windowsChannelSourceObject,
 } from "./component-manifest.mjs";
 import { installedComponentMatches } from "./component-roots.mjs";
 import { fetchComponent, fetchReleaseDocument, verifyComponentArchive } from "./component-files.mjs";
@@ -78,9 +79,7 @@ export async function checkWindowsUpdate(root, { signal, source, automatic } = {
   const { installed, trust, accepted } = installation;
   const origin = source ?? windowsUpdateDefaultOrigin(trust.channel);
   if (!origin) return { status: "source-required" };
-  const indexObject = origin.href === GITHUB_UPDATE_ORIGIN
-    ? `updates/channels/${installed.target}/${trust.channel}.json`
-    : componentChannelObject(installed.target, trust.channel);
+  const indexObject = windowsChannelSourceObject(origin, trust.channel);
   const indexBytes = await fetchReleaseDocument(origin, indexObject, signal);
   const index = readComponentChannel(indexBytes, { target: installed.target, publicKey: trust.public_key, channel: trust.channel, accepted });
   if (compareReleaseVersions(index.version, installed.version) < 0) {

@@ -21,7 +21,7 @@ interface HistorySnapshot {
 interface CacheWriteFailure { error: unknown }
 const MAX_ENTRIES = 64;
 const MAX_BYTES = 16 * 1024 * 1024;
-const PROCESS_GRACE_MS = 60_000;
+export const TRANSCRIPT_COLLAPSE_GRACE_MS = 60_000;
 const PROCESS_ITEM_LIMIT = 400;
 const PROCESS_BYTE_LIMIT = 8 * 1024 * 1024;
 const EXPIRED_PROCESS_LIMIT = 512;
@@ -182,7 +182,7 @@ export class ThreadHistoryCache {
   private scheduleProcessExpiry(scope: string, readers: ProcessReaders, key?: string): void {
     if (this.processes.get(scope) !== readers) return;
     if (key && !readers.open.has(key) && !readers.deadlines.has(key) && !readers.expired.has(key)) {
-      readers.deadlines.set(key, performance.now() + PROCESS_GRACE_MS);
+      readers.deadlines.set(key, performance.now() + TRANSCRIPT_COLLAPSE_GRACE_MS);
     }
     clearTimeout(readers.timer);
     if (!readers.deadlines.size) return;

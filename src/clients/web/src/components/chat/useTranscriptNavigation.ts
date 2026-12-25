@@ -326,7 +326,7 @@ export function useTranscriptNavigation({ items, scopeKey, streamRef, scrollerRe
     if (task && !task.located && keys.some(key => encodeNode(task.anchor.node_key) === encodeNode(key)))
       return (cause: unknown) => fail(task,cause);
   }, [fail]);
-  return {anchorRef,retainedPosition,viewportAnchored,cancelAnchor,navigateToTurn,navigateToAnchor:start,preserveViewport,scheduleAnchorAlignment,
+  return {anchorRef,retainedPosition,viewportAnchored,cancelAnchor,navigateToTurn,navigateToAnchor:start,preserveViewport,alignAnchor:align,scheduleAnchorAlignment,
     handleAnchorHeightChanged:scheduleAnchorAlignment,scrollToLatest,closeMessageNavigation,watchDetailFailure,
     locatedMessage,locatedTool,locatedItem,navigation:navigation?.scopeKey===scopeKey&&(!anchorRef.current?.restoring||navigation.phase==="error"||navigation.phase==="unavailable")?navigation:null};
 }

@@ -40,9 +40,10 @@ function initialConfiguration(template: TaskTemplate): PersistentTaskConfigurati
   };
 }
 
-export default function TaskEditor({ apiPort, target, configuration, initialTargetUri, template = "scheduled", busy, onSave, onCancel }: {
+export default function TaskEditor({ apiPort, target, configuration, initialTargetUri, template = "scheduled", creating = !configuration, busy, onSave, onCancel }: {
   initialTargetUri?: string;
   apiPort: number; target: GatewayWorkspaceRequestTarget; configuration?: PersistentTaskConfigurationDTO; template?: TaskTemplate; busy: boolean;
+  creating?: boolean;
   onSave: (configuration: PersistentTaskConfigurationDTO) => Promise<boolean>; onCancel: () => void;
 }) {
   const [draft, setDraft] = useState(() => {
@@ -79,7 +80,7 @@ export default function TaskEditor({ apiPort, target, configuration, initialTarg
     finally { setResolving(false); }
   };
 
-  return <form className="persistent-task-editor" aria-label={configuration ? t("tasks.editor.edit") : t("tasks.editor.create")} onSubmit={(event) => void submit(event)}>
+  return <form className="persistent-task-editor" aria-label={t(creating ? "tasks.editor.create" : "tasks.editor.edit")} onSubmit={(event) => void submit(event)}>
     <div className="persistent-task-fields">
       <label>{t("tasks.editor.name")}<input aria-label={t("tasks.editor.name")} disabled={busy} required maxLength={200} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
       <fieldset disabled={busy}><legend>{t("tasks.editor.when")}</legend>

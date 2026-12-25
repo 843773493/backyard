@@ -101,27 +101,58 @@ try {
   result.ui.firstPageMs = performance.now() - started;
   expect(opened).toEqual([route + '?limit=32']);
   started = performance.now();
-  await thread.getByRole('button', { name: '加载更早的请求' }).click();
+  const loadEarlier = thread.getByRole('button', { name: '加载更早的请求' });
+  await loadEarlier.click();
   await expect(cards).toHaveCount(64);
+  await expect(cards.nth(32).locator('.request-log-card-summary')).toBeFocused();
   result.ui.nextPageMs = performance.now() - started;
   expect(opened).toHaveLength(2);
   expect(opened[1]).toContain('cursor=');
-  await cards.first().locator('.request-log-card-summary').click();
+  const firstSummary = cards.first().locator('.request-log-card-summary');
+  await firstSummary.focus();
+  await page.keyboard.press('Enter');
   await expect(cards.first()).toContainText('响应预览');
+  await expect(firstSummary).toBeFocused();
   expect(opened).toHaveLength(3);
   expect(opened[2]).toBe(route + '/' + exact.reference.file_name);
   await contrast('request-light', '.request-log-panel');
   await theme('Dark Modern');
   await contrast('request-dark', '.request-log-panel');
-  await thread.getByRole('button', { name: '读取最近 32 条请求的链路' }).click();
+  await firstSummary.focus();
+  await page.keyboard.press('Enter');
+  await expect(firstSummary).toHaveAttribute('aria-expanded', 'false');
+  await expect(firstSummary).toBeFocused();
+  const chain = thread.locator('.request-log-key-flow > button');
+  await expect(chain).toHaveAccessibleName('读取最近 32 条请求的链路');
+  await chain.focus();
+  await page.keyboard.press('Enter');
+  await expect(thread.locator('.request-log-key-flow-list')).toContainText('容量样本的模型答复');
+  await expect(chain).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(thread.locator('.request-log-key-flow-list')).toHaveCount(0);
+  await page.keyboard.press('Enter');
   await expect(thread.locator('.request-log-key-flow-list')).toContainText('容量样本的模型答复');
   expect(opened.slice(3)).toEqual(first.items.map(item => route + '/' + item.file_name));
   result.ui.chainBodyReads = opened.length - 3;
-  await thread.getByRole('button', { name: '加载更早的请求' }).click();
+  await page.route(`**${route}?*`, async read => {
+    if (new URL(read.request().url()).searchParams.has('cursor')) {
+      await read.fulfill({ status: 500, json: { detail: '请求分页临时失败' } });
+    } else {
+      await read.continue();
+    }
+  }, { times: 1 });
+  await loadEarlier.focus();
+  await page.keyboard.press('Enter');
+  await expect(thread.locator('.request-log-panel').getByRole('alert')).toContainText('请求分页临时失败');
+  await expect(cards).toHaveCount(64);
+  await expect(loadEarlier).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(cards).toHaveCount(96);
+  await expect(cards.nth(64).locator('.request-log-card-summary')).toBeFocused();
   await expect(thread.locator('.request-log-key-flow-list')).toContainText('容量样本的模型答复');
-  expect(opened).toHaveLength(36);
+  expect(opened).toHaveLength(37);
   expect(opened.at(-1)).toContain('cursor=');
+  expect(opened.at(-1)).toBe(opened.at(-2));
 
   result.phase = 'hot-settings';
   const observer = await browser.newPage({ viewport: { width: 1050, height: 950 } });

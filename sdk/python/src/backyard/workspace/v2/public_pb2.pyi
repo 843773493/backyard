@@ -2985,7 +2985,7 @@ class PendingRequestDTO(_message.Message):
     def __init__(self, job_id: _Optional[str] = ..., message_id: _Optional[str] = ..., session_id: _Optional[str] = ..., content: _Optional[str] = ..., attachments: _Optional[_Iterable[_Union[_message_pb2.AttachmentRef, _Mapping]]] = ..., queue_dispatch_policy: _Optional[str] = ..., enqueue_sequence: _Optional[int] = ..., position: _Optional[int] = ..., status: _Optional[str] = ..., waiting_reason: _Optional[str] = ..., last_dispatch_boundary: _Optional[str] = ..., agent_id: _Optional[str] = ..., message_created_at: _Optional[str] = ..., message_metadata: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., snapshot_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., thread_id: _Optional[str] = ..., turn_id: _Optional[str] = ..., execution_binding: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ..., reorderable: _Optional[bool] = ..., request_id: _Optional[str] = ..., execution_id: _Optional[str] = ..., task_trigger: _Optional[str] = ..., operation_id: _Optional[str] = ..., pending_steering: _Optional[bool] = ..., steering_not_applied: _Optional[bool] = ..., withdrawable: _Optional[bool] = ..., editable: _Optional[bool] = ..., steerable: _Optional[bool] = ...) -> None: ...
 
 class PendingRequestListDTO(_message.Message):
-    __slots__ = ("session_id", "active_job_id", "requests", "snapshot_version", "thread_id", "thread_revision", "request_count", "next_after_commit")
+    __slots__ = ("session_id", "active_job_id", "requests", "snapshot_version", "thread_id", "thread_revision", "request_count", "next_after_commit", "recoverable_inputs")
     SESSION_ID_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_JOB_ID_FIELD_NUMBER: _ClassVar[int]
     REQUESTS_FIELD_NUMBER: _ClassVar[int]
@@ -2994,6 +2994,7 @@ class PendingRequestListDTO(_message.Message):
     THREAD_REVISION_FIELD_NUMBER: _ClassVar[int]
     REQUEST_COUNT_FIELD_NUMBER: _ClassVar[int]
     NEXT_AFTER_COMMIT_FIELD_NUMBER: _ClassVar[int]
+    RECOVERABLE_INPUTS_FIELD_NUMBER: _ClassVar[int]
     session_id: str
     active_job_id: str
     requests: _containers.RepeatedCompositeFieldContainer[PendingRequestDTO]
@@ -3002,7 +3003,8 @@ class PendingRequestListDTO(_message.Message):
     thread_revision: int
     request_count: int
     next_after_commit: int
-    def __init__(self, session_id: _Optional[str] = ..., active_job_id: _Optional[str] = ..., requests: _Optional[_Iterable[_Union[PendingRequestDTO, _Mapping]]] = ..., snapshot_version: _Optional[int] = ..., thread_id: _Optional[str] = ..., thread_revision: _Optional[int] = ..., request_count: _Optional[int] = ..., next_after_commit: _Optional[int] = ...) -> None: ...
+    recoverable_inputs: _containers.RepeatedCompositeFieldContainer[PendingRequestDTO]
+    def __init__(self, session_id: _Optional[str] = ..., active_job_id: _Optional[str] = ..., requests: _Optional[_Iterable[_Union[PendingRequestDTO, _Mapping]]] = ..., snapshot_version: _Optional[int] = ..., thread_id: _Optional[str] = ..., thread_revision: _Optional[int] = ..., request_count: _Optional[int] = ..., next_after_commit: _Optional[int] = ..., recoverable_inputs: _Optional[_Iterable[_Union[PendingRequestDTO, _Mapping]]] = ...) -> None: ...
 
 class PendingRequestReorderRequest(_message.Message):
     __slots__ = ("message_ids", "expected_thread_revision")
@@ -7644,7 +7646,7 @@ class PersistentTaskConfigurationDTO(_message.Message):
     def __init__(self, name: _Optional[str] = ..., trigger: _Optional[_Union[TaskTriggerDTO, _Mapping]] = ..., condition: _Optional[_Union[TaskConditionDTO, _Mapping]] = ..., context: _Optional[_Union[TaskContextDTO, _Mapping]] = ..., action: _Optional[_Union[TaskActionDTO, _Mapping]] = ..., policies: _Optional[_Union[TaskPoliciesDTO, _Mapping]] = ..., token_budget: _Optional[int] = ...) -> None: ...
 
 class PersistentTaskDTO(_message.Message):
-    __slots__ = ("task_id", "workspace_id", "revision", "definition_revision", "configuration", "lifecycle", "phase", "reason", "recovering", "created_at", "updated_at", "next_run_at", "application_type", "application_version", "goal", "tokens_used", "time_used_seconds", "sync_version")
+    __slots__ = ("task_id", "workspace_id", "revision", "definition_revision", "configuration", "lifecycle", "phase", "reason", "recovering", "created_at", "updated_at", "next_run_at", "application_type", "application_version", "goal", "tokens_used", "time_used_seconds", "sync_version", "keep_visible", "terminal_pending")
     TASK_ID_FIELD_NUMBER: _ClassVar[int]
     WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
     REVISION_FIELD_NUMBER: _ClassVar[int]
@@ -7663,6 +7665,8 @@ class PersistentTaskDTO(_message.Message):
     TOKENS_USED_FIELD_NUMBER: _ClassVar[int]
     TIME_USED_SECONDS_FIELD_NUMBER: _ClassVar[int]
     SYNC_VERSION_FIELD_NUMBER: _ClassVar[int]
+    KEEP_VISIBLE_FIELD_NUMBER: _ClassVar[int]
+    TERMINAL_PENDING_FIELD_NUMBER: _ClassVar[int]
     task_id: str
     workspace_id: str
     revision: int
@@ -7681,7 +7685,9 @@ class PersistentTaskDTO(_message.Message):
     tokens_used: int
     time_used_seconds: int
     sync_version: int
-    def __init__(self, task_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[int] = ..., definition_revision: _Optional[int] = ..., configuration: _Optional[_Union[PersistentTaskConfigurationDTO, _Mapping]] = ..., lifecycle: _Optional[str] = ..., phase: _Optional[str] = ..., reason: _Optional[str] = ..., recovering: _Optional[bool] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., next_run_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., application_type: _Optional[str] = ..., application_version: _Optional[str] = ..., goal: _Optional[_Union[SessionGoalDTO, _Mapping]] = ..., tokens_used: _Optional[int] = ..., time_used_seconds: _Optional[int] = ..., sync_version: _Optional[int] = ...) -> None: ...
+    keep_visible: bool
+    terminal_pending: bool
+    def __init__(self, task_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., revision: _Optional[int] = ..., definition_revision: _Optional[int] = ..., configuration: _Optional[_Union[PersistentTaskConfigurationDTO, _Mapping]] = ..., lifecycle: _Optional[str] = ..., phase: _Optional[str] = ..., reason: _Optional[str] = ..., recovering: _Optional[bool] = ..., created_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., updated_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., next_run_at: _Optional[_Union[datetime.datetime, _timestamp_pb2.Timestamp, _Mapping]] = ..., application_type: _Optional[str] = ..., application_version: _Optional[str] = ..., goal: _Optional[_Union[SessionGoalDTO, _Mapping]] = ..., tokens_used: _Optional[int] = ..., time_used_seconds: _Optional[int] = ..., sync_version: _Optional[int] = ..., keep_visible: _Optional[bool] = ..., terminal_pending: _Optional[bool] = ...) -> None: ...
 
 class TaskDecisionDTO(_message.Message):
     __slots__ = ("decision", "reason", "result")
@@ -7846,12 +7852,14 @@ class PersistentTaskUpdateRequest(_message.Message):
     def __init__(self, expected_revision: _Optional[int] = ..., configuration: _Optional[_Union[PersistentTaskConfigurationDTO, _Mapping]] = ...) -> None: ...
 
 class PersistentTaskControlRequest(_message.Message):
-    __slots__ = ("expected_revision", "action")
+    __slots__ = ("expected_revision", "action", "expected_sync_version")
     EXPECTED_REVISION_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
+    EXPECTED_SYNC_VERSION_FIELD_NUMBER: _ClassVar[int]
     expected_revision: int
     action: str
-    def __init__(self, expected_revision: _Optional[int] = ..., action: _Optional[str] = ...) -> None: ...
+    expected_sync_version: int
+    def __init__(self, expected_revision: _Optional[int] = ..., action: _Optional[str] = ..., expected_sync_version: _Optional[int] = ...) -> None: ...
 
 class PersistentTaskCheckRequest(_message.Message):
     __slots__ = ("idempotency_key", "expected_revision", "check_only")
@@ -7882,18 +7890,20 @@ class TaskRuntimeStatusDTO(_message.Message):
     def __init__(self, state: _Optional[str] = ..., recovering_tasks: _Optional[int] = ..., error: _Optional[str] = ...) -> None: ...
 
 class PersistentTaskListDTO(_message.Message):
-    __slots__ = ("items", "runtime", "active_runs", "session_goal", "history_invalidated")
+    __slots__ = ("items", "runtime", "active_runs", "session_goal", "history_invalidated", "next_before")
     ITEMS_FIELD_NUMBER: _ClassVar[int]
     RUNTIME_FIELD_NUMBER: _ClassVar[int]
     ACTIVE_RUNS_FIELD_NUMBER: _ClassVar[int]
     SESSION_GOAL_FIELD_NUMBER: _ClassVar[int]
     HISTORY_INVALIDATED_FIELD_NUMBER: _ClassVar[int]
+    NEXT_BEFORE_FIELD_NUMBER: _ClassVar[int]
     items: _containers.RepeatedCompositeFieldContainer[PersistentTaskDTO]
     runtime: TaskRuntimeStatusDTO
     active_runs: _containers.RepeatedCompositeFieldContainer[PersistentTaskRunSummaryDTO]
     session_goal: SessionGoalSnapshotDTO
     history_invalidated: bool
-    def __init__(self, items: _Optional[_Iterable[_Union[PersistentTaskDTO, _Mapping]]] = ..., runtime: _Optional[_Union[TaskRuntimeStatusDTO, _Mapping]] = ..., active_runs: _Optional[_Iterable[_Union[PersistentTaskRunSummaryDTO, _Mapping]]] = ..., session_goal: _Optional[_Union[SessionGoalSnapshotDTO, _Mapping]] = ..., history_invalidated: _Optional[bool] = ...) -> None: ...
+    next_before: str
+    def __init__(self, items: _Optional[_Iterable[_Union[PersistentTaskDTO, _Mapping]]] = ..., runtime: _Optional[_Union[TaskRuntimeStatusDTO, _Mapping]] = ..., active_runs: _Optional[_Iterable[_Union[PersistentTaskRunSummaryDTO, _Mapping]]] = ..., session_goal: _Optional[_Union[SessionGoalSnapshotDTO, _Mapping]] = ..., history_invalidated: _Optional[bool] = ..., next_before: _Optional[str] = ...) -> None: ...
 
 class PersistentTaskRunListDTO(_message.Message):
     __slots__ = ("items", "next_before")

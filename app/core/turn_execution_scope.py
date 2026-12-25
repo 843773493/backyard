@@ -144,6 +144,9 @@ class CancellationSignal:
         await self.cancel(reason)
 
 
+MODEL_CALL_ENDED_FOR_STEERING_EVENT = "backyard_model_call_ended_for_steering"
+
+
 @dataclass(slots=True)
 class ModelResponseBoundary:
     """本次模型响应结算与整批准入的短期交接，不保存输入或恢复状态。"""
@@ -165,6 +168,8 @@ class TurnExecutionScope:
     parent: TurnExecutionScope | None = None
     admission: ExecutionAdmission | None = None
     control_inbox: AgentControlInbox | None = field(default=None, init=False)
+    # 唤醒提示。候选及替换资格由 Thread 持久输入 owner 决定。
+    steering_input_available: asyncio.Event = field(default_factory=asyncio.Event, init=False)
     model_response_boundary: ModelResponseBoundary | None = field(default=None, init=False)
     cancellation_signal: CancellationSignal = field(init=False)
     _lifetime_scope: LifetimeScope = field(init=False)

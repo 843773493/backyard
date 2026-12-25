@@ -246,8 +246,8 @@ async def test_rollout_upgrade_retains_the_settlement_of_a_retired_input(queue_c
         db.execute("UPDATE execution_steers SET status='not_applied',reason='legacy-stop',revision=5")
     assert migrate_session_history(workspace, rollout_storage=True)["state"] == "completed"
     assert jsonl.read_bytes() == canonical
-    assert case.saver.historical_input_settlement(*scope, execution_id=execution_id, operation_id=operation_id) == ("not_applied", "5")
-    assert case.saver.historical_input_settlement(*scope, execution_id=create_prefixed_id("exec"), operation_id=operation_id) is None
+    assert case.saver.read_legacy_execution_steering_settlement(*scope, execution_id=execution_id, operation_id=operation_id) == ("not_applied", "5")
+    assert case.saver.read_legacy_execution_steering_settlement(*scope, execution_id=create_prefixed_id("exec"), operation_id=operation_id) is None
 
 
 async def test_composer_receipt_has_no_execution_until_whole_queue_head_claim(queue_case: QueueCase):

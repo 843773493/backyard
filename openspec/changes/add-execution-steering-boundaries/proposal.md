@@ -1,4 +1,4 @@
-> 本前置变更保留已落地合同的演进记录。绑定 execution 的旧引导及模型抢占由后继变更退役；独立执行控制继续使用原合同。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本前置变更保留已落地合同的演进记录。旧 execution 绑定的引导入口已退役。显式 Thread 引导可替换在途模型请求，独立执行控制使用其原入口。 [后继规范](../../specs/execution-steering/spec.md)
 
 ## Why
 

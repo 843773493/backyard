@@ -284,9 +284,11 @@ Linux npm 的「软件更新」、定时器与 CLI 共用同一安装操作。�
 
 安装资源位于 `${BACKYARD_HOME}/installations/`。卸载前先执行 `bkyd stop`，再执行 `bkyd installations clean` 清除无引用的安装资源。npm 入口已删除时，从活跃代用内置 Node 执行 `launcher/bin/bkyd.mjs stop`，然后通过同一入口执行 `installations clean`。旧 npm 整包版应先通过旧 CLI 停止，再安装首个组件化版本。Home 配置、密钥和工作区数据沿原生命周期保留。
 
-Windows x64 普通版和 Insiders 默认使用同一个固定地址 `https://843773493.github.io/backyard-updates/`。两版从 `updates/channels/windows-x64/` 分别读取 `stable.json` 和 `insiders.json`。验签后，普通版从产品仓库的 `v<版本>` 下载清单和组件，Insiders 从更新仓库的 `v<版本>-insiders` 下载。已安装的旧普通版仍通过 GitHub Latest Release 取得同一签名索引及对应的固定组件，更新后使用新版默认地址。
+Windows x64 普通版和 Insiders 默认使用同一个固定地址 `https://843773493.github.io/backyard-updates/`。两版从 `updates/channels/windows-x64/` 分别读取 `stable.json` 和 `insiders.json`，验签后从 `843773493/backyard-updates` 的 `v<版本>` 或 `v<版本>-insiders` 下载清单和组件。
 
-操作者从 `main` 手动运行 `publish-backyard-release`，输入已经验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。托管 Ubuntu runner 通过仓库现有的 `boxteam-release` GitHub Environment 取得签名密钥。签发成功后创建同 SHA 的标签，上传 Draft 附件并发布 npm 包，再将 Draft 标为 Latest。按工作流摘要，在更新仓库运行 `Publish Windows update feed`，选择 `stable` 和该版本标签。Pages 校验对应清单和组件附件已就绪后部署原签名索引，保留 Insiders 索引及仍有效的过渡入口。两个渠道各自比较发布序号。Windows 目标按渠道、签名和安装协议确定是否可准备，提交后再由业务 owner 核对实际持久数据。
+手动发布和 CI/CD 采用同一附件归属。产品仓库 `843773493/backyard` 的 Releases 提供完整安装包，更新仓库 `843773493/backyard-updates` 的同名 Releases 提供 SHA-256 校验文件、签名索引、固定清单、组件化更新包和后台便携 ZIP。产品发布说明链接更新附件。GitHub Pages 提供原签名索引，npm 包沿用 npm registry。
+
+操作者从 `main` 手动运行 `publish-backyard-release`，输入已经验收的完整候选 SHA 和版本标签。工作流创建固定的 `release/v<版本>`，两平台从同一 SHA 原生构建并上传 Actions 产物。发布工作流在 `boxteam-release` 环境读取签名凭据及 `BACKYARD_UPDATES_TOKEN`。跨仓凭据只授予 `backyard-updates` 的 `Contents: write`，产品仓库则使用本次工作流的 `GITHUB_TOKEN`。工作流核验两个 Draft 的附件并发布 npm 包，再公布 Release。按工作流摘要，在更新仓库运行 `Publish Windows update feed`，选择 `stable` 和该版本标签。Pages 核对两个 Release 均已就绪后部署原索引，并保留另一渠道及有效的过渡入口。
 
 已安装的 Windows 桌面从「设置 → 软件更新」修改本机下载地址。普通版和 Insiders 恢复默认均回到官方固定地址。隔离测试渠道通过本机设置显式选择地址。本机 Home 只保存自定义地址，检查更新继续使用同一安装的公钥、渠道和已接受记录。Windows 的已准备计划在切换地址后需重新检查，仍可复用校验通过的组件。
 
@@ -304,7 +306,7 @@ Windows x64 普通版和 Insiders 默认使用同一个固定地址 `https://843
 - 同时提供 `--windows` 与 `--linux` 可复用两边原生产物。签发失败时保留它们及旧渠道。全部签名完成后才可发布测试 npm 包和切换镜像来源。重复传 `--from <旧提交 SHA>` 可指定已核对兼容的 Linux 来源。显式传 `--publish-npm` 时，Windows 本机构建还会产出并验收独立后台包，复用 Windows 构建时则要求桌面产物目录含同提交的后台组件。此模式将两个平台的 npm 包发布到公开仓库，安装入口为 `npm install -g backyard-ai-insiders`，命令为 `bkyd-insiders`。
 - 将 `BACKYARD_UPDATE_MIRROR_LOCAL_RELEASE` 指向签名产物目录，把 `BACKYARD_UPDATE_MIRROR_CHANNEL` 设为 `insiders`，在镜像的 `.env` 中指定固定端口和匹配的测试公钥。运行 `bun --env-file=out/update-mirror-insiders/.env run release:mirror`。镜像使用单独缓存。在「设置 → 软件更新」保存镜像目录地址。
 - Windows Insiders Launcher 读取镜像的 `channels/windows-x64/insiders.json`。用 `BACKYARD_UPDATE_MIRROR_WINDOWS_FIRST_HOP` 指定独立的首跳签名产物目录后，Windows Insiders 1.0.7 继续读取原 `channels/insiders.json`，通过原更新按钮安装固定的 Launcher 候选，并继续使用已保存的镜像目录。首跳索引有效期结束后，旧地址停止提供更新。
-- 官方 Windows Insiders 先在产品仓库推送与候选匹配的 `v<版本>-insiders` 标签，再用 `release:insiders --publish-github 843773493/backyard-updates` 发布签名索引、固定清单和组件附件。完整安装包单独放在产品仓库的预发行。最后从更新仓库运行 `Publish Windows update feed`，选择 `insiders` 和该版本标签。需要接续旧版时用 `bridge_tag` 选择支持固定地址的候选。Pages 的 `channels/insiders.json` 和 `channels/windows-x64/insiders.json` 共用该候选的原签名索引、固定清单和组件。工作流保留有效的过渡版本，同一序号只接受同一原件，显式更新过渡版本时递增序号。
+- 官方 Windows Insiders 先在产品仓库推送与候选匹配的 `v<版本>-insiders` 标签，再用 `release:insiders --publish-github 843773493/backyard` 发布两仓库的预发行。最后从更新仓库运行 `Publish Windows update feed`，选择 `insiders` 和该版本标签。需要接续旧版时用 `bridge_tag` 选择支持固定地址的候选。Pages 的 `channels/insiders.json` 和 `channels/windows-x64/insiders.json` 共用该候选的原签名索引、固定清单和组件。工作流保留有效的过渡版本，同一序号只接受同一原件，显式更新过渡版本时递增序号。
 - 自建 GitHub 预发行可用 `--publish-github <owner/repo>`，从该仓库的匹配标签发布 Windows 完整包、校验和及签名组件。Windows 软件更新设置可填入 `https://github.com/<owner>/<repo>/releases/download/v<版本>-insiders/` 以跟踪该固定版本。Insiders 的预发行、签名信任与普通版的 Latest 独立。
 
 Windows 桌面更新访问 GitHub 与官方 Pages 时遵循进程环境中的 `HTTPS_PROXY` 和 `NO_PROXY`，GitHub 附件重定向沿用同一连接策略。

@@ -9,6 +9,8 @@ import { restoreGlobalDescriptor } from "../../../tests/testGlobals";
 import { formatDateTime } from "../../../utils/format";
 import OriginalChatTurn from "./ChatTurn";
 import { chatTurnProps, conversation } from "./chatTurnTestFixtures";
+import type { TurnResponseItem } from "../../../types/backend";
+import { WorkspaceFileReferenceProvider } from "../../workspace/WorkspaceFileReferenceContext";
 
 function mockVisibility() {
   const original = Object.getOwnPropertyDescriptor(globalThis, "IntersectionObserver");
@@ -33,6 +35,56 @@ function mockVisibility() {
 }
 
 describe("ChatTurn response 展示", () => {
+  test("同轮只有最新图片组默认打开，用户选择在实时转历史后继续生效", () => {
+    const value = { ...conversation("running"), threadId: "thr_web_replay" };
+    const read = (name: string, sequence: number, canonical = false): TurnResponseItem[] => {
+      const modelCall = `model-${name}`;
+      const toolCall = canonical ? `${modelCall}:tool-call:${name}` : name;
+      const source = { message_sequence: sequence, model_call_id: modelCall };
+      return [
+        { id: name, kind: "tool_call", source, projection: "summary", status: "completed", tool_call_id: toolCall, tool_name: "read_file" },
+        { id: `${name}-result`, kind: "tool_result", source: { ...source, item_id: canonical ? `stored-${name}` : `${name}-result` },
+          projection: "summary", status: "completed", tool_call_id: toolCall, tool_name: "read_file", carrier_type: "image" },
+      ];
+    };
+    const divider = (sequence: number): TurnResponseItem => ({ id: `separator-${sequence}`, kind: "text",
+      source: { message_sequence: sequence }, projection: "detail", status: "completed", text: "接着读另一组" });
+    const show = (parts: TurnResponseItem[], displayMode: "live" | "history" = "live") => <TranscriptTestView>
+      <WorkspaceFileReferenceProvider apiPort={0} workspaceId="workspace" onOpenInEditor={() => {}}
+        onOpenInFiles={() => {}} onRevealInFiles={() => {}} onCopyUri={async () => {}}>
+        <OriginalChatTurn {...chatTurnProps({ ...value, displayMode, responseItems: parts })} />
+      </WorkspaceFileReferenceProvider>
+    </TranscriptTestView>;
+    const first = [...read("a", 1), ...read("b", 2)];
+    const second = [...first, divider(3), ...read("c", 4)];
+    const third = [...second, divider(5), ...read("d", 6)];
+    let renderer!: ReturnType<typeof create>;
+    act(() => { renderer = create(show(read("a", 1))); });
+    const toggles = () => renderer.root.findAllByProps({ className: "chat-thinking-toggle chat-read-images-toggle" });
+    const expanded = () => toggles().map(button => button.props["aria-expanded"]);
+    const thumbnails = () => renderer.root.findAllByProps({ className: "chat-read-image" }).length;
+    try {
+      expect(expanded()).toEqual([true]);
+      act(() => renderer.update(show(first)));
+      expect(expanded()).toEqual([true]);
+      expect(thumbnails()).toBe(2);
+
+      act(() => renderer.update(show(second)));
+      expect(expanded()).toEqual([false, true]);
+      expect(thumbnails()).toBe(1);
+      act(() => toggles()[0].props.onClick());
+      act(() => toggles()[1].props.onClick());
+      expect(expanded()).toEqual([true, false]);
+
+      act(() => renderer.update(show(third)));
+      expect(expanded()).toEqual([true, false, true]);
+      const history = [...read("older", 0, true), divider(0), ...read("a", 1, true), ...read("b", 2, true),
+        divider(3), ...read("c", 4, true), divider(5), ...read("d", 6, true)];
+      act(() => renderer.update(show(history, "history")));
+      expect(expanded()).toEqual([false, true, false, true]);
+    } finally { act(() => renderer.unmount()); }
+  });
+
   test("气泡悬停使用发送、执行开始和最终输出的独立时间", async () => {
     const value = conversation("queued");
     const sent = value.userMessage!.created_at;

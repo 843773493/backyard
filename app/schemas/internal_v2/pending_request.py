@@ -115,6 +115,7 @@ class PendingRequestListDTO(BaseModel):
     active_job_id: str | None = None
     thread_revision: int | None = None
     requests: list[PendingRequestDTO] = Field(default_factory=list)
+    recoverable_inputs: list[PendingRequestDTO] = Field(default_factory=list)
     request_count: int | None = Field(default=None, ge=0)
     next_after_commit: int | None = Field(default=None, ge=1)
     snapshot_version: int = Field(default=0, ge=0)

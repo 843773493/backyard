@@ -17,7 +17,7 @@ export interface ComposerTasks {
 }
 
 export function composerTaskStatus(task: PersistentTaskDTO) {
-  return taskLabel(task.recovering ? "recovering" : task.lifecycle === "active" ? task.phase : task.lifecycle);
+  return taskLabel(task.recovering ? "recovering" : task.lifecycle === "active" || task.terminal_pending ? task.phase : task.lifecycle);
 }
 
 /** 复用会话已有订阅与任务命令；这里只管理菜单和操作反馈。 */

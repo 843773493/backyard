@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -321,6 +322,7 @@ def message_lifetime_case(integration_workspace_root_path, session_bundle_factor
                 run_session_preparation=run_preparation, dispatch_composer_input=dispatch_composer_input,
             ),
             attachment_holder=store.deletion_holder,
+            wake_model_for_steering=Mock(),
         )
         yield MessageLifetimeCase(
             store, saver, messages, orchestrator,

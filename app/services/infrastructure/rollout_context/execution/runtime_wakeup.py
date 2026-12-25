@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping
 from dataclasses import asdict, replace
 from datetime import datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.execution_admission import TaskTrigger, TurnExecutionIdentity
@@ -271,23 +271,6 @@ class RuntimeWakeupStorageMixin:
                 raise RuntimeError(f"未知 execution wait outcome: {outcome!r}")
             result.append({"job_id": job_id, "execution_id": execution_id, "state": state, "revision": f"{execution_id}:{outcome}:{updated_at}:{last_model_call_id}"})
         return result
-
-    def historical_input_settlement(
-        self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
-    ) -> tuple[Literal["applied", "not_applied"], str] | None:
-        """读取原输入是否被采用。执行终态仍由原 execution 持有。"""
-        with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
-            row = connection.execute(
-                "SELECT status,revision FROM execution_steers "
-                "WHERE checkpoint_ns='' AND execution_id=? AND operation_id=?",
-                (execution_id, operation_id),
-            ).fetchone()
-        if row is None:
-            return None
-        status, revision = row
-        if status not in {"applied", "not_applied"}:
-            raise RuntimeError(f"旧执行引导尚未结算，保留原件: {operation_id}")
-        return status, str(revision)
 
     def runtime_execution_outcome(
         self, session_id: str, thread_id: str, execution_id: str, *, snapshot: RolloutReadSnapshot | None = None,

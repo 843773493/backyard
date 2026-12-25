@@ -34,9 +34,12 @@ from app.schemas.internal_v2.persistent_task import (
     TaskInputConsumptionDTO,
     TaskInputReceiptDTO,
     TaskLifecycle,
+    TaskListKind,
+    TaskListView,
     TaskThreadTargetDTO,
 )
 from app.services.business.session_service import SessionService
+from app.services.infrastructure.persistent_tasks.store import TASK_HISTORY_PAGE_SIZE
 from app.services.infrastructure.rollout_context.checkpoint.saver import (
     RolloutCheckpointSaver,
 )
@@ -89,15 +92,18 @@ class PersistentTaskService:
             condition = condition.model_copy(update={"model": model})
         return configuration.model_copy(update={"action": action, "trigger": trigger, "condition": condition})
 
-    def get(self, task_id: str) -> PersistentTaskDTO:
-        return self._with_runtime(self._store.get(task_id))
+    def get(self, task_id: str, *, session_id: str | None = None) -> PersistentTaskDTO:
+        task = self._store.get(task_id) if session_id is None else self._store.get_for_session(task_id, session_id)
+        if task is None:
+            raise KeyError(f"持久任务未关联该会话: {task_id}")
+        return self._with_runtime(task)
 
     def _with_runtime(self, task: PersistentTaskDTO) -> PersistentTaskDTO:
         recovering = self.runtime.recovering(task.task_id)
         if task.application_type == "goal":
             return task.model_copy(update={"recovering": recovering, "phase": "recovering" if recovering else task.phase})
         pending = self._store.pending_phase(task.task_id)
-        phase = "recovering" if recovering else (pending or task.phase)
+        phase = "recovering" if recovering else (pending or ("working" if task.terminal_pending else task.phase))
         return task.model_copy(update={"recovering": recovering, "phase": phase})
 
     def list(self, session_id: str | None = None) -> list[PersistentTaskDTO]:
@@ -108,10 +114,17 @@ class PersistentTaskService:
         resource, target_session, target_thread = parse_session_thread_uri(configuration.action.target_uri)
         return (resource.scope_id, target_session, target_thread) == (self._sessions.workspace_id, session_id, thread_id)
 
-    def snapshot(self, session_id: str | None = None) -> PersistentTaskListDTO:
-        items = self.list(session_id)
+    def snapshot(self, session_id: str | None = None, *, view: TaskListView = "all",
+                 before: str | None = None, lifecycle: TaskLifecycle | None = None,
+                 kind: TaskListKind | None = None) -> PersistentTaskListDTO:
+        records = self._store.list(session_id, view=view, before=before, lifecycle=lifecycle, kind=kind)
+        next_before = None
+        if view == "history" and len(records) > TASK_HISTORY_PAGE_SIZE:
+            records = records[:TASK_HISTORY_PAGE_SIZE]
+            next_before = records[-1].task_id
+        items = [self._with_runtime(task) for task in records]
         return PersistentTaskListDTO(
-            items=items, runtime=self.runtime.status(),
+            items=items, runtime=self.runtime.status(), next_before=next_before,
             session_goal=self._store.goal_snapshot(session_id) if session_id is not None else None,
             active_runs=[run for task in items if task.application_type == "persistent_task"
                          for run in self._store.active_run_summaries(task.task_id)],
@@ -213,6 +226,12 @@ class PersistentTaskService:
             return self.get(task_id)
 
     async def control(self, task_id: str, request: PersistentTaskControlRequest) -> PersistentTaskDTO:
+        if request.action in {"archive", "keep_visible"}:
+            async with self.runtime.locks.lock_for(task_id):
+                self._store.set_keep_visible(task_id, expected_sync_version=request.expected_sync_version,
+                                             keep_visible=request.action == "keep_visible")
+                self._store.publish_task(task_id)
+                return self.get(task_id)
         lifecycles: dict[str, TaskLifecycle] = {"pause": "paused", "resume": "active", "terminate": "terminated"}
         lifecycle = lifecycles[request.action]
         async with self.runtime.locks.lock_for(task_id):

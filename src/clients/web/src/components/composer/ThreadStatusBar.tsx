@@ -10,6 +10,7 @@ import ComposerQuestions from "./ComposerQuestions";
 import { useUserQuestions } from "../../hooks/runtime/useUserQuestions";
 import type { UserQuestionOwner } from "../../api/userQuestions";
 import ComposerTaskList, { composerTaskStatus, type ComposerTasks } from "./ComposerTaskList";
+import { isTerminalTask } from "../../hooks/persistentTasks/taskActions";
 import { ThreadSystemNotices, noticeTitle } from "./ThreadSystemNotices";
 import type { TeamBoardSummaryDTO } from "../../types/protocol_generated/backyard/workspace/v2/public";
 import { errorMessage } from "../../utils/errorMessage";
@@ -81,8 +82,7 @@ function focusWasLost(doc: Document, root: Node): boolean {
 type StatusItem = (
   | { id: "availability"; archived?: boolean }
   | { id: "approval" | "mcp-authorization" | "idle-compaction" | "recompaction" }
-  | { id: "system" | "tasks" | "questions" | "teams"; count: number }
-  | { id: "queue"; count: number; recoveryCount: number; uploadWaitCount: number }
+  | { id: "system" | "tasks" | "questions" | "teams" | "queue"; count: number }
 ) & {
   hint?: string;
   announcement?: string;
@@ -96,12 +96,6 @@ function statusTitle(item: StatusItem): string {
   const section = sections[item.id];
   const counted = "count" in item && "countTitle" in section && (item.count > 0 || item.id === "questions")
     ? t(section.countTitle, formatNumber(item.count)) : "";
-  if (item.id === "queue") {
-    const labels = [counted];
-    if (item.uploadWaitCount) labels.push(t("thread.status.attachmentWaitCount", formatNumber(item.uploadWaitCount)));
-    if (item.recoveryCount) labels.push(t("thread.status.submissionCount", formatNumber(item.recoveryCount)));
-    return labels.filter(Boolean).join(" · ") || t(section.title);
-  }
   return counted || t(section.title);
 }
 
@@ -125,6 +119,7 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
   const pending = queuedThreadMessages(input.conversations).filter(item =>
     !currentWithdrawal?.ids.includes(item.userMessage?.message_id ?? item.conversationId));
   const uploadWaitCount = waitingUploads?.operationIds.length ?? 0;
+  const recoveryCount = submission?.rows.length ?? 0;
   const countedPage = input.conversations.find(row => row.pending && row.queuePage);
   const queueCount = countedPage?.queuePage?.count ?? pending.length;
   const [loadingQueuePage, setLoadingQueuePage] = useState(false);
@@ -143,7 +138,12 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       setLoadingQueuePage(false);
     }
   };
-  const queued = pending.filter(item => item.userMessage || pending.length >= 2 || submission?.rows.length || uploadWaitCount);
+  // 单条普通用户队首可能正从持久队列交给执行。由后端给出的等待原因决定它是否需要展示。
+  const queued = pending.filter(item => queueCount >= 2 || (item.userMessage
+    ? item.waitingReason || item.jobId || item.pendingSteering
+    : recoveryCount || uploadWaitCount));
+  const displayedQueueCount = queued.length && (countedPage ? queueCount : queued.length);
+  const pendingCount = displayedQueueCount + uploadWaitCount + recoveryCount;
   const queueTargets = queued.flatMap(item => item.queueWithdrawable
     ? [{ messageId: item.userMessage?.message_id ?? item.conversationId, operationId: item.queueOperationId }] : []);
   const queueVersion = queued[0]?.queueSnapshotVersion;
@@ -357,11 +357,13 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       </div>}
     </>,
   });
-  if (tasks && (tasks.items.length || tasks.error)) items.push({
-    id: "tasks", count: tasks.items.length, attention: Boolean(tasks.error),
-    hint: [tasks.error ? t("thread.status.tasksFailed") : tasks.items.length === 1 ? composerTaskStatus(tasks.items[0]) : "", t("thread.status.tasksHint")].filter(Boolean).join("\n"),
+  const statusTasks = tasks?.items.filter(task => !isTerminalTask(task) || task.terminal_pending) ?? [];
+  if (tasks && (statusTasks.length || tasks.error)) items.push({
+    id: "tasks", count: statusTasks.length,
+    attention: Boolean(tasks.error || statusTasks.some(task => task.lifecycle === "needs_attention")),
+    hint: [tasks.error ? t("thread.status.tasksFailed") : statusTasks.length === 1 ? composerTaskStatus(statusTasks[0]) : "", t("thread.status.tasksHint")].filter(Boolean).join("\n"),
     action: backendBlocked ? undefined : { id: "manageTasks", label: t("composer.tasks.manage"), tooltip: t("thread.status.manageTasksHint"), run: tasks.onManage },
-    content: <ComposerTaskList {...tasks} disabled={backendBlocked} />,
+    content: <ComposerTaskList {...tasks} items={statusTasks} disabled={backendBlocked} />,
   });
   // 等待事件和恢复快照是唯一入口；空闲 Thread 不读取审批。
   const approvalOwner = availability?.kind === "archived" ? undefined : threadOwner;
@@ -382,7 +384,6 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
         href={mcpAuthorizationHref}>{t("thread.status.openMcpAuthorization")}</a>}</>,
     });
   }
-  const recoveryCount = submission?.rows.length ?? 0;
   const feedbackByMessage = new Map<string, QueueFeedback[]>();
   const queueFeedback: QueueFeedback[] = [];
   for (const error of [currentWithdrawal?.error, steerFailure?.scope === availabilityScope ? steerFailure.error : undefined]) {
@@ -391,16 +392,19 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       feedbackByMessage.set(error.messageId, [...(feedbackByMessage.get(error.messageId) ?? []), error]);
     } else queueFeedback.push(error);
   }
-  if (queued.length || uploadWaitCount || recoveryCount || queueFeedback.length) {
+  const recoverable = input.conversations.filter(item => item.steeringNotApplied);
+  const discardSteering = queueActions?.onWithdraw;
+  if (pendingCount || queueFeedback.length || recoverable.length) {
     const submissionNeedsAttention = Boolean(recoveryCount && submission?.attention);
     items.push({
-      id: "queue", count: countedPage ? queueCount : queued.length, recoveryCount, uploadWaitCount,
+      id: "queue", count: pendingCount,
       attention: submissionNeedsAttention || Boolean(queueFeedback.length || feedbackByMessage.size),
       announcement: queueFeedback.length ? queueFeedback.at(-1)?.label : undefined,
       hint: [
         ...queueFeedback.map(error => `${error.label}: ${error.message}`),
-        queued.length ? t("thread.status.queueHint", formatNumber(countedPage ? queueCount : queued.length)) : "",
+        displayedQueueCount ? t("thread.status.queueHint", formatNumber(displayedQueueCount)) : "",
         recoveryCount ? t("thread.status.submissionsHint", formatNumber(recoveryCount)) : "",
+        recoverable.length ? t("composer.steer.notAppliedCount", formatNumber(recoverable.length)) : "",
       ].filter(Boolean).join("\n"),
       action: queueTargets.length > 1 && queueActions?.onWithdraw ? {
         id: "withdrawQueue", label: t(coversQueue ? "chat.pending.withdrawAll" : "chat.pending.withdrawSeen"),
@@ -411,9 +415,14 @@ export default function ThreadStatusBar({ queueActions: queue, queueEditAction, 
       feedback: queueFeedback.length > 0 && <PanelFeedback count={queueFeedback.length}
         summary={t("thread.status.failures", queueFeedback.length)}
         message={queueFeedback.map(error => error.label + " · " + error.message).join("\n")} />,
-      content: <><PendingQueueDetails queued={queued} readOnly={backendBlocked} onRemove={queueActions?.onWithdraw && !withdrawing
+      content: <><PendingQueueDetails queued={queued} recoverable={recoverable} readOnly={backendBlocked}
+          onRemove={queueActions?.onWithdraw && !withdrawing
           ? messageId => withdraw([messageId], () => queueActions.onWithdraw!(queueTargets.filter(target => target.messageId === messageId)))
           : undefined}
+          onDiscard={discardSteering && !withdrawing ? async target => {
+            const outcomes = await discardSteering([target]);
+            if (outcomes[target.messageId] !== "withdrawn") throw new Error(t("chat.pending.editUnavailable"));
+          } : undefined}
           feedbackByMessage={feedbackByMessage}
           onSteer={withdrawing ? undefined : steerInput}
           onReorder={withdrawing ? undefined : queueActions?.onReorder}

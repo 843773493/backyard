@@ -1725,6 +1725,8 @@ message PendingRequestListDTO {
   optional int64 thread_revision = 6;
   optional int64 request_count = 7;
   optional int64 next_after_commit = 8;
+  // 停止后仍可取回的用户引导，只随首屏返回，不参与调度。
+  repeated PendingRequestDTO recoverable_inputs = 9;
 }
 
 message PendingRequestReorderRequest {
@@ -4607,6 +4609,8 @@ message PersistentTaskDTO {
   int64 tokens_used = 16;
   int64 time_used_seconds = 17;
   int64 sync_version = 18;
+  optional bool keep_visible = 19;
+  optional bool terminal_pending = 20;
 }
 
 message TaskDecisionDTO {
@@ -4705,6 +4709,7 @@ message PersistentTaskUpdateRequest {
 message PersistentTaskControlRequest {
   int64 expected_revision = 1;
   string action = 2;
+  optional int64 expected_sync_version = 3;
 }
 
 message PersistentTaskCheckRequest {
@@ -4732,6 +4737,7 @@ message PersistentTaskListDTO {
   optional SessionGoalSnapshotDTO session_goal = 4;
   // 首次连接和事件缺口需补读历史；单纯 Goal 状态通知不使运行历史失效。
   optional bool history_invalidated = 5;
+  optional string next_before = 6;
 }
 
 message PersistentTaskRunListDTO {

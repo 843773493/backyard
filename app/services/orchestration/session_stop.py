@@ -116,7 +116,7 @@ class SessionStopService:
                     interrupt_request_id=f"intr_{operation_id}",
                 )
             except ClientStateConflictError:
-                current = self._jobs.interruptible_execution(session_id, thread_id)
+                current = self._jobs.active_thread_execution_admission(session_id, thread_id)
                 if current is not None and current.execution_id == execution_id:
                     raise
                 return receipt

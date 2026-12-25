@@ -168,7 +168,8 @@ class ExecutionQueueInput:
         datetime.fromisoformat(self.created_at)
 
     @classmethod
-    def from_dict(cls, value: Mapping[str, object]) -> ExecutionQueueInput:
+    def from_frozen_record(cls, value: Mapping[str, object]) -> ExecutionQueueInput:
+        """解码冻结输入；历史调度值不授予新派发资格。"""
         binding = value.get("execution_binding")
         if not isinstance(binding, dict):
             raise TypeError("队列输入缺少 execution binding")
@@ -204,10 +205,12 @@ class ExecutionQueueRecord:
     def __post_init__(self) -> None:
         if not isinstance(self.idle_eligible, bool):
             raise TypeError("执行队列空闲准入资格必须是布尔值")
-        if self.queue_dispatch_policy not in {"after_execution", "after_execution_interrupt", "supplement"}:
-            raise ValueError("执行队列 policy 非法")
         if self.phase not in {"queued", "claimed", "started", "terminal"}:
             raise ValueError("执行队列 phase 非法")
+        if self.queue_dispatch_policy != "after_execution" and (
+            self.phase != "terminal" or self.queue_dispatch_policy not in {"after_execution_interrupt", "supplement"}
+        ):
+            raise ValueError(f"执行队列调度策略与状态不匹配: {self.queue_dispatch_policy!r}, phase={self.phase}")
         if not isinstance(self.claim_generation, int) or isinstance(self.claim_generation, bool) or self.claim_generation < 0:
             raise ValueError("执行队列 claim generation 非法")
         if self.phase in {"claimed", "started"} and (not self.claim_owner or self.claim_generation < 1):
@@ -234,6 +237,7 @@ class ExecutionQueueSnapshot:
     entries: tuple[ExecutionQueueRecord | ComposerPendingRecord, ...]
     revision: int
     pause: ExecutionQueuePause | None = None
+    recoverable_inputs: tuple[ComposerPendingRecord, ...] = ()
 
     @property
     def records(self) -> tuple[ExecutionQueueRecord, ...]:

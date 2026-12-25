@@ -23,6 +23,7 @@ from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 from langchain.agents.middleware import ModelRequest, ModelResponse
 from langchain.agents.middleware.types import ExtendedModelResponse
 from langchain.agents.structured_output import ResponseFormat, ToolStrategy
+from langchain_core.callbacks.manager import adispatch_custom_event
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
@@ -58,6 +59,7 @@ from app.agents.tool_confirmation_middleware import tool_approval_decision_notic
 from app.agents.tool_set_producer import RegisteredToolSetProducer
 from app.core.checkpoint_config import build_checkpoint_config
 from app.core.execution_admission_context import require_current_execution_admission
+from app.core.execution_pause import current_execution_pause
 from app.core.failures import mark_public_failure, report_failure
 from app.core.identifier import create_uuid_hex
 from app.core.job_context import get_current_model_plan_binding
@@ -65,7 +67,9 @@ from app.core.model_delta_context import get_current_model_delta_sink
 from app.core.phase_observer import observe_phase, observe_phase_sync
 from app.core.shielded_cleanup import run_sync_shielded
 from app.core.turn_execution_scope import (
+    MODEL_CALL_ENDED_FOR_STEERING_EVENT,
     ModelResponseBoundary,
+    TurnExecutionScope,
     get_current_turn_execution_scope,
 )
 from app.domain.context_compaction import (
@@ -152,6 +156,10 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
+
+
+class ReplaceModelRequestForSteering(BaseException):
+    """原调用已收尾，图节点从原请求边界再准备一次。"""
 
 
 def _runtime_thread_id(request: ModelRequest[Any]) -> str:
@@ -419,6 +427,7 @@ class _GraphRequestState:
     requires_tool_free_finalization: bool = False
     unsealed_retry: ProviderSealInputChanged | None = None
     composer_inputs_committed: bool = False
+    replacement_trigger_message_id: str | None = None
 
 
 class ModelCallExecution:
@@ -535,6 +544,11 @@ class ModelCallExecution:
             provider_profile=f"{target_format}:{provider_version}",
         )
         state = self._graph_request.get()
+        if state is not None and state.replacement_trigger_message_id is not None:
+            # 替换请求仍属原图节点，但不能复用上一条已封存的请求。
+            suffix = f":steering:{state.replacement_trigger_message_id}"
+            creation_key += suffix
+            seal_key += suffix
         if state is not None and state.overflow_model is request.model:
             # 已失败的封存请求保持不变；补压缩后的重发有独立、可重建的身份。
             creation_key += ":overflow-recovery"
@@ -1871,6 +1885,9 @@ class ModelCallExecution:
             )
         attempt = 0
         while True:
+            if (scope := get_current_turn_execution_scope()) is not None:
+                # 之前提交的输入由本次正常准备消费。只观察准备开始后新到的引导。
+                scope.steering_input_available.clear()
             try:
                 prepared, messages, tools = self._project_prepared(request, await self._aprepare(request))
             except ProviderSealInputChanged as error:
@@ -1906,7 +1923,11 @@ class ModelCallExecution:
         boundary = ModelResponseBoundary(prepared["callback_model_call_id"])
         scope.model_response_boundary = boundary
         try:
-            response = await self._ainvoke(prepared, messages, tools)
+            state = self._graph_request.get()
+            if state is not None and not prepared["dispatch_ref"].checkpoint_ns:
+                response = await self._invoke_with_steering_replacement(prepared, messages, tools, scope, boundary, state)
+            else:
+                response = await self._ainvoke(prepared, messages, tools)
             boundary.decision.set_result(_accepted_response_items(response, scope.admission, boundary.model_call_id))
             await asyncio.shield(boundary.settled)
             return response
@@ -1915,5 +1936,60 @@ class ModelCallExecution:
                 boundary.decision.set_result(None)
             scope.model_response_boundary = None
 
+    async def _invoke_with_steering_replacement(
+        self, prepared: _PreparedModelCall, messages: list[BaseMessage], tools: list[dict[str, object]],
+        scope: TurnExecutionScope, boundary: ModelResponseBoundary, state: _GraphRequestState,
+    ) -> ModelResponse[Any]:
+        admission = scope.admission
+        assert admission is not None
+        changed = scope.steering_input_available
 
-__all__ = ["DerivedModelRequest", "DerivedModelResult", "ModelCallExecution"]
+        async def replacement() -> str | None:
+            if not changed.is_set():
+                return None
+            changed.clear()
+            async with self._context_read_admission():
+                message_id = await run_sync_shielded(self._checkpointer.pending_steering_for_model_replacement, admission)
+            scope.cancellation_signal.raise_if_cancelled()
+            pause = current_execution_pause()
+            return message_id if message_id != state.replacement_trigger_message_id and (pause is None or not pause.requested) else None
+
+        if message_id := await replacement():
+            await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
+            state.replacement_trigger_message_id = message_id
+            raise ReplaceModelRequestForSteering()
+
+        invocation = asyncio.create_task(self._ainvoke(prepared, messages, tools))
+        wakeup = asyncio.create_task(changed.wait())
+        try:
+            while True:
+                await asyncio.wait((invocation, wakeup), return_when=asyncio.FIRST_COMPLETED)
+                if invocation.done():
+                    return invocation.result()
+                message_id = await replacement()
+                if invocation.done():
+                    return invocation.result()
+                if message_id is not None:
+                    boundary.decision.set_result(None)
+                    invocation.cancel("steer")
+                    try:
+                        await invocation
+                    except asyncio.CancelledError:
+                        if (task := asyncio.current_task()) is not None and task.cancelling():
+                            raise
+                    # 原消费者先收尾流和模型 scope，后续请求才可封存。
+                    await adispatch_custom_event(MODEL_CALL_ENDED_FOR_STEERING_EVENT, {"model_call_id": boundary.model_call_id})
+                    await asyncio.shield(boundary.settled)
+                    if not boundary.started:
+                        await run_sync_shielded(self._checkpointer.close_unsent_assembly, prepared["snapshot"])
+                    state.replacement_trigger_message_id = message_id
+                    raise ReplaceModelRequestForSteering()
+                wakeup = asyncio.create_task(changed.wait())
+        finally:
+            wakeup.cancel()
+            if not invocation.done():
+                invocation.cancel()
+            await asyncio.gather(wakeup, invocation, return_exceptions=True)
+
+
+__all__ = ["DerivedModelRequest", "DerivedModelResult", "ModelCallExecution", "ReplaceModelRequestForSteering"]

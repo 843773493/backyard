@@ -50,10 +50,13 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
     return null;
   }
   const content = preview.content || sourceLabel || "";
-  const queued = t(conversation.steeringNotApplied ? "composer.steer.notApplied"
+  const recoverable = conversation.steeringNotApplied;
+  const status = t(recoverable ? "composer.steer.notApplied"
     : conversation.pendingSteering ? "composer.steer.pending" : "chat.pending.queued");
+  const messageLabel = content || t("chat.pending.attachment");
   const revision = conversation.queueThreadRevision;
   const moreLabel = t("composer.status.more");
+  const hasMenu = recoverable ? Boolean(onRemove) : Boolean(editAction && userMessage);
 
   const runAction = async (action: () => Promise<void>) => {
     if (actionRunning) return;
@@ -77,8 +80,8 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
       data-message-id={messageId}
       data-turn-id={conversation.turnId}
       data-operation-id={conversation.queueOperationId}
-      aria-label={t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "",
-        content || t("chat.pending.attachment"))}
+      aria-label={recoverable ? `${messageLabel} · ${status}`
+        : t("chat.pending.item", conversation.enqueueSequence ?? conversation.pendingPosition ?? "", messageLabel)}
       onKeyDown={event => {
         if (!menu || event.key !== "Escape" || event.nativeEvent.isComposing) return;
         event.preventDefault();
@@ -121,9 +124,12 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           tooltip={`${label}: ${message}`}>
           <span className="codicon codicon-warning" aria-hidden="true" />
         </TooltipText>)}
-        <TooltipText className="chat-pending-state" aria-label={queued}
-          tooltip={[sourceLabel, queued, conversation.waitingReason].filter(Boolean).join("\n")}>
-          <span className="codicon codicon-list-ordered" aria-hidden="true" /><span className="chat-pending-state-label">{queued}</span>
+        <TooltipText className={recoverable ? "chat-pending-state chat-pending-state-unapplied" : "chat-pending-state"} aria-label={status}
+          tooltipPlacement={recoverable ? "top-end" : undefined}
+          tooltip={recoverable ? t("composer.steer.notAppliedHint")
+            : [sourceLabel, status, conversation.waitingReason].filter(Boolean).join("\n")}>
+          {!recoverable && <span className="codicon codicon-list-ordered" aria-hidden="true" />}
+          <span className="chat-pending-state-label">{status}</span>
         </TooltipText>
         {onSteer && conversation.queueSteerable && revision !== undefined ? <TooltipButton
           type="button" className="chat-pending-direction-button" disabled={actionRunning}
@@ -132,26 +138,36 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
           <span className="codicon codicon-send chat-pending-policy-icon" aria-hidden="true" />
           <span className="chat-pending-compact-label">{t("composer.steer.action")}</span>
         </TooltipButton> : null}
-        {editAction ? <TooltipButton type="button" className="composer-submission-action"
+        {editAction && recoverable && userMessage ? <TooltipButton type="button" className="composer-submission-action"
+          aria-label={t("composer.steer.recover")} tooltip={editAction.unavailable ?? t("composer.steer.recoverHint")}
+          aria-disabled={Boolean(editAction.unavailable) || actionRunning}
+          onClick={() => { if (!editAction.unavailable) void runAction(() => editAction.run(userMessage, conversation.queueOperationId)); }}>
+          <span className="codicon codicon-edit" aria-hidden="true" />
+        </TooltipButton> : null}
+        {hasMenu ? <TooltipButton type="button" className="composer-submission-action"
           ref={moreAnchor} aria-label={moreLabel} tooltip={moreLabel}
           aria-haspopup="menu" aria-expanded={menu === "more"} aria-disabled={actionRunning}
           onClick={() => { if (!actionRunning) setMenu(open => open === "more" ? null : "more"); }}>
           <span className="codicon codicon-ellipsis" aria-hidden="true" />
         </TooltipButton> : null}
-        {onRemove ? <TooltipButton type="button" className="composer-submission-action"
+        {onRemove && !recoverable ? <TooltipButton type="button" className="composer-submission-action"
           aria-label={t("chat.pending.withdraw")} tooltip={t("chat.pending.withdraw")}
           disabled={actionRunning} onClick={() => void runAction(() => onRemove(messageId))}>
           <span className="codicon codicon-trash" aria-hidden="true" />
         </TooltipButton> : null}
       </div>
-      {editAction && userMessage ? <AnchoredOverlay open={menu === "more"} anchorRef={moreAnchor} placement="top-end" manageFocus onClose={closeMenu}>
+      {hasMenu ? <AnchoredOverlay open={menu === "more"} anchorRef={moreAnchor} placement="top-end" manageFocus onClose={closeMenu}>
         <div className="composer-view-menu chat-pending-direction-menu chat-pending-more-menu" role="menu" aria-label={moreLabel}>
-          <TooltipButton type="button" role="menuitem" aria-disabled={Boolean(editAction.unavailable)}
+          {recoverable && onRemove ? <TooltipButton type="button" role="menuitem"
+            onClick={() => void runAction(() => onRemove(messageId))}>
+            <span className="codicon codicon-trash" aria-hidden="true" />
+            {t("composer.steer.discard")}
+          </TooltipButton> : editAction && userMessage ? <TooltipButton type="button" role="menuitem" aria-disabled={Boolean(editAction.unavailable)}
             aria-description={editAction.unavailable} tooltip={editAction.unavailable ?? t("chat.pending.editHint")}
             onClick={() => { if (!editAction.unavailable) void runAction(() => editAction.run(userMessage, conversation.queueOperationId)); }}>
             <span className="codicon codicon-edit" aria-hidden="true" />
             {t("chat.pending.edit")}
-          </TooltipButton>
+          </TooltipButton> : null}
         </div>
       </AnchoredOverlay> : null}
     </div>
@@ -160,14 +176,16 @@ const PendingQueueItem = React.memo(function PendingQueueItem({
 
 interface PendingQueueRowsProps {
   queued: readonly ConversationView[];
+  recoverable?: readonly ConversationView[];
   onReorder?: (messageIds: string[], expectedThreadRevision: number) => Promise<void>;
   onRemove?: (messageId: string) => Promise<void>;
+  onDiscard?: (target: { messageId: string; operationId?: string }) => Promise<void>;
   editAction?: QueueEditAction;
   feedbackByMessage?: ReadonlyMap<string, readonly { label: string; message: string }[]>;
   onSteer?: (messageId: string, expectedThreadRevision: number) => Promise<void>;
 }
 
-function PendingQueueRows({ queued, onRemove, onSteer, onReorder, editAction, feedbackByMessage }: PendingQueueRowsProps): React.ReactNode {
+function PendingQueueRows({ queued, recoverable = [], onRemove, onDiscard, onSteer, onReorder, editAction, feedbackByMessage }: PendingQueueRowsProps): React.ReactNode {
   const [optimistic, setOptimistic] = React.useState<{ ids: string[]; revision: number }>();
   const dragging = React.useRef<string>();
   const revision = queued[0]?.queueThreadRevision;
@@ -194,42 +212,88 @@ function PendingQueueRows({ queued, onRemove, onSteer, onReorder, editAction, fe
   };
   const report = React.useContext(ComposerDiagnosticsContext);
 
-  return ordered.map(conversation => <PendingQueueItem
+  return [...ordered, ...recoverable].map(conversation => <PendingQueueItem
     key={conversation.queueOperationId ?? conversation.conversationId}
     conversation={conversation}
-    reorder={onReorder && conversation.queueReorderable && ids.length > 1 ? {
+    reorder={onReorder && !conversation.steeringNotApplied && conversation.queueReorderable && ids.length > 1 ? {
       disabled: Boolean(applicable) || revision === undefined,
       start: () => { dragging.current = pendingMessageId(conversation); },
       end: () => { dragging.current = undefined; },
       drop: () => { if (dragging.current) reorder(dragging.current, ids.indexOf(pendingMessageId(conversation))); dragging.current = undefined; },
       move: direction => reorder(pendingMessageId(conversation), ids.indexOf(pendingMessageId(conversation)) + direction),
     } : undefined}
-    onRemove={conversation.queueWithdrawable ? onRemove : undefined}
-    onSteer={onSteer}
-    editAction={conversation.userMessage && conversation.queueEditable ? editAction : undefined}
+    onRemove={conversation.steeringNotApplied
+      ? onDiscard && (messageId => onDiscard({ messageId, operationId: conversation.queueOperationId }))
+      : conversation.queueWithdrawable ? onRemove : undefined}
+    onSteer={conversation.steeringNotApplied ? undefined : onSteer}
+    editAction={conversation.userMessage && (conversation.queueEditable || conversation.steeringNotApplied) ? editAction : undefined}
     operationFeedback={feedbackByMessage?.get(pendingMessageId(conversation))}
   />);
 }
 
-export default function PendingQueueDetails({ queued, readOnly = false, recoveryRows, feedback, ...actions }: PendingQueueRowsProps & {
+class PendingQueueList extends React.Component<React.PropsWithChildren<{ queued: readonly ConversationView[] }>> {
+  private readonly list = React.createRef<HTMLDivElement>();
+  private motions: Animation[] = [];
+
+  getSnapshotBeforeUpdate(): ReadonlyMap<string, number> | null {
+    const list = this.list.current;
+    if (!list || !this.props.queued.length) return null;
+    const localIds = new Set(Array.from(list.querySelectorAll(":scope > .composer-submission-row[data-operation-id]"),
+      row => row.getAttribute("data-operation-id")));
+    if (!localIds.size || !this.props.queued.some(row => row.queueOperationId && localIds.has(row.queueOperationId))) return null;
+    if (!list.getClientRects().length || list.ownerDocument.defaultView?.matchMedia("(prefers-reduced-motion: reduce)").matches) return null;
+
+    const top = list.getBoundingClientRect().top;
+    return new Map(Array.from(list.querySelectorAll<HTMLElement>(":scope > [data-operation-id]"),
+      row => [row.dataset.operationId!, row.getBoundingClientRect().top - top]));
+  }
+
+  componentDidUpdate(_previous: typeof this.props, _state: unknown, before: ReadonlyMap<string, number> | null): void {
+    const list = this.list.current;
+    if (!list || !before || !list.getClientRects().length) return;
+    this.motions.forEach(motion => motion.cancel());
+    const top = list.getBoundingClientRect().top;
+    // 接纳前后的行按原操作身份匹配。只移动绘制位置，列表和按钮直接采用最终布局。
+    const moves = Array.from(list.querySelectorAll<HTMLElement>(":scope > [data-operation-id]")).flatMap(row => {
+      const previousTop = before.get(row.dataset.operationId!);
+      if (previousTop === undefined) return [];
+      const dy = previousTop - (row.getBoundingClientRect().top - top);
+      return Math.abs(dy) > 0.5 ? [{ row, dy }] : [];
+    });
+    this.motions = moves.map(({ row, dy }) => row.animate(
+      [{ transform: `translateY(${dy}px)` }, { transform: "translateY(0)" }],
+      { duration: 180, easing: "ease-out" },
+    ));
+  }
+
+  componentWillUnmount(): void {
+    this.motions.forEach(motion => motion.cancel());
+  }
+
+  render(): React.ReactNode {
+    return <div ref={this.list} role="list">{this.props.children}</div>;
+  }
+}
+
+export default function PendingQueueDetails({ queued, recoverable, readOnly = false, recoveryRows, feedback, ...actions }: PendingQueueRowsProps & {
   readOnly?: boolean;
   recoveryRows?: readonly React.ReactNode[];
   feedback?: React.ReactNode;
 }): React.ReactNode {
-  if (!queued.length && !recoveryRows?.length) return null;
+  if (!queued.length && !recoverable?.length && !recoveryRows?.length) return null;
 
   return (
     <div
       className="chat-pending-composer-bar"
-      aria-label={t("chat.pending.count", queued.length)}
       data-queue-size={queued.length}
     >
       {feedback}
-      <div role="list">
+      <PendingQueueList queued={queued}>
         {/* 写入资格变化时重置后端队列的瞬时交互，本机恢复草稿继续保留。 */}
-        <PendingQueueRows key={readOnly ? "read-only" : "writable"} queued={queued} {...(!readOnly ? actions : undefined)} />
+        <PendingQueueRows key={readOnly ? "read-only" : "writable"} queued={queued} recoverable={recoverable}
+          {...(!readOnly ? actions : undefined)} />
         {recoveryRows}
-      </div>
+      </PendingQueueList>
     </div>
   );
 }

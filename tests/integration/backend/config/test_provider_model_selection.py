@@ -166,7 +166,7 @@ async def test_queue_freezes_selected_model_as_plain_json(services) -> None:
     )
     serialized = json.loads(json.dumps(asdict(frozen)))
     assert serialized["model_plan_id"] == "daily"
-    assert ExecutionQueueInput.from_dict(serialized) == frozen
+    assert ExecutionQueueInput.from_frozen_record(serialized) == frozen
 
 
 @pytest.mark.parametrize("invalid", ["flat", "identity", "literal", "missing-key", "missing-model", "protocol", "extra-body", "version"])

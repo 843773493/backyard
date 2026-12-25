@@ -13,14 +13,13 @@ export const TranscriptProcessRetentionContext = React.createContext<
 /** 当前 Thread 编辑器接收历史过程提示，实时和缓存 Transcript 使用同一个入口。 */
 export const OpenHistoricalNoticeContext = React.createContext<((notice: ThreadSystemNotice) => void) | null>(null);
 
-/** 虚线插入前交由当前编辑器记录位置，DOM 提交后同步恢复。 */
-export const TranscriptInsertionContext = React.createContext<
-  ((row: HTMLElement) => (() => void) | undefined) | null
->(null);
+/** 提交前由编辑器记录位置，DOM 提交后同步恢复。 */
+export type CaptureTranscriptLayout = (row: HTMLElement, reason: "leading-context" | "content-resize") => (() => void) | undefined;
+export const TranscriptLayoutContext = React.createContext<CaptureTranscriptLayout | null>(null);
 
 export interface TranscriptView {
   disclosures: DisclosureOverrides;
-  setDisclosure: (key: string, value: boolean, defaultValue: boolean) => void;
+  setDisclosure: (key: string, value: boolean, defaultValue?: boolean) => void;
   readProcessAnchor: (key: string) => ReadingAnchor | undefined;
   rememberProcessAnchor: (key: string, anchor: ReadingAnchor) => void;
   restoreProcessAnchor?: (anchor: ReadingAnchor) => void;
@@ -28,13 +27,16 @@ export interface TranscriptView {
 export const TranscriptViewContext = React.createContext<TranscriptView | null>(null);
 
 /** 三层开关只写入编辑器的同一展示态 owner，不在各行复制 open 状态。 */
-export function useTranscriptDisclosure(key: TranscriptNodeKey, defaultValue = false, phase?: "live" | "settled") {
+export function useTranscriptDisclosure(key: TranscriptNodeKey, defaultValue = false, phase?: "live" | "settled",
+  rememberChoice = false) {
   const view = React.useContext(TranscriptViewContext);
   if (!view) throw new Error("transcript 缺少展示态 owner");
   const id = disclosureKey(key, phase);
   const open = view.disclosures[id] ?? defaultValue;
   const setDisclosure = view.setDisclosure;
-  const setOpen = React.useCallback((value: boolean) => setDisclosure(id, value, defaultValue), [setDisclosure, id, defaultValue]);
+  // 动态默认值会变，手动选回当前默认值也要记住。
+  const storedDefault = rememberChoice ? undefined : defaultValue;
+  const setOpen = React.useCallback((value: boolean) => setDisclosure(id, value, storedDefault), [setDisclosure, id, storedDefault]);
   return [open, setOpen] as const;
 }
 
@@ -67,7 +69,7 @@ export function useTranscriptView(scope: string, initialDisclosures?: Disclosure
     lastPosition.current = position;
     onViewStateChange?.({...position, disclosures: valuesRef.current, processAnchors: Object.fromEntries(processAnchors.current)}, reason);
   }, [onViewStateChange]);
-  const setDisclosure = React.useCallback((key: string, value: boolean, defaultValue: boolean) => {
+  const setDisclosure = React.useCallback((key: string, value: boolean, defaultValue?: boolean) => {
     if ((valuesRef.current[key] ?? defaultValue) === value) return;
     const next = {...valuesRef.current};
     if (value === defaultValue) delete next[key]; else next[key] = value;

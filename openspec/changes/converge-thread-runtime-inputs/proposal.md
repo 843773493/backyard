@@ -1,4 +1,4 @@
-> 本变更引用的旧输入语义由后继变更退役。资源、封存和恢复继续由原 owner 提供。 [后继规范](../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本变更引用的旧输入语义由后继变更退役。资源、封存和恢复继续由原 owner 提供。 [后继规范](../../specs/execution-steering/spec.md)
 
 ## Why
 

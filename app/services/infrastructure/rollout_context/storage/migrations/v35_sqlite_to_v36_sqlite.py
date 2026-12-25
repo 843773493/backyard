@@ -45,7 +45,7 @@ def upgrade_rollout_v35(
                     "after_interrupt": "after_execution_interrupt",
                 }[payload.pop("delivery_policy")]
             payload["model_plan_id"] = "default"
-            ExecutionQueueInput.from_dict(payload)
+            ExecutionQueueInput.from_frozen_record(payload)
             connection.execute("UPDATE execution_queue SET input_json=?,input_hash=? WHERE checkpoint_ns=? AND job_id=?",
                                (canonical_json_text(payload), sha256_jcs(payload), ns, job_id))
         migrate_schema_snapshot(

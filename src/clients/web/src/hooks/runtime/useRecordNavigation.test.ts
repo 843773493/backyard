@@ -82,17 +82,17 @@ let requestState: ReturnType<typeof useRequestLogNavigation>;
 let traceState: ReturnType<typeof useTraceNavigation>;
 let renderer: ReactTestRenderer | undefined;
 
-function Harness({ kind, entry }: { kind: Kind; entry?: ReturnType<typeof hit> }): null {
+function Harness({ kind, entry, visible }: { kind: Kind; entry?: ReturnType<typeof hit>; visible: boolean }): null {
   requestState = useRequestLogNavigation(PORT, WORKSPACE_ID, SESSION_ID,
-    kind === "request" ? entry?.request.match : undefined);
+    kind === "request" ? entry?.request.match : undefined, visible);
   traceState = useTraceNavigation(PORT, WORKSPACE_ID, SESSION_ID, THREAD_ID,
     kind === "trace" ? entry?.trace.match : undefined);
   return null;
 }
 
-async function render(kind: Kind, entry?: ReturnType<typeof hit>): Promise<void> {
+async function render(kind: Kind, entry?: ReturnType<typeof hit>, visible = true): Promise<void> {
   await act(async () => {
-    const element = createElement(Harness, { kind, entry });
+    const element = createElement(Harness, { kind, entry, visible });
     if (renderer) renderer.update(element);
     else renderer = create(element);
   });
@@ -108,6 +108,20 @@ afterEach(() => {
   requestState = undefined;
   traceState = undefined;
   restores.splice(0).forEach(restore => restore());
+});
+
+test("隐藏请求定位时只保留命中，重新可见时再读取正文", async () => {
+  const reader = readers();
+  const entry = hit("visibility");
+  reader.request.mockResolvedValue(entry.request.location);
+  await render("request", entry);
+  expect(requestState?.location).toBe(entry.request.location);
+  await render("request", entry, false);
+  expect(requestState).toEqual({ match: entry.request.match });
+  expect(reader.request).toHaveBeenCalledTimes(1);
+  await render("request", entry);
+  expect(reader.request).toHaveBeenCalledTimes(2);
+  expect(requestState?.location).toBe(entry.request.location);
 });
 
 for (const kind of ["request", "trace"] as const) {

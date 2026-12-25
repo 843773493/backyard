@@ -70,7 +70,11 @@ try {
       first ??= bubble;
       const box = bubble?.getBoundingClientRect();
       const bounds = bubble?.closest('.chat-transcript')?.getBoundingClientRect();
+      const queue = root.querySelector('[data-status-section="queue"]');
       state.frames.push({ phase: state.phase, count: matches.length, sameNode: bubble === first,
+        queueLabel: queue?.getAttribute('aria-label') ?? null,
+        queueStates: queue ? [...root.querySelectorAll('[data-status-panel="queue"] .chat-pending-state-label')]
+          .map(node => node.textContent) : [],
         composerShowsMessage: root.querySelector('[data-testid="composer-input"]')?.value === text,
         visible: Boolean(box && bounds && box.bottom > bounds.top && box.top < bounds.bottom) });
       requestAnimationFrame(measure);
@@ -80,6 +84,11 @@ try {
   const ticks = count => page.evaluate(async count => {
     for (let i = 0; i < count; i++) await new Promise(resolve => requestAnimationFrame(resolve));
   }, count);
+  const holdHealthySend = () => page.evaluate(() => new Promise(resolve => {
+    const until = performance.now() + 750;
+    const frame = now => now >= until ? resolve() : requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
+  }));
   const phase = name => page.evaluate(name => { globalThis.transcriptSample.phase = name; }, name);
   const checkContrast = async (selector, filename) => {
     const contrast = spawnSync('bun', ['run', 'check:theme-contrast', '--', page.url(), '--cdp',
@@ -89,24 +98,44 @@ try {
     await writeFile(artifact(filename), contrast.stdout + contrast.stderr);
     expect(contrast.status).toBe(0);
   };
-  for (const [order, theme, scheme] of [['message-first', 'Dark Modern', 'vs-dark'], ['receipt-first', 'Light Modern', 'vs']]) {
+  for (const [order, theme, scheme] of [
+    ['message-first', 'Dark Modern', 'vs-dark'],
+    ['receipt-first', 'Light Modern', 'vs'],
+    ['attachment-first', 'Light Modern', 'vs'],
+  ]) {
     result.phase = order;
     await selectTheme(theme, scheme);
     if (order === 'receipt-first') await page.setViewportSize({ width: 840, height: 860 });
-    const session = await api('/api/v1/sessions', { title: `消息受理 · ${order}` }, headers);
+    const title = `消息受理 · ${order}`;
+    const session = await api('/api/v1/sessions', { title }, headers);
     const id = session.thread_id, base = `/api/v1/sessions/${session.session_id}/threads/${id}`;
     const [model] = await planChatCalls(session.session_id, id, [
       { label: 'first', text: '首轮已完成。' }, { label: 'next', text: '第二条已完成。' },
     ], 'browser-chat-tool-loop-stub', process.env.BACKYARD_BROWSER_MODEL_ENDPOINT);
     await testControl({ action: 'arm', operation_id: model, phase: 'model.response_ready' });
     run.addCleanup(`model-${order}`, () => testControl({ action: 'release', operation_id: model, phase: 'model.response_ready' }));
-    await command('_workbench.open', `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${id}`);
-    const surface = page.locator(`.backyard-thread[data-thread-id="${id}"]`);
+    const resource = `backyard://${owner.gateway_id}/workspace/${owner.workspace_id}/resources/session/${session.session_id}/threads/${id}`;
+    const threadSurface = target => target.locator(`.backyard-thread[data-thread-id="${id}"]`);
+    const peer = order === 'message-first' ? await browser.newPage({ viewport }) : undefined;
+    const peerSurface = peer && threadSurface(peer);
+    if (peer) {
+      run.addCleanup('第二个 Chromium 上下文', () => peer.context().close());
+      await peer.goto(new URL('#message-submission-observer', process.env.BACKYARD_BROWSER_BASE_URL).href, { waitUntil: 'domcontentloaded' });
+      const peerRow = peer.locator('.native-session-navigation').getByText(title, { exact: true });
+      await expect(peerRow).toBeVisible({ timeout: 30_000 });
+      await peerRow.dblclick();
+      await expect(peerSurface.getByTestId('composer-input')).toBeEnabled({ timeout: 30_000 });
+      await expect(peerSurface.locator('.chat-stream-shell')).toHaveAttribute('aria-busy', 'false');
+    }
+    await command('_workbench.open', resource);
+    const surface = threadSurface(page);
     const composer = surface.getByTestId('composer-input');
     await expect(composer).toBeEnabled({ timeout: 30_000 });
     await expect.poll(() => controls.get(id)?.state === 'idle' && pending.get(id)?.requests?.length === 0).toBe(true);
     await expect(surface.locator('.chat-stream-shell')).toHaveAttribute('aria-busy', 'false');
-    const message = '请检查第一条消息是否连续显示。';
+    const withAttachment = order === 'attachment-first';
+    const artifactSuffix = withAttachment ? order : scheme;
+    const message = withAttachment ? '请检查首条带附件的消息。' : '请检查第一条消息是否连续显示。';
     const queued = '这是运行中的第二条，先排队。';
     const bubble = surface.locator('.chat-user-bubble').filter({ hasText: message });
     const queue = surface.locator('[data-status-section="queue"]');
@@ -115,9 +144,11 @@ try {
     run.addCleanup(`HTTP-${order}`, () => {
       holdRequest.resolve(); holdReceipt.resolve(); holdHistory.resolve();
     });
+    let outgoingOperation;
     await page.route(`**${base}/messages`, async route => {
+      outgoingOperation = route.request().postDataJSON().operation_id;
       await holdRequest.promise;
-      if (order === 'receipt-first') return route.continue();
+      if (order !== 'message-first') return route.continue();
       const response = await route.fetch();
       await holdReceipt.promise;
       await route.fulfill({ response });
@@ -126,21 +157,59 @@ try {
       await holdHistory.promise;
       await route.continue();
     });
+    const finishUpload = Promise.withResolvers();
+    if (withAttachment) {
+      const reachedUpload = Promise.withResolvers();
+      run.addCleanup('首条附件上传', () => finishUpload.resolve());
+      await page.route(/\/workspace\/files\/transfers\/op_[^/]+\/complete$/, async route => {
+        reachedUpload.resolve();
+        await finishUpload.promise;
+        await route.continue();
+      }, { times: 1 });
+      await surface.locator('input.composer-file-input').setInputFiles({
+        name: '首条附件.txt', mimeType: 'text/plain', buffer: Buffer.from('隔离测试附件'),
+      });
+      await reachedUpload.promise;
+    }
     await composer.fill(message);
     await sample(surface.locator('.backyard-react-surface'), message);
-    const reached = page.waitForRequest(request => request.method() === 'POST'
+    if (peerSurface) await sample(peerSurface.locator('.backyard-react-surface'), message);
+    const waitForSubmission = () => page.waitForRequest(request => request.method() === 'POST'
       && new URL(request.url()).pathname === `${base}/messages`, { timeout: 15_000 });
+    let reached = withAttachment ? undefined : waitForSubmission();
     await surface.getByTestId('composer-send').click();
-    const operation = (await reached).postDataJSON().operation_id;
+    let waitingOperation;
+    if (withAttachment) {
+      await expect(queue).toHaveAttribute('aria-label', '队列 1');
+      await expect(queue).toHaveAttribute('aria-expanded', 'true');
+      const row = surface.getByRole('listitem').filter({ hasText: message });
+      await expect(row).toBeVisible();
+      await expect(row).toContainText('等待附件上传');
+      waitingOperation = await row.getAttribute('data-operation-id');
+      await ticks(12);
+      expect(outgoingOperation).toBeUndefined();
+      expect(pending.get(id).requests).toEqual([]);
+      await checkContrast('.backyard-react-surface >> [data-status-panel="queue"]', 'contrast-waiting-first-attachment.log');
+      reached = waitForSubmission();
+      finishUpload.resolve();
+    }
+    const submitted = (await reached).postDataJSON();
+    const operation = submitted.operation_id;
     expect(operation).toMatch(/^op_/);
+    if (withAttachment) {
+      expect(operation).toBe(waitingOperation);
+      expect(submitted.message.attachments).toHaveLength(1);
+      expect(submitted.message.attachments[0].directory_uri).toMatch(/^backyard:/);
+    }
     await expect(composer).toHaveValue('');
     await expect(queue).toHaveCount(0);
     await ticks(12);
     await expect(bubble).toHaveCount(0);
-    await page.screenshot({ path: artifact(`sending-${scheme}.png`) });
+    await page.screenshot({ path: artifact(`sending-${artifactSuffix}.png`) });
     const nextDraft = '等待时开始写的下一条';
     if (order === 'receipt-first') await composer.fill(nextDraft);
-    await expect(queue).toBeVisible();
+    // 正常发送仍在进行。跨过旧的 500 ms 阈值，再交付真实请求。
+    await holdHealthySend();
     await phase('request-released');
     const responsePromise = page.waitForResponse(response => response.request().method() === 'POST'
       && new URL(response.url()).pathname === `${base}/messages`);
@@ -163,19 +232,34 @@ try {
     }
     await expect(bubble).toHaveAttribute('data-chat-item-id', receipt.message_id);
     await expect(queue).toHaveCount(0);
-    await checkContrast('.backyard-react-surface >> .chat-user-bubble', `contrast-${scheme}.log`);
-    await page.screenshot({ path: artifact(`confirmed-${scheme}.png`) });
+    await checkContrast('.backyard-react-surface >> .chat-user-bubble', `contrast-${artifactSuffix}.log`);
+    await page.screenshot({ path: artifact(`confirmed-${artifactSuffix}.png`) });
     await ticks(12);
-    const frames = await page.evaluate(() => {
+    const readFrames = target => target.evaluate(() => {
       globalThis.transcriptSample.done = true;
       return globalThis.transcriptSample.frames;
     });
+    const frames = await readFrames(page);
     const firstFrame = frames.findIndex(frame => frame.count > 0);
     expect(firstFrame).toBeGreaterThanOrEqual(0);
     const painted = frames.slice(firstFrame);
-    result.cases.push({ order, receipt, frames: painted });
+    result.cases.push({ order, receipt, frames });
     expect(frames.filter(frame => frame.phase === 'sending' && frame.count > 0)).toEqual([]);
+    const queueLabels = [...new Set(frames.flatMap(frame => frame.queueLabel === null ? [] : [frame.queueLabel]))];
+    expect(queueLabels).toEqual(withAttachment ? ['队列 1'] : []);
+    if (withAttachment) {
+      // 数字相同，因此也逐帧核对条目状态，避免漏掉切换后的闪现。
+      expect(frames.filter(frame => frame.queueLabel !== null
+        && (frame.queueStates.length !== 1 || frame.queueStates[0] !== '等待附件上传'))).toEqual([]);
+    }
     expect(painted.filter(frame => frame.count !== 1 || !frame.sameNode || !frame.visible || frame.composerShowsMessage)).toEqual([]);
+    if (peerSurface) {
+      await expect(peerSurface.locator(`.chat-user-bubble[data-chat-item-id="${receipt.message_id}"]`)).toBeVisible();
+      const peerFrames = await readFrames(peer);
+      result.cases.at(-1).peerFrames = peerFrames;
+      expect(peerFrames.some(frame => frame.count === 1)).toBe(true);
+      expect(peerFrames.filter(frame => frame.queueLabel !== null)).toEqual([]);
+    }
     if (order === 'message-first') {
       const holdQueued = Promise.withResolvers();
       run.addCleanup('queued-while-running', () => { holdQueued.resolve(); });
@@ -199,6 +283,9 @@ try {
       holdQueued.resolve();
       await expect(queuedRow).not.toHaveClass(/composer-submission-row/);
       await expect(queuedRow).toBeVisible();
+      const peerQueue = peerSurface.locator('[data-status-section="queue"]');
+      await expect(peerQueue).toBeVisible();
+      await expect(peerQueue).toHaveAttribute('aria-expanded', 'false');
       await queue.click();
       // 最近输入可以查看排队项；要编辑它，必须先从权威队列撤回。
       await composer.press('ArrowUp');
@@ -232,6 +319,7 @@ try {
     } else {
       await expect(surface.getByText('首轮已完成。', { exact: true })).toBeVisible({ timeout: 15_000 });
     }
+    if (withAttachment) continue;
     await composer.fill('我原来的草稿');
     await composer.press('Shift+F10');
     const recent = page.getByRole('menuitem', { name: '最近输入…' });

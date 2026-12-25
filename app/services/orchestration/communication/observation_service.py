@@ -620,6 +620,7 @@ class CommunicationObservationService:
                         observed.append(WaitObservation("communication", communication_id, "completed", inbox["updated_at"]))
                         continue
                     if inbox["state"] in {"cancelled", "failed"} or inbox["terminal_outcome"] is not None:
+                        # 旧执行引导在通信账本中的终态仍按原规则显示。
                         state = "failed" if inbox["state"] == "failed" or (inbox["terminal_outcome"] or "").startswith("steer-") else "cancelled"
                         observed.append(WaitObservation("communication", communication_id, state, inbox["updated_at"]))
                         continue
@@ -639,7 +640,7 @@ class CommunicationObservationService:
                         adoption_revision = f"{receipt.received_commit_id}:{receipt.disposition}:{receipt.assembly_id}"
                     elif execution_id is not None and not delivery.get("mailbox"):
                         # 按冻结身份查原采用事实。旧请求的动作值不是采用或完成的证据。
-                        settlement = service._saver.historical_input_settlement(
+                        settlement = service._saver.read_legacy_execution_steering_settlement(
                             target.session_id, target.thread_id, execution_id=execution_id,
                             operation_id=inbox["admission_id"],
                         )

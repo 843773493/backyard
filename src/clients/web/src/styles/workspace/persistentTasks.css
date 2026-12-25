@@ -107,6 +107,27 @@
 }
 .persistent-tasks .persistent-task-icon:hover:not(:disabled) { background: var(--bkyd-toolbar-hover-background); }
 .persistent-task-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.persistent-task-views {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-block: 0 8px;
+}
+.persistent-task-list-entry + .persistent-task-views { margin-block: 8px 0; }
+.persistent-task-views button[aria-pressed] { color: inherit; background: transparent; }
+.persistent-task-views button[aria-pressed="true"] {
+  color: var(--bkyd-active-selection-foreground);
+  background: var(--bkyd-active-selection-background);
+}
+.persistent-task-filter, .persistent-task-list-entry {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+}
+.persistent-task-list-entry + .persistent-task-list-entry { margin-block-start: 2px; }
+.persistent-task-list-entry > .persistent-task-row { flex: 1; min-width: 0; }
 
 .persistent-task-list .persistent-task-row {
   display: grid;
@@ -179,6 +200,7 @@
   padding-top: 6px;
   border-top: 1px solid var(--bkyd-panel-border);
 }
+.persistent-task-history-page[aria-disabled="true"] { cursor: default; }
 .persistent-task-runs { padding-inline-start: 22px; }
 .persistent-task-runs > li { padding: 8px 0; border-bottom: 1px solid var(--bkyd-panel-border); }
 .persistent-tasks [role="alert"] { white-space: pre-wrap; overflow-wrap: anywhere; }

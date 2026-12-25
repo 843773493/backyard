@@ -1,4 +1,4 @@
-> 本文记录前置合同。绑定 execution 的输入和模型抢占已退役。 [现行 Thread 引导](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本文记录前置合同。旧 execution 绑定的输入入口已退役。显式 Thread 引导仍可替换在途模型请求。 [现行 Thread 引导](../../../../specs/execution-steering/spec.md)
 
 ## Purpose
 

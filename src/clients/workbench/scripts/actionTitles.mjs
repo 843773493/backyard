@@ -32,7 +32,7 @@ export const actionTitleKeys = [
   'workbench.managementTarget.selectExtensions', 'workbench.managementTarget.selectSettings', 'workbench.panel.selectTarget',
   'tasks.action.details', 'tasks.action.history', 'tasks.action.edit', 'tasks.action.pause',
   'tasks.action.resume', 'tasks.action.check', 'tasks.action.checkOnly', 'tasks.action.terminate',
-  'tasks.action.update',
+  'tasks.action.update', 'tasks.action.archive', 'tasks.action.keepVisible',
   'resources.keep', 'resources.attachThread', 'resources.detach',
   'resources.stopResource', 'resources.deleteResource',
 ];

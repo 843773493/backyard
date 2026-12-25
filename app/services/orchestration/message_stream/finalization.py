@@ -77,7 +77,8 @@ class MessageStreamFinalizationMixin:
             )
             items = accumulator.finalize(first_item_sequence=1, status=status)
             if items:
-                # 未采用的工具响应整组保留为历史，避免正文和工具声明被拆开重放。
+                # Provider 失败时，有工具的响应整组只写历史，避免拆开重放。
+                # 引导截断的 partial Item 也照常写历史，其上下文归属由原模型调用的终态结算。
                 context_selected = completion_reason != "provider_failed" or all(
                     item.semantic_kind != SemanticKind.TOOL_CALL for item in items
                 )
@@ -173,14 +174,14 @@ class MessageStreamFinalizationMixin:
         retryable: bool = True,
     ) -> None:
         async with self._stream_state_lock:
-            await self._fail_model(
+            await self._settle_incomplete_model_call(
                 code=code,
                 message=message,
                 outcome=outcome,
                 retryable=retryable,
             )
 
-    async def _fail_model(
+    async def _settle_incomplete_model_call(
         self,
         *,
         code: str,
@@ -223,6 +224,18 @@ class MessageStreamFinalizationMixin:
             )
         self._model_completed = True
 
+    async def finalize_model_call_replaced_by_steering(self, model_call_id: str) -> None:
+        """把已收到的正文和未完成工具参数封存为 partial 历史，再结算原调用。"""
+        async with self._stream_state_lock:
+            if model_call_id != self.current_model_call_id or self._model_completed:
+                raise RuntimeError("引导收尾缺少匹配的活动模型调用")
+            if any(self._tool_call_model_call_ids[execution.tool_call_id] == model_call_id
+                   for execution in self._active_tool_executions.values()):
+                raise RuntimeError("已准入工具批次须完整收尾")
+            await self._close_unexecuted_tool_calls(completion_reason="steer", model_call_id=model_call_id)
+            await self._settle_incomplete_model_call(code="steer", message="用户引导已替换原模型请求",
+                                   outcome="interrupted", retryable=False, completion_reason="steer")
+
     async def finalize_interruption_facts(self) -> None:
         async with self._stream_state_lock:
             await self._finalize_interruption_facts()
@@ -248,7 +261,7 @@ class MessageStreamFinalizationMixin:
                 result="",
                 error="用户中断时工具结果无法确认",
             )
-        await self._fail_model(
+        await self._settle_incomplete_model_call(
             code="user_interrupt",
             message="用户请求中断当前模型调用",
             outcome="user_interrupt",

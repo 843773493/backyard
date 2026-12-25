@@ -1,4 +1,4 @@
-> 本变更记载前置合同。绑定 execution 的引导及抢占由后继合同退役。 [现行 Thread 引导合同](../../../separate-thread-steering-from-message-queue/specs/execution-steering/spec.md)
+> 本变更记载前置合同。旧 execution 绑定的引导入口已退役。显式 Thread 引导仍可替换在途模型请求。 [现行 Thread 引导合同](../../../../specs/execution-steering/spec.md)
 
 ## MODIFIED Requirements
 

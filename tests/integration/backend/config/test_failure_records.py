@@ -172,6 +172,26 @@ async def test_source_preflight_is_read_only_and_save_preserves_secrets_comments
     assert queried.json()["data"]["edit"] == result["edit"]
 
 
+async def test_source_saves_automatic_naming_without_model_plan(source_edit_case) -> None:
+    case, client = source_edit_case
+    url = "/api/v1/config/sources/workspace_local_mutable_override"
+    document = (await client.get(url)).raise_for_status().json()["data"]
+    draft = {
+        "config_version": 7, "extends": "user:workspace",
+        "settings": {"workspace": {"agents": {"default": {"derived_tasks": {
+            "session_naming": {"automatic": {"enabled": True}},
+        }}}}},
+    }
+    request = _source_edit_request(document, json.dumps(draft), "enable-automatic-naming")
+    checked = await client.post(f"{url}/preflight", json=request)
+    assert checked.status_code == 200, checked.text
+    saved = await client.put(url, json=request)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["data"]["status"]["state"] == "active"
+    automatic = case.service.get_agent_derived_tasks("default").session_naming.automatic
+    assert automatic.enabled and automatic.model_plan_id is None
+
+
 @pytest.mark.parametrize("mutation", ["file", "layer", "active", "gateway", "workspace", "source", "invalid", "mcp_url", "mcp_id"])
 async def test_source_edit_rejects_stale_or_misbound_input_without_writing(source_edit_case, mutation) -> None:
     case, client = source_edit_case

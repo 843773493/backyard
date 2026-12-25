@@ -200,7 +200,8 @@ def test_agent_derived_tasks_inherit_each_field_and_keep_agent_identity(derived_
 
 @pytest.mark.parametrize(("tasks", "field"), [
     ({"composer_predictions": {"enabled": False, "model_plan_id": "unavailable"}}, r"composer_predictions/model_plan_id"),
-    ({"session_naming": {"automatic": {"enabled": True}}}, r"session_naming/automatic/enabled"),
+    ({"session_naming": {"automatic": {"enabled": True, "model_plan_id": "unavailable"}}},
+     r"session_naming/automatic/model_plan_id"),
     ({"context_compaction": {"idle": {"enabled": True}}}, r"context_compaction/idle/enabled"),
     ({"session_naming": {"instruction": "界" * 683}}, r"session_naming/instruction"),
 ])

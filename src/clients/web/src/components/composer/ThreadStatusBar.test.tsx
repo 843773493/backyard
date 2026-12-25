@@ -22,7 +22,7 @@ function props(): ThreadStatusBarProps {
 }
 const menuSource = { ownerDocument: { defaultView: null }, getRootNode: () => ({}) };
 const queued = { ...conversation("queued"), jobId: null, pending: true, queueReorderable: true, queueOperationId: "original-queued",
-  queueWithdrawable: true, queueSteerable: true,
+  queueWithdrawable: true, queueSteerable: true, waitingReason: "等待当前执行结清",
   queueSnapshotVersion: 41, queueThreadRevision: 7, source: "pending" as const };
 const tasks: ComposerTasks = { items: [{
   task_id: "goal", workspace_id: "workspace", revision: 1, definition_revision: 1,
@@ -39,6 +39,22 @@ function panel(renderer: ReactTestRenderer, section: string) {
 function visiblePanels(renderer: ReactTestRenderer) {
   return renderer.root.findAllByProps({ role: "region" }).filter(node => !node.props.hidden).map(node => node.props["data-status-panel"]);
 }
+
+test("空闲首项经过权威队列不显示，后端确认需要等待才展开", () => {
+  let renderer!: ReactTestRenderer;
+  const view = (conversations: ConversationView[]) => <ThreadStatusBar {...props()} conversations={conversations}
+    revealQueueOperationId={queued.queueOperationId} />;
+  const starting = { ...queued, waitingReason: null };
+  act(() => { renderer = create(view([starting])); });
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view([{ ...starting, waitingReason: "Thread 已暂停" }])));
+  expect(visiblePanels(renderer)).toEqual(["queue"]);
+  act(() => renderer.update(view([starting])));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.update(view([])));
+  expect(renderer.toJSON()).toBeNull();
+  act(() => renderer.unmount());
+});
 
 test("只在本地发送的消息确认出现在队列时展开一次", () => {
   let renderer!: ReactTestRenderer;
@@ -688,7 +704,7 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   const submission = { rows: [<Draft key="draft" />], attention: true, feedback: null };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(<ThreadStatusBar {...props()} conversations={[queued]} submission={submission} />); });
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1 · 提交恢复 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 2");
   expect(renderer.root.findAllByProps({ "data-status-section": "submissions" })).toHaveLength(0);
   click(renderer, "queue");
   act(() => renderer.root.findByType("textarea").props.onChange({ target: { value: "保留的恢复输入" } }));
@@ -698,7 +714,7 @@ test("本地待确认消息与后端消息共用队列入口，折叠仍保留�
   click(renderer, "queue");
   expect(renderer.root.findByType("textarea").props.value).toBe("保留的恢复输入");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));
-  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("提交恢复 1");
+  expect(renderer.root.findByProps({ "data-status-section": "queue" }).props["aria-label"]).toBe("队列 1");
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={{ ...submission, rows: [] }} />));
   expect(renderer.toJSON()).toBeNull();
   act(() => renderer.update(<ThreadStatusBar {...props()} submission={submission} />));

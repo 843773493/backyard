@@ -22,6 +22,7 @@ class RuntimeExecutionWakeup:
     lease_id: str
     lifecycle_generation: int
     lease_fencing_token: int
+    # 已冻结的旧值用于原操作对账。派发入口只接受 after_execution。
     queue_dispatch_policy: str = "after_execution"
 
     def __post_init__(self) -> None:

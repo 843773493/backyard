@@ -4,8 +4,9 @@ import { copyFile, mkdir, readdir, readFile, rename, rm, writeFile } from "node:
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import {
-  compareReleaseVersions, componentAssetUrl, componentChannelObject, componentOrigin, GITHUB_LATEST_RELEASE_ORIGIN,
-  pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject,
+  compareReleaseVersions, componentAssetUrl, componentChannelObject, componentOrigin, githubVersionOrigin,
+  GITHUB_PRODUCT_REPOSITORY, GITHUB_UPDATE_ORIGIN,
+  pinnedComponentOrigin, readComponentChannel, readComponentManifest, readSignedObject, windowsChannelSourceObject,
 } from "../../packages/launcher/src/configuration/component-manifest.mjs";
 import {
   fetchComponent, fetchReleaseDocument, readReleaseResponse, sha256File, verifyComponentArchive,
@@ -75,7 +76,7 @@ async function prepareInstaller(base, file, digest, localRelease) {
 
 export async function serveUpdateMirror({
   root, publicKey, host, port, channel = "stable", localRelease, windowsFirstHop,
-  upstream = componentOrigin(GITHUB_LATEST_RELEASE_ORIGIN),
+  upstream = componentOrigin(GITHUB_UPDATE_ORIGIN),
 }) {
   const target = "windows-x64";
   const edition = productEdition(channel === "insiders" ? channel : "stable");
@@ -151,7 +152,7 @@ export async function serveUpdateMirror({
 
   async function sync() {
     if (linux) await syncLinux();
-    const winBytes = await readDocument(upstream, windows);
+    const winBytes = await readDocument(upstream, localRelease ? windows : windowsChannelSourceObject(upstream, channel));
     const win = readIndex(winBytes, current?.win);
     if (current?.win.digest === win.digest) {
       await retireInstallers(win.version);
@@ -193,7 +194,10 @@ export async function serveUpdateMirror({
     const digest = /^([a-f\d]{64})(?:\s|$)/i.exec(checksum.toString("utf8"))?.[1].toLowerCase();
     if (!digest) throw new Error("完整安装包缺少有效的 SHA-256 校验文件");
     await mkdir(path.join(directory, path.dirname(windows)), { recursive: true });
-    await prepareInstaller(base, path.join(directory, installer), digest, localRelease);
+    const installerBase = !localRelease && upstream.href === GITHUB_UPDATE_ORIGIN
+      ? githubVersionOrigin(GITHUB_PRODUCT_REPOSITORY, win.version, win.channel)
+      : base;
+    await prepareInstaller(installerBase, path.join(directory, installer), digest, localRelease);
     await atomicWrite(path.join(directory, installer + ".sha256"), checksum);
     await atomicWrite(path.join(directory, windows), winBytes);
     await atomicWrite(pointer, win.version);

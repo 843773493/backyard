@@ -628,8 +628,8 @@ class JobService:
             ended_at=job.ended_at
         )
 
-    def interruptible_execution(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
-        """从精确 Thread 的活动槽冻结本次打断目标。"""
+    def active_thread_execution_admission(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
+        """读取精确 Thread 当前可接收控制的活动执行准入。"""
         job_id = self._thread_current_job.get((session_id, thread_id))
         if job_id is None:
             return None
@@ -652,7 +652,7 @@ class JobService:
 
     async def bind_thread_interrupt(self, session_id: str, thread_id: str, operation_id: str) -> str | None:
         async with self._queue_write_admission(session_id), self._dispatch_lock:
-            current = self.interruptible_execution(session_id, thread_id)
+            current = self.active_thread_execution_admission(session_id, thread_id)
             return await self._pending_requests.execution_queue.bind_thread_interrupt(
                 session_id, thread_id, operation_id=operation_id,
                 execution_id=None if current is None else current.execution_id,

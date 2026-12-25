@@ -218,16 +218,24 @@ async def test_task_steering_shares_adoption_without_charging_the_entire_turn(so
         _tool_reply("read_file", {"path": "README.md"}, "task-boundary"),
         {"content": "完成原用户轮。"},
     ], usage={"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10})
-    case.control.arm(first, "model.response_ready")
+    tool = f"{first}:tool-call:task-boundary"
+    tool_phase = "canonical.tool_result.before_commit"
+    case.control.arm(tool, tool_phase)
     case.control.arm(boundary, "model.response_ready")
     try:
         user = await _send(case, session, "在工具完成后处理后续引导。")
-        await asyncio.to_thread(case.control.acknowledged, first, "model.response_ready", 25)
+        await asyncio.to_thread(case.control.acknowledged, tool, tool_phase, 25)
         queued = await _run(case, queue_task, await _check(case, queue_task))
         started = await _run(case, steer_task, await _check(case, steer_task))
         normal = await _run_input(case, queued, wait_for_job=False)
         steered = await _run_input(case, started, wait_for_job=False)
         assert normal["disposition"] == "queued" and steered["disposition"] == "pending_steering"
+        pending_payloads = (
+            "SELECT COUNT(*) FROM composer_input_payloads p JOIN execution_queue q "
+            "ON q.composer_received_commit_id=p.received_commit_id WHERE q.composer_operation_id IN (?,?)"
+        )
+        operations = (queued["delivery"]["input_operation_id"], started["delivery"]["input_operation_id"])
+        assert case.sql(session, thread, pending_payloads, operations) == [(2,)]
         pending = (await case.client.get(f"/api/v1/sessions/{session}/pending-requests",
                                          params={"thread_id": thread})).raise_for_status().json()["data"]
         converted = (await case.client.post(
@@ -236,12 +244,14 @@ async def test_task_steering_shares_adoption_without_charging_the_entire_turn(so
         )).raise_for_status().json()["data"]
         assert converted["operation_id"] == queued["delivery"]["input_operation_id"]
         assert converted["disposition"] == "pending_steering" and converted["job_id"] is None
-        case.control.release(first, "model.response_ready")
+        assert case.call_count(session, thread) == 1
+        case.control.release(tool, tool_phase)
         await asyncio.to_thread(case.control.acknowledged, boundary, "model.response_ready", 25)
         receipts = [await _run_input(case, run) for run in (queued, started)]
         assert all(receipt["disposition"] == "applied" and receipt["job_id"] == user["job_id"]
-                   and receipt["model_call_id"] == boundary for receipt in receipts)
+                   and receipt["model_call_id"] == boundary for receipt in receipts), (receipts, boundary)
         assert receipts[0]["assembly_id"] == receipts[1]["assembly_id"]
+        assert case.sql(session, thread, pending_payloads, operations) == [(0,)]
         request = _wire_text(case.request(boundary)["messages"])
         assert request.count("task-original-private") == request.count("原生引导任务正文") == 1
         assert case.sql(session, thread, "SELECT COUNT(*) FROM executions") == [(1,)]
@@ -256,7 +266,7 @@ async def test_task_steering_shares_adoption_without_charging_the_entire_turn(so
             assert state["tokens_used"] == 0
         case.write_actual("task-steering-shared", {"receipts": receipts, "request": case.request(boundary)})
     finally:
-        case.control.release(first, "model.response_ready")
+        case.control.release(tool, tool_phase)
         case.control.release(boundary, "model.response_ready")
 
 

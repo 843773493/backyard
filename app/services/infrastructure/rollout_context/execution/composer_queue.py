@@ -13,7 +13,10 @@ from app.core.identifier import create_prefixed_id
 from app.core.sqlite_state import utc_now_text
 from app.domain.itemized.assembly_snapshot import ContextAssemblySnapshot
 from app.domain.itemized.enums import CommitKind, CommitMode, TurnScope
-from app.domain.itemized.execution_admission import TurnExecutionIdentity
+from app.domain.itemized.execution_admission import (
+    ExecutionAdmission,
+    TurnExecutionIdentity,
+)
 from app.domain.itemized.execution_queue import (
     BoundaryInputsChanged,
     ComposerDelivery,
@@ -56,7 +59,8 @@ _STEERING_INPUTS_PER_BOUNDARY = 32
 _USER_INPUT = "composer_source='user' AND result_batch IS NULL"
 _WITHDRAWABLE_INPUT = (
     "((composer_result IS NULL AND phase='queued' AND (?=0 OR steering_commit_id IS NULL)) "
-    "OR (steering_stopped_by IS NOT NULL AND composer_source='user'))"
+    "OR (steering_stopped_by IS NOT NULL AND composer_source='user' AND EXISTS("
+    "SELECT 1 FROM composer_input_payloads WHERE received_commit_id=composer_received_commit_id)))"
 )
 _BoundarySource = Literal["user", "collaboration", "persistent_task", "background"]
 BackgroundInputGuard = Callable[[str, str, str, str, str, Mapping[str, object]], bool | None]
@@ -322,7 +326,7 @@ class RolloutComposerQueueMixin:
                     (message_id,),
                 ).fetchone()
                 if recorded is not None:
-                    if changed or recorded[0] == "withdrawn":
+                    if changed or (not for_edit and recorded[0] == "withdrawn"):
                         outcomes[message_id] = "withdrawn"
                         if scope == "composer" and recorded[1] == "collaboration":
                             communication_admissions.append(recorded[2])
@@ -337,7 +341,7 @@ class RolloutComposerQueueMixin:
         for_edit: bool = False, scope_predicate: str = "1",
     ) -> bool:
         changed = connection.execute(
-            "UPDATE execution_queue SET phase='terminal',composer_result='withdrawn',steering_stopped_by=NULL,updated_at=? "
+            "UPDATE execution_queue SET phase='terminal',composer_result='withdrawn',updated_at=? "
             "WHERE checkpoint_ns='' AND composer_message_id=? AND "
             f"({scope_predicate}) AND {_WITHDRAWABLE_INPUT} RETURNING composer_received_commit_id",
             (now, message_id, int(for_edit)),
@@ -395,7 +399,7 @@ class RolloutComposerQueueMixin:
 
     @staticmethod
     def _boundary_input_prefix(
-        connection: sqlite3.Connection, execution_id: str,
+        connection: sqlite3.Connection, execution_id: str, *, explicit_steering_only: bool = False,
     ) -> Iterator[tuple[int, str, _BoundarySource]]:
         active = connection.execute(
             "SELECT 1 FROM execution_queue q JOIN executions e ON e.execution_id=q.execution_id "
@@ -405,13 +409,17 @@ class RolloutComposerQueueMixin:
         ).fetchone()
         if active is None:
             return
-        for received, message_id, source in connection.execute(
-            "SELECT composer_received_commit_id,composer_message_id,composer_source FROM execution_queue "
+        for received, message_id, source, steering_commit in connection.execute(
+            "SELECT composer_received_commit_id,composer_message_id,composer_source,steering_commit_id FROM execution_queue "
             "WHERE checkpoint_ns='' AND phase='queued' AND steering_commit_id IS NOT NULL AND result_batch IS NULL "
             "ORDER BY steering_commit_id LIMIT ?",
             (_STEERING_INPUTS_PER_BOUNDARY,),
         ):
-            yield received, message_id, source
+            # 队列行转引导有独立提交序号，即使原输入来自后台也是用户显式操作。
+            if not explicit_steering_only or source == "user" or steering_commit != received:
+                yield received, message_id, source
+        if explicit_steering_only:
+            return
         for received, message_id in connection.execute(
             "SELECT composer_received_commit_id,composer_message_id FROM execution_queue "
             "WHERE phase='queued' AND result_boundary_execution_id=? "
@@ -419,6 +427,31 @@ class RolloutComposerQueueMixin:
             (execution_id, _RESULTS_PER_BOUNDARY),
         ):
             yield received, message_id, "background"
+
+    def read_legacy_execution_steering_settlement(
+        self, session_id: str, thread_id: str, *, execution_id: str, operation_id: str,
+    ) -> tuple[Literal["applied", "not_applied"], str] | None:
+        """定点读取旧 execution 绑定的采用回执，不读取当前待采用候选。"""
+        with self._storage.read_connection(session_id, thread_id, stable_metadata=True) as connection:
+            row = connection.execute(
+                "SELECT status,revision FROM execution_steers "
+                "WHERE checkpoint_ns='' AND execution_id=? AND operation_id=?",
+                (execution_id, operation_id),
+            ).fetchone()
+        if row is None:
+            return None
+        status, revision = row
+        if status not in {"applied", "not_applied"}:
+            raise RuntimeError(f"旧执行引导尚未结算，保留原件: {operation_id}")
+        return status, str(revision)
+
+    def pending_steering_for_model_replacement(self, admission: ExecutionAdmission) -> str | None:
+        """只观察当前执行可选前缀里的用户引导和显式队列转引导。"""
+        with self._storage.read_connection(admission.session_id, admission.thread_id) as connection:
+            pending = next(self._boundary_input_prefix(
+                connection, admission.execution_id, explicit_steering_only=True,
+            ), None)
+            return None if pending is None else pending[1]
 
     def boundary_input_items(
         self, snapshot: RolloutReadSnapshot, *, execution_id: str, turn_id: str | None,

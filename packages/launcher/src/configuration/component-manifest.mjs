@@ -1,7 +1,8 @@
 import { createHash, createPublicKey, verify } from "node:crypto";
 
 export const COMPONENT_PROTOCOL = 1;
-export const GITHUB_LATEST_RELEASE_ORIGIN = "https://github.com/843773493/backyard/releases/latest/download/";
+export const GITHUB_PRODUCT_REPOSITORY = "843773493/backyard";
+export const GITHUB_LATEST_RELEASE_ORIGIN = `https://github.com/${GITHUB_PRODUCT_REPOSITORY}/releases/latest/download/`;
 export const GITHUB_UPDATE_ORIGIN = "https://843773493.github.io/backyard-updates/";
 export const GITHUB_UPDATE_REPOSITORY = "843773493/backyard-updates";
 const digestPattern = /^[a-f0-9]{64}$/;
@@ -70,14 +71,22 @@ export function githubReleaseAssetName(object) {
 }
 
 export function pinnedComponentOrigin(base, version, channel) {
-  const pages = base.href === GITHUB_UPDATE_ORIGIN;
-  if (!pages && base.href !== GITHUB_LATEST_RELEASE_ORIGIN) return base;
+  if (base.href === GITHUB_UPDATE_ORIGIN) return githubVersionOrigin(GITHUB_UPDATE_REPOSITORY, version, channel);
+  if (base.href === GITHUB_LATEST_RELEASE_ORIGIN) return githubVersionOrigin(GITHUB_PRODUCT_REPOSITORY, version, "stable");
+  return base;
+}
+
+export function githubVersionOrigin(repository, version, channel) {
   if (!versionPattern.test(version)) throw new Error("固定发行地址需要稳定版本号");
-  if (pages && channel === "insiders") {
-    return new URL(`https://github.com/${GITHUB_UPDATE_REPOSITORY}/releases/download/v${version}-insiders/`);
-  }
-  if (pages && channel !== "stable") throw new Error(`官方更新源不提供 ${channel} 渠道`);
-  return new URL(`../../download/v${version}/`, GITHUB_LATEST_RELEASE_ORIGIN);
+  if (channel !== "stable" && channel !== "insiders") throw new Error(`官方更新源不提供 ${channel} 渠道`);
+  const tag = channel === "insiders" ? `v${version}-insiders` : `v${version}`;
+  return new URL(`https://github.com/${repository}/releases/download/${tag}/`);
+}
+
+export function windowsChannelSourceObject(base, channel) {
+  return base.href === GITHUB_UPDATE_ORIGIN
+    ? `updates/channels/windows-x64/${channel}.json`
+    : componentChannelObject("windows-x64", channel);
 }
 
 export function componentAssetUrl(base, object) {

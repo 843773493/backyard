@@ -6,7 +6,7 @@
 
 上传 SHALL 先冻结消息 ID，在 topology shared → 单 Session gate 内核对 catalog、Thread 与 lifecycle generation 并建立原 durable attachment pin，再以稳定 operation identity 建立目录 ingest，冻结 pin/preimage、独立目录身份、staging 和最终 locator。正文写入与 durability 由原 holder 保护，在 Session gate 外完成；发布前重新取得短 gate，核对原 pin/fence/Thread，在同一附件 catalog 事务发布目录、文件版本、关联和 ingest。pin 与附件 catalog 是显式跨库 saga，MUST NOT 假设两个 SQLite 原子提交；同 operation 不同输入冲突，旧终态 intent 不重开，未登记文件不扫盘吸收。
 
-正文发布 MUST NOT 提前结清 pin。普通用户或非用户任务 acceptance、Thread 引导的 canonical 接收、或有附件的纯通知来源提交后，才由相应 canonical owner 核对精确使用事实并结算原 pin；纯通知不创建对话准入；steer 不创建 acceptance，不能只查询普通执行队列来判断该消息是否已接受。恢复先确认原上传 holder 已排空，定点核对原消息、ingest 与 fork 保活。未接受的失败消息只释放其精确关联，不释放同 Thread 其它已接受输入；已接受但 pin 未结算的窗口必须保留目录及相应已提交引用，旧 fencing token 不得再次结算。Session/Thread 删除关闭准入后，排空已有 writer，按冻结操作与 locator 收敛 pin/ingest，不能向已删除 owner 补挂引用。锁序仍为 topology → 至多一个 Session gate → 至多一个 SQLite 写事务，不能跨正文 I/O、网络或模型持有 Session gate。
+正文发布 MUST NOT 提前结清 pin。普通用户或非用户任务 acceptance、Thread 引导的 canonical 接收、或有附件的纯通知来源提交后，才由相应 canonical owner 核对精确使用事实并结算原 pin。纯通知不创建对话准入。轮内引导依靠 canonical 接收及采用关系核验附件；作为新轮根消费时才产生本轮准入。普通执行列表缺项不能证明附件没有被接受。恢复先确认原上传 holder 已排空，定点核对原消息、ingest 与 fork 保活。未接受的失败消息只释放其精确关联，不释放同 Thread 其它已接受输入；已接受但 pin 未结算的窗口必须保留目录及相应已提交引用，旧 fencing token 不得再次结算。Session/Thread 删除关闭准入后，排空已有 writer，按冻结操作与 locator 收敛 pin/ingest，不能向已删除 owner 补挂引用。锁序仍为 topology → 至多一个 Session gate → 至多一个 SQLite 写事务，不能跨正文 I/O、网络或模型持有 Session gate。
 
 fork SHALL 复用原 journal/claim/publication 与 copy operation holder：同工作区复用目录身份并建立目标关联，跨工作区只导入冻结 manifest 和已核验文件，经既有 files/chunk 传输。capture 后不得读取 live 目录补造过去版本；失败、取消与目标删除须等待原 writer 退出并只结算本次 claim/关联，迟到回执不能复活目标。旧 v2 snapshot、canonical 原始身份与 hash 保持原文，schema 3 仅作显式离线迁移输入，不保留线上 blob writer、owner-ref 双读或 digest claim 回退。
 
@@ -45,7 +45,7 @@ fork SHALL 复用原 journal/claim/publication 与 copy operation holder：同�
 #### Scenario: 引导已接受但附件 pin 尚未结算
 
 - **WHEN** 带附件的引导已由原 canonical 接收事务提交，进程在结算上传 pin 前退出
-- **THEN** 原恢复入口按精确消息和接收引用认定已接受并结算原 pin，保留历史及封存依赖；即使该输入随后为 not_applied，也不能把它当作未接受草稿误删，不创建普通 acceptance 或第二份附件关联
+- **THEN** 原恢复入口按精确消息和接收引用认定已接受并结算原 pin，保留历史及封存依赖；即使该输入随后为 not_applied，也仍按原输入的接受事实保留附件，不把结算 pin 当成创建普通 acceptance 或附件副本的入口
 
 ## ADDED Requirements
 
@@ -73,11 +73,11 @@ fork SHALL 复用原 journal/claim/publication 与 copy operation holder：同�
 
 ### Requirement: 引导及历史部分输出遵守已记录的工具边界
 
-引导 MUST 保持在途模型请求及其工具准入。旧版已提交的截断输出 SHALL 保留原 partial item、权限、状态、载荷和 hash，后续 Provider 请求、显式恢复和 Fork 继续消费原 view／assembly 排除边界。读取不新增过滤账本。真正的停止、取消和请求失败按各自规则结算；未完成的工具参数不能成为可执行调用或伪造结果，已准入的批次按原规则结算成对记录。
+引导 MUST 保持已准入的工具批次。模型调用被显式用户引导结束时，截断输出 SHALL 保留 partial item、权限、状态、载荷和 hash，后续 Provider 请求、显式恢复和 Fork 沿原 view／assembly 排除边界读取。真正的停止、取消和请求失败按各自规则结算；未完成的工具参数不能成为可执行调用或伪造结果，已准入的批次按原规则结算成对记录。
 
 #### Scenario: 模型流进行中接收 Thread 引导
 - **WHEN** 用户引导被受理，而当前请求仍在流式输出
-- **THEN** 不截断该请求；若后续有同轮合法准备点才在同轮考虑该项
+- **THEN** 显式用户引导结束原调用，并在当前 Turn 的替换请求中按合法前缀采用；已经观察到的部分输出只供历史展示
 
 #### Scenario: 历史含旧版截断或真实停止
 - **WHEN** 读取已核实的旧版已提交截断输出，或现行独立停止终止一个未闭合的模型调用

@@ -84,7 +84,7 @@ class FakeJobService:
         self.control_requests: list[JobControlRequest] = []
         self.user_interrupt = JobInterrupt()
 
-    def interruptible_execution(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
+    def active_thread_execution_admission(self, session_id: str, thread_id: str) -> ExecutionAdmission | None:
         assert (session_id, thread_id) == (self.job.session_id, self.job.thread_id)
         return self.admission
 

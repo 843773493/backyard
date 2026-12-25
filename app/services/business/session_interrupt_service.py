@@ -76,7 +76,7 @@ class SessionInterruptService:
         collaboration_source: dict[str, object] | None,
         commit_admission: AbstractAsyncContextManager[None] | None,
     ) -> SessionInterruptResultDTO:
-        admission = self._job_service.interruptible_execution(session_id, thread_id)
+        admission = self._job_service.active_thread_execution_admission(session_id, thread_id)
         if admission is None:
             if execution_id is not None:
                 raise ClientStateConflictError("打断目标已不再执行，请刷新后重试")

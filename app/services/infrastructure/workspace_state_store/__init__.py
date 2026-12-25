@@ -186,6 +186,7 @@ _WORKSPACE_MIGRATIONS: Annotated[
     load_sql(__package__, "migrations/v32_sqlite_to_v33_sqlite.sql"),
     load_sql(__package__, "migrations/v33_sqlite_to_v34_sqlite.sql"),
     retire_task_dispatch_policy,
+    load_sql(__package__, "migrations/v35_sqlite_to_v36_sqlite.sql"),
 )
 
 WORKSPACE_SCHEMA_VERSION: Final = len(_WORKSPACE_MIGRATIONS)

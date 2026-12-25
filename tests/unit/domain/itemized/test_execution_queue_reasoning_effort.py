@@ -21,7 +21,7 @@ def test_reasoning_effort_round_trips_through_queue_input_json():
     from dataclasses import asdict
 
     original = _input(reasoning_effort="xhigh")
-    restored = ExecutionQueueInput.from_dict(asdict(original))
+    restored = ExecutionQueueInput.from_frozen_record(asdict(original))
     assert restored.reasoning_effort == "xhigh"
     assert _input().reasoning_effort is None
 

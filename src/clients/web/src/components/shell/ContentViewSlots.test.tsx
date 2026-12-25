@@ -39,6 +39,7 @@ function slotProps(overrides: SlotOverrides = {}): Parameters<typeof ContentView
     activeTraceHistory: null,
     onLoadOlderTraceHistory: async () => 0,
     onRetryTraceHistory: async () => {},
+    requestViewVisible: true,
     requestLogs: [],
     requestLogsLoading: false,
     requestLogsError: null,
@@ -220,6 +221,17 @@ describe("ContentViewSlots 内容视图编排契约", () => {
     expect(eventProps.sessionId).toBe("session-shared");
     expect(requestProps.scopeKey).toBe("workspace-b:session-shared");
     expect(requestProps.sessionId).toBe("session-shared");
+
+    await act(async () => {
+      renderer!.update(<ContentViewSlots {...slotProps({
+        contentView: "requests",
+        requestViewVisible: false,
+        workspaceId: "workspace-b",
+        sessionId: "session-shared",
+        activeSessionCacheKey: "workspace-b:session-shared",
+      })} />);
+    });
+    expect(renderer!.root.findByType(RequestLogPanel).props.active).toBe(false);
 
     await act(async () => {
       renderer!.update(

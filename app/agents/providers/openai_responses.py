@@ -280,8 +280,11 @@ class BackyardOpenAIResponsesModel(BackyardLiteLLMChatModel):
             finalized = finalize_responses_body(
                 wire_params,
                 messages=self._history_messages(messages, deadline=deadline),
-                merge_system_to_instructions=self.custom_llm_provider == "chatgpt",
+                custom_llm_provider=self.custom_llm_provider,
             )
+        if self.custom_llm_provider == "chatgpt":
+            # LiteLLM 先补默认说明，再展开 extra_body。顶层值沿用已经投影的正文。
+            finalized.setdefault("extra_body", {})["instructions"] = finalized.pop("instructions")
         if deadline is not None and time.monotonic() >= deadline:
             raise ResponsesPayloadBuildTimeoutError(
                 "Responses 请求 payload 构造超过时间预算: "

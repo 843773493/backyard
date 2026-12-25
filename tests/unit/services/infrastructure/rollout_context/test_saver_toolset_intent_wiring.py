@@ -11,10 +11,12 @@ from pathlib import Path
 import pytest
 
 from app.agents.graph_binding import DEEP_AGENT_GRAPH_BINDING
+from app.agents.providers import wire_finalize
 from app.core.execution_admission_context import execution_admission_scope
 from app.core.identifier import create_prefixed_id, uuid7_datetime_from_hex
 from app.core.session_control_store import SessionControlStore
 from app.core.session_thread_context import session_thread_owner_scope
+from app.domain.itemized.epoch.prefix_epoch import EpochReason
 from app.domain.itemized.epoch.tool_set import ToolSetSnapshot
 from app.domain.itemized.hashing import sha256_jcs
 from app.domain.itemized.mutation_intents import MutationIntentOwner
@@ -75,13 +77,14 @@ def sealed_toolset_context(frozen_provider_activation, saver, frozen_provider_wi
             SESSION_ID, thread_id=thread, execution_id=accepted["initial_execution_id"],
         )
 
-        def prepare(tool_set, *, key, supplier=None):
+        def prepare(tool_set, *, key, supplier=None, wire=None, allow_provider_reprojection=False):
             result = saver.prepare_context_for_provider(
                 SESSION_ID, thread, turn_id=accepted["turn_id"],
                 execution_id=accepted["initial_execution_id"],
-                **frozen_provider_wire("toolset-provider", "responses"),
+                **(wire if wire is not None else frozen_provider_wire("toolset-provider", "responses")),
                 context_source_manager=manager,
                 tool_set_supplier=supplier if supplier is not None else lambda: tool_set,
+                allow_provider_reprojection=allow_provider_reprojection,
                 plan_creation_idempotency_key=f"{name}-create-{key}",
                 seal_idempotency_key=f"{name}-seal-{key}",
                 **frozen_provider_activation(saver, plan_creation_idempotency_key=f'{name}-create-{key}'),
@@ -117,6 +120,54 @@ def test_successful_seal_advances_only_manifest_changes(sealed_toolset_context, 
         assert changed.seal_binding.previous_assembly_id == unchanged.assembly_id
         assert first.turn_id == unchanged.turn_id == changed.turn_id == accepted["turn_id"]
         assert read_retained_request_snapshots(saver._storage, SESSION_ID, thread) == (first, unchanged, changed)
+
+
+def test_codex_instruction_layout_reprojects_existing_prefix_once(sealed_toolset_context, saver, monkeypatch):
+    profile = wire_finalize.ResponsesWireProfile(None, "chatgpt", "codex-fixture")
+    wire = {
+        "provider_version": profile.identity(),
+        "wire_profile": profile,
+        "wire_params": {"model": profile.model, "stream": True, "include": [], "store": False},
+        "target_format": "responses",
+    }
+    previous_identity = wire_finalize.wire_profile_identity(
+        protocol="responses", provider_id=None, custom_llm_provider="chatgpt",
+        model=profile.model, capabilities=profile.capabilities(),
+    )
+
+    def project_previous_layout(body):
+        # 复现旧封存把系统消息抽出至顶层的布局。
+        instructions = []
+        conversational = []
+        for item in body["input"]:
+            if item.get("role") in {"system", "developer"}:
+                instructions.extend(block["text"] for block in item["content"])
+            else:
+                conversational.append(item)
+        body["input"] = conversational
+        if instructions:
+            body["instructions"] = "\n\n".join(instructions)
+
+    tool_set = ToolSetSnapshot(selection_revision=_desired_key(TOOLS_A), tools=TOOLS_A)
+    with sealed_toolset_context(name="codex-instructions") as (thread, _, prepare, _):
+        with monkeypatch.context() as previous:
+            previous.setattr(wire_finalize.ResponsesWireProfile, "identity", lambda _: previous_identity)
+            previous.setattr(wire_finalize, "_project_chatgpt_instructions", project_previous_layout)
+            _, first = prepare(tool_set, key="old", wire={**wire, "provider_version": previous_identity})
+        _, changed = prepare(tool_set, key="new", wire=wire, allow_provider_reprojection=True)
+        _, unchanged = prepare(tool_set, key="next", wire=wire, allow_provider_reprojection=True)
+
+    first_body = first.request_hash_preimage
+    changed_body = changed.request_hash_preimage
+    assert changed.seal_binding.prefix.state.epoch.reason == EpochReason.PROVIDER_CHANGED
+    assert first.seal_binding.prefix.state.epoch.ordinal == 1
+    assert changed.seal_binding.prefix.state.epoch.ordinal == unchanged.seal_binding.prefix.state.epoch.ordinal == 2
+    assert changed_body["instructions"] == ""
+    assert changed_body["input"][0]["role"] == "developer"
+    assert [item for item in changed_body["input"] if item.get("role") != "developer"] == first_body["input"]
+    assert changed_body["tools"] == first_body["tools"]
+    assert changed_body == unchanged.request_hash_preimage
+    assert saver.get_context_assembly(SESSION_ID, thread, assembly_id=first.assembly_id) == first
 
 
 def test_prepare_boundary_switches_and_sealed_retry_keeps_applied(frozen_provider_activation,

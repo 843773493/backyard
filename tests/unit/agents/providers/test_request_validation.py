@@ -6,18 +6,21 @@ import pytest
 
 from app.agents.middleware_prompts import RUNTIME_IDENTITY_PROTOCOL
 from app.agents.providers.wire_finalize import (
+    ResponsesWireProfile,
     finalize_chat_wire,
     finalize_responses_wire,
+    wire_profile_identity,
 )
 from app.domain.itemized.epoch.source_protocol import (
     SourceModelBlock,
     render_source_blocks,
 )
 from app.domain.itemized.hashing import canonical_json_bytes
+from app.runtime.litellm_runtime import chatgpt_default_instructions
 
 
 @pytest.mark.parametrize("root", ["/home/example/project", r"C:\Users\example\project", "../other", ""])
-@pytest.mark.parametrize("protocol", ["chat_completions", "responses", "instructions"])
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses", "chatgpt"])
 def test_final_system_scope_rejects_historical_or_nonlocal_r02_scope(root, protocol):
     content = (
         "## 当前运行时身份与路径边界（系统权威元数据）\n"
@@ -30,7 +33,7 @@ def test_final_system_scope_rejects_historical_or_nonlocal_r02_scope(root, proto
             finalize_responses_wire(
                 input_items=[{"role": "developer", "content": [{"type": "input_text", "text": content}]}],
                 tools=None, params={}, include=(), store=False,
-                merge_system_to_instructions=protocol == "instructions",
+                custom_llm_provider="chatgpt" if protocol == "chatgpt" else "openai",
             )
 
 
@@ -103,7 +106,7 @@ def test_r02_software_scope_ignores_description_and_remains_frozen(scope):
 
 
 @pytest.mark.parametrize("root", [".", "/home/example/project", r"C:\Users\example\project"])
-@pytest.mark.parametrize("protocol", ["chat_completions", "responses", "instructions"])
+@pytest.mark.parametrize("protocol", ["chat_completions", "responses", "chatgpt"])
 def test_source_envelope_preserves_r02_scope_validation(root, protocol):
     body = (
         "## 当前运行时身份与路径边界（系统权威元数据）\n"
@@ -122,15 +125,46 @@ def test_source_envelope_preserves_r02_scope_validation(root, protocol):
         return finalize_responses_wire(
             input_items=[{"role": "developer", "content": [{"type": "input_text", "text": content}]}],
             tools=None, params={}, include=(), store=False,
-            merge_system_to_instructions=protocol == "instructions",
+            custom_llm_provider="chatgpt" if protocol == "chatgpt" else "openai",
         )
 
     if root == ".":
         wire = finalize()
-        actual = wire["messages"][0]["content"] if protocol == "chat_completions" else (
-            wire["instructions"] if protocol == "instructions" else wire["input"][0]["content"][0]["text"]
-        )
+        if protocol == "chat_completions":
+            actual = wire["messages"][0]["content"]
+        else:
+            system_index = 1 if protocol == "chatgpt" else 0
+            actual = wire["input"][system_index]["content"][0]["text"]
         assert actual == content
     else:
         with pytest.raises(ValueError, match="real-path-not-allowed: R02"):
             finalize()
+
+
+@pytest.mark.parametrize("provider", ["chatgpt", "openai", "azure", "openai_like"])
+def test_codex_instruction_layout_changes_only_the_chatgpt_profile(provider):
+    root = {"role": "system", "content": [{"type": "input_text", "text": "冻结系统说明"}]}
+    user = {"role": "user", "content": [{"type": "input_text", "text": "继续"}]}
+    update = {"role": "developer", "content": [{"type": "input_text", "text": "中途说明"}]}
+    tool_result = {"type": "function_call_output", "call_id": "call_1", "output": "工具结果"}
+    items = [root, user, tool_result, update]
+    body = finalize_responses_wire(
+        input_items=items, tools=None, params={"model": "gpt-test"}, include=(), store=False,
+        instructions="调用方说明", custom_llm_provider=provider,
+    )
+    profile = ResponsesWireProfile(provider_id="fixture", custom_llm_provider=provider, model="gpt-test")
+    previous_identity = wire_profile_identity(
+        protocol="responses", provider_id=profile.provider_id, custom_llm_provider=provider,
+        model=profile.model, capabilities=profile.capabilities(),
+    )
+    if provider == "chatgpt":
+        assert profile.identity() != previous_identity
+        assert body["instructions"] == ""
+        assert body["input"][0]["content"][0]["text"] == chatgpt_default_instructions() + "\n\n调用方说明"
+        assert body["input"][0]["role"] == "developer"
+        assert body["input"][1:] == [{**root, "role": "developer"}, user, tool_result, update]
+    else:
+        assert profile.identity() == previous_identity
+        assert body["instructions"] == "调用方说明"
+        assert body["input"] == items
+    assert root["role"] == "system"

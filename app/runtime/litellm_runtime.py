@@ -69,6 +69,14 @@ def _local_only_mode() -> bool:
     return importing if importing is not None else os.environ.get(_LOCAL_ONLY, "").lower() == "true"
 
 
+def chatgpt_default_instructions() -> str:
+    """冻结 ChatGPT 适配器本来会补入的说明，保留 SDK 的配置语义。"""
+    _import_litellm()
+    from litellm.llms.chatgpt.common_utils import get_chatgpt_default_instructions
+
+    return get_chatgpt_default_instructions()
+
+
 def model_request_url(connection: Mapping[str, Any]) -> str:
     """显式模型测试使用实际 SDK 的地址规则，不创建客户端或发起网络调用。"""
     _import_litellm()

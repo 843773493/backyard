@@ -121,7 +121,7 @@ class ResponsesWireProfile:
         }
 
     def identity(self) -> str:
-        return wire_profile_identity(
+        identity = wire_profile_identity(
             protocol="responses",
             provider_id=self.provider_id,
             custom_llm_provider=self.custom_llm_provider,
@@ -129,6 +129,10 @@ class ResponsesWireProfile:
             capabilities=self.capabilities(),
             model_source=self.model_source,
         )
+        if self.custom_llm_provider == "chatgpt":
+            # 只有 Codex 正文换了前缀布局；已有会话沿 Provider 重投影切换 epoch。
+            return f"{identity}|instructions=developer:v1"
+        return identity
 
 
 def wire_profile_identity(
@@ -210,65 +214,30 @@ def _project_responses_reasoning_input(payload: dict[str, Any]) -> None:
     payload["input"] = projected
 
 
-def merge_system_messages_into_instructions(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """ChatGPT Codex endpoint 只接受 instructions，不接受 system input。
+def _project_chatgpt_instructions(body: dict[str, Any]) -> None:
+    """把 Codex 的完整说明放进可缓存的 developer 输入，保留历史顺序。"""
+    from app.runtime.litellm_runtime import chatgpt_default_instructions
 
-    TODO: LiteLLM 的 chatgpt provider 原生把 system/developer input 合并进
-    instructions 后，删除此兼容转换。
-    """
-    input_items = payload.get("input")
-    if not isinstance(input_items, list):
-        return dict(payload)
-
-    instruction_parts: list[str] = []
-    remaining_items: list[Any] = []
-    for item in input_items:
-        if not isinstance(item, dict) or item.get("role") not in {
-            "system",
-            "developer",
-        }:
-            remaining_items.append(item)
-            continue
-
-        content = item.get("content")
-        if isinstance(content, str):
-            instruction_parts.append(content)
-            continue
-        if not isinstance(content, list):
-            raise TypeError(
-                "ChatGPT system message content 必须是字符串或内容块列表"
-            )
-        for block in content:
-            if not isinstance(block, dict) or block.get("type") not in {
-                "text",
-                "input_text",
-            }:
-                raise TypeError("ChatGPT system message 只支持文本内容块")
-            text = block.get("text")
-            if not isinstance(text, str):
-                raise TypeError("ChatGPT system message 文本块缺少 text 字符串")
-            instruction_parts.append(text)
-
-    if not instruction_parts:
-        return dict(payload)
-    existing_instructions = payload.get("instructions")
-    if existing_instructions is not None:
-        if not isinstance(existing_instructions, str):
-            raise TypeError("Responses instructions 必须是字符串")
-        instruction_parts.insert(0, existing_instructions)
-
-    return {
-        **payload,
-        "input": remaining_items,
-        "instructions": "\n\n".join(instruction_parts),
-    }
+    instructions = body.get("instructions", "")
+    if not isinstance(instructions, str):
+        raise TypeError("Responses instructions 必须是字符串")
+    default = chatgpt_default_instructions()
+    preamble = instructions if default in instructions else "\n\n".join(filter(None, (default, instructions)))
+    body["input"] = [
+        {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": preamble}]},
+        *(
+            {**item, "role": "developer"} if isinstance(item, dict) and item.get("role") == "system" else item
+            for item in body["input"]
+        ),
+    ]
+    body["instructions"] = ""
 
 
 def finalize_responses_body(
     payload: Mapping[str, Any],
     *,
     messages: Sequence[BaseMessage] | None = None,
-    merge_system_to_instructions: bool = False,
+    custom_llm_provider: str = "",
 ) -> dict[str, Any]:
     """Responses 最终正文：封存与发送共用 SDK 参数映射及正文清洗。
 
@@ -296,8 +265,8 @@ def finalize_responses_body(
         body.pop("input")
         body.update(sealed_fields)
     _project_responses_reasoning_input(body)
-    if merge_system_to_instructions:
-        body = merge_system_messages_into_instructions(body)
+    if custom_llm_provider == "chatgpt":
+        _project_chatgpt_instructions(body)
     validate_provider_system_scope(body)
     if extra_body is not None:
         body["extra_body"] = extra_body
@@ -312,12 +281,11 @@ def finalize_responses_wire(
     include: Sequence[str],
     store: bool,
     instructions: str | None = None,
-    merge_system_to_instructions: bool = False,
+    custom_llm_provider: str = "",
 ) -> dict[str, Any]:
     """Responses 最终 wire：input/tools/include/store 与真实语义参数合并。
 
-    SDK 参数映射、reasoning 输入投影与 chatgpt 的
-    system/developer→instructions 属于同一转换，adapter 不得再复制一份。
+    SDK 参数映射、reasoning 输入投影和 Codex 指令的位置由同一转换确定。
     """
     reject_sealed_overrides(params, RESPONSES_SEALED_KEYS, protocol="Responses")
     payload: dict[str, Any] = {
@@ -332,7 +300,7 @@ def finalize_responses_wire(
         payload["instructions"] = instructions
     body = finalize_responses_body(
         payload,
-        merge_system_to_instructions=merge_system_to_instructions,
+        custom_llm_provider=custom_llm_provider,
     )
     body.update(body.pop("extra_body", {}))
     return body
@@ -374,7 +342,7 @@ def finalize_provider_wire(
         params={**params, "stream": profile.streaming},
         include=profile.include,
         store=profile.store,
-        merge_system_to_instructions=profile.custom_llm_provider == "chatgpt",
+        custom_llm_provider=profile.custom_llm_provider,
     )
 
 
@@ -568,7 +536,6 @@ __all__ = [
     "finalize_provider_wire",
     "finalize_responses_body",
     "finalize_responses_wire",
-    "merge_system_messages_into_instructions",
     "provider_wire_params",
     "responses_send_params",
     "responses_wire_params",

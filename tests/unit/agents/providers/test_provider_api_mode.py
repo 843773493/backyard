@@ -43,6 +43,7 @@ from app.core.path_utils import workspace_context
 from app.core.workspace_identity import load_or_create_workspace_id
 from app.runtime.agent_runtime import build_model_plan_candidates, prepare_agent_model
 from app.runtime.chatgpt_auth import ChatGPTCredential
+from app.runtime.litellm_runtime import chatgpt_default_instructions
 from app.runtime.network_proxy import ProxyRoutes
 from app.runtime.provider_model import (
     build_model_from_provider,
@@ -499,8 +500,11 @@ def test_chatgpt_oauth_responses_uses_stable_litellm_session_id(direct_proxy_rou
         None,
         {},
     )
-    assert payload["instructions"] == "项目系统指令"
-    assert [item.get("role") for item in payload["input"]] == ["user"]
+    assert payload["extra_body"]["instructions"] == ""
+    assert [item.get("role") for item in payload["input"]] == ["developer", "developer", "user"]
+    assert [item["content"] for item in payload["input"]] == [
+        [{"type": "input_text", "text": chatgpt_default_instructions()}], "项目系统指令", "用户问题",
+    ]
     assert payload["litellm_session_id"] == "ses_chatgpt_cache_affinity"
 
 
@@ -558,7 +562,11 @@ async def test_chatgpt_wire_uses_renewed_token_and_rejects_a_different_account(
         assert request.url.path == "/backend-api/codex/responses"
         assert request.headers["authorization"] == "Bearer " + renewed
         assert request.headers["chatgpt-account-id"] == "account-one"
-        assert "OAuth 受控出站" in request.content.decode()
+        body = json.loads(request.content)
+        assert body["instructions"] == "" and "extra_body" not in body
+        assert [item["role"] for item in body["input"]] == ["developer", "user"]
+        assert body["input"][0]["content"][0]["text"] == chatgpt_default_instructions()
+        assert body["input"][1]["content"] == "OAuth 受控出站"
 
         switched = write_auth("account-two", 3)
         with pytest.raises(RuntimeError, match="账号已切换"):

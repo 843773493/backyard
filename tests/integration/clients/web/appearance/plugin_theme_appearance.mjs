@@ -662,6 +662,7 @@ try {
     await setBlur(readingBlur, 8);
     await expect.poll(() => preview.evaluate(node => getComputedStyle(node, '::before').filter)).toBe('blur(4px)');
     await expect(preview.getByText('会话正文预览')).toHaveCSS('backdrop-filter', 'blur(8px)');
+    await expect(preview.getByText('会话正文预览')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(root).not.toHaveClass(/backyard-theme-background-blur/);
     await applyDisplay.click();
     await expect(root).toHaveClass(/backyard-theme-background-blur/);
@@ -675,6 +676,7 @@ try {
     await previewTab.click();
     const editorContent = page.locator('.part.editor > .content').first();
     await expect.poll(() => editorContent.evaluate(node => getComputedStyle(node, '::before').backdropFilter)).toBe('blur(8px)');
+    await expect(thread).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await openAppearance();
     if (await display.locator('..').getAttribute('open') === null) await display.click();
     await expect(readingBlur).toHaveValue('8');

@@ -29,7 +29,7 @@
   filter: var(--backyard-theme-background-blur);
 }
 
-/* 编辑器区共用一个滤镜，分屏和滚动内容自身只绘制阅读底色。 */
+/* 编辑器区共用一个滤镜；会话容器透出已模糊的背景。 */
 .monaco-workbench.backyard-theme-reading-blur .part.editor:has(.backyard-thread) > .content {
   position: relative;
 }
@@ -44,9 +44,7 @@
   background-color: transparent !important;
 }
 .monaco-workbench.backyard-theme-reading-blur .part.editor .backyard-thread {
-  --bkyd-page-background: color-mix(in srgb, var(--bkyd-reading-background) 83%, transparent);
-  --bkyd-text-body: var(--bkyd-reading-foreground);
-  --bkyd-chat-text-shadow: transparent;
+  background-color: transparent;
 }
 /* 原现代布局将 shell 颜色转为实色；有全局背景时让 Grid 透出宿主背景。 */
 .monaco-workbench.backyard-plugin-theme.floating-panels > .monaco-grid-view {

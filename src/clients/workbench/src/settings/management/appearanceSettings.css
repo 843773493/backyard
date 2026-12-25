@@ -38,7 +38,6 @@
 .appearance-background-preview > span {
   display: grid; place-items: center; width: 52%; height: 60%; border-radius: 4px;
   backdrop-filter: var(--appearance-preview-reading-blur);
-  background: color-mix(in srgb, var(--bkyd-reading-background) 83%, transparent);
   color: var(--bkyd-reading-foreground);
 }
 .appearance-section .appearance-preview-accessible,

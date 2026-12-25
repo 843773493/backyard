@@ -1,6 +1,7 @@
 import { t } from '../../../../shared/core/i18n/index.js';
 import { gatewayWorkspaceKey, localDefaultWorkspaceKey, workspaceRequestKey, workspaceOwnerFromKey } from "../../../../web/src/api/workspaceIdentity.js";
 import { getBrowserUiSettings } from "../../../../web/src/hooks/settings/browserUiSettings.js";
+import type { FinishWorkspaceRefresh } from '../../../../web/src/hooks/contentViewLoaderTypes.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { getSession } from '../../../../web/src/api.js';
@@ -94,7 +95,7 @@ export function useNavigationRuntime(
           sessions: active.activeGatewayWorkspaceId === previous.activeGatewayWorkspaceId ? previous.sessions
             : previous.sessionsByWorkspace.get(active.activeGatewayWorkspaceId ?? '') ?? [] };
       });
-      if (!current.isBootstrapping && target?.status === 'ready' &&
+      if (!current.isBootstrapping && !current.workspaceSwitching && target?.status === 'ready' &&
           (current.activeGatewayWorkspaceId !== nextKey || previous?.status !== target.status || previous?.backend_generation !== target.backend_generation)) {
         void refreshWorkspaceSessionList(0, target, setState)
           .catch(cause => reportError(t('navigation.initializationError', String(cause))));
@@ -102,16 +103,19 @@ export function useNavigationRuntime(
     });
     return () => subscription.dispose();
   }, [readState, reportError]);
-  const reloadSessions = useCallback(async (refreshDirectory: boolean) => {
+  const reloadSessions = useCallback(async (refreshDirectory: boolean, selectionIntent?: number) => {
     const request = ++gatewayListRequestRef.current;
     sessionRefreshRef.current?.abort();
     const controller = new AbortController();
     sessionRefreshRef.current = controller;
     const { signal } = controller;
     const release = onGatewayTokenInvalidated(0, () => controller.abort());
-    const isCurrent = () => !signal.aborted && request === gatewayListRequestRef.current;
+    const isCurrent = () => !signal.aborted && request === gatewayListRequestRef.current
+      && (selectionIntent === undefined || selectionIntent === selectionIntentRef.current);
     try {
-      if (refreshDirectory) await awaitWithAbort(workspaceContext.refreshDirectory(), signal);
+      if (refreshDirectory) {
+        await awaitWithAbort(workspaceContext.refreshDirectory(selectionIntent === undefined ? undefined : isCurrent), signal);
+      }
       const directory = await workspaceContext.readDirectory(signal);
       const browserViewScope = workspaceContext.getSnapshot().gatewayId;
       if (!isCurrent() || !browserViewScope) return null;
@@ -153,7 +157,9 @@ export function useNavigationRuntime(
       if (sessionRefreshRef.current === controller) sessionRefreshRef.current = null;
     }
   }, []);
-  const refreshSessions = useCallback(() => reloadSessions(true), [reloadSessions]);
+  const refreshSessions = useCallback<FinishWorkspaceRefresh>(
+    (_preferredSessionId, options) => reloadSessions(true, options?.selectionIntent), [reloadSessions],
+  );
   useEffect(() => {
     const load = (force: boolean) => void reloadSessions(force).catch(cause => reportError(t('navigation.initializationError', String(cause))));
     // 冷启动失败时目录订阅还未建立。只重新读取目录，不重载窗口或重发写操作。
@@ -161,7 +167,7 @@ export function useNavigationRuntime(
     load(false);
     return () => { release?.(); invalidateWorkspaceRefreshes(); };
   }, [reloadSessions, invalidateWorkspaceRefreshes, reportError]);
-  const refreshGatewayWorkspaceStatuses = useCallback(async () => { await refreshSessions(); }, [refreshSessions]);
+  const refreshGatewayWorkspaceStatuses = useCallback(async () => { await reloadSessions(true); }, [reloadSessions]);
   const orchestration = useWorkspaceRefreshOrchestration({
     apiPort: 0, gatewayWorkspaces: state.gatewayWorkspaces, setState, refreshSessions,
     abortCurrentStream: invalidateWorkspaceRefreshes, selectionIntentRef,

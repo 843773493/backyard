@@ -567,9 +567,6 @@ export default function AgentSessionsPanel({
             if (!sessionFolderDialog) {
               throw new Error(t('navigation.folder.createTargetExpired'));
             }
-            if (sessionFolderDialog.workspaceId !== activeGatewayWorkspaceId) {
-              await onActivateWorkspace(sessionFolderDialog.workspaceId);
-            }
             await onCreateSessionFolder(
               sessionFolderDialog.workspaceId,
               sessionFolderDialog.parentNodeId,

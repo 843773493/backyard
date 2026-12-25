@@ -1,5 +1,9 @@
 // Integration：正式 Workbench／真实 Gateway 和 Backend；模型回放仅供启动，不替换响应或业务 writer。
-import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../../harness/js/run-context.mjs';
@@ -21,12 +25,12 @@ const checkpoint = async phase => {
 };
 let page, failure;
 try {
-  const browser = await chromium.launch({ executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
-    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage'] });
-  run.addCleanup('workspace-actions-browser', () => browser.close());
-  const context = await browser.newContext({ viewport: { width: 1500, height: 1100 }, permissions: ['clipboard-read', 'clipboard-write'] });
+  const profile = await mkdtemp(join(tmpdir(), 'workspace-actions-'));
+  const context = await chromium.launchPersistentContext(profile, { executablePath: required('PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH'),
+    headless: true, args: ['--no-sandbox', '--disable-dev-shm-usage', '--remote-debugging-port=0'],
+    viewport: { width: 1500, height: 1100 }, permissions: ['clipboard-read', 'clipboard-write'] });
   run.addCleanup('workspace-actions-context', () => context.close());
-  page = await context.newPage();
+  page = context.pages()[0];
   page.on('pageerror', error => result.pageErrors.push(String(error)));
   const lifecycle = request => request.method() === 'POST'
     && /\/api\/gateway\/workspaces\/[^/]+\/(activate|reconnect|runtime\/(start|stop))$/.test(new URL(request.url()).pathname);
@@ -49,18 +53,16 @@ try {
         header: response.headers()['x-request-id'], request_id: body.request_id });
     })().catch(error => responseErrors.push(String(error))));
   });
-  await page.goto(required('BACKYARD_BROWSER_BASE_URL'), { waitUntil: 'domcontentloaded' });
-  await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
+  const baseUrl = required('BACKYARD_BROWSER_BASE_URL');
   const api = async (path, owner, data, method = data === undefined ? 'GET' : 'POST') => {
-    const receipt = await page.evaluate(async ({ path, owner, data, method }) => {
-      const credential = await (await fetch('/api/gateway/auth/local-credential')).json();
-      const response = await fetch(path, { method,
-        body: data === undefined ? undefined : JSON.stringify(data), headers: {
-          'X-Local-Token': credential.data.token, 'Content-Type': 'application/json',
-          ...(owner ? { 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id } : {}),
-        } });
-      return { path, status: response.status, header: response.headers.get('X-Request-ID'), body: await response.json() };
-    }, { path, owner, data, method });
+    const credentialResponse = await context.request.get(new URL('/api/gateway/auth/local-credential', baseUrl).href);
+    expect(credentialResponse.ok()).toBe(true);
+    const credential = await credentialResponse.json();
+    const response = await context.request.fetch(new URL(path, baseUrl).href, { method, data, headers: {
+      'X-Local-Token': credential.data.token, 'Cache-Control': 'no-cache',
+      ...(owner ? { 'X-Backyard-Workspace-Id': owner.workspace_id, 'X-Backyard-Target-Gateway-Id': owner.gateway_id } : {}),
+    } });
+    const receipt = { path, status: response.status(), header: response.headers()['x-request-id'], body: await response.json() };
     result.apiReceipts.push({ phase: result.phase, ...receipt });
     expect(receipt.status, JSON.stringify(receipt)).toBe(200);
     expect(receipt.body.request_id).toBe(receipt.header);
@@ -84,7 +86,8 @@ try {
   const stopped = await api(`/api/gateway/workspaces/${b.workspace_id}/runtime/stop`, ownerB, undefined, 'POST');
   expect(stopped.status).toBe('stopped');
   expect(stopped.affected_workspace_ids).toEqual([ownerB.workspace_id]);
-  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('.native-session-navigation')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible({ timeout: 30_000 });
   const current = () => api('/api/gateway/workspaces?check_health=false');
   const ready = await current();
@@ -161,12 +164,57 @@ try {
   expect((await current()).active_workspace).toEqual(ownerA);
   result.startedWithoutActivation = true;
 
+  await checkpoint('create-folder-in-inactive-workspace');
+  const rowB = page.getByTestId(`workspace-node-${key(ownerB)}`);
+  const rowA = page.getByTestId(`workspace-node-${key(ownerA)}`);
+  const folderDialog = page.getByRole('dialog', { name: '新建会话分组' });
+  const openFolderDialog = async () => {
+    await rowB.click({ button: 'right' });
+    await page.getByRole('menuitem', { name: '新建会话分组', exact: true }).click();
+    await expect(folderDialog).toContainText('创建位置：Workspace Actions B');
+  };
+  const [debugPort] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+  await page.waitForFunction(() => performance.getEntriesByName('code/didHandleExtensionPoint/themes', 'mark').length > 0);
+  for (const [themeName, themeClass] of [['Light Modern', 'vs'], ['Dark Modern', 'vs-dark']]) {
+    const selectTheme = command('workbench.action.selectTheme');
+    await expect(input).toBeVisible();
+    await input.fill(themeName);
+    await quick.locator('.monaco-list-row').filter({ hasText: themeName }).first().click();
+    await selectTheme;
+    await expect(page.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${themeClass}(?: |$)`));
+    await openFolderDialog();
+    const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', page.url(),
+      '--cdp', `http://127.0.0.1:${debugPort}`, '--selector', '.backyard-react-surface >> .workspace-action-dialog'], { timeout: 20_000 });
+    await writeFile(join(dirname(output), `workspace-folder-contrast-${themeClass}.log`), stdout + stderr);
+    await folderDialog.getByRole('button', { name: '取消', exact: true }).click();
+    await expect(folderDialog).toBeHidden();
+  }
+  await openFolderDialog();
+  const folderName = 'Inactive workspace folder';
+  const enqueue = page.waitForResponse(response =>
+    decodeURIComponent(new URL(response.url()).pathname) === '/api/v1/session-catalog/operations:enqueue'
+    && response.request().method() === 'POST');
+  await folderDialog.getByLabel('分组名称').fill(folderName);
+  await folderDialog.getByRole('button', { name: '创建', exact: true }).click();
+  const accepted = await enqueue;
+  expect(accepted.status()).toBe(202);
+  expect((await accepted.json()).data.workspace_id).toBe(ownerB.workspace_id);
+  await expect(folderDialog).toBeHidden();
+  const folders = async target => (await api('/api/v1/session-catalog/roots', target)).items
+    .filter(item => item.kind === 'folder' && item.name === folderName);
+  await expect.poll(() => folders(ownerB)).toHaveLength(1);
+  expect(await folders(ownerA)).toEqual([]);
+  expect((await current()).active_workspace).toEqual(ownerA);
+  expect(phaseWrites(result.phase)).toEqual([]);
+  await expect(rowA).toHaveAttribute('aria-current', 'location');
+  result.createdFolderWithoutActivation = true;
+
   await checkpoint('explicit-activate');
   await command('workbench.action.quickOpen', 'workspace Workspace Actions B');
   await expect(row).toContainText('ready');
   await choose('切换到此工作区');
   await expect.poll(async () => (await current()).active_workspace).toEqual(ownerB);
-  await expect(page.getByTestId("workspace-navigation-root-drop-target")).toBeVisible();
+  await expect(rowB).toHaveAttribute('aria-current', 'location');
   expect(phaseWrites(result.phase)).toEqual([expect.objectContaining({ path: `/api/gateway/workspaces/${b.workspace_id}/activate`, owner: ownerB })]);
   result.activatedExplicitly = true;
 

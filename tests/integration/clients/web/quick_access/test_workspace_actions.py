@@ -78,6 +78,7 @@ async def test_workspace_discovery_scope_and_explicit_runtime_actions(
     assert result["phase"] == "complete" and result["pageErrors"] == []
     assert result["browseOnly"] and result["scopeCancelRestored"] and result["scopeOnly"]
     assert result["startedWithoutActivation"] and result["activatedExplicitly"] and result["originalMenu"]
+    assert result["createdFolderWithoutActivation"]
     assert result["forbiddenWrites"] == []
     with provider.control._condition:
         calls = {key: count for key, count in provider.control._counters.items() if key.startswith("model_call/")}

@@ -93,11 +93,12 @@ export const workspaceContext = {
     snapshot = next;
     for (const listener of listeners) listener();
   },
-  applyDirectory(directory: GatewayWorkspaceList, capturedSelection: number | undefined, gatewayId = snapshot.gatewayId): void {
+  applyDirectory(directory: GatewayWorkspaceList, capturedSelection: number | undefined, gatewayId = snapshot.gatewayId,
+    navigationRefresh = false): void {
     // 目录可以独立收口；正切换导航或已经有新选择时，不使用旧回执的活动工作区。
     const initialize = gatewayId !== snapshot.gatewayId;
     if (!initialize && olderGatewayWorkspaceDirectory(directory.directory_cursor, snapshot.directoryCursor)) return;
-    const applySelection = initialize || (!navigationSwitching && selectionVersion === capturedSelection);
+    const applySelection = initialize || (selectionVersion === capturedSelection && (navigationRefresh || !navigationSwitching));
     this.publish({ ...snapshot, gatewayId, workspaces: directory.items, directoryCursor: directory.directory_cursor,
       settings: initialize ? null : snapshot.settings, loading: false, error: null,
       activeId: applySelection ? nullableGatewayWorkspaceKey(directory.active_workspace) : snapshot.activeId });
@@ -108,24 +109,31 @@ export const workspaceContext = {
     this.publish({ ...snapshot, ...(denied ? { workspaces: [], directoryCursor: null, activeId: null } : {}),
       loading: false, error: errorMessage(cause) });
   },
-  refreshDirectory(): Promise<void> {
-    if (refreshing) return refreshing;
+  refreshDirectory(isCurrentNavigation?: () => boolean): Promise<void> {
+    if (!isCurrentNavigation && refreshing) return refreshing;
     const credentials = credentialVersion;
     const read = this.runDirectoryTask(async () => {
+      if (isCurrentNavigation && !isCurrentNavigation()) return;
       const selection = selectionVersion;
       let directory: GatewayWorkspaceList;
       let gatewayId: string;
       try {
         [directory, gatewayId] = await Promise.all([listGatewayWorkspaces(0), browserGatewayId(0)]);
       } catch (cause) {
-        if (credentialVersion === credentials) this.reportDirectoryFailure(cause);
+        if (credentialVersion === credentials && (!isCurrentNavigation || isCurrentNavigation())) {
+          this.reportDirectoryFailure(cause);
+        }
+        if (isCurrentNavigation) throw cause;
         return;
       }
       if (credentialVersion !== credentials) throw new Error(t('quickAccess.resource.identityChanged'));
-      this.applyDirectory(directory, selection, gatewayId);
+      if (isCurrentNavigation && !isCurrentNavigation()) return;
+      // 只有仍持有导航意图的补读可以在切换期间发布 Gateway 已确认的活动工作区。
+      this.applyDirectory(directory, selection, gatewayId, Boolean(isCurrentNavigation));
       observeDirectory();
     }).finally(() => { if (refreshing === read) refreshing = undefined; });
-    return refreshing = read;
+    if (!isCurrentNavigation) refreshing = read;
+    return read;
   },
   async refresh(): Promise<void> {
     if (snapshot.loading || snapshot.error || !snapshot.gatewayId) await this.refreshDirectory();

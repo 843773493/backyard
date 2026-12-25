@@ -490,6 +490,54 @@ def test_initialize_leaves_v37_to_workspace_but_recovers_frozen_fork_journal(
     assert index.read_bytes() == upgraded
 
 
+@pytest.mark.parametrize("frozen_v85", [False, True])
+def test_startup_preview_and_first_history_read_upgrade_v85(
+    tmp_path: Path, startup_home: Path, frozen_v85: bool,
+) -> None:
+    from app.core.config_migration_guard import ROLLOUT_V85_MIGRATION_JOURNAL
+    from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_to_v85_sqlite import (
+        upgrade_rollout_v84,
+    )
+
+    workspace = tmp_path / "workspace"
+    sessions = workspace / ".bkyd/sessions"
+    session_id = session_id_at(datetime(2026, 11, 29, tzinfo=UTC))
+    thread_id = seed_catalog_session_bundle(sessions, session_id).main_thread_id
+    storage = RolloutContextStore(sessions).storage
+    storage.initialize(session_id, thread_id=thread_id)
+    index = storage.index_path(session_id, thread_id=thread_id)
+    jsonl = index.with_name("rollout.jsonl")
+
+    def convert_to_v85(connection: sqlite3.Connection) -> None:
+        upgrade_rollout_v82(connection, jsonl=jsonl)
+        upgrade_rollout_v83(connection, jsonl=jsonl)
+        upgrade_rollout_v84(connection, jsonl=jsonl)
+
+    with closing(sqlite3.connect(index)) as connection:
+        with connection:
+            restore_rollout_v82(connection)
+        if not frozen_v85:
+            convert_to_v85(connection)
+    previous_journal = index.with_name(ROLLOUT_V85_MIGRATION_JOURNAL)
+    if frozen_v85:
+        source_commit, _ = ROLLOUT_STORAGE_UPGRADES[82]
+        plan = session_history.SessionHistoryPlan(workspace, ((index, convert_to_v85),), (), source_commit)
+        journal = session_history._prepare(plan, ROLLOUT_V85_MIGRATION_JOURNAL)
+        journal["guards"] = []
+        previous_journal.write_text(json.dumps(journal), encoding="utf-8")
+    before, canonical = index.read_bytes(), jsonl.read_bytes()
+    prepare_startup_migrations(
+        backyard_home=startup_home, project_root=Path.cwd(), gateway_root=startup_home / "state/gateway",
+        workspaces=(workspace,), preview=True, include_deferred_rollouts=True,
+    )
+    assert index.read_bytes() == before
+    with storage.read_connection(session_id, thread_id) as connection:
+        assert connection.execute("SELECT schema_version FROM database_meta").fetchone() == (86,)
+        assert connection.execute("PRAGMA integrity_check").fetchone() == ("ok",)
+    assert jsonl.read_bytes() == canonical
+    assert not previous_journal.exists()
+
+
 def test_initialize_accepts_current_rollout_without_migration(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:

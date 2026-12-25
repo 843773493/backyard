@@ -29,7 +29,7 @@ ROLLOUT_SCHEMA_VERSION: Annotated[
     "backyard.contract-files:migrations/*.sql",
 ] = 86
 # 现有维护入口支持的独立 Thread 来源，启动阶段只结算已冻结的迁移。
-DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82, 84})
+DEFERRED_ROLLOUT_SCHEMA_VERSIONS = frozenset({40, 41, 42, 43, 82, 84, 85})
 RETIRED_CHECKPOINT_ENVELOPE_FIELDS = load_sql(__package__, "migrations/checkpoint/retired_checkpoint_envelope_fields.sql")
 THREAD_NOTICE_SCHEMA_SQL = load_sql(__package__, "migrations/v41_sqlite_to_v42_sqlite.sql")
 BOUNDED_VIEW_TEXT_SQL = load_sql(__package__, "migrations/views/bounded_view_text.sql")

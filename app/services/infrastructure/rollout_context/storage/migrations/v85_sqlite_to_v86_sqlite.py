@@ -12,7 +12,14 @@ from app.services.infrastructure.rollout_context.storage.rollout_schema_introspe
     RolloutSchemaIntrospectionMixin,
 )
 
+ROLLOUT_V85_SOURCE_COMMIT = "05c4aac02411c9da636d6274b76e9c64229782e4"
+_ROLLOUT_V85_INSIDERS_1_0_15 = "fe37eee76c91847e8b9d9c790c6daa286c3bae9d"
 
+
+# backyard.migrations:rollout.schema:85:86
+# backyard.plan:rollout-storage
+# backyard.source:ROLLOUT_V85_SOURCE_COMMIT
+# backyard.source:_ROLLOUT_V85_INSIDERS_1_0_15
 def upgrade_rollout_v85(connection: sqlite3.Connection, *, jsonl: Path) -> None:
     connection.execute("BEGIN IMMEDIATE")
     with connection:

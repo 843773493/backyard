@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROLLOUT_V84_MIGRATION_JOURNAL = ".rollout-storage-v84-migration.json"
 ROLLOUT_V85_MIGRATION_JOURNAL = ".rollout-storage-v85-migration.json"
+ROLLOUT_V86_MIGRATION_JOURNAL = ".rollout-storage-v86-migration.json"
 
 
 def config_migration_marker(path: Path) -> Path:
@@ -50,6 +51,7 @@ def require_settled_migration_journal(journal_path: Path) -> None:
                 ".rollout-storage-migration.json": " --rollout-storage",
                 ROLLOUT_V84_MIGRATION_JOURNAL: " --rollout-storage",
                 ROLLOUT_V85_MIGRATION_JOURNAL: " --rollout-storage",
+                ROLLOUT_V86_MIGRATION_JOURNAL: " --rollout-storage",
             }.get(journal_path.name, "")
             raise RuntimeError(
                 "控制面迁移尚未完成，禁止读取部分迁移状态；停止相关服务后执行 "

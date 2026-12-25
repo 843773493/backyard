@@ -135,6 +135,7 @@ from app.services.infrastructure.rollout_context.storage.migrations.v84_sqlite_t
     upgrade_rollout_v84,
 )
 from app.services.infrastructure.rollout_context.storage.migrations.v85_sqlite_to_v86_sqlite import (
+    ROLLOUT_V85_SOURCE_COMMIT,
     upgrade_rollout_v85,
 )
 from app.services.infrastructure.rollout_context.storage.schema import (
@@ -240,4 +241,5 @@ ROLLOUT_STORAGE_UPGRADES = {
     43: (_ROLLOUT_STORAGE_V43_SOURCE, upgrade_rollout_v43_to_v86),
     82: (_ROLLOUT_STORAGE_V82_SOURCE, upgrade_rollout_v82_to_v86),
     84: (ROLLOUT_V84_SOURCE_COMMIT, upgrade_rollout_v84_to_v86),
+    85: (ROLLOUT_V85_SOURCE_COMMIT, upgrade_rollout_v85),
 }

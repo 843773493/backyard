@@ -44,7 +44,7 @@ class Version:
         )
 
 
-def _python_declarations(source: str, file: str):
+def _python_declarations(source: str, file: str, files: dict[str, str]):
     body = ast.parse(source, filename=file).body
     lines = source.splitlines()
     symbols = {}
@@ -58,6 +58,14 @@ def _python_declarations(source: str, file: str):
             handlers.append((node.name, node.lineno))
         elif isinstance(node, ast.ImportFrom):
             handlers.extend((alias.asname or alias.name, alias.lineno) for alias in node.names)
+            if node.level == 0 and node.module:
+                imported_file = node.module.replace(".", "/") + ".py"
+                if imported_file in files:
+                    names = {alias.name: alias.asname or alias.name for alias in node.names}
+                    for assignment in ast.parse(files[imported_file], filename=imported_file).body:
+                        if isinstance(assignment, ast.Assign) and isinstance(assignment.value, ast.Constant):
+                            symbols.update((names[target.id], assignment.value) for target in assignment.targets
+                                           if isinstance(target, ast.Name) and target.id in names)
         elif isinstance(node, ast.AnnAssign):
             declarations.append(node)
         elif isinstance(node, ast.ClassDef):
@@ -186,7 +194,7 @@ def _read(files: dict[str, str]):
             if source.count("// " + VERSION) != len(matches):
                 raise ValueError(f"{file} 客户端版本标记须紧贴导出的整数常量")
             continue
-        for tag, value, metadata, symbols, location in _python_declarations(source, file):
+        for tag, value, metadata, symbols, location in _python_declarations(source, file, files):
             if tag.startswith(VERSION):
                 register(tag.removeprefix(VERSION), _version(value, metadata, symbols, location, file))
                 continue

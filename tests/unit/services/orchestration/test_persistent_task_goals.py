@@ -235,10 +235,12 @@ def session_orchestrator() -> _Orchestrator:
 
 @pytest.fixture
 async def goal_runtime(goal_service, job_service, session_orchestrator):
+    saver = Mock()
+    saver.task_execution_owner.return_value = None
     store = goal_service._store
     runtime = PersistentTaskRuntime(
         store=store, dispatcher=session_orchestrator, sessions=_Sessions(),
-        events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=Mock(),
+        events=Mock(), clock=lambda: datetime.now(UTC), workspace_root=Path.cwd(), saver=saver,
         job_events=_Bus(), goals=goal_service, jobs=job_service, messages=Mock(), trace=Mock(),
         derived=Mock(), history_transport=Mock(), memory=Mock(), mailbox=Mock(),
     )

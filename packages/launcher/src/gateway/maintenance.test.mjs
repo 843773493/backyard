@@ -44,6 +44,15 @@ test.skipIf(process.platform !== "linux")("维护入口保留原路径、隔离�
       expect(response.status).toBe(503);
       expect(await response.json()).toHaveProperty("detail");
     }
+    // SSH 本地转发保留拨号端的回环 Host，目标监听端口与它不同。
+    const forwarded = { Host: `127.0.0.1:${endpoint.port === 41596 ? 41597 : 41596}`, "X-Request-ID": "catalog-reconnect" };
+    expect((await fetch(url + credential, { headers: forwarded })).status).toBe(403);
+    expect((await fetch(url + updatePath, { headers: { ...forwarded, "X-Local-Token": token } })).status).toBe(403);
+    expect((await fetch(bookmark, { headers: forwarded })).status).toBe(403);
+    const catalog = await fetch(url + "/api/v1/session-catalog/snapshot/events", { headers: forwarded });
+    expect(catalog.status).toBe(503);
+    expect(catalog.headers.get("X-Request-ID")).toBe("catalog-reconnect");
+    expect(await catalog.json()).toEqual({ request_id: "catalog-reconnect", detail: "Gateway 未就绪" });
     const headers = { "X-Local-Token": token };
     expect((await fetch(url + updatePath)).status).toBe(401);
     expect((await fetch(url + updatePath, { headers: { "X-Backyard-Federation-Token": token } })).status).toBe(401);

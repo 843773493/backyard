@@ -72,11 +72,14 @@ export async function maintenanceServer({ runtime, endpoint, token, onUpdate, tr
     res.setHeader("X-Request-ID", request_id);
     res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Referrer-Policy", "no-referrer");
+    const route = req.url.split("?")[0];
+    const localMaintenanceApi = route === credentialPath || route === updatePath;
+    // SSH 转发的业务请求可能使用拨号端的端口。维护期间只返回业务未就绪状态。
+    if (!localMaintenanceApi && (route === "/api" || route.startsWith("/api/"))) return send(503, "Gateway 未就绪");
     const { host, origin } = req.headers;
     const site = req.headers["sec-fetch-site"];
     if ((host !== endpoint.host + ":" + endpoint.port && host !== "localhost:" + endpoint.port) || (origin && origin !== "http://" + host)) return send(403, "本机维护入口拒绝此来源");
-    const route = req.url.split("?")[0];
-    if (route === credentialPath || route === updatePath) {
+    if (localMaintenanceApi) {
       if (route !== req.url || ["x-backyard-target-gateway-id", "x-backyard-workspace-id", "x-backyard-gateway-connection-id"]
         .some(key => key in req.headers)) return send(403, "安装入口不接受目标路由");
       if (site && site !== "same-origin") return send(403, "只允许同源请求");
@@ -92,7 +95,6 @@ export async function maintenanceServer({ runtime, endpoint, token, onUpdate, tr
       try { return send(200, await onUpdate(action)); }
       catch (error) { return send(409, error.message); }
     }
-    if (route === "/api" || route.startsWith("/api/")) return send(503, "Gateway 未就绪");
     if (req.method !== "GET" || !route.startsWith("/")) return send(404, "未找到资源");
     if (route === scriptPath) {
       res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });

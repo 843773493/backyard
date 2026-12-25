@@ -125,6 +125,7 @@ export interface FederationProtocolManifestDTO {
   config_reload_state?: string | undefined;
   config_reload_restart_required?: boolean | undefined;
   config_reload_candidate_ref?: string | undefined;
+  managed_workspace_admin_allowed?: boolean | undefined;
 }
 
 export interface FederationWorkspaceDTO {
@@ -1767,6 +1768,7 @@ function createBaseFederationProtocolManifestDTO(): FederationProtocolManifestDT
     config_reload_state: undefined,
     config_reload_restart_required: undefined,
     config_reload_candidate_ref: undefined,
+    managed_workspace_admin_allowed: undefined,
   };
 }
 
@@ -1790,6 +1792,9 @@ export const FederationProtocolManifestDTO: MessageFns<FederationProtocolManifes
         : undefined,
       config_reload_candidate_ref: isSet(object.config_reload_candidate_ref)
         ? globalThis.String(object.config_reload_candidate_ref)
+        : undefined,
+      managed_workspace_admin_allowed: isSet(object.managed_workspace_admin_allowed)
+        ? globalThis.Boolean(object.managed_workspace_admin_allowed)
         : undefined,
     };
   },
@@ -1820,6 +1825,9 @@ export const FederationProtocolManifestDTO: MessageFns<FederationProtocolManifes
     if (message.config_reload_candidate_ref !== undefined) {
       obj.config_reload_candidate_ref = message.config_reload_candidate_ref;
     }
+    if (message.managed_workspace_admin_allowed !== undefined) {
+      obj.managed_workspace_admin_allowed = message.managed_workspace_admin_allowed;
+    }
     return obj;
   },
 
@@ -1838,6 +1846,7 @@ export const FederationProtocolManifestDTO: MessageFns<FederationProtocolManifes
     message.config_reload_state = object.config_reload_state ?? undefined;
     message.config_reload_restart_required = object.config_reload_restart_required ?? undefined;
     message.config_reload_candidate_ref = object.config_reload_candidate_ref ?? undefined;
+    message.managed_workspace_admin_allowed = object.managed_workspace_admin_allowed ?? undefined;
     return message;
   },
 };

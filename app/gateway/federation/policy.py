@@ -40,6 +40,7 @@ ADMINISTRATIVE_CAPABILITIES: tuple[Capability, ...] = (
     "service_plugin_installation_manage", "service_plugin_runtime_manage",
 )
 CAPABILITIES: tuple[Capability, ...] = (*CORE_CAPABILITIES, *ADMINISTRATIVE_CAPABILITIES)
+FEDERATION_DENIED_PREFIX = "目标 Gateway 未授权 "
 
 
 @dataclass(frozen=True, slots=True)

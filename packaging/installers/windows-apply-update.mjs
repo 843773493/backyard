@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, lstat, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { checkWindowsUpdateSpace, readWindowsComponentInstallation, validateWindowsUpdate } from '../../packages/launcher/src/configuration/windows-component-plan.mjs';
 import { prepareWindowsGeneration, readComponentUpdateSource } from '../../packages/launcher/src/configuration/component-installation.mjs';
 import { sha256File } from '../../packages/launcher/src/configuration/component-files.mjs';
@@ -143,6 +144,14 @@ function assertReleased(versionRoot) {
   if (occupied) throw new Error(`旧安装代仍被进程占用：${occupied}`);
 }
 
+async function launchInstalledDesktop(root, idle) {
+  const launcher = path.join(root, 'Backyard.exe');
+  const args = ['--desktop-after-switch', '--installed-tray', ...(idle ? [] : ['--show-client'])];
+  // 通过交互桌面 Shell 恢复用户环境，避免正式桌面继承更新进程的受限 PATH。
+  await promisify(execFile)(launcher, ['--installer-launch', launcher, args.join(' ')],
+    { cwd: root, windowsHide: true, timeout: 15_000 });
+}
+
 async function switchVersion(context, idle, rollback = false) {
   const { root, home, id, runRoot } = context;
   const ready = JSON.parse(await readFile(path.join(runRoot, 'receipt-plan.json'), 'utf8'));
@@ -196,10 +205,7 @@ async function switchVersion(context, idle, rollback = false) {
     const selected = await readWindowsInstallation(root);
     await settleWindowsSwitch(root, selected, pending, receipt, { accepted: true });
     committed = true;
-    const normal = spawn(path.join(root, 'Backyard.exe'), ['--desktop-after-switch', '--installed-tray', ...(idle ? [] : ['--show-client'])],
-      { cwd: root, detached: true, windowsHide: true, stdio: 'ignore' });
-    await once(normal, 'spawn');
-    normal.unref();
+    await launchInstalledDesktop(root, idle);
   } catch (error) {
     if (!committed) {
       if (attempted) await closeInstalledDesktop(root, home, id, true);
@@ -207,10 +213,7 @@ async function switchVersion(context, idle, rollback = false) {
       await settleWindowsSwitch(root, current, pending, null, { accepted: false, attempted,
         failure: error.message });
       if (!closed) throw error;
-      const old = spawn(path.join(root, 'Backyard.exe'), ['--desktop-after-switch', '--installed-tray', ...(idle ? [] : ['--show-client'])],
-        { cwd: root, detached: true, windowsHide: true, stdio: 'ignore' });
-      await once(old, 'spawn');
-      old.unref();
+      await launchInstalledDesktop(root, idle);
     }
     throw error;
   } finally {

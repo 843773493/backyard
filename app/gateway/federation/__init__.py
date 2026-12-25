@@ -8,6 +8,7 @@ import logging
 import shlex
 import subprocess
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -16,9 +17,11 @@ from typing import Literal, cast
 import httpx
 from backyard_plugin_sdk.lifecycle import run_cleanup_shielded
 
+from app.core.failures import mark_public_failure
 from app.core.identifier import create_prefixed_id, validate_gateway_id
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.credentials import FederationCredential
+from app.gateway.federation.policy import CAPABILITIES, FEDERATION_DENIED_PREFIX
 from app.gateway.proxy_upstream import send_upstream_request
 from app.gateway.runtime.process_lifecycle import ManagedProcess
 from app.gateway.runtime.process_ports import allocate_ssh_tunnel_port
@@ -40,18 +43,20 @@ FEDERATION_PROTOCOL_VERSION = 2
 PAIRING_SSH_TIMEOUT_SECONDS = 30.0
 # CMD 和 PowerShell 分别展开一个变量，POSIX shell 不会把它们展开为 Windows_NT。
 PAIRING_OS_PROBE = "echo %OS% $env:OS"
-_PAIRING_CLI_MISSING = "找不到 bkyd 或 bkyd-insiders，请安装 Backyard CLI 或配置 remote_pair_command"
+_PAIRING_CLI_MISSING = "未找到支持目标运行时签发的 Backyard CLI，请升级 CLI 或配置 remote_pair_command"
 
 
 def _installed_pairing_command(*, windows: bool, arguments: list[str]) -> str:
+    arguments = ["--owner-runtime=delegate", *arguments]
     if not windows:
         script = """
-for name in bkyd bkyd-insiders; do
-    if cli=$(command -v "$name"); then exec "$cli" gateway issue-federation-token "$@"; fi
-done
-for name in bkyd bkyd-insiders; do
-    cli="$HOME/.local/bin/$name"
-    if [ -f "$cli" ] && [ -x "$cli" ]; then exec "$cli" gateway issue-federation-token "$@"; fi
+for cli in "$(command -v bkyd)" "$(command -v bkyd-insiders)" \
+    "$HOME/.local/bin/bkyd" "$HOME/.local/bin/bkyd-insiders"; do
+    if [ ! -x "$cli" ]; then continue; fi
+    help=$("$cli" gateway issue-federation-token --help 2>/dev/null) || continue
+    case "$help" in
+        *--owner-runtime*) exec "$cli" gateway issue-federation-token "$@" ;;
+    esac
 done
 printf '%s\\n' "$0" >&2
 exit 127
@@ -65,21 +70,26 @@ exit 127
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$cli = Get-Command bkyd.cmd,bkyd-insiders.cmd -CommandType Application -ErrorAction Ignore |
-    Select-Object -First 1 -ExpandProperty Source
-if (-not $cli) {{
-    foreach ($product in 'Backyard', 'Backyard Insiders') {{
-        $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
-        if (-not (Test-Path -LiteralPath $key)) {{ continue }}
-        $root = (Get-Item -LiteralPath $key).GetValue('InstallLocation')
-        if (-not $root) {{ continue }}
-        $candidate = Join-Path $root 'bkyd.cmd'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {{ $cli = $candidate; break }}
-    }}
+$candidates = @(Get-Command bkyd.cmd,bkyd-insiders.cmd -All -CommandType Application -ErrorAction Ignore |
+    Select-Object -ExpandProperty Source)
+foreach ($product in 'Backyard', 'Backyard Insiders') {{
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
+    if (-not (Test-Path -LiteralPath $key)) {{ continue }}
+    $root = (Get-Item -LiteralPath $key).GetValue('InstallLocation')
+    if (-not $root) {{ continue }}
+    $candidates += Join-Path $root 'bkyd.cmd'
 }}
-if (-not $cli) {{ [Console]::Error.WriteLine('{_PAIRING_CLI_MISSING}'); exit 127 }}
-& $cli gateway issue-federation-token {parameters}
-exit $LASTEXITCODE
+foreach ($cli in ($candidates | Select-Object -Unique)) {{
+    if (-not (Test-Path -LiteralPath $cli -PathType Leaf)) {{ continue }}
+    $ErrorActionPreference = 'SilentlyContinue'
+    $help = (& $cli gateway issue-federation-token --help 2>$null) -join "`n"
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0 -or -not $help.Contains('--owner-runtime')) {{ continue }}
+    & $cli gateway issue-federation-token {parameters}
+    exit $LASTEXITCODE
+}}
+[Console]::Error.WriteLine('{_PAIRING_CLI_MISSING}')
+exit 127
 """
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
@@ -519,7 +529,18 @@ async def request_remote_gateway_management(
         payload=payload,
         timeout_seconds=timeout_seconds,
     )
-    response.raise_for_status()
+    try:
+        response.raise_for_status()
+    except httpx.HTTPStatusError as error:
+        if response.status_code == 403:
+            with suppress(ValueError):
+                body = response.json()
+                detail = body.get("detail") if isinstance(body, dict) else None
+                if isinstance(detail, str) and detail.startswith(FEDERATION_DENIED_PREFIX) and (
+                    detail.removeprefix(FEDERATION_DENIED_PREFIX) in CAPABILITIES
+                ):
+                    mark_public_failure(error, detail)
+        raise
     return _response_data(response)
 
 

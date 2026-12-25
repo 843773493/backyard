@@ -10,7 +10,11 @@ from app.core.filesystem import restrict_private_path_access
 from app.gateway.runtime.process_lifecycle import ManagedProcess, _spawn_logged_process
 from app.gateway.runtime.process_logs import ProcessLogStore
 from app.gateway.service_types import LocalForwardSpec
-from app.gateway.ssh_command import build_ssh_command, capture_ssh_command
+from app.gateway.ssh_command import (
+    build_ssh_command,
+    capture_ssh_command,
+    ssh_executable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -203,7 +207,7 @@ def _start_ssh_forward_process(
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
             restrict_private_path_access(configuration_path, descriptor=stream.fileno())
             stream.write(configuration)
-        command = ["ssh", "-F", str(configuration_path), *forward_arguments, "--", ssh_config_host or f"{username}@{host}"]
+        command = [ssh_executable(), "-F", str(configuration_path), *forward_arguments, "--", ssh_config_host or f"{username}@{host}"]
         log_file = log_store.open(log_role, log_instance, inherited_stream=True)
         log_start = os.fstat(log_file.fileno()).st_size if verbose else 0
         # Windows 会保持工作目录句柄。SSH 的配置和日志均属于运行时数据，不能占用安装目录。

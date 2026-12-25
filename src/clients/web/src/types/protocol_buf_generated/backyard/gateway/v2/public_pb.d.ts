@@ -499,6 +499,11 @@ export declare type FederationProtocolManifestDTO = Message<"backyard.gateway.v2
    * @generated from field: optional string config_reload_candidate_ref = 8;
    */
   configReloadCandidateRef?: string | undefined;
+
+  /**
+   * @generated from field: optional bool managed_workspace_admin_allowed = 9;
+   */
+  managedWorkspaceAdminAllowed?: boolean | undefined;
 };
 
 /**

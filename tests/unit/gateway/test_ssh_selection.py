@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app.core.trace_middleware import TraceMiddleware
-from app.gateway import ssh_config
+from app.gateway import ssh_command, ssh_config
 from app.gateway.auth import verify_gateway_token
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.registry import GatewayWorkspaceRegistry
@@ -83,6 +83,23 @@ def test_user_ssh_config_lists_concrete_hosts_and_includes(
     )
     with pytest.raises(ValueError, match="不存在 Host"):
         resolve_user_ssh_host("missing", ssh_config_with_includes)
+
+
+def test_windows_ssh_uses_system_openssh_when_path_is_incomplete(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    system_ssh = tmp_path / "System32" / "OpenSSH" / "ssh.exe"
+    system_ssh.parent.mkdir(parents=True)
+    system_ssh.touch()
+    monkeypatch.setattr(ssh_command.sys, "platform", "win32")
+    monkeypatch.setenv("SystemRoot", str(tmp_path))
+    which = Mock(return_value=None)
+    monkeypatch.setattr(ssh_command.shutil, "which", which)
+
+    assert ssh_command.ssh_executable() == str(system_ssh)
+    user_ssh = tmp_path / "user" / "ssh.exe"
+    which.return_value = str(user_ssh)
+    assert ssh_command.ssh_executable() == str(user_ssh)
 
 
 @pytest.fixture

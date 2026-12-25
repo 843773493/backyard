@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.registry import GatewayWorkspaceRegistry
 from app.gateway.ssh_config import (
-    UserSshHost,
     list_user_ssh_hosts,
     resolve_user_ssh_host,
 )
@@ -23,18 +22,20 @@ class ResolvedSshConnection:
     remote_pair_command: str | None = None
 
 
-def _configured_pairing_command(host: UserSshHost, configured_connections: tuple[ConfiguredRemoteGateway, ...], remote_gateway_port: int) -> str | None:
+def _configured_pairing_command(
+    resolved: ResolvedSshConnection, configured_connections: tuple[ConfiguredRemoteGateway, ...],
+) -> str | None:
     """只使用调用方已取得的 active 配置，不在解析连接时重新加载配置图。"""
     for configured in configured_connections:
-        if configured.remote_gateway_port != remote_gateway_port:
+        if configured.remote_gateway_port != resolved.remote_gateway_port or not configured.remote_pair_command:
             continue
-        if configured.ssh_config_host == host.alias:
+        if resolved.ssh_config_host is not None and configured.ssh_config_host == resolved.ssh_config_host:
             return configured.remote_pair_command
         if (
             configured.ssh_config_host is None
-            and configured.host == host.hostname
-            and configured.port == host.port
-            and configured.username == host.username
+            and configured.host == resolved.host
+            and configured.port == resolved.port
+            and configured.username == resolved.username
         ):
             return configured.remote_pair_command
     return None
@@ -76,21 +77,21 @@ def resolve_ssh_connection_request(
             private_key_path=connection.private_key_path,
             ssh_config_host=connection.ssh_config_host,
             remote_gateway_port=payload.remote_gateway_port,
-            remote_pair_command=connection.remote_pair_command,
+            remote_pair_command=(connection.remote_pair_command
+                                 if connection.remote_gateway_port == payload.remote_gateway_port else None),
         )
     if payload.ssh_config_host:
         host = resolve_user_ssh_host(payload.ssh_config_host)
-        return ResolvedSshConnection(
+        resolved = ResolvedSshConnection(
             host=host.hostname,
             port=host.port,
             username=host.username,
             private_key_path=None,
             ssh_config_host=host.alias,
             remote_gateway_port=payload.remote_gateway_port,
-            remote_pair_command=_configured_pairing_command(host, configured_connections, payload.remote_gateway_port),
         )
-    if payload.host and payload.username and payload.private_key_path:
-        return ResolvedSshConnection(
+    elif payload.host and payload.username and payload.private_key_path:
+        resolved = ResolvedSshConnection(
             host=payload.host,
             port=payload.port,
             username=payload.username,
@@ -98,4 +99,6 @@ def resolve_ssh_connection_request(
             ssh_config_host=None,
             remote_gateway_port=payload.remote_gateway_port,
         )
-    raise RuntimeError("AddRemoteGatewayRequest 连接来源未通过校验")
+    else:
+        raise RuntimeError("AddRemoteGatewayRequest 连接来源未通过校验")
+    return replace(resolved, remote_pair_command=_configured_pairing_command(resolved, configured_connections))

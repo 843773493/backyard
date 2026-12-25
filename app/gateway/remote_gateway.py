@@ -536,16 +536,21 @@ async def update_remote_gateway_connection(
         if payload.connection.connection_id:
             raise ValueError("编辑连接必须选择 SSH 别名或填写 SSH 参数")
         resolved = await run_sync_shielded(resolve_ssh_connection_request, payload.connection, registry, config.workspaces)
+        pairing_command = resolved.remote_pair_command
+        if pairing_command is None and (
+            resolved.host, resolved.port, resolved.username, resolved.ssh_config_host, resolved.remote_gateway_port,
+        ) == (current.host, current.port, current.username, current.ssh_config_host, current.remote_gateway_port):
+            pairing_command = current.remote_pair_command
         if not current.enabled:
             registry.update_remote_gateway_metadata(replace(current, name=payload.name, host=resolved.host, port=resolved.port,
                 username=resolved.username, private_key_path=resolved.private_key_path, ssh_config_host=resolved.ssh_config_host,
                 remote_gateway_port=resolved.remote_gateway_port,
-                remote_pair_command=resolved.remote_pair_command or current.remote_pair_command), payload.expected_revision)
+                remote_pair_command=pairing_command), payload.expected_revision)
             return
         await register_remote_gateway(registry=registry, log_dir=log_dir, name=payload.name,
             host=resolved.host, port=resolved.port, username=resolved.username, private_key_path=resolved.private_key_path,
             ssh_config_host=resolved.ssh_config_host, remote_gateway_port=resolved.remote_gateway_port, connection_id=current.connection_id,
-            remote_pair_command=resolved.remote_pair_command or current.remote_pair_command, expected_revision=payload.expected_revision,
+            remote_pair_command=pairing_command, expected_revision=payload.expected_revision,
             health_request_timeout_seconds=config.gateway_process_health_request_timeout_seconds,
             health_poll_interval_seconds=config.gateway_process_health_poll_interval_seconds)
 

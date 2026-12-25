@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import errno
 import os
+import shutil
 import subprocess
+import sys
 import time
 from io import BytesIO, TextIOWrapper
 from pathlib import Path
@@ -9,6 +12,18 @@ from pathlib import Path
 from backyard_process_runtime import process_supervisor_path, spawn_owned_process
 
 from app.core.env import get_project_root
+
+
+def ssh_executable() -> str:
+    if sys.platform != "win32":
+        return "ssh"
+    if executable := shutil.which("ssh.exe"):
+        return str(Path(executable).absolute())
+    if system_root := os.environ.get("SystemRoot"):
+        executable = Path(system_root) / "System32" / "OpenSSH" / "ssh.exe"
+        if executable.is_file():
+            return str(executable)
+    raise FileNotFoundError(errno.ENOENT, "找不到 Windows OpenSSH 客户端", "ssh.exe")
 
 
 def capture_ssh_command(
@@ -51,7 +66,7 @@ def build_ssh_command(
     extra_arguments: list[str] | None = None,
     remote_command: str | None = None,
 ) -> list[str]:
-    command = ["ssh"]
+    command = [ssh_executable()]
     if extra_arguments:
         command.extend(extra_arguments)
     if ssh_config_host:

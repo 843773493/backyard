@@ -101,7 +101,7 @@ command = shlex.split(sys.argv[1])
 if command == ["echo", "%OS%", "$env:OS"]:
     print("%OS% :OS")
     sys.exit(0)
-if command[:2] != ["sh", "-c"] or command[4:5] != ["--gateway-port"]:
+if command[:2] != ["sh", "-c"] or command[4:6] != ["--owner-runtime=delegate", "--gateway-port"]:
     raise ValueError("非预期的配对命令")
 sys.argv[1:] = command[4:]
 runpy.run_module("app.gateway.federation_pairing", run_name="__main__", alter_sys=True)

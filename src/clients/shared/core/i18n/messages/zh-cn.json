@@ -5605,7 +5605,7 @@
   "appearance.backgroundBlur": "背景模糊",
   "appearance.backgroundBlurDescription": "模糊整张壁纸。设为 0 可保留清晰背景。",
   "appearance.readingBlur": "会话阅读毛玻璃",
-  "appearance.readingBlurDescription": "为会话编辑器增加局部模糊和阅读底色。设为 0 可关闭。",
+  "appearance.readingBlurDescription": "模糊会话编辑器背后的壁纸。设为 0 可关闭。",
   "appearance.readingBlurPreview": "会话正文预览",
   "appearance.currentPluginTheme": "当前主题",
   "appearance.pluginThemeNotSelected": "未选用主题",

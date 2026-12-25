@@ -89,8 +89,8 @@ Gateway-to-Gateway 调用 MUST（必须）使用与浏览器本地认证分离�
 
 #### Scenario: 自动找到远端发行 CLI
 - **WHEN** 远端连接未配置 `remote_pair_command`
-- **THEN** 通过远端 SSH 环境选择查找方式，在 POSIX 目标的 PATH 和 `$HOME/.local/bin` 中查找 `bkyd` 或 `bkyd-insiders`，在 Windows 目标的 PATH 和当前用户安装登记中查找发行 CLI
-- **AND** 使用选定 CLI 签发一次；查找不到时报告如何配置，签发失败时返回原错误
+- **THEN** 通过远端 SSH 环境选择查找方式，在 POSIX 目标的 PATH 和 `$HOME/.local/bin` 中查找 `bkyd` 或 `bkyd-insiders`，在 Windows 目标的 PATH 和当前用户安装登记中查找支持按目标运行时签发的发行 CLI
+- **AND** CLI 只负责引导，由端口所对应的 Gateway 运行时签发一次。旧 CLI 不得写入另一运行时的凭据库；找不到可用引导入口或签发失败时明确报告
 
 #### Scenario: 配置源码或便携实例的配对命令
 - **WHEN** 连接配置了 `remote_pair_command`
@@ -99,6 +99,11 @@ Gateway-to-Gateway 调用 MUST（必须）使用与浏览器本地认证分离�
 #### Scenario: 重连端口指向其他实例
 - **WHEN** 已配对连接请求重新签发凭据，但该端口的 Gateway 身份发生变化
 - **THEN** 拒绝签发并报告身份冲突
+
+#### Scenario: 已配对连接验证工作区管理授权
+- **WHEN** 对已有连接执行只读连接测试
+- **THEN** 目标 Gateway 基于当前凭据和策略报告是否允许工作区管理，与 SSH 可达和已有工作区的读取结果区分
+- **AND** 目标未报告管理授权时显示未验证，管理请求被拒时保留目标返回的公开授权原因及请求身份
 
 #### Scenario: 联邦凭据无效
 - **WHEN** 远程请求携带无效或已过期的联邦凭据

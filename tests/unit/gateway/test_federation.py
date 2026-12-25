@@ -6,6 +6,7 @@ import json
 import os
 import shlex
 import subprocess
+import sys
 import threading
 from dataclasses import dataclass, replace
 from datetime import timedelta
@@ -22,6 +23,7 @@ from starlette.requests import Request
 import app.gateway.remote_gateway as remote_gateway_module
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.trace_middleware import TraceMiddleware
+from app.gateway import federation_pairing
 from app.gateway.config import ConfiguredRemoteGateway
 from app.gateway.control.gateway_state import GatewayStateStore
 from app.gateway.credentials import FederationCredentialStore, load_or_create_gateway_id
@@ -222,12 +224,17 @@ def test_pairing_resolves_installed_posix_cli_and_runs_it_once(
             "expires_at": "2026-08-05T00:00:00+00:00",
         })
         cli.write_text(
-            '#!/bin/sh\nprintf \'%s\\n\' "$@" >> "$HOME/args"\n'
+            '#!/bin/sh\nif [ "$3" = "--help" ]; then printf "%s\\n" --owner-runtime; exit 0; fi\n'
+            'printf \'%s\\n\' "$@" >> "$HOME/args"\n'
             f"printf '%s\\n' {shlex.quote(payload)}\n"
             f"printf '%s\\n' {shlex.quote(error or '')} >&2\nexit {exit_code}\n",
             encoding="utf-8",
         )
         cli.chmod(0o700)
+        if cli.name == "bkyd-insiders":
+            older_cli = bin_dir / "bkyd"
+            older_cli.write_text('#!/bin/sh\n[ "$3" = "--help" ] && exit 0\n: > "$HOME/legacy-signed"\n', encoding="utf-8")
+            older_cli.chmod(0o700)
     commands: list[str] = []
 
     def run(command: list[str], *, timeout: float, **_: object) -> subprocess.CompletedProcess[str]:
@@ -259,11 +266,35 @@ def test_pairing_resolves_installed_posix_cli_and_runs_it_once(
     else:
         assert obtain_pairing_credential_over_ssh(**params).peer_gateway_id == "remote_gateway"
     assert len(commands) == 2
+    assert not (home / "legacy-signed").exists()
     if install_path:
         assert (home / "args").read_text(encoding="utf-8").splitlines() == [
-            "gateway", "issue-federation-token", "--gateway-port", "8030",
+            "gateway", "issue-federation-token", "--owner-runtime=delegate", "--gateway-port", "8030",
             "--connection-id", "rgw_test:gateway_local", "--peer-gateway-id", "gateway_local", "--json",
         ]
+
+
+def test_pairing_delegates_to_target_runtime_before_touching_its_credentials(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    root = tmp_path / "target installation"
+    python = root / Path(sys.executable).name
+    target = federation_pairing.PairingTarget(root / "gateway", _REMOTE_GATEWAY_ID, python, root)
+    monkeypatch.setattr(federation_pairing, "_pairing_target", lambda port: target)
+    receipt = {"token": "target-issued"}
+
+    def run(command: list[str], *, cwd: Path, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert cwd == root
+        assert command[:7] == [str(python), "-E", "-B", "-m", "app.gateway.federation_pairing", "--owner-runtime=required", "--json"]
+        assert command[-2:] == ["--expected-gateway-id", _REMOTE_GATEWAY_ID]
+        return subprocess.CompletedProcess(command, 0, json.dumps(receipt))
+
+    monkeypatch.setattr(federation_pairing.subprocess, "run", run)
+    args = {"gateway_port": 8114, "connection_id": "target", "peer_gateway_id": _OTHER_GATEWAY_ID}
+    assert federation_pairing.issue_federation_token(**args) == receipt
+    assert not target.gateway_root.exists()
+    with pytest.raises(ValueError, match="运行时已变化"):
+        federation_pairing.issue_federation_token(**args, owner_runtime=True)
 
 
 def test_pairing_does_not_sign_when_ssh_probe_fails(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,7 +9,11 @@ from starlette.requests import HTTPConnection
 from app.core.gateway_credentials import get_gateway_local_token
 from app.core.path_utils import get_gateway_root
 from app.gateway.credentials import FederationCredentialStore
-from app.gateway.federation.policy import Capability, FederationPolicyStore
+from app.gateway.federation.policy import (
+    FEDERATION_DENIED_PREFIX,
+    Capability,
+    FederationPolicyStore,
+)
 from app.gateway.federation.ports import principal_ref_for_gateway
 
 LOCAL_TOKEN = "local-dev-token"
@@ -114,4 +118,4 @@ def require_federation_capability(
     request: HTTPConnection, auth: GatewayAuthContext, capability: Capability,
 ) -> None:
     if not federation_capability_allowed(request, auth, capability):
-        raise HTTPException(status_code=403, detail=f"目标 Gateway 未授权 {capability}")
+        raise HTTPException(status_code=403, detail=f"{FEDERATION_DENIED_PREFIX}{capability}")

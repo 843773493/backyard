@@ -16,7 +16,11 @@ from fastapi import (
 from starlette.requests import HTTPConnection
 
 from app.core.exceptions import ForbiddenError
-from app.core.failures import failure_detail, mark_public_failure
+from app.core.failures import (
+    failure_detail,
+    mark_public_failure,
+    public_failure_message,
+)
 from app.core.filesystem import logical_drive_roots
 from app.core.path_utils import (
     get_gateway_root,
@@ -162,6 +166,8 @@ def _directory_entry_sort_key(entry: os.DirEntry[str]) -> tuple[str, str]:
 
 def directory_failure_detail(error: Exception, *, stage: str = "directory_browse") -> str:
     # 浏览器错误只接收公开原因；实际失败路径留在 Gateway 诊断中。
+    if public_failure_message(error) is not None:
+        return failure_detail(error, stage=stage, label="目录浏览失败")
     if isinstance(error, PermissionError):
         message = "目标设备拒绝访问目录"
     elif isinstance(error, FileNotFoundError):

@@ -5605,7 +5605,7 @@
   "appearance.backgroundBlur": "Wallpaper Blur",
   "appearance.backgroundBlurDescription": "Blur the entire wallpaper. Set to 0 to keep it sharp.",
   "appearance.readingBlur": "Conversation Frosted Glass",
-  "appearance.readingBlurDescription": "Add local blur and a reading tint to conversation editors. Set to 0 to turn it off.",
+  "appearance.readingBlurDescription": "Blur the wallpaper behind conversation editors. Set to 0 to turn it off.",
   "appearance.readingBlurPreview": "Conversation text preview",
   "appearance.currentPluginTheme": "Current Theme",
   "appearance.pluginThemeNotSelected": "Theme Not Selected",

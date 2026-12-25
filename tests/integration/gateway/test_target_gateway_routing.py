@@ -9,6 +9,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from typing import cast
 
 import commentjson
@@ -81,11 +82,23 @@ def test_real_gateways_keep_same_uuid_owners_and_target_carrier_distinct(
             storage_path=network.gateway_homes[0] / "state/gateway/credentials/federation.json",
         ).get(first_connection)
         assert not outbound.issued_via_ssh_pairing
-        directory_request_id = "req_target_workspace_picker"
-        directories = request(
-            local, "GET", f"/api/gateway/local-directories?gateway_connection_id={first_connection}"
-            "&filesystem_root=true&show_hidden=false&workspace_add=true", directory_request_id,
+        directory_path = (
+            f"/api/gateway/local-directories?gateway_connection_id={first_connection}"
+            "&filesystem_root=true&show_hidden=false&workspace_add=true"
         )
+        # 重现同一有效联邦凭据可用于发现，但缺少 SSH 签发来源时无法浏览目录。
+        remote_credentials.put(replace(inbound, issued_via_ssh_pairing=False))
+        denied = request(local, "GET", directory_path, "req_target_workspace_picker_denied")
+        assert denied.status_code == 403, denied.text
+        assert denied.json()["detail"].endswith("目标 Gateway 未授权 managed_workspace_admin")
+        reconnected = request(
+            local, "POST", f"/api/gateway/remote-gateways/{first_connection}/reconnect", "req_target_reconnect",
+        )
+        assert reconnected.status_code == 200, reconnected.text
+        repaired = remote_credentials.get(inbound.connection_id)
+        assert repaired.issued_via_ssh_pairing and repaired.token != inbound.token
+        directory_request_id = "req_target_workspace_picker"
+        directories = request(local, "GET", directory_path, directory_request_id)
         assert directories.status_code == 200, directories.text
         assert directories.json()["data"]["display_path"]
         target_browse, = read_http_observations(network.observation_paths["gateway-b"], directory_request_id)

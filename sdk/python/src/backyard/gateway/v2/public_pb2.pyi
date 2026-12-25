@@ -179,7 +179,7 @@ class DevelopmentRuntimeRestartDTO(_message.Message):
     def __init__(self, status: _Optional[str] = ..., previous_process_id: _Optional[int] = ..., helper_process_id: _Optional[int] = ..., delay_ms: _Optional[int] = ...) -> None: ...
 
 class FederationProtocolManifestDTO(_message.Message):
-    __slots__ = ("protocol_version", "gateway_id", "federation_depth", "capabilities", "config_event_cursor", "config_reload_state", "config_reload_restart_required", "config_reload_candidate_ref")
+    __slots__ = ("protocol_version", "gateway_id", "federation_depth", "capabilities", "config_event_cursor", "config_reload_state", "config_reload_restart_required", "config_reload_candidate_ref", "managed_workspace_admin_allowed")
     PROTOCOL_VERSION_FIELD_NUMBER: _ClassVar[int]
     GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
     FEDERATION_DEPTH_FIELD_NUMBER: _ClassVar[int]
@@ -188,6 +188,7 @@ class FederationProtocolManifestDTO(_message.Message):
     CONFIG_RELOAD_STATE_FIELD_NUMBER: _ClassVar[int]
     CONFIG_RELOAD_RESTART_REQUIRED_FIELD_NUMBER: _ClassVar[int]
     CONFIG_RELOAD_CANDIDATE_REF_FIELD_NUMBER: _ClassVar[int]
+    MANAGED_WORKSPACE_ADMIN_ALLOWED_FIELD_NUMBER: _ClassVar[int]
     protocol_version: int
     gateway_id: str
     federation_depth: int
@@ -196,7 +197,8 @@ class FederationProtocolManifestDTO(_message.Message):
     config_reload_state: str
     config_reload_restart_required: bool
     config_reload_candidate_ref: str
-    def __init__(self, protocol_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., federation_depth: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ..., config_event_cursor: _Optional[int] = ..., config_reload_state: _Optional[str] = ..., config_reload_restart_required: _Optional[bool] = ..., config_reload_candidate_ref: _Optional[str] = ...) -> None: ...
+    managed_workspace_admin_allowed: bool
+    def __init__(self, protocol_version: _Optional[int] = ..., gateway_id: _Optional[str] = ..., federation_depth: _Optional[int] = ..., capabilities: _Optional[_Iterable[str]] = ..., config_event_cursor: _Optional[int] = ..., config_reload_state: _Optional[str] = ..., config_reload_restart_required: _Optional[bool] = ..., config_reload_candidate_ref: _Optional[str] = ..., managed_workspace_admin_allowed: _Optional[bool] = ...) -> None: ...
 
 class FederationWorkspaceDTO(_message.Message):
     __slots__ = ("workspace_id", "name", "managed", "connection_kind", "services", "backend_generation", "affected_workspace_ids", "backend_id")

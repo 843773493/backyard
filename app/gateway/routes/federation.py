@@ -20,6 +20,7 @@ from app.core.failures import failure_detail, public_failure_message
 from app.core.shielded_cleanup import run_sync_shielded
 from app.gateway.auth import (
     GatewayAuthContext,
+    federation_capability_allowed,
     require_federation_capability,
     verify_federation_token,
 )
@@ -75,7 +76,7 @@ def require_managed_workspace_admin(
 )
 async def federation_manifest(
     request: Request,
-    _: object = Depends(verify_federation_token),
+    auth: Annotated[GatewayAuthContext, Depends(verify_federation_token)],
     request_id: str = Depends(get_request_id),
 ):
     gateway_state = getattr(request.app.state, "gateway_state", None)
@@ -87,6 +88,7 @@ async def federation_manifest(
         data=FederationProtocolManifestDTO(
             protocol_version=FEDERATION_PROTOCOL_VERSION,
             gateway_id=load_or_create_gateway_id(_gateway_root() / "identity.json"),
+            managed_workspace_admin_allowed=federation_capability_allowed(request, auth, "managed_workspace_admin"),
             capabilities=[
                 "workspace_discovery",
                 "workspace_proxy",

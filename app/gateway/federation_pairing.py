@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
+import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
@@ -20,7 +23,15 @@ def _listens_on_gateway_port(process: psutil.Process, port: int) -> bool:
     )
 
 
-def _pairing_target(port: int) -> tuple[Path, str]:
+@dataclass(frozen=True, slots=True)
+class PairingTarget:
+    gateway_root: Path
+    gateway_id: str
+    python: Path
+    application_root: Path
+
+
+def _pairing_target(port: int) -> PairingTarget:
     # 健康回执只指出进程。签发位置取同一系统用户有权读取的实际进程环境。
     with httpx.Client(trust_env=False, timeout=5) as client:
         response = client.get(f"http://127.0.0.1:{port}/api/gateway/health")
@@ -56,7 +67,11 @@ def _pairing_target(port: int) -> tuple[Path, str]:
         gateway_root = Path(process.cwd()) / gateway_root
     if load_or_create_gateway_id(gateway_root / "identity.json", read_only=True) != gateway_id:
         raise ValueError(f"端口 {port} 的 Gateway 回执与本机进程身份不一致")
-    return gateway_root, gateway_id
+    python = Path(environment.get("BACKYARD_PYTHON_BIN") or process.cmdline()[0])
+    if not python.is_absolute():
+        python = Path(process.exe())
+    application_root = Path(environment.get("BACKYARD_PROJECT_ROOT") or process.cwd()).resolve()
+    return PairingTarget(gateway_root, gateway_id, python, application_root)
 
 
 def issue_federation_token(
@@ -65,18 +80,33 @@ def issue_federation_token(
     connection_id: str,
     peer_gateway_id: str,
     expected_gateway_id: str | None = None,
+    owner_runtime: bool = False,
 ) -> dict[str, str]:
     if not 1 <= gateway_port <= 65535:
         raise ValueError("Gateway 配对端口必须在 1 到 65535 之间")
-    gateway_root, gateway_id = _pairing_target(gateway_port)
+    target = _pairing_target(gateway_port)
+    gateway_id = target.gateway_id
     if gateway_id == peer_gateway_id:
         raise ValueError(f"端口 {gateway_port} 指向发起配对的 Gateway 自身")
     if expected_gateway_id is not None and gateway_id != expected_gateway_id:
         raise ValueError(
             f"端口 {gateway_port} 的 Gateway 身份已变更：预期 {expected_gateway_id}，实际 {gateway_id}"
         )
+    if target.python != Path(sys.executable) or target.application_root != Path.cwd().resolve():
+        if owner_runtime:
+            raise ValueError(f"端口 {gateway_port} 的 Gateway 运行时已变化，请重新配对")
+        # 引导 CLI 可能属于其它发行版。只允许目标进程所用的代码实际签发。
+        result = subprocess.run(
+            [str(target.python), "-E", "-B", "-m", "app.gateway.federation_pairing",
+             "--owner-runtime=required", "--json", "--gateway-port", str(gateway_port),
+             "--connection-id", connection_id, "--peer-gateway-id", peer_gateway_id,
+             "--expected-gateway-id", gateway_id],
+            cwd=target.application_root, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, encoding="utf-8", check=True, timeout=20,
+        )
+        return json.loads(result.stdout)
     credential = FederationCredentialStore(
-        storage_path=gateway_root / "credentials" / "federation.json"
+        storage_path=target.gateway_root / "credentials" / "federation.json"
     ).issue(
         connection_id=connection_id,
         peer_gateway_id=peer_gateway_id,
@@ -97,6 +127,8 @@ def main() -> None:
     parser.add_argument("--connection-id", required=True)
     parser.add_argument("--peer-gateway-id", required=True)
     parser.add_argument("--expected-gateway-id")
+    parser.add_argument("--owner-runtime", choices=("delegate", "required"), default="delegate",
+                        help="由端口所属运行时签发；required 禁止再次转交")
     parser.add_argument("--json", action="store_true")
     arguments = parser.parse_args()
     try:
@@ -105,8 +137,9 @@ def main() -> None:
             connection_id=arguments.connection_id,
             peer_gateway_id=arguments.peer_gateway_id,
             expected_gateway_id=arguments.expected_gateway_id,
+            owner_runtime=arguments.owner_runtime == "required",
         )
-    except (TypeError, ValueError, httpx.HTTPError, psutil.Error) as error:
+    except (OSError, TypeError, ValueError, subprocess.SubprocessError, httpx.HTTPError, psutil.Error) as error:
         parser.exit(1, f"Gateway 配对失败（端口 {arguments.gateway_port}）：{error}\n")
     print(json.dumps(result))
 

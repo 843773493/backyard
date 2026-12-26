@@ -823,3 +823,96 @@ async def test_pending_restart_source_rechecks_current_defaults_before_effect(
         assert response.headers["X-Request-ID"] == response.json()["request_id"] == "provider-edit"
     assert case.service.get_snapshot() is snapshot
     assert store.get_pending_config_candidate(config_domain="workspace", idempotency_key=request["idempotency_key"]) == pending
+
+
+async def test_definition_sync_uses_exact_source_and_keeps_credentials_at_destination(
+    provider_case: ProviderCase,
+) -> None:
+    case = provider_case
+    workspace_url = "/api/v1/config/sources/workspace_root_mutable_override"
+    shared = await case.document()
+    existing = parse_source_text(shared["jsonc"])
+    source_options = deepcopy(existing["profiles"]["primary"]["settings"]["model_options"])
+    source_options["api_key"] = "${SYNC_SOURCE_CREDENTIAL}"
+    source_options["request_options"] = {
+        "default_headers": {"X-Test-Header": "only-at-source"},
+        "parameters": {"temperature": 0.2, "extra_body": {"credential": "private-extension"}},
+    }
+    options = {"extends": "context:workspace", "settings": {"model_options": source_options}}
+    source = {"config_version": 7, "extends": "user:workspace_local", "profiles": {
+        "source-primary": options,
+        "source-new": options,
+        "source-oauth": {"extends": "context:workspace", "settings": {"model_options": {
+            "endpoint": "https://chatgpt.com/backend-api/codex", "custom_llm_provider": "chatgpt",
+            "api_mode": {"protocol": "responses"},
+            "auth": {"type": "oauth", "method": "chatgpt", "codex_home": "~/.private-source-codex"},
+        }}},
+    }, "settings": {"workspace": {"llm": {
+        "providers": {
+            "edit-primary": {"name": "来源连接", "config_ref": "#/profiles/source-primary", "models": {
+                "main": {"model": "synced-model", "config_ref": "context:provider/edit-primary"},
+                "extra": {"model": "extra-model", "config_ref": "context:provider/edit-primary"},
+            }},
+            "sync-new": {"name": "新连接", "config_ref": "#/profiles/source-new", "models": {
+                "main": {"model": "synced-new", "config_ref": "context:provider/sync-new"},
+            }},
+            "source-chatgpt": {"name": "Codex", "config_ref": "#/profiles/source-oauth", "models": {}},
+        },
+        "model_plans": {"sync-plan": {"name": "同步方案", "primary": {"provider_id": "sync-new", "model_id": "main"},
+                                      "fallbacks": [FALLBACK]}},
+    }, "agents": {"sync-agent": {"name": "同步 Agent", "model_plan_id": "sync-plan",
+        "instructions": {"system_prompt": "同步配置验收"},
+        "derived_tasks": {"composer_predictions": {"enabled": True, "model_plan_id": "sync-plan"}}}},
+    }}}
+    await case.save(source, "definition-sync-setup", url=workspace_url)
+    source_path = case.workspace / ".bkyd/workspace.jsonc"
+    original_source = source_path.read_bytes()
+
+    async def exported(kind: str, *ids: str, url: str = workspace_url) -> dict:
+        response = await case.client.get(url + "/definition-sync", params=[("kind", kind), *(("item", key) for key in ids)])
+        assert response.status_code == 200, response.text
+        assert response.headers["X-Request-ID"] == response.json()["request_id"] == "provider-edit"
+        for secret in ("SYNC_SOURCE_CREDENTIAL", "only-at-source", "private-extension", "secret:sec_", "#/profiles/",
+                       "private-source-codex", '"auth"', '"api_key"'):
+            assert secret not in response.text
+        return response.json()["data"]
+
+    async def preview(kind: str, ids: tuple[str, ...], status: int, *, write: bool = False) -> dict:
+        target = await case.document()
+        intent = _request(target, parse_source_text(target["jsonc"]), "definition-sync-" + kind)
+        before = case.source.read_bytes()
+        response = await case.client.post(URL + "/definition-sync", json={"intent": intent, "kind": kind,
+            "definitions": (await exported(kind, *ids))["definitions"]})
+        assert response.status_code == status, response.text
+        assert case.source.read_bytes() == before
+        if status != 200:
+            return response.json()
+        data = response.json()["data"]
+        if write:
+            saved = await case.client.put(URL, json={**intent, "jsonc": data["jsonc"]})
+            assert saved.status_code == 200 and saved.json()["data"]["edit"]["source_saved"], saved.text
+        return data
+
+    assert "sync-new" not in (await exported("providers", url=URL))["labels"]
+    assert "sync-new/main" in (await exported("providers"))["labels"]
+    assert (await exported("providers", "source-chatgpt", "edit-unused"))["definitions"]["source-chatgpt"]["options"][
+        "custom_llm_provider"] == "chatgpt"
+    assert "sync-plan" in str(await preview("agents", ("sync-agent",), 422))
+    assert "sync-new/main" in str(await preview("model_plans", ("sync-plan",), 422))
+    providers = await preview("providers", ("edit-primary/main", "sync-new"), 200, write=True)
+    assert providers["updates"] == ["edit-primary/main"]
+    assert set(providers["additions"]) == {"sync-new", "sync-new/main"}
+    assert set(providers["credentials_missing"]) == {"sync-new", "sync-new/main"}
+    assert "edit-primary/extra" not in providers["jsonc"]
+    assert "SYNC_SOURCE_CREDENTIAL" not in providers["jsonc"]
+    await preview("model_plans", ("sync-plan",), 200, write=True)
+    await preview("agents", ("sync-agent",), 200, write=True)
+    assert source_path.read_bytes() == original_source
+    saved = parse_source_text(case.source.read_text())
+    assert saved["profiles"]["primary"]["settings"]["model_options"]["api_key"] == "secret:sec_" + "1" * 32
+    shared_providers = saved["settings"]["workspace"]["llm"]["providers"]
+    assert "extra" not in shared_providers["edit-primary"]["models"]
+    assert "edit-unused" in shared_providers
+    model_ref = shared_providers["edit-primary"]["models"]["main"]["config_ref"]
+    assert saved["profiles"][model_ref.removeprefix("#/profiles/")]["extends"] == "context:provider/edit-primary"
+    assert saved["settings"]["workspace"]["agents"]["sync-agent"]["derived_tasks"]["composer_predictions"]["enabled"]

@@ -33,11 +33,13 @@ def ownership_scene(
     monkeypatch.setenv("LITELLM_LOCAL_MODEL_COST_MAP", "true")
     shared = context.runtime_root_for_node("shared-source") / "shared-parent.jsonc"
     shared.parent.mkdir(parents=True, exist_ok=True)
-    shared.write_text(json.dumps({"config_version": 7, "extends": "user:workspace_local", "settings": {"workspace": {
-        "agents": {"shared-review": {"name": "共享审查 Agent", "model_plan_id": "default", "instructions": {"system_prompt": "审查。"}}},
-    }}}) + "\n", encoding="utf-8")
     source = Path(integration_workspace_config_path)
     document = commentjson.loads(source.read_text(encoding="utf-8"))
+    shared.write_text(json.dumps({"config_version": 7, "extends": "user:workspace_local",
+        "profiles": document.get("profiles", {}), "settings": {"workspace": {
+        "llm": document["settings"]["workspace"]["llm"],
+        "agents": {"shared-review": {"name": "共享审查 Agent", "model_plan_id": "default", "instructions": {"system_prompt": "审查。"}}},
+    }}}) + "\n", encoding="utf-8")
     document["extends"] = str(shared)
     plans = document["settings"]["workspace"]["llm"]["model_plans"]
     plans["workspace-only"] = {**plans["default"], "name": "工作区专属方案"}
@@ -101,4 +103,5 @@ def test_settings_remote_owner_and_shared_source_stale_draft(
     assert result["remoteOwner"]["gateway_id"] == gateway_b
     assert result["remoteOwner"]["navigation_gateway_id"] == gateway_a
     assert result["conflict"]["status"] == 409 and result["conflict"]["draft_preserved"]
+    assert all(result["definitionSync"].values())
     assert shared.read_text(encoding="utf-8") == result["conflict"]["committed_jsonc"]

@@ -24,6 +24,7 @@ import { IFilesConfigurationService } from '../../../upstream/src/vs/workbench/s
 import { HttpRequestError } from '../../../../web/src/api/http.js';
 import type { GatewayRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
+import type { ConfigDefinitionSyncRequest } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { ConfigurationSourceOwner, sourceBaseline, sourceStatus, sourceFailure, type SourceDocument, type SourceBaseline } from './sourceOwner.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 
@@ -97,6 +98,11 @@ class ConfigurationSourceFiles extends Disposable implements IFileSystemProvider
     const edit = this.edit(resource);
     if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
     return edit.owner.prepareDefinitionCopy(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), providerId, modelId, name, signal);
+  }
+  previewDefinitionSync(resource: URI, jsonc: string, kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
+    const edit = this.edit(resource);
+    if (!edit.baseline) throw new Error(t('settings.editor.restoredBaselineMissing'));
+    return edit.owner.previewDefinitionSync(edit.owner.intent(edit.sourceKey, jsonc, edit.baseline), kind, definitions, signal);
   }
   async preflight(resource: URI, jsonc: string, signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     const edit = this.edit(resource);

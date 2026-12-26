@@ -285,6 +285,32 @@ class ConfigDefinitionCopyDTO(BaseModel):
     edits: list[ConfigDefinitionCopyEditDTO]
 
 
+ConfigDefinitionKind = Literal["providers", "model_plans", "agents"]
+
+
+class ConfigDefinitionSyncExportDTO(BaseModel):
+    gateway_id: str
+    workspace_id: str
+    source_key: str
+    labels: dict[str, str]
+    definitions: dict[str, object]
+
+
+class ConfigDefinitionSyncRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    intent: ConfigSourceEditRequest
+    kind: ConfigDefinitionKind
+    definitions: dict[str, dict[str, object]]
+
+
+class ConfigDefinitionSyncPreviewDTO(BaseModel):
+    jsonc: str
+    additions: list[str]
+    updates: list[str]
+    credentials_missing: list[str]
+
+
 class ConfigRestartCandidateDTO(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 

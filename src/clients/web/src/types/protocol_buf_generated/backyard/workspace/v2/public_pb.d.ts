@@ -1931,6 +1931,99 @@ export declare type ConfigDefinitionCopyDTO = Message<"backyard.workspace.v2.Con
 export declare const ConfigDefinitionCopyDTOSchema: GenMessage<ConfigDefinitionCopyDTO>;
 
 /**
+ * @generated from message backyard.workspace.v2.ConfigDefinitionSyncExportDTO
+ */
+export declare type ConfigDefinitionSyncExportDTO = Message<"backyard.workspace.v2.ConfigDefinitionSyncExportDTO"> & {
+  /**
+   * @generated from field: string gateway_id = 1;
+   */
+  gatewayId: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string source_key = 3;
+   */
+  sourceKey: string;
+
+  /**
+   * @generated from field: map<string, string> labels = 4;
+   */
+  labels: { [key: string]: string };
+
+  /**
+   * @generated from field: google.protobuf.Struct definitions = 5;
+   */
+  definitions?: JsonObject | undefined;
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ConfigDefinitionSyncExportDTO.
+ * Use `create(ConfigDefinitionSyncExportDTOSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionSyncExportDTOSchema: GenMessage<ConfigDefinitionSyncExportDTO>;
+
+/**
+ * @generated from message backyard.workspace.v2.ConfigDefinitionSyncRequest
+ */
+export declare type ConfigDefinitionSyncRequest = Message<"backyard.workspace.v2.ConfigDefinitionSyncRequest"> & {
+  /**
+   * @generated from field: backyard.workspace.v2.ConfigSourceEditRequest intent = 1;
+   */
+  intent?: ConfigSourceEditRequest | undefined;
+
+  /**
+   * @generated from field: string kind = 2;
+   */
+  kind: string;
+
+  /**
+   * @generated from field: map<string, google.protobuf.Struct> definitions = 3;
+   */
+  definitions: { [key: string]: JsonObject };
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ConfigDefinitionSyncRequest.
+ * Use `create(ConfigDefinitionSyncRequestSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionSyncRequestSchema: GenMessage<ConfigDefinitionSyncRequest>;
+
+/**
+ * @generated from message backyard.workspace.v2.ConfigDefinitionSyncPreviewDTO
+ */
+export declare type ConfigDefinitionSyncPreviewDTO = Message<"backyard.workspace.v2.ConfigDefinitionSyncPreviewDTO"> & {
+  /**
+   * @generated from field: string jsonc = 1;
+   */
+  jsonc: string;
+
+  /**
+   * @generated from field: repeated string additions = 2;
+   */
+  additions: string[];
+
+  /**
+   * @generated from field: repeated string updates = 3;
+   */
+  updates: string[];
+
+  /**
+   * @generated from field: repeated string credentials_missing = 4;
+   */
+  credentialsMissing: string[];
+};
+
+/**
+ * Describes the message backyard.workspace.v2.ConfigDefinitionSyncPreviewDTO.
+ * Use `create(ConfigDefinitionSyncPreviewDTOSchema)` to create a new message.
+ */
+export declare const ConfigDefinitionSyncPreviewDTOSchema: GenMessage<ConfigDefinitionSyncPreviewDTO>;
+
+/**
  * @generated from message backyard.workspace.v2.ConfigActiveOptionsInspectionDTO
  */
 export declare type ConfigActiveOptionsInspectionDTO = Message<"backyard.workspace.v2.ConfigActiveOptionsInspectionDTO"> & {

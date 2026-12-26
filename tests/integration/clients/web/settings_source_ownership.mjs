@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
-import { writeFile } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { selectManagementTargetOption } from '../../../support/workbench/service_plugin_controls.mjs';
@@ -60,10 +64,16 @@ try {
     await expect(text(page)).toBeVisible();
     await expect(tab(page)).toContainText(`${sourceKey}.jsonc`);
   };
+  const contrast = process.env.BACKYARD_SYNC_CONTRAST === '1';
+  const profile = contrast ? await mkdtemp(join(tmpdir(), 'settings-sync-')) : undefined;
   const preparePage = async (label, remote) => {
-    const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, permissions: ['clipboard-read', 'clipboard-write'] });
+    const options = { viewport: { width: 1500, height: 950 }, permissions: ['clipboard-read', 'clipboard-write'] };
+    const context = profile && !remote ? await chromium.launchPersistentContext(profile, {
+      ...options, executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH, headless: true,
+      args: ['--remote-debugging-port=0'],
+    }) : await browser.newContext(options);
     contexts.push(context);
-    const page = await context.newPage(); pages.push(page); page.setDefaultTimeout(20_000);
+    const page = context.pages()[0] ?? await context.newPage(); pages.push(page); page.setDefaultTimeout(20_000);
     page.on('pageerror', error => result.pageErrors.push({ page: label, message: error.message }));
     page.on('request', request => {
       const url = new URL(request.url());
@@ -107,7 +117,12 @@ try {
   await command(pageB, 'backyard.workspace.activate', ownerB);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayB);
   await openSource(pageB, 'workspace_root_mutable_override');
-  const remoteDraft = remoteBefore.jsonc + '\n// 远端 B 草稿切换导航后保存\n';
+  const remoteFixture = JSON.parse(remoteBefore.jsonc);
+  remoteFixture.settings.workspace.agents ??= {};
+  remoteFixture.settings.workspace.agents['remote-sync-agent'] = {
+    name: '远端同步 Agent', model_plan_id: 'default', instructions: { system_prompt: '远端同步验收' },
+  };
+  const remoteDraft = JSON.stringify(remoteFixture, null, 2) + '\n// 远端 B 草稿切换导航后保存\n';
   await replace(pageB, remoteDraft);
   await command(pageB, 'backyard.workspace.activate', ownerA);
   await expect.poll(async () => (await api(pageB, '/api/gateway/workspaces', ownerA)).active_workspace.gateway_id).toBe(input.gatewayA);
@@ -214,6 +229,65 @@ try {
   await expect(sourcePlan).toHaveText(/同源未保存方案/);
   assert.equal((await api(pageA, sharedPath, ownerA)).jsonc, draftA);
   result.agentPlans = { remoteAgentAndPlanDefaultsCleared: true, sharedDraftVisible: true, workspaceOnlyExcluded: true };
+  result.phase = 'remote-definition-sync';
+  await command(pageA, 'backyard.settings.agents', agentLocation('workspace_root_mutable_override', ownerA));
+  const quick = pageA.locator('.quick-input-widget');
+  const choose = async (title, value) => {
+    await expect(quick.locator('.quick-input-title')).toHaveText(title);
+    await quick.locator('.monaco-list-row').filter({ hasText: value }).click();
+  };
+  const openSync = async () => {
+    await command(pageA, 'notifications.hideToasts');
+    await form(pageA).getByRole('button', { name: '更多操作...', exact: true }).click();
+    await pageA.locator('.monaco-menu-container:visible').getByText('从其他位置同步…', { exact: true }).click();
+    await choose('选择配置来源服务器', input.remoteName);
+    await choose('选择来源工作区', input.workspaceId);
+    await choose('选择来源范围', 'workspace_root_mutable_override');
+    await expect(quick.locator('.quick-input-title')).toHaveText('选择要同步的配置');
+    await quick.locator('.monaco-list-row').filter({ hasText: '远端同步 Agent' }).locator('label').click();
+    await quick.locator('.quick-input-action:visible .monaco-button').click();
+    await expect(modal(pageA)).toContainText('新增 远端同步 Agent (remote-sync-agent)');
+    await expect(modal(pageA)).toContainText('API 密钥、环境变量凭据引用、OAuth 登录');
+  };
+  const beforeSync = result.requests.length;
+  const themeContrast = async (theme, cssClass) => {
+    if (!profile) return;
+    const selecting = command(pageA, 'workbench.action.selectTheme');
+    await quick.locator('input').first().fill(theme);
+    await quick.locator('.monaco-list-row').filter({ hasText: theme }).first().click();
+    await selecting;
+    await expect(pageA.locator('.monaco-workbench').first()).toHaveClass(new RegExp(`(?:^| )${cssClass}(?: |$)`));
+  };
+  const measure = async cssClass => {
+    if (!profile) return;
+    const [port] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n');
+    const { stdout, stderr } = await promisify(execFile)('bun', ['run', 'check:theme-contrast', '--', pageA.url(),
+      '--cdp', `http://127.0.0.1:${port}`, '--selector', '.monaco-dialog-box'], { timeout: 25_000 });
+    await writeFile(join(input.artifacts, `configuration-sync-contrast-${cssClass}.log`), stdout + stderr);
+    expect(stdout + stderr).not.toContain('[低对比度]');
+  };
+  await themeContrast('Dark Modern', 'vs-dark');
+  await openSync();
+  await pageA.screenshot({ path: `${input.artifacts}/configuration-sync-preview.png` });
+  await measure('vs-dark');
+  await pageA.keyboard.press('Escape');
+  await expect(modal(pageA)).toBeHidden();
+  assert.equal((await api(pageA, rootPath, ownerA)).jsonc, localBefore.jsonc);
+  await themeContrast('Light Modern', 'vs');
+  await openSync();
+  await measure('vs');
+  await modal(pageA).getByRole('button', { name: '加入草稿' }).click();
+  await expect(form(pageA).getByText('远端同步 Agent', { exact: true })).toBeVisible();
+  assert.equal((await api(pageA, rootPath, ownerA)).jsonc, localBefore.jsonc);
+  await form(pageA).getByRole('button', { name: '保存来源', exact: true }).click();
+  await expect.poll(async () => (await api(pageA, rootPath, ownerA)).jsonc).toContain('remote-sync-agent');
+  const syncRequests = result.requests.slice(beforeSync);
+  assert(syncRequests.some(item => item.method === 'GET' && item.path.endsWith('/definition-sync')
+    && item.headers.gateway_id === input.gatewayB && item.headers.connection_id === input.connectionId));
+  assert.equal(syncRequests.filter(item => item.method === 'PUT').length, 1);
+  assert.equal(syncRequests.find(item => item.method === 'PUT').headers.gateway_id, input.gatewayA);
+  assert.equal((await api(pageA, rootPath, ownerB)).jsonc, remoteDraft);
+  result.definitionSync = { cancelWithoutWrite: true, draftBeforeSave: true, sourceUnchanged: true };
   await Promise.all(receiptTasks);
   assert.deepEqual(result.responseErrors, []);
   result.phase = 'complete';

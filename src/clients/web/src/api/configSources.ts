@@ -4,7 +4,7 @@ import { gatewayWorkspaceKey, type GatewayRequestTarget } from "./workspaceIdent
 import { consumeRealtimeSubscription } from "./stream/realtime";
 import { validateConfigEventDTO, validateGatewayConfigEventDTO } from "../../../../shared/sseRuntimeValidators.js";
 import type { APIResponse, ConfigSourcesDTO } from "../types/backend";
-import type { ConfigDefinitionCopyDTO } from "../types/protocol_generated/backyard/workspace/v2/public.js";
+import type { ConfigDefinitionCopyDTO, ConfigDefinitionSyncExportDTO, ConfigDefinitionSyncPreviewDTO, ConfigDefinitionSyncRequest } from "../types/protocol_generated/backyard/workspace/v2/public.js";
 import type { ConfigReloadStatusDTO, ConfigSourceDocumentDTO, ConfigSourceEditRequest, ConfigSourcePreflightDTO, LlmDiscoverRequest, LlmTestRequest, LlmTestStartDTO, LlmTestDeltaDTO, LlmTestResultDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import { LlmProbeObservationDTO, LlmDiscoverResultDTO, LlmModelCatalogDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
 import type { LlmProvidersDTO } from "../types/protocol_generated/backyard/workspace/v2/public";
@@ -23,7 +23,8 @@ function assertProbeTarget(observation: LlmProbeObservationDTO | undefined, inpu
   }
 }
 
-function assertDocumentTarget(document: ConfigSourceDocumentDTO, target: GatewayWorkspaceRequestTarget, sourceKey: string,
+function assertDocumentTarget(document: Pick<ConfigSourceDocumentDTO, 'gateway_id' | 'workspace_id' | 'source_key' | 'edit'>,
+  target: GatewayWorkspaceRequestTarget, sourceKey: string,
   idempotencyKey?: string): void {
   if (document.gateway_id !== target.gateway_id || document.workspace_id !== target.workspace_id || document.source_key !== sourceKey
       || (idempotencyKey !== undefined && document.edit && document.edit.idempotency_key !== idempotencyKey)) {
@@ -212,6 +213,28 @@ export async function prepareConfigDefinitionCopy(target: GatewayWorkspaceReques
   return unwrapApiData(await requestJson<APIResponse<ConfigDefinitionCopyDTO>>(0,
     `/api/v1/config/sources/${encodeURIComponent(intent.source_key)}/definition-copy?${query}`, {
       method: "POST", headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(intent), cache: "no-store", signal,
+    }));
+}
+
+export async function readConfigDefinitionSync(target: GatewayWorkspaceRequestTarget, sourceKey: string,
+  kind: string, selection: readonly string[], signal: AbortSignal): Promise<ConfigDefinitionSyncExportDTO> {
+  const query = new URLSearchParams({ kind });
+  for (const id of selection) query.append('item', id);
+  const result = unwrapApiData(await requestJson<APIResponse<ConfigDefinitionSyncExportDTO>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(sourceKey)}/definition-sync?${query}`, {
+      headers: gatewayWorkspaceRequestHeaders(target), cache: 'no-store', signal,
+    }));
+  assertDocumentTarget(result, target, sourceKey);
+  return result;
+}
+
+export async function previewConfigDefinitionSync(target: GatewayWorkspaceRequestTarget, intent: ConfigSourceEditRequest,
+  kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal): Promise<ConfigDefinitionSyncPreviewDTO> {
+  if (intent.gateway_id !== target.gateway_id || intent.workspace_id !== target.workspace_id) throw new Error('配置编辑意图不属于原 Gateway／工作区');
+  const request: ConfigDefinitionSyncRequest = { kind, intent, definitions };
+  return unwrapApiData(await requestJson<APIResponse<ConfigDefinitionSyncPreviewDTO>>(0,
+    `/api/v1/config/sources/${encodeURIComponent(intent.source_key)}/definition-sync`, {
+      method: 'POST', headers: gatewayWorkspaceRequestHeaders(target), body: JSON.stringify(request), cache: 'no-store', signal,
     }));
 }
 

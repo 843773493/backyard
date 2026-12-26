@@ -22,7 +22,7 @@ import { ITextFileService, type ITextFileEditorModel, type ITextFileEditorModelM
 import { onGatewayTokenInvalidated } from '../../../../web/src/api/http.js';
 import { requireGatewayWorkspaceRequestTarget } from '../../../../web/src/api/workspaceIdentity.js';
 import type { PluginConfigurationSchemasDTO } from '../../../../web/src/types/protocol_generated/backyard/gateway/v2/service_plugin.js';
-import type { ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
+import type { ConfigDefinitionSyncRequest, ConfigSourceDocumentDTO } from '../../../../web/src/types/protocol_generated/backyard/workspace/v2/public.js';
 import { managementGateway, type ManagementTarget } from '../../workspace/managementTarget.js';
 import { workspaceContext } from '../../workspace/workspaceContext.js';
 import { configSourceFiles, configSourceEditorUri } from './sourceEditor.js';
@@ -206,6 +206,9 @@ export class SourceSettings extends Disposable {
   preflightDraft(signal?: AbortSignal, modelRef?: { provider_id: string; model_id?: string }) {
     return configSourceFiles(this.files).preflight(this.resource, this.model.textEditorModel!.getValue(), signal, modelRef);
   }
+  previewDefinitionSync(kind: string, definitions: ConfigDefinitionSyncRequest['definitions'], signal: AbortSignal) {
+    return configSourceFiles(this.files).previewDefinitionSync(this.resource, this.model.textEditorModel!.getValue(), kind, definitions, signal);
+  }
   async inspectOptions(signal: AbortSignal, selector: { provider_id: string; model_id?: string }) {
     if (!this.location.workspace_id) throw new Error(t('configuration.entities.workspaceRequired'));
     const source = this.document;
@@ -330,7 +333,14 @@ export class SourceSettings extends Disposable {
     let source = text.getValue();
     const options = { insertSpaces: true, tabSize: 2, eol: source.includes('\r\n') ? '\r\n' : '\n' };
     for (const edit of edits) source = applyEdits(source, setProperty(source, edit.path, edit.value, options));
-    text.pushEditOperations(null, [{ range: text.getFullModelRange(), text: source }], () => null);
+    this.applyDocumentDraft(source);
+  }
+  applyDocumentDraft(jsonc: string): void {
+    if (!this.document.writable) throw new Error(t('settings.editor.currentSourceReadOnly'));
+    const text = this.model.textEditorModel!;
+    text.pushStackElement();
+    text.pushEditOperations(null, [{ range: text.getFullModelRange(), text: jsonc }], () => null);
+    text.pushStackElement();
   }
   private buildFields(): void {
     this.fields.clear();

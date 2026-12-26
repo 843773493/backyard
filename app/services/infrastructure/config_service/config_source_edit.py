@@ -25,6 +25,10 @@ from app.core.workspace_identity import read_workspace_id
 from app.schemas.internal_v2.config import (
     ConfigDefinitionCopyDTO,
     ConfigDefinitionCopyEditDTO,
+    ConfigDefinitionKind,
+    ConfigDefinitionSyncExportDTO,
+    ConfigDefinitionSyncPreviewDTO,
+    ConfigDefinitionSyncRequest,
     ConfigPlanModelOptionsDTO,
     ConfigSourceDocumentDTO,
     ConfigSourceEditDTO,
@@ -39,6 +43,10 @@ from app.schemas.internal_v2.model_reference import ModelReferenceDTO
 from app.services.infrastructure.config import (
     ConfigRestartRequiredError,
     ConfigSnapshot,
+)
+from app.services.infrastructure.config.definition_sync import (
+    export_definition_sync,
+    plan_definition_sync,
 )
 from app.services.infrastructure.config.policy import workspace_config_policy
 from app.services.infrastructure.config.source_document import (
@@ -378,6 +386,43 @@ class ConfigSourceEditMixin:
         result = service._llm_resolution.inspect_plan_models(graph, plan_id)
         for dependency in graph.dependencies.values():
             verify_stable_config_file(dependency)
+        return result
+
+    def read_definition_sync(
+        self, *, source_key: str, gateway_id: str, kind: ConfigDefinitionKind, selections: list[str],
+    ) -> ConfigDefinitionSyncExportDTO:
+        service = cast("ConfigService", self)
+        _, root, _ = self._source_target(source_key)
+        _, _, files, _ = service._read_saved_source_view()
+        if source_key not in files or files[source_key].presence != "present":
+            raise ValueError("同步来源必须是当前配置链中已保存的文件")
+        source = files[source_key]
+        frozen = {file.path: file for file in files.values()}
+
+        def read_source(path: Path) -> StableConfigFile:
+            require_settled_config_migration(path)
+            return frozen[path] if path in frozen else read_stable_config_file(path)
+
+        graph = service._build_source_graph(entry=source.path, runtime_override={}, read_source=read_source)
+        labels, definitions = export_definition_sync(graph, kind, selections)
+        for dependency in graph.dependencies.values():
+            verify_stable_config_file(dependency)
+        return ConfigDefinitionSyncExportDTO(gateway_id=gateway_id, workspace_id=read_workspace_id(root),
+                                             source_key=source_key, labels=labels, definitions=definitions)
+
+    async def preview_definition_sync(
+        self, *, source_key: str, gateway_id: str, request: ConfigDefinitionSyncRequest,
+    ) -> ConfigDefinitionSyncPreviewDTO:
+        _, snapshot = self._preflight_source_edit(source_key, gateway_id, request.intent)
+        graph = snapshot.graph
+        path, _, _ = self._source_target(source_key)
+        scope = next((node for node in graph.resolve_scope().chain
+                      if node.location.path == path and not node.location.pointer), None)
+        if scope is None:
+            raise ValueError("请选择实际声明工作区设置的配置来源")
+        result = plan_definition_sync(graph.at_scope(scope), request.kind, request.definitions, request.intent.jsonc)
+        await self.preflight_source_edit(source_key=source_key, gateway_id=gateway_id,
+                                         request=request.intent.model_copy(update={"jsonc": result.jsonc}))
         return result
 
     def _build_probe_draft_snapshot(self, *, source_key: str, jsonc: str, expected_source_baseline) -> ConfigSnapshot:

@@ -470,6 +470,37 @@ export interface ConfigDefinitionCopyDTO {
   edits: ConfigDefinitionCopyEditDTO[];
 }
 
+export interface ConfigDefinitionSyncExportDTO {
+  gateway_id: string;
+  workspace_id: string;
+  source_key: string;
+  labels: { [key: string]: string };
+  definitions: { [key: string]: any } | undefined;
+}
+
+export interface ConfigDefinitionSyncExportDTO_LabelsEntry {
+  key: string;
+  value: string;
+}
+
+export interface ConfigDefinitionSyncRequest {
+  intent: ConfigSourceEditRequest | undefined;
+  kind: string;
+  definitions: { [key: string]: { [key: string]: any } | undefined };
+}
+
+export interface ConfigDefinitionSyncRequest_DefinitionsEntry {
+  key: string;
+  value: { [key: string]: any } | undefined;
+}
+
+export interface ConfigDefinitionSyncPreviewDTO {
+  jsonc: string;
+  additions: string[];
+  updates: string[];
+  credentials_missing: string[];
+}
+
 export interface ConfigActiveOptionsInspectionDTO {
   gateway_id: string;
   workspace_id: string;
@@ -8180,6 +8211,284 @@ export const ConfigDefinitionCopyDTO: MessageFns<ConfigDefinitionCopyDTO> = {
     message.provider_id = object.provider_id ?? "";
     message.model_id = object.model_id ?? undefined;
     message.edits = object.edits?.map((e) => ConfigDefinitionCopyEditDTO.fromPartial(e)) || [];
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSyncExportDTO(): ConfigDefinitionSyncExportDTO {
+  return { gateway_id: "", workspace_id: "", source_key: "", labels: {}, definitions: undefined };
+}
+
+export const ConfigDefinitionSyncExportDTO: MessageFns<ConfigDefinitionSyncExportDTO> = {
+  fromJSON(object: any): ConfigDefinitionSyncExportDTO {
+    return {
+      gateway_id: isSet(object.gateway_id) ? globalThis.String(object.gateway_id) : "",
+      workspace_id: isSet(object.workspace_id) ? globalThis.String(object.workspace_id) : "",
+      source_key: isSet(object.source_key) ? globalThis.String(object.source_key) : "",
+      labels: isObject(object.labels)
+        ? (globalThis.Object.entries(object.labels) as [string, any][]).reduce(
+          (acc: { [key: string]: string }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: globalThis.String(value),
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+      definitions: isObject(object.definitions) ? object.definitions : undefined,
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncExportDTO): unknown {
+    const obj: any = {};
+    if (message.gateway_id !== "") {
+      obj.gateway_id = message.gateway_id;
+    }
+    if (message.workspace_id !== "") {
+      obj.workspace_id = message.workspace_id;
+    }
+    if (message.source_key !== "") {
+      obj.source_key = message.source_key;
+    }
+    if (message.labels) {
+      const entries = globalThis.Object.entries(message.labels) as [string, string][];
+      if (entries.length > 0) {
+        obj.labels = {};
+        entries.forEach(([k, v]) => {
+          obj.labels[k] = v;
+        });
+      }
+    }
+    if (message.definitions !== undefined) {
+      obj.definitions = message.definitions;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncExportDTO>, I>>(base?: I): ConfigDefinitionSyncExportDTO {
+    return ConfigDefinitionSyncExportDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncExportDTO>, I>>(
+    object: I,
+  ): ConfigDefinitionSyncExportDTO {
+    const message = createBaseConfigDefinitionSyncExportDTO();
+    message.gateway_id = object.gateway_id ?? "";
+    message.workspace_id = object.workspace_id ?? "";
+    message.source_key = object.source_key ?? "";
+    message.labels = (globalThis.Object.entries(object.labels ?? {}) as [string, string][]).reduce(
+      (acc: { [key: string]: string }, [key, value]: [string, string]) => {
+        if (value !== undefined) {
+          acc[key] = globalThis.String(value);
+        }
+        return acc;
+      },
+      {},
+    );
+    message.definitions = object.definitions ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSyncExportDTO_LabelsEntry(): ConfigDefinitionSyncExportDTO_LabelsEntry {
+  return { key: "", value: "" };
+}
+
+export const ConfigDefinitionSyncExportDTO_LabelsEntry: MessageFns<ConfigDefinitionSyncExportDTO_LabelsEntry> = {
+  fromJSON(object: any): ConfigDefinitionSyncExportDTO_LabelsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isSet(object.value) ? globalThis.String(object.value) : "",
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncExportDTO_LabelsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== "") {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncExportDTO_LabelsEntry>, I>>(
+    base?: I,
+  ): ConfigDefinitionSyncExportDTO_LabelsEntry {
+    return ConfigDefinitionSyncExportDTO_LabelsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncExportDTO_LabelsEntry>, I>>(
+    object: I,
+  ): ConfigDefinitionSyncExportDTO_LabelsEntry {
+    const message = createBaseConfigDefinitionSyncExportDTO_LabelsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? "";
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSyncRequest(): ConfigDefinitionSyncRequest {
+  return { intent: undefined, kind: "", definitions: {} };
+}
+
+export const ConfigDefinitionSyncRequest: MessageFns<ConfigDefinitionSyncRequest> = {
+  fromJSON(object: any): ConfigDefinitionSyncRequest {
+    return {
+      intent: isSet(object.intent) ? ConfigSourceEditRequest.fromJSON(object.intent) : undefined,
+      kind: isSet(object.kind) ? globalThis.String(object.kind) : "",
+      definitions: isObject(object.definitions)
+        ? (globalThis.Object.entries(object.definitions) as [string, any][]).reduce(
+          (acc: { [key: string]: { [key: string]: any } | undefined }, [key, value]: [string, any]) => {
+            globalThis.Object.defineProperty(acc, key, {
+              value: value as { [key: string]: any } | undefined,
+              enumerable: true,
+              configurable: true,
+              writable: true,
+            });
+            return acc;
+          },
+          {},
+        )
+        : {},
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncRequest): unknown {
+    const obj: any = {};
+    if (message.intent !== undefined) {
+      obj.intent = ConfigSourceEditRequest.toJSON(message.intent);
+    }
+    if (message.kind !== "") {
+      obj.kind = message.kind;
+    }
+    if (message.definitions) {
+      const entries = globalThis.Object.entries(message.definitions) as [string, { [key: string]: any } | undefined][];
+      if (entries.length > 0) {
+        obj.definitions = {};
+        entries.forEach(([k, v]) => {
+          obj.definitions[k] = v;
+        });
+      }
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest>, I>>(base?: I): ConfigDefinitionSyncRequest {
+    return ConfigDefinitionSyncRequest.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest>, I>>(object: I): ConfigDefinitionSyncRequest {
+    const message = createBaseConfigDefinitionSyncRequest();
+    message.intent = (object.intent !== undefined && object.intent !== null)
+      ? ConfigSourceEditRequest.fromPartial(object.intent)
+      : undefined;
+    message.kind = object.kind ?? "";
+    message.definitions =
+      (globalThis.Object.entries(object.definitions ?? {}) as [string, { [key: string]: any } | undefined][]).reduce(
+        (
+          acc: { [key: string]: { [key: string]: any } | undefined },
+          [key, value]: [string, { [key: string]: any } | undefined],
+        ) => {
+          if (value !== undefined) {
+            acc[key] = value;
+          }
+          return acc;
+        },
+        {},
+      );
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSyncRequest_DefinitionsEntry(): ConfigDefinitionSyncRequest_DefinitionsEntry {
+  return { key: "", value: undefined };
+}
+
+export const ConfigDefinitionSyncRequest_DefinitionsEntry: MessageFns<ConfigDefinitionSyncRequest_DefinitionsEntry> = {
+  fromJSON(object: any): ConfigDefinitionSyncRequest_DefinitionsEntry {
+    return {
+      key: isSet(object.key) ? globalThis.String(object.key) : "",
+      value: isObject(object.value) ? object.value : undefined,
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncRequest_DefinitionsEntry): unknown {
+    const obj: any = {};
+    if (message.key !== "") {
+      obj.key = message.key;
+    }
+    if (message.value !== undefined) {
+      obj.value = message.value;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest_DefinitionsEntry>, I>>(
+    base?: I,
+  ): ConfigDefinitionSyncRequest_DefinitionsEntry {
+    return ConfigDefinitionSyncRequest_DefinitionsEntry.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncRequest_DefinitionsEntry>, I>>(
+    object: I,
+  ): ConfigDefinitionSyncRequest_DefinitionsEntry {
+    const message = createBaseConfigDefinitionSyncRequest_DefinitionsEntry();
+    message.key = object.key ?? "";
+    message.value = object.value ?? undefined;
+    return message;
+  },
+};
+
+function createBaseConfigDefinitionSyncPreviewDTO(): ConfigDefinitionSyncPreviewDTO {
+  return { jsonc: "", additions: [], updates: [], credentials_missing: [] };
+}
+
+export const ConfigDefinitionSyncPreviewDTO: MessageFns<ConfigDefinitionSyncPreviewDTO> = {
+  fromJSON(object: any): ConfigDefinitionSyncPreviewDTO {
+    return {
+      jsonc: isSet(object.jsonc) ? globalThis.String(object.jsonc) : "",
+      additions: globalThis.Array.isArray(object?.additions)
+        ? object.additions.map((e: any) => globalThis.String(e))
+        : [],
+      updates: globalThis.Array.isArray(object?.updates)
+        ? object.updates.map((e: any) => globalThis.String(e))
+        : [],
+      credentials_missing: globalThis.Array.isArray(object?.credentials_missing)
+        ? object.credentials_missing.map((e: any) => globalThis.String(e))
+        : [],
+    };
+  },
+
+  toJSON(message: ConfigDefinitionSyncPreviewDTO): unknown {
+    const obj: any = {};
+    if (message.jsonc !== "") {
+      obj.jsonc = message.jsonc;
+    }
+    if (message.additions?.length) {
+      obj.additions = message.additions;
+    }
+    if (message.updates?.length) {
+      obj.updates = message.updates;
+    }
+    if (message.credentials_missing?.length) {
+      obj.credentials_missing = message.credentials_missing;
+    }
+    return obj;
+  },
+
+  create<I extends Exact<DeepPartial<ConfigDefinitionSyncPreviewDTO>, I>>(base?: I): ConfigDefinitionSyncPreviewDTO {
+    return ConfigDefinitionSyncPreviewDTO.fromPartial(base ?? ({} as any));
+  },
+  fromPartial<I extends Exact<DeepPartial<ConfigDefinitionSyncPreviewDTO>, I>>(
+    object: I,
+  ): ConfigDefinitionSyncPreviewDTO {
+    const message = createBaseConfigDefinitionSyncPreviewDTO();
+    message.jsonc = object.jsonc ?? "";
+    message.additions = object.additions?.map((e) => e) || [];
+    message.updates = object.updates?.map((e) => e) || [];
+    message.credentials_missing = object.credentials_missing?.map((e) => e) || [];
     return message;
   },
 };

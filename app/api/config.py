@@ -40,6 +40,10 @@ from app.schemas.internal_v2.common import APIResponse
 from app.schemas.internal_v2.config import (
     ConfigActiveOptionsInspectionDTO,
     ConfigDefinitionCopyDTO,
+    ConfigDefinitionKind,
+    ConfigDefinitionSyncExportDTO,
+    ConfigDefinitionSyncPreviewDTO,
+    ConfigDefinitionSyncRequest,
     ConfigDTO,
     ConfigEventDTO,
     ConfigEventsDTO,
@@ -380,6 +384,47 @@ def prepare_config_definition_copy(
     except ConfigConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.get("/sources/{source_key}/definition-sync", response_model=APIResponse[ConfigDefinitionSyncExportDTO], summary="读取可同步的已保存配置")
+def read_config_definition_sync(
+    source_key: str,
+    kind: ConfigDefinitionKind,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    item: Annotated[list[str] | None, Query()] = None,
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    try:
+        result = config_service.read_definition_sync(
+            source_key=source_key, gateway_id=require_current_gateway_id("读取可同步配置"), kind=kind, selections=item or [],
+        )
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
+    return APIResponse(data=result, request_id=request_id)
+
+
+@router.post("/sources/{source_key}/definition-sync", response_model=APIResponse[ConfigDefinitionSyncPreviewDTO], summary="预检所选配置在目标来源的导入")
+async def preview_config_definition_sync(
+    source_key: str,
+    payload: ConfigDefinitionSyncRequest,
+    config_service: Annotated[ConfigService, Depends(get_config_service)],
+    _: str = Depends(verify_local_token),
+    request_id: str = Depends(get_request_id),
+):
+    try:
+        result = await config_service.preview_definition_sync(
+            source_key=source_key, gateway_id=require_current_gateway_id("配置同步预检"), request=payload,
+        )
+    except ConfigConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (KeyError, AttributeError, TypeError) as error:
+        raise HTTPException(status_code=422, detail="待同步的配置结构无效") from error
+    except ValueError as error:
         raise HTTPException(status_code=422, detail=source_validation_error_detail(error)) from error
     return APIResponse(data=result, request_id=request_id)
 

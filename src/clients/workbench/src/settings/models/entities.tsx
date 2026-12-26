@@ -30,6 +30,7 @@ import { ModelPlanSettings, modelPlansPath, planRemovalLabel, sourcePlanChoices,
 import { IInstantiationService } from '../../../upstream/src/vs/platform/instantiation/common/instantiation.js';
 import { SaveStatus } from '../saveStatus.js';
 import { ProviderSettings } from './providers.js';
+import { syncDefinitions } from './definitionSync.js';
 import { AgentSettings, agentDraftPath, sourceAgentEntries } from './agents.js';
 import type { PrepareSearchDropdownSelection } from '../../../../web/src/components/overlays/SearchDropdownField.js';
 import { parse } from '../../../upstream/src/vs/base/common/json.js';
@@ -61,6 +62,7 @@ export class ConfigurationEntityView extends Disposable {
   private readonly secretsAction = this._register(new Action('settings.definition.secrets', t('settings.secrets.manage'), ThemeIcon.asClassName(Codicon.key), true,
     () => this.run(() => manageSecrets(this.source.location, this.quick, this.dialogs, this.storage))));
   private readonly openSourceAction = this._register(new Action('settings.definition.source', t('configuration.entities.openJsonc'), '', true, () => this.run(() => this.openSource())));
+  private readonly syncAction = this._register(new Action('settings.definition.sync', t('configuration.sync.action'), '', false, () => this.run(() => this.sync())));
   private readonly sessionAction = this._register(new Action('settings.definition.session', t('configuration.entities.openSessionSelection'), '', true, () => this.run(() => this.openSessionSelection())));
   private toolbarMode?: string;
   private readonly lifetime = this._register(createManagementTargetLifecycle(t('workbench.settings.reopenSource')));
@@ -68,6 +70,7 @@ export class ConfigurationEntityView extends Disposable {
   private selectedId?: string;
   private toolReveal = 0;
   private visible = true;
+  private syncing = false;
 
   private readonly providers: ProviderSettings;
   constructor(private readonly element: HTMLElement, private readonly source: SourceSettings, private readonly groupId: number,
@@ -136,6 +139,22 @@ export class ConfigurationEntityView extends Disposable {
     try { this.check(); Promise.resolve(action()).catch(report); } catch (error) { report(error); }
   }
   private check(): void { this.lifetime.signal.throwIfAborted(); this.lifetime.check(); }
+  private async sync(): Promise<void> {
+    if (this.syncing) return;
+    const kind = this.kind;
+    this.syncing = true;
+    this.syncAction.enabled = false;
+    try {
+      if (await syncDefinitions(this.source, kind === 'modelPlans' ? 'model_plans' : kind,
+        this.quick, this.dialogs, this.lifetime, () => {
+          this.check();
+          if (this._store.isDisposed || !this.visible || this.kind !== kind) throw new Error(t('configuration.sync.changed'));
+        })) this.notifications.info(t('configuration.sync.draftAdded'));
+    } finally {
+      this.syncing = false;
+      if (!this._store.isDisposed) this.render();
+    }
+  }
   private render(): void {
     if (!this.visible) return;
     const document = this.source.document;
@@ -148,11 +167,12 @@ export class ConfigurationEntityView extends Disposable {
     this.addAction.label = t(this.kind === 'providers' ? 'configuration.entities.addProvider' : this.kind === 'agents' ? 'configuration.entities.addAgent' : 'configuration.plan.add');
     this.addAction.enabled = document.writable && Boolean(draft);
     this.restoreAction.enabled = this.addAction.enabled;
+    this.syncAction.enabled = this.addAction.enabled && !this.syncing && !this.source.saving && !this.source.pendingSubmission;
     const localProviders = Object.keys(definitionObject(definitionValue(draft, ['settings', 'workspace', 'llm', 'providers']))).length > 0;
     const toolbarMode = `${this.kind}:${localProviders}`;
     if (this.toolbarMode !== toolbarMode) {
       this.toolbarMode = toolbarMode;
-      this.toolbar.setActions([this.addAction, this.saveAction], [this.openSourceAction, ...(this.kind === 'modelPlans' ? [] : [this.sessionAction]),
+      this.toolbar.setActions([this.addAction, this.saveAction], [this.syncAction, this.openSourceAction, ...(this.kind === 'modelPlans' ? [] : [this.sessionAction]),
         ...(this.kind === 'providers' ? [this.secretsAction] : []),
         ...(this.kind === 'providers' && localProviders ? [this.restoreAction] : [])]);
     }

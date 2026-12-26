@@ -438,6 +438,27 @@ message ConfigDefinitionCopyDTO {
   repeated ConfigDefinitionCopyEditDTO edits = 3;
 }
 
+message ConfigDefinitionSyncExportDTO {
+  string gateway_id = 1;
+  string workspace_id = 2;
+  string source_key = 3;
+  map<string, string> labels = 4;
+  google.protobuf.Struct definitions = 5;
+}
+
+message ConfigDefinitionSyncRequest {
+  ConfigSourceEditRequest intent = 1;
+  string kind = 2;
+  map<string, google.protobuf.Struct> definitions = 3;
+}
+
+message ConfigDefinitionSyncPreviewDTO {
+  string jsonc = 1;
+  repeated string additions = 2;
+  repeated string updates = 3;
+  repeated string credentials_missing = 4;
+}
+
 message ConfigActiveOptionsInspectionDTO {
   string gateway_id = 1;
   string workspace_id = 2;

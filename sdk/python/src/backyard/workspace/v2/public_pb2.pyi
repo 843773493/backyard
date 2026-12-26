@@ -799,6 +799,56 @@ class ConfigDefinitionCopyDTO(_message.Message):
     edits: _containers.RepeatedCompositeFieldContainer[ConfigDefinitionCopyEditDTO]
     def __init__(self, provider_id: _Optional[str] = ..., model_id: _Optional[str] = ..., edits: _Optional[_Iterable[_Union[ConfigDefinitionCopyEditDTO, _Mapping]]] = ...) -> None: ...
 
+class ConfigDefinitionSyncExportDTO(_message.Message):
+    __slots__ = ("gateway_id", "workspace_id", "source_key", "labels", "definitions")
+    class LabelsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    GATEWAY_ID_FIELD_NUMBER: _ClassVar[int]
+    WORKSPACE_ID_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_KEY_FIELD_NUMBER: _ClassVar[int]
+    LABELS_FIELD_NUMBER: _ClassVar[int]
+    DEFINITIONS_FIELD_NUMBER: _ClassVar[int]
+    gateway_id: str
+    workspace_id: str
+    source_key: str
+    labels: _containers.ScalarMap[str, str]
+    definitions: _struct_pb2.Struct
+    def __init__(self, gateway_id: _Optional[str] = ..., workspace_id: _Optional[str] = ..., source_key: _Optional[str] = ..., labels: _Optional[_Mapping[str, str]] = ..., definitions: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+
+class ConfigDefinitionSyncRequest(_message.Message):
+    __slots__ = ("intent", "kind", "definitions")
+    class DefinitionsEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: _struct_pb2.Struct
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[_struct_pb2.Struct, _Mapping]] = ...) -> None: ...
+    INTENT_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    DEFINITIONS_FIELD_NUMBER: _ClassVar[int]
+    intent: ConfigSourceEditRequest
+    kind: str
+    definitions: _containers.MessageMap[str, _struct_pb2.Struct]
+    def __init__(self, intent: _Optional[_Union[ConfigSourceEditRequest, _Mapping]] = ..., kind: _Optional[str] = ..., definitions: _Optional[_Mapping[str, _struct_pb2.Struct]] = ...) -> None: ...
+
+class ConfigDefinitionSyncPreviewDTO(_message.Message):
+    __slots__ = ("jsonc", "additions", "updates", "credentials_missing")
+    JSONC_FIELD_NUMBER: _ClassVar[int]
+    ADDITIONS_FIELD_NUMBER: _ClassVar[int]
+    UPDATES_FIELD_NUMBER: _ClassVar[int]
+    CREDENTIALS_MISSING_FIELD_NUMBER: _ClassVar[int]
+    jsonc: str
+    additions: _containers.RepeatedScalarFieldContainer[str]
+    updates: _containers.RepeatedScalarFieldContainer[str]
+    credentials_missing: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, jsonc: _Optional[str] = ..., additions: _Optional[_Iterable[str]] = ..., updates: _Optional[_Iterable[str]] = ..., credentials_missing: _Optional[_Iterable[str]] = ...) -> None: ...
+
 class ConfigActiveOptionsInspectionDTO(_message.Message):
     __slots__ = ("gateway_id", "workspace_id", "active_revision", "active_digest", "source_baseline", "provider_options", "model_options")
     class SourceBaselineEntry(_message.Message):

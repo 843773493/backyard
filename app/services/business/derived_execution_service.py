@@ -231,7 +231,7 @@ class DerivedExecutionService:
         session_id, thread_id = opportunity.session_id, opportunity.thread_id
         call_id = UUID(hex=create_uuid_hex(namespace=f"model_call/{session_id}/{thread_id}"))
         try:
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(30):
                 async def run() -> str | None:
                     if not await claim(event):
                         raise _PredictionStale

@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
 import { expect } from 'playwright/test';
 import { TestRunContext } from '../../../harness/js/run-context.mjs';
@@ -200,6 +201,8 @@ try {
   await input.fill(draftPrefix);
   expect(predictionPosts.map(body => body.draft)).toEqual(['', draftPrefix]);
   const draftHeight = await composerHeight();
+  // 保持浏览器和 Gateway 实时心跳同步，在旧的 JSON 超时后才放行模型响应。
+  await delay(16_000);
   await testControl({ action: 'release', ...continuationGate });
   await expect(suggestion.locator('.composer-prediction-suffix')).toHaveText(draftSuffix.trim());
   expect(await composerHeight()).toBe(draftHeight);
@@ -332,11 +335,14 @@ try {
   const priorPostCount = predictionPosts.length;
   const failedRequest = page.waitForEvent('requestfailed', {
     predicate: request => request.url().endsWith('/composer-predictions'),
+    timeout: 35_000,
   });
+  const timeoutStarted = performance.now();
   await input.fill('会超时的采样');
   await testControl({ action: 'acknowledged', ...timedGate });
-  await page.clock.fastForward(5100);
   await failedRequest;
+  const timeoutElapsedMs = performance.now() - timeoutStarted;
+  expect(timeoutElapsedMs).toBeGreaterThanOrEqual(29_000);
   await testControl({ action: 'release', ...timedGate });
   await expect(suggestion).toHaveCount(0);
   await page.clock.fastForward(750);
@@ -350,8 +356,8 @@ try {
   await input.fill('');
   await expect(suggestion).toContainText(refilledEmpty);
   expect(predictionPosts.map(body => body.draft).slice(priorPostCount)).toEqual(['会超时的采样', ...refillInputs, '']);
-  evidence.capacity = { ...evidence.capacity, inputs: refillInputs.length, providerCalls: [timedOut, ...refills] };
-  evidence.interactions.push('five-second-timeout-without-retry', 'edit-after-timeout', 'candidate-capacity-eviction');
+  evidence.capacity = { ...evidence.capacity, inputs: refillInputs.length, timeoutElapsedMs, providerCalls: [timedOut, ...refills] };
+  evidence.interactions.push('thirty-second-timeout-without-retry', 'edit-after-timeout', 'candidate-capacity-eviction');
 
   evidence.phase = 'prediction-draft-write-race';
   const lastDraft = refillInputs.at(-1);

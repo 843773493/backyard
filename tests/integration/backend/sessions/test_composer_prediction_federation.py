@@ -116,6 +116,8 @@ async def test_federated_prediction_disconnect_and_observer_cleanup(communicatio
             control.release("prediction-second-observer", attached_phase)
             for operation in extra_observers:
                 control.release(operation, attached_phase)
+            # 超过旧的后端预算后，其余观察者仍应收到原调用的结果。
+            await asyncio.sleep(6)
             control.release(first_prediction, ready_phase)
             received = (await local).raise_for_status()
             recorded["remaining_observer"] = received.json()

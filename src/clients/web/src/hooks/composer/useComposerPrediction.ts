@@ -6,7 +6,7 @@ import type { APIResponse } from "../../types/backend";
 const draftByteLimit = 4096;
 const candidateLimit = 16;
 const editDelayMs = 220;
-const requestLimitMs = 5000;
+const requestLimitMs = 30_000;
 const encoder = new TextEncoder();
 
 interface Opportunity {
@@ -126,7 +126,7 @@ export function useComposerPrediction({ eventId, eligible, editing, owner, port,
         const target = workspaceRequestTargetFromKey(workspace);
         const path = `/api/v1/workspaces/${encodeURIComponent(target.workspace_id)}/sessions/${encodeURIComponent(session)}/threads/${encodeURIComponent(thread)}/composer-predictions`;
         const data = unwrapApiData(await requestJson<APIResponse<{ status: string; suggestion?: string }>>(port, path, {
-          method: "POST", headers: workspaceHeader(target), signal: controller.signal,
+          method: "POST", headers: workspaceHeader(target), signal: controller.signal, timeoutMs: 0,
           body: JSON.stringify({ event_id: opportunity.eventId, request_key: crypto.randomUUID().replaceAll("-", ""), draft }),
         }));
         if (controller.signal.aborted || current.current !== opportunity) return;

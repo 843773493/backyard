@@ -56,6 +56,7 @@ export async function buildWorkbenchDependencies(root, transformSource, outdir, 
   }
 
   const entryPoints = Object.fromEntries([...entries].sort().map(path => [upstreamEntry(path), path]));
+  const keyboardLayoutService = join(upstream, 'src/vs/workbench/services/keybinding/browser/keyboardLayoutService.ts');
   const developmentOutput = join(outdir, 'dev-upstream');
   await rm(developmentOutput, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
@@ -87,7 +88,13 @@ export async function buildWorkbenchDependencies(root, transformSource, outdir, 
           });
         },
       },
-      buildSourcePlugin(root, transformSource, brandingRoot),
+      buildSourcePlugin(root, async (file, source) => {
+        const transformed = await transformSource(file, source);
+        if (file !== keyboardLayoutService) return transformed;
+        // 键盘布局由静态构建按平台提供，运行时沿上游 FileAccess 地址加载。
+        return transformed.replace('import(/* webpackIgnore: true */FileAccess.asBrowserUri(',
+          'import(/* @vite-ignore */ FileAccess.asBrowserUri(');
+      }, brandingRoot),
     ],
     logLevel: 'info',
   });

@@ -27,7 +27,7 @@ def tool_context() -> MagicMock:
 
 @pytest.mark.parametrize("tool_name", ["web_search", "fetch_webpage"])
 def test_skill_parameter_contract_matches_live_tool_schema(tool_name: str) -> None:
-    skill = (Path.cwd() / "resources/skills/web-search-fetch/SKILL.md").read_text()
+    skill = (Path.cwd() / "resources/skills/web-search-fetch/SKILL.md").read_text(encoding="utf-8")
     documented = {item["tool_name"]: item["arguments_schema"] for item in (
         json.loads(block) for block in re.findall(r"```json\n(.*?)\n```", skill, re.DOTALL)
     )}[tool_name]

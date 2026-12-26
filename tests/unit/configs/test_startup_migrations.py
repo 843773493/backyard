@@ -75,6 +75,7 @@ from configs.maintenance.session_history import (
     THREAD_DELETION_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
+    V33_THREAD_DELETION_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
@@ -137,7 +138,7 @@ def _restore_v15_catalog_shape(source: sqlite3.Connection) -> None:
     source.execute("PRAGMA user_version=15")
 
 
-def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipts: bool = False) -> None:
+def _remove_thread_directory(source: sqlite3.Connection) -> None:
     for name in ("thread_directory_insert", "thread_directory_order"):
         source.execute(f"DROP TRIGGER {name}")
     for name in ("thread_directory_page", "thread_directory_pending"):
@@ -147,6 +148,10 @@ def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipt
         for column in source.execute(f"PRAGMA table_info({table})").fetchall():
             if column[1].startswith("directory_"):
                 source.execute(f"ALTER TABLE {table} DROP COLUMN {column[1]}")
+
+
+def _restore_old_control_shape(source: sqlite3.Connection, *, has_delete_receipts: bool = False) -> None:
+    _remove_thread_directory(source)
     if has_delete_receipts:
         for column in ("preview_operation_id", "impact_tree_json", "cleanup_index"):
             source.execute(f"ALTER TABLE thread_delete_operations DROP COLUMN {column}")
@@ -765,7 +770,7 @@ def test_initialize_upgrades_control_and_defers_naming_history(
     assert json.loads(capsys.readouterr().out)["upgrades"] == {}
 
 
-@pytest.mark.parametrize("version", [29, 30])
+@pytest.mark.parametrize("version", [29, 30, 33])
 def test_initialize_upgrades_thread_deletion(
     tmp_path: Path, startup_home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
     version: int,
@@ -793,24 +798,37 @@ def test_initialize_upgrades_thread_deletion(
         "payload": {}, "timestamp": "2026-12-01T00:00:00Z",
     }
     old_message = {**message, "agent_id": "test"}
-    legacy_journal = workspace / ".bkyd" / LEGACY_THREAD_DELETION_JOURNAL
+    legacy_journal = workspace / ".bkyd" / (V33_THREAD_DELETION_JOURNAL if version == 33 else LEGACY_THREAD_DELETION_JOURNAL)
     prior_receipt = b'{"state":"completed","format_version":1}'
     with closing(sqlite3.connect(control)) as source, source:
-        _restore_old_control_shape(source, has_delete_receipts=version == 30)
-        if version == 30:
+        if version == 33:
+            _remove_thread_directory(source)
+        else:
+            _restore_old_control_shape(source, has_delete_receipts=version == 30)
+        if version >= 30:
             legacy_journal.write_bytes(prior_receipt)
+            extra_columns = ",impact_tree_json,cleanup_index" if version == 33 else ""
+            extra_values = ",'[]',0" if version == 33 else ""
             source.execute(
                 "INSERT INTO thread_delete_operations(gateway_id,actor,operation_id,thread_id,"
-                "expected_session_revision,expected_thread_revision,state,error_code,error_detail) "
-                "VALUES ('gateway','actor','reject',?,2,3,'rejected','main_thread','主 Thread 随会话删除')",
+                "expected_session_revision,expected_thread_revision,state,error_code,error_detail"
+                f"{extra_columns}) VALUES ('gateway','actor','reject',?,2,3,'rejected','main_thread','主 Thread 随会话删除'{extra_values})",
                 (bundle.main_thread_id,),
             )
-        source.execute(
-            "INSERT INTO background_mailbox(sequence,message_id,session_id,thread_id,agent_id,source_id,preimage_hash,message_json) "
-            "VALUES (8,?,?,?,?,?,?,?)",
-            ("old-mail", session, bundle.main_thread_id, "test", "old-source",
-             sha256_jcs({key: value for key, value in old_message.items() if key != "timestamp"}), json.dumps(old_message)),
-        )
+        if version == 33:
+            source.execute(
+                "INSERT INTO background_mailbox(sequence,message_id,session_id,thread_id,source_id,preimage_hash,message_json) "
+                "VALUES (8,?,?,?,?,?,?)",
+                ("old-mail", session, bundle.main_thread_id, "old-source",
+                 sha256_jcs({key: value for key, value in message.items() if key != "timestamp"}), json.dumps(message)),
+            )
+        else:
+            source.execute(
+                "INSERT INTO background_mailbox(sequence,message_id,session_id,thread_id,agent_id,source_id,preimage_hash,message_json) "
+                "VALUES (8,?,?,?,?,?,?,?)",
+                ("old-mail", session, bundle.main_thread_id, "test", "old-source",
+                 sha256_jcs({key: value for key, value in old_message.items() if key != "timestamp"}), json.dumps(old_message)),
+            )
         source.execute(f"PRAGMA user_version={version}")
     original = control.read_bytes()
     arguments = ["backyard", "initialize", "--workspace", str(workspace)]
@@ -820,7 +838,7 @@ def test_initialize_upgrades_thread_deletion(
     assert control.read_bytes() == original and not startup_home.exists()
 
     monkeypatch.setattr("sys.argv", arguments)
-    if version == 30:
+    if version >= 30:
         with monkeypatch.context() as patch:
             atomic_write = publisher.atomic_write
 
@@ -847,8 +865,8 @@ def test_initialize_upgrades_thread_deletion(
         receipts = source.execute(
             "SELECT operation_id,state,impact_tree_json,cleanup_index,error_code FROM thread_delete_operations"
         ).fetchall()
-        assert receipts == ([("reject", "rejected", "[]", 0, "main_thread")] if version == 30 else [])
-        if version == 30:
+        assert receipts == ([("reject", "rejected", "[]", 0, "main_thread")] if version >= 30 else [])
+        if version >= 30:
             assert legacy_journal.read_bytes() == prior_receipt
         saved, = opened.list_background_messages(bundle.main_thread_id)
         assert saved.model_dump(mode="json") == message
@@ -858,7 +876,7 @@ def test_initialize_upgrades_thread_deletion(
     assert index.read_bytes() == history
 
 
-def test_startup_rejects_standalone_directory_intermediate(tmp_path, startup_home, monkeypatch):
+def test_startup_rejects_v34_directory_mislabeled_as_v33(tmp_path, startup_home, monkeypatch):
     workspace = tmp_path / "workspace"
     session = session_id_at(datetime(2026, 12, 1, tzinfo=UTC))
     control = seed_catalog_session_bundle(workspace / ".bkyd/sessions", session).directory / "session-control.sqlite"

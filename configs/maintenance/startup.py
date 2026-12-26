@@ -65,6 +65,8 @@ from configs.maintenance.session_history import (
     THREAD_NOTICES_JOURNAL,
     THREAD_REASONING_EFFORT_JOURNAL,
     TURNLESS_EXECUTION_INDEX_JOURNAL,
+    V33_PENDING_DELETE_CONTROL_JOURNAL,
+    V33_THREAD_DELETION_JOURNAL,
     WORKSPACE_COPY_JOURNAL,
     UnsupportedHistorySchemaError,
     migrate_session_history,
@@ -192,6 +194,8 @@ def prepare_startup_migrations(
         "thread_reasoning_effort": THREAD_REASONING_EFFORT_JOURNAL,
         "legacy_thread_deletion": LEGACY_THREAD_DELETION_JOURNAL,
         "legacy_pending_delete_control": LEGACY_PENDING_DELETE_CONTROL_JOURNAL,
+        "v33_thread_deletion": V33_THREAD_DELETION_JOURNAL,
+        "v33_pending_delete_control": V33_PENDING_DELETE_CONTROL_JOURNAL,
         "thread_deletion": THREAD_DELETION_JOURNAL,
         "pending_delete_control": PENDING_DELETE_CONTROL_JOURNAL,
         "fork_indexes": FORK_INDEX_JOURNAL,
@@ -241,6 +245,7 @@ def prepare_startup_migrations(
                 not naming_upgrade and not reasoning_upgrade
                 and index_states["session_naming"] in {None, "completed"}
                 and index_states["legacy_thread_deletion"] in {None, "completed"}
+                and index_states["v33_thread_deletion"] in {None, "completed"}
                 and index_states["thread_reasoning_effort"] in {None, "completed"}
                 and preview_thread_deletion(root, sources=control_sources) is not None
             )
@@ -254,6 +259,7 @@ def prepare_startup_migrations(
             delete_control_upgrade = (
                 index_states["pending_delete_control"] in {None, "completed"}
                 and index_states["legacy_pending_delete_control"] in {None, "completed"}
+                and index_states["v33_pending_delete_control"] in {None, "completed"}
                 and preview_pending_delete_controls(root) is not None
             )
         except (_StartupSQLiteSchemaError, UnsupportedHistorySchemaError) as error:
@@ -323,7 +329,13 @@ def prepare_startup_migrations(
             migration = "rollout_storage" if key in {
                 "legacy_rollout_storage", "rollout_storage_v84", "rollout_storage_v85",
             } else key
-            report = migrate_session_history(root, **{migration: True})
+            if key in {
+                "legacy_thread_deletion", "legacy_pending_delete_control", "legacy_rollout_manifests",
+                "v33_thread_deletion", "v33_pending_delete_control",
+            }:
+                report = migrate_session_history(root, frozen_history_journal=history_journals[key])
+            else:
+                report = migrate_session_history(root, **{migration: True})
             if report is not None:
                 if report["state"] == "restored":
                     raise RuntimeError("Rollout 索引维护已完成原回退，本次不启动新版本")
@@ -461,6 +473,7 @@ def prepare_startup_migrations(
             *(root for key, paths in index_recoveries.items() if key in {
                 "thread_collaboration", "workspace_copy", "session_naming", "thread_reasoning_effort",
                 "legacy_thread_deletion", "legacy_pending_delete_control",
+                "v33_thread_deletion", "v33_pending_delete_control",
             } for root in paths),
             *current_history_upgrades["workspace_copy"], *current_history_upgrades["session_naming"],
             *current_history_upgrades["thread_reasoning_effort"],

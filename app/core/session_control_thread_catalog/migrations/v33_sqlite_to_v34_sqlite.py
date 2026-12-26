@@ -1,4 +1,4 @@
-"""只转换已登记来源在本次离线候选中生成的 v33 中间结构。"""
+"""为已登记的 control v33 离线候选初始化 Thread 目录。"""
 
 import sqlite3
 from collections.abc import Mapping
@@ -14,6 +14,17 @@ def add_directory_columns(connection: sqlite3.Connection) -> None:
     _execute_migration_sql(connection, load_sql(
         "app.core.session_control_thread_catalog", "migrations/v33_sqlite_to_v34_sqlite.sql",
     ))
+
+
+def validate_control_v33(connection: sqlite3.Connection) -> bool:
+    columns = {row[1] for row in connection.execute("PRAGMA table_xinfo(thread_catalog)")}
+    metadata = {row[1] for row in connection.execute("PRAGMA table_info(thread_catalog_metadata)")}
+    receipts = {row[1] for row in connection.execute("PRAGMA table_info(thread_delete_operations)")}
+    return (
+        {"thread_id", "kind", "deletion_revision"} <= columns
+        and not any(name.startswith("directory_") for name in columns | metadata)
+        and {"preview_operation_id", "impact_tree_json", "cleanup_index"} <= receipts
+    )
 
 
 def initialize_directory(connection: sqlite3.Connection, states: Mapping[str, DirectoryActivity]) -> None:

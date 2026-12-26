@@ -52,7 +52,7 @@
 
 #### 1.5 结构与切换
 
-沿 [Session 控制库](../../../app/core/session_control_store/) 的 `session.control.sqlite` 版本登记目标结构，SQL 归 Thread 目录的 `migrations/`。目录结构为 v34。v33 只作为原升级链内部的候选步骤。[发布基线](../../../docs/architecture/worktree-and-release-policy.md#release-支持基线)当前未登记，不推测旧开发库兼容。若确认支持来源，随控制库升级在开放服务前停写、锁内复核、备份、按已登记 Thread 一次性提取必要元数据并校验，支持中断重入。不得借此物化或升级闲置 Rollout。未知来源或无法核实的记录保留原件并明确阻断。当前结构重复启动只对账未结清项。
+沿 [Session 控制库](../../../app/core/session_control_store/) 的 `session.control.sqlite` 版本登记目标结构，SQL 归 Thread 目录的 `migrations/`。目录结构为 v34。v33 来源包括原升级链内部候选以及用户确认的 1.0.23 Insiders（`d35ea6a012424ce71014b0a1d14e5f67af5f8fe0`）发布结构。随控制库升级在开放服务前停写、锁内复核、备份、按已登记 Thread 一次性提取必要元数据并校验，支持中断重入。保留已结算的旧升级回执和已有业务记录，不物化或升级闲置 Rollout。未知来源或无法核实的记录保留原件并明确阻断。当前结构重复启动只对账未结清项。
 
 切换后删除后端 `observed_thread_states` 及订阅内静止项缓存、逐库列表读法和相关失效分支。保留必要的定点恢复读取、观察代次、变更 ID 合并与客户端有界快照。目录索引不以面板订阅为生存条件。
 

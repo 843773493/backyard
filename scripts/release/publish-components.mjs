@@ -6,7 +6,7 @@ import { productEdition } from "../../packages/launcher/src/configuration/produc
 import { publishComponentRelease } from "../../packaging/runtime/component-release.mjs";
 import { packRuntimeNpmPackages, readPreviousNpmComponents } from "../../packaging/runtime/component-npm.mjs";
 import { assertReleaseSource, migrationComparison } from "./source-policy.mjs";
-import { repositoryContext } from "../launch/worktree/repository.mjs";
+import { gitText, repositoryContext } from "../launch/worktree/repository.mjs";
 import { requireAgentCapabilities } from "./agent-capabilities.mjs";
 
 const { values } = parseArgs({ options: {
@@ -89,6 +89,8 @@ if (linuxChannel) {
       const reviewed = review.contracts ?? {};
       const ordered = review.ordered_paths ?? {};
       const fixed = review.fixed_paths ?? {};
+      const addedFiles = new Set(gitText(context.root, ["diff", "--name-only", "--diff-filter=A", "--no-renames", "-z",
+        from, release.commit, "--"]).split("\0"));
       const fixedEntries = differences.filter(entry => entry.status === "fixed-maintenance-review");
       if (!differences.length || differences.some(entry => {
         const { id, status } = entry;
@@ -98,6 +100,10 @@ if (linuxChannel) {
           return edges.length !== 1 || edges[0].to !== entry.to_version || !edges[0].matches_source_ref ||
             JSON.stringify(edges[0]) !== JSON.stringify(fixed[id]);
         }
+        // 首次新增的 v1 owner 只初始化空库；既有文件缺声明仍由原门禁拒绝。
+        if (status === "missing-source-declaration" && values["isolated-channel"] && entry.to_version === 1 &&
+            !entry.fixed_migrations.length && entry.changed_contract_files.length &&
+            entry.changed_contract_files.every(file => addedFiles.has(file))) return false;
         return Boolean(entry.added_migrations.length || entry.removed_migrations.length) ||
           (status !== "same-version-contract-files-changed" && (
             status !== "ordered-path-registered" || entry.changed_ordered_steps.length ||

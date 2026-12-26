@@ -25,8 +25,9 @@ async function fixture() {
   const pageId = `page_${randomUUID().replaceAll("-", "")}`;
   const page = { url: () => "about:blank", isClosed: () => false, title: async () => "示例",
     evaluate: async () => ({ scroll_x: 0, scroll_y: 0, controls: [], session_storage: null }) };
-  const data = await captureBrowserCheckpoint({ id, activePageId: pageId,
-    pageEntries: new Map([[pageId, { pageId, page, createdAt: new Date().toISOString() }]]),
+  const createdAt = new Date().toISOString();
+  const data = await captureBrowserCheckpoint({ id, activePageId: id,
+    pageEntries: new Map([[id, { pageId: id, page, createdAt }], [pageId, { pageId, page, createdAt }]]),
     context: { storageState: async () => ({ cookies: [{ domain: "example.com", name: "cookie", value: "private-value" }], origins: [] }) },
   });
   const file = store.checkpointPath(id);
@@ -80,11 +81,12 @@ test("准确来源只读预检、备份后中断重入、原 Manager 冷恢复�
   expect((await cold.stateStore.checkpointBudgetSnapshot()).used_bytes).toBe(saved.length);
 });
 
-test.each(["表单", "未知格式", "错身份", "配额", "来源不符", "非法 JSON"])("%s 阻断，原件与敏感值不外泄", async problem => {
+test.each(["表单", "未知格式", "错身份", "错标签身份", "配额", "来源不符", "非法 JSON"])("%s 阻断，原件与敏感值不外泄", async problem => {
   const { store, data, file, save } = await fixture();
   if (problem === "表单") data.pages[0].controls.push({ selector: "#search", value: "private-value", checked: false, selected_values: null });
   if (problem === "未知格式") data.version = 2;
   if (problem === "错身份") data.browser_id = "browser_wrong";
+  if (problem === "错标签身份") data.active_page_id = data.pages[0].page_id = `browser_${randomUUID().replaceAll("-", "")}`;
   let original = await save();
   if (problem === "配额") store.checkpointLimits.workspaceCheckpointMaxBytes = original.length;
   if (problem === "非法 JSON") await fs.writeFile(file, original = Buffer.from("private-value"));

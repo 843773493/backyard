@@ -17,12 +17,14 @@ function verifySource(record, bytes) {
     // JSON.parse 的原异常可能包含登录态片段，不传到升级回执。
     throw new Error(`浏览器检查点不是受支持的 JSON，保留原件: ${id}`);
   }
+  // 旧版普通浏览器的初始页沿用浏览器 ID，后续标签页使用 page_ ID。
   if (record.persistent || data?.version !== 1 || data.browser_id !== id ||
       record.checkpoint?.version !== 1 || record.checkpoint.size_bytes !== bytes.length ||
       !Number.isFinite(Date.parse(data.created_at)) || record.checkpoint.created_at !== data.created_at ||
       !Array.isArray(data.storage_state?.cookies) || !Array.isArray(data.storage_state?.origins) ||
       !Array.isArray(data.pages) || !data.pages.length ||
-      !data.pages.every(page => /^page_[a-f0-9]{32}$/.test(page?.page_id) && typeof page.url === "string" && Array.isArray(page.controls)) ||
+      !data.pages.every(page => (page?.page_id === id || /^page_[a-f0-9]{32}$/.test(page?.page_id)) &&
+        typeof page.url === "string" && Array.isArray(page.controls)) ||
       !data.pages.some(page => page.page_id === data.active_page_id) ||
       new Set(data.pages.map(page => page.page_id)).size !== data.pages.length ||
       data.capabilities?.form_values !== true || JSON.stringify(data.capabilities) !== JSON.stringify(record.checkpoint.capabilities) ||

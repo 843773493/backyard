@@ -88,7 +88,7 @@ export async function buildGatewayChannelsDirectory(options) {
     const manifest = Bun.JSONC.parse(readFileSync(
       path.join(packageRoot, "plugin.jsonc"), "utf8"));
     manifest.version = options.packageVersion ?? manifest.version;
-    manifest.target = target;
+    manifest.target = { os: target.os, architecture: target.architecture, system_baseline: target.system_baseline, node: target.node };
     writeFileSync(path.join(directory, "plugin.jsonc"), JSON.stringify(manifest, null, 2) + "\n");
     renameSync(directory, output);
     return output;
